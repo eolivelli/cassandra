@@ -483,11 +483,48 @@ public enum Operator
         {
             throw new UnsupportedOperationException();
         }
+    },
+
+    /**
+     * The OR-of-tokens counterpart of {@link #ANALYZER_MATCHES}, produced by the {@code col : any('...')}
+     * pseudo-function relation (opensearch-catchup W3-T5, text-queries Area 7): the analyzed query tokens are
+     * unioned instead of intersected, i.e. a value matches if it shares at least one analyzed token with the
+     * queried value.
+     */
+    MATCH_ANY(109)
+    {
+        @Override
+        public String toString()
+        {
+            return ": any()";
+        }
+
+        @Override
+        public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
+        {
+            throw new UnsupportedOperationException(": any() operation can only be computed by an indexed column with a configured analyzer");
+        }
+
+        @Override
+        public boolean isSatisfiedByAnalyzed(AbstractType<?> type, List<ByteBuffer> leftTokens, List<ByteBuffer> rightTokens)
+        {
+            // any-token-overlap: at least one queried token must be present among the indexed tokens; this is the
+            // dual of the all-tokens-present (AND) semantics of ANALYZER_MATCHES#isSatisfiedByAnalyzed.
+            for (ByteBuffer queried : rightTokens)
+            {
+                for (ByteBuffer indexed : leftTokens)
+                {
+                    if (type.compareForCQL(indexed, queried) == 0)
+                        return true;
+                }
+            }
+            return false;
+        }
     };
 
     // Operator id reservations for the SAI-vs-OpenSearch parity workstreams (see docs/sai-parity/).
     // These ids must not be allocated for any other purpose:
-    // - 105-109: text-query workstream (PHRASE, FUZZY, REGEXP, WILDCARD, MATCH_ANY)
+    // - 105-108: text-query workstream (PHRASE, FUZZY, REGEXP, WILDCARD); 109 is MATCH_ANY above (W3-T5)
     // - 110-119: aggregations and nested-data workstreams
 
     /**

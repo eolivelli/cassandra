@@ -212,6 +212,8 @@ public abstract class Relation
                 return newBm25Restriction(table, boundNames);
             case ANALYZER_MATCHES:
                 return newAnalyzerMatchesRestriction(table, boundNames);
+            case MATCH_ANY:
+                return newMatchAnyRestriction(table, boundNames);
             default: throw invalidRequest("Unsupported \"!=\" relation: %s", this);
         }
     }
@@ -314,6 +316,16 @@ public abstract class Relation
      * Creates a new Analyzer Matches restriction instance.
      */
     protected abstract Restriction newAnalyzerMatchesRestriction(TableMetadata table, VariableSpecifications boundNames);
+
+    /**
+     * Creates a new {@link Operator#MATCH_ANY} (OR-of-analyzed-tokens, {@code col : any('...')}) restriction
+     * instance. Only produced by {@link AnalyzerFunctionRelation}, hence the throwing default
+     * (opensearch-catchup W3-T5).
+     */
+    protected Restriction newMatchAnyRestriction(TableMetadata table, VariableSpecifications boundNames)
+    {
+        throw invalidRequest("Unsupported ': any()' relation: %s", this);
+    }
 
     /**
      * Converts the specified <code>Raw</code> into a <code>Term</code>.
