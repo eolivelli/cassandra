@@ -1,0 +1,565 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.cassandra.index.sai.disk.v1;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
+import org.agrona.collections.Int2IntHashMap;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.QueryContext;
+import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.SAIUtil;
+import org.apache.cassandra.index.sai.disk.MemtableTermsIterator;
+import org.apache.cassandra.index.sai.disk.PostingList;
+import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.IndexComponents;
+import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
+import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.kdtree.KDTreeIndexBuilder;
+import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
+import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
+import org.apache.cassandra.index.sai.memory.RowMapping;
+import org.apache.cassandra.index.sai.metrics.QueryEventListener;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
+import org.apache.cassandra.index.sai.utils.SAICodecUtils;
+import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
+import org.apache.cassandra.index.sai.utils.TypeUtil;
+import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.bytecomparable.ByteComparable;
+import org.apache.lucene.util.automaton.Automata;
+import org.apache.lucene.util.automaton.CompiledAutomaton;
+
+import static org.apache.cassandra.index.sai.metrics.QueryEventListeners.NO_OP_TRIE_LISTENER;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Disk-level tests for the automaton term-matching engine ({@code TermsReader#intersect} and
+ * {@code InvertedIndexSearcher#searchAutomaton}): builds real per-segment inverted indexes from synthetic
+ * term/rowid data and compares the engine results with a brute-force reference that runs the same automaton
+ * over every term.
+ */
+public class AutomatonIntersectionTest extends SaiRandomizedTest
+{
+    private static final int NO_CAP = Integer.MAX_VALUE;
+
+    private final Version version;
+
+    @ParametersFactory()
+    public static Collection<Object[]> data()
+    {
+        // Required because it configures SEGMENT_BUILD_MEMORY_LIMIT, which is needed for Version.AA
+        if (DatabaseDescriptor.getRawConfig() == null)
+            DatabaseDescriptor.setConfig(DatabaseDescriptor.loadConfig());
+        return Version.ALL.stream().map(v -> new Object[]{v}).collect(Collectors.toList());
+    }
+
+    @BeforeClass
+    public static void setupPartitioner()
+    {
+        DatabaseDescriptor.setPartitionerUnsafe(Murmur3Partitioner.instance);
+        StorageService.instance.setPartitionerUnsafe(Murmur3Partitioner.instance);
+    }
+
+    @Before
+    public void setCurrentSAIVersion()
+    {
+        SAIUtil.setCurrentVersion(version);
+    }
+
+    public AutomatonIntersectionTest(Version version)
+    {
+        this.version = version;
+    }
+
+    @Test
+    public void testWildcardPatterns() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("ab", "abc", "abcd", "aabc", "b", "ba", "bab",
+                                                              "xabx", "cab", "a", "ax", "axxb", "aXb", "zab");
+        withIndex(dictionary, fixture ->
+        {
+            for (String pattern : new String[]{ "ab*", "*ab", "*ab*", "a*b", "?", "a?c", "*", "a*", "*a", "ab", "nope*" })
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fromLuceneWildcard(pattern), "wildcard " + pattern);
+        });
+    }
+
+    @Test
+    public void testLikePatterns() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("abc", "abcabc", "xabcx", "a%b", "a_c", "ab", "", "zzz");
+        withIndex(dictionary, fixture ->
+        {
+            for (String pattern : new String[]{ "abc%", "%abc", "%abc%", "a%c", "%", "abc", "a_c", "a%%c" })
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fromLikePattern(pattern), "LIKE " + pattern);
+        });
+    }
+
+    @Test
+    public void testRegexp() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("quick", "quack", "quock", "qu1ck", "quicker",
+                                                              "aquickb", "brown", "fox", "42", "007");
+        withIndex(dictionary, fixture ->
+        {
+            for (String pattern : new String[]{ "qu.ck", "qu.ck.*", "[0-9]+", "(quick|brown)", "q.*", ".*o.*" })
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fromRegexp(pattern), "regexp " + pattern);
+        });
+    }
+
+    @Test
+    public void testFuzzy() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("quick", "quack", "qick", "quik", "kwik", "quicks",
+                                                              "quicker", "uick", "qquick", "brown", "quclk", "qucik");
+        withIndex(dictionary, fixture ->
+        {
+            for (int edits = 1; edits <= 2; edits++)
+            {
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("quick", edits), "fuzzy d" + edits);
+                // The prefix optimization must not change acceptance for terms sharing the prefix, and must reject
+                // terms that do not share it; both cases are covered by the brute-force comparison because the
+                // reference runs the same (prefix-constrained) automaton.
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("quick", edits, 2, true), "fuzzy d" + edits + " prefix 2");
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("quick", edits, 0, false), "fuzzy d" + edits + " no transpositions");
+            }
+        });
+    }
+
+    @Test
+    public void testFuzzyUnicode() throws IOException
+    {
+        // accents (2-byte UTF-8), CJK (3-byte UTF-8) and astral plane emoji (4-byte UTF-8, surrogate pairs)
+        Map<String, TreeSet<Integer>> dictionary = dictionary("café", "cafe", "cafés", "caffé", "café́",
+                                                              "日本語", "日本", "日本語x", "中本語",
+                                                              "😀a", "😀b", "😁a", "😀ab", "a😀", "😀");
+        withIndex(dictionary, fixture ->
+        {
+            for (int edits = 1; edits <= 2; edits++)
+            {
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("café", edits), "fuzzy café d" + edits);
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("日本語", edits), "fuzzy 日本語 d" + edits);
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("😀a", edits), "fuzzy 😀a d" + edits);
+                assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("😀a", edits, 1, true), "fuzzy 😀a d" + edits + " prefix 1");
+            }
+            // sanity-check a few expected members of the fuzzy result to guard against a vacuous comparison
+            var expected = expectedRowIds(dictionary, AutomatonQueries.fuzzy("café", 1));
+            assertTrue(expected.containsAll(dictionary.get("café")));
+            assertTrue(expected.containsAll(dictionary.get("cafe")));
+            assertTrue(expected.containsAll(dictionary.get("cafés")));
+            assertFalse(expected.stream().anyMatch(dictionary.get("日本語")::contains));
+        });
+    }
+
+    @Test
+    public void testEmptyPatternEdgeCases() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("a", "b", "ab");
+        withIndex(dictionary, fixture ->
+        {
+            // empty wildcard/LIKE/regexp patterns accept only the empty term, which is not in the dictionary
+            assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fromLuceneWildcard(""), "empty wildcard");
+            assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fromLikePattern(""), "empty LIKE");
+            assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fromRegexp(""), "empty regexp");
+            // the empty language matches nothing at all
+            assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.compile(Automata.makeEmpty()), "empty language");
+            // fuzzy of an empty string accepts every term within edit distance of ""
+            assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("", 1), "fuzzy empty d1");
+            assertEngineMatchesBruteForce(fixture, dictionary, AutomatonQueries.fuzzy("", 2), "fuzzy empty d2");
+        });
+    }
+
+    @Test
+    public void testCommonPrefixBoundingCorrectness() throws IOException
+    {
+        // Terms straddling the [enc("ab"), enc("ac")) scan bounds of an "ab*"-style automaton: "aa￿" and "ab"
+        // sit just below/at the lower bound, "ab￿..." just below the upper bound, "ac" exactly at the
+        // (exclusive) upper bound and "ac -like" terms just above it.
+        Map<String, TreeSet<Integer>> dictionary = dictionary("aa", "aa￿", "ab", "ab ", "ab￿￿",
+                                                              "abz", "ac", "aca", "b", "");
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton automaton = AutomatonQueries.fromLuceneWildcard("ab*");
+            assertEngineMatchesBruteForce(fixture, dictionary, automaton, "prefix bounds ab*");
+
+            var results = intersect(fixture, automaton, NO_CAP);
+            var expected = expectedRowIds(dictionary, automaton);
+            // guard against a vacuous comparison: exactly the four "ab"-prefixed terms must have matched
+            assertEquals(union(dictionary, "ab", "ab ", "ab￿￿", "abz"), expected);
+            assertEquals(expected, results);
+        });
+    }
+
+    @Test
+    public void testVisitedTermCapTriggering() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        int rowId = 0;
+        for (int i = 0; i < 100; i++)
+            dictionary.computeIfAbsent(String.format("a%03d", i), k -> new TreeSet<>()).add(rowId++);
+        dictionary.computeIfAbsent("b", k -> new TreeSet<>()).add(rowId++);
+
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton broad = AutomatonQueries.fromLuceneWildcard("a*");
+            // just enough budget: 100 terms visited in the bounded range
+            assertEquals(expectedRowIds(dictionary, broad), intersect(fixture, broad, 100));
+            // one short of the required budget
+            assertThrows(AutomatonTermsExceededException.class, () -> intersect(fixture, broad, 99));
+
+            // the cap applies to *visited* terms, so even an automaton matching nothing in a broad scan range trips it
+            CompiledAutomaton selective = AutomatonQueries.fromLuceneWildcard("a*zzz");
+            assertEquals(expectedRowIds(dictionary, selective), intersect(fixture, selective, NO_CAP));
+            assertThrows(AutomatonTermsExceededException.class, () -> intersect(fixture, selective, 10));
+
+            // a match-all automaton scans the whole dictionary
+            CompiledAutomaton all = AutomatonQueries.fromLikePattern("%");
+            assertEquals(CompiledAutomaton.AUTOMATON_TYPE.ALL, all.type);
+            assertEquals(expectedRowIds(dictionary, all), intersect(fixture, all, 101));
+            assertThrows(AutomatonTermsExceededException.class, () -> intersect(fixture, all, 100));
+        });
+    }
+
+    @Test
+    public void testUnionAcrossManyMatchingTerms() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        // 512 matching terms with interleaved and partially overlapping posting lists
+        for (int i = 0; i < 512; i++)
+        {
+            TreeSet<Integer> postings = new TreeSet<>();
+            postings.add(i);
+            postings.add(1000 + (i % 7));
+            postings.add(2000 + i * 3);
+            dictionary.put(String.format("match%05d", i), postings);
+        }
+        for (int i = 0; i < 100; i++)
+            dictionary.put(String.format("other%05d", i), new TreeSet<>(List.of(5000 + i)));
+
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton automaton = AutomatonQueries.fromLikePattern("match%");
+            var results = intersect(fixture, automaton, NO_CAP);
+            var expected = expectedRowIds(dictionary, automaton);
+            assertEquals(512 + 7 + 512, expected.size());
+            assertEquals(expected, results);
+        });
+    }
+
+    @Test
+    public void testRandomizedTenThousandTermsVsBruteForce() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        int rowId = 0;
+        while (dictionary.size() < 10_000)
+        {
+            String term = randomTerm();
+            TreeSet<Integer> postings = dictionary.computeIfAbsent(term, k -> new TreeSet<>());
+            for (int p = randomIntBetween(1, 3); p > 0; p--)
+                postings.add(rowId++);
+        }
+        List<String> terms = new ArrayList<>(dictionary.keySet());
+
+        withIndex(dictionary, fixture ->
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                String seed = terms.get(nextInt(terms.size()));
+                CompiledAutomaton automaton = randomAutomaton(seed);
+                assertEngineMatchesBruteForce(fixture, dictionary, automaton, "randomized " + i);
+            }
+        });
+    }
+
+    @Test
+    public void testSearcherEntryPoint() throws Exception
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("alpha", "alps", "beta", "alcove", "gamma");
+        // build a full searcher fixture (not just the reader) to exercise the additive entry point
+        final IndexDescriptor indexDescriptor = newIndexDescriptor();
+        final IndexContext indexContext = SAITester.createIndexContext(newIndex(), UTF8Type.instance);
+
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+        SegmentMetadataBuilder metadataBuilder = new SegmentMetadataBuilder(0, components);
+        metadataBuilder.setRowIdRange(0, Long.MAX_VALUE);
+        metadataBuilder.setKeyRange(SAITester.TEST_FACTORY.createTokenOnly(DatabaseDescriptor.getPartitioner().getMinimumToken()),
+                                    SAITester.TEST_FACTORY.createTokenOnly(DatabaseDescriptor.getPartitioner().getMaximumToken()));
+        var entries = toTermEntries(dictionary);
+        metadataBuilder.setTermRange(UTF8Type.instance.fromString("alcove"), UTF8Type.instance.fromString("gamma"));
+
+        try (InvertedIndexWriter writer = new InvertedIndexWriter(components))
+        {
+            MemtableTermsIterator termsIterator = new MemtableTermsIterator(null, null, entries.iterator());
+            SegmentMetadata.ComponentMetadataMap indexMetas = writer.writeAll(metadataBuilder.intercept(termsIterator), docLengths(dictionary));
+            metadataBuilder.setComponentsMetadata(indexMetas);
+            metadataBuilder.setNumRows(dictionary.values().stream().mapToInt(TreeSet::size).sum());
+        }
+        final SegmentMetadata segmentMetadata = metadataBuilder.build();
+
+        try (PerIndexFiles indexFiles = new PerIndexFiles(components))
+        {
+            var sstableContext = mock(org.apache.cassandra.index.sai.SSTableContext.class);
+            when(sstableContext.primaryKeyMapFactory()).thenReturn(KDTreeIndexBuilder.TEST_PRIMARY_KEY_MAP_FACTORY);
+            when(sstableContext.usedPerSSTableComponents()).thenReturn(indexDescriptor.perSSTableComponents());
+            try (IndexSearcher searcher = version.onDiskFormat().newIndexSearcher(sstableContext, indexContext, indexFiles, segmentMetadata))
+            {
+                assertTrue(searcher instanceof InvertedIndexSearcher);
+                CompiledAutomaton automaton = AutomatonQueries.fromLuceneWildcard("al*");
+                TreeSet<Integer> expected = expectedRowIds(dictionary, automaton);
+                assertEquals(union(dictionary, "alpha", "alps", "alcove"), expected);
+
+                TreeSet<Integer> actual = new TreeSet<>();
+                try (KeyRangeIterator results = ((InvertedIndexSearcher) searcher).searchAutomaton(automaton, new QueryContext()))
+                {
+                    // tokens are equal to their corresponding row ids with the test primary key map factory
+                    while (results.hasNext())
+                        actual.add((int) results.next().token().getLongValue());
+                }
+                assertEquals(expected, actual);
+            }
+        }
+    }
+
+    /**
+     * A fixture holding an open {@link TermsReader} over an index built from a synthetic dictionary.
+     */
+    private static class Fixture
+    {
+        final TermsReader reader;
+
+        Fixture(TermsReader reader)
+        {
+            this.reader = reader;
+        }
+    }
+
+    private interface FixtureConsumer
+    {
+        void accept(Fixture fixture) throws IOException;
+    }
+
+    /**
+     * Builds a real per-segment inverted index from the dictionary and runs the given assertion block against an
+     * open {@link TermsReader}.
+     */
+    private void withIndex(Map<String, TreeSet<Integer>> dictionary, FixtureConsumer test) throws IOException
+    {
+        final IndexDescriptor indexDescriptor = newIndexDescriptor();
+        final IndexContext indexContext = SAITester.createIndexContext(newIndex(), UTF8Type.instance);
+        var entries = toTermEntries(dictionary);
+
+        SegmentMetadata.ComponentMetadataMap indexMetas;
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+        try (InvertedIndexWriter writer = new InvertedIndexWriter(components))
+        {
+            indexMetas = writer.writeAll(new MemtableTermsIterator(null, null, entries.iterator()), docLengths(dictionary));
+        }
+
+        FileHandle termsData = components.get(IndexComponentType.TERMS_DATA).createFileHandle();
+        FileHandle postingLists = components.get(IndexComponentType.POSTING_LISTS).createFileHandle();
+        long termsFooterPointer = Long.parseLong(indexMetas.get(IndexComponentType.TERMS_DATA).attributes.get(SAICodecUtils.FOOTER_POINTER));
+
+        try (TermsReader reader = new TermsReader(indexContext,
+                                                  termsData,
+                                                  components.byteComparableVersionFor(IndexComponentType.TERMS_DATA),
+                                                  postingLists,
+                                                  indexMetas.get(IndexComponentType.TERMS_DATA).root,
+                                                  termsFooterPointer,
+                                                  version))
+        {
+            test.accept(new Fixture(reader));
+        }
+    }
+
+    /**
+     * Converts the dictionary into trie-writer entries, sorted by the raw unsigned UTF-8 bytes of the terms:
+     * that is the order the trie writer requires and the order the terms dictionary iterates in. Note that this
+     * differs from {@link String} order for terms containing surrogate pairs (astral plane characters).
+     */
+    private List<Pair<ByteComparable.Preencoded, List<RowMapping.RowIdWithFrequency>>> toTermEntries(Map<String, TreeSet<Integer>> dictionary)
+    {
+        return dictionary.entrySet()
+                         .stream()
+                         .map(e -> Pair.create(utf8Bytes(e.getKey()), e.getValue()))
+                         .sorted((a, b) -> compareUnsigned(a.left, b.left))
+                         .map(e -> Pair.create(version.onDiskFormat()
+                                                      .encodeForTrie(ByteBuffer.wrap(e.left), UTF8Type.instance)
+                                                      .preencode(TypeUtil.BYTE_COMPARABLE_VERSION),
+                                               e.right.stream().map(r -> new RowMapping.RowIdWithFrequency(r, 1)).collect(Collectors.toList())))
+                         .collect(Collectors.toList());
+    }
+
+    private static Int2IntHashMap docLengths(Map<String, TreeSet<Integer>> dictionary)
+    {
+        Int2IntHashMap docLengths = new Int2IntHashMap(Integer.MIN_VALUE);
+        for (TreeSet<Integer> postings : dictionary.values())
+            for (int rowId : postings)
+                docLengths.put(rowId, 1);
+        return docLengths;
+    }
+
+    /** Runs the engine and collects the resulting row ids. */
+    private TreeSet<Integer> intersect(Fixture fixture, CompiledAutomaton automaton, int maxVisitedTerms) throws IOException
+    {
+        TreeSet<Integer> results = new TreeSet<>();
+        try (PostingList postings = fixture.reader.intersect(automaton,
+                                                             maxVisitedTerms,
+                                                             (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
+                                                             new QueryContext()))
+        {
+            assertNotNull(postings);
+            for (long rowId = postings.nextPosting(); rowId != PostingList.END_OF_STREAM; rowId = postings.nextPosting())
+                results.add((int) rowId);
+        }
+        return results;
+    }
+
+    /** Brute-force reference: run the automaton over the UTF-8 bytes of every dictionary term. */
+    private static TreeSet<Integer> expectedRowIds(Map<String, TreeSet<Integer>> dictionary, CompiledAutomaton automaton)
+    {
+        TreeSet<Integer> expected = new TreeSet<>();
+        for (Map.Entry<String, TreeSet<Integer>> entry : dictionary.entrySet())
+            if (AutomatonQueries.accepts(automaton, utf8Bytes(entry.getKey())))
+                expected.addAll(entry.getValue());
+        return expected;
+    }
+
+    private void assertEngineMatchesBruteForce(Fixture fixture,
+                                               Map<String, TreeSet<Integer>> dictionary,
+                                               CompiledAutomaton automaton,
+                                               String description) throws IOException
+    {
+        assertEquals("engine and brute-force results differ for " + description,
+                     expectedRowIds(dictionary, automaton),
+                     intersect(fixture, automaton, NO_CAP));
+    }
+
+    /** Builds a dictionary mapping each distinct term to a singleton posting of its position. */
+    private static Map<String, TreeSet<Integer>> dictionary(String... terms)
+    {
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        for (int i = 0; i < terms.length; i++)
+            dictionary.computeIfAbsent(terms[i], k -> new TreeSet<>()).add(i);
+        return dictionary;
+    }
+
+    private static TreeSet<Integer> union(Map<String, TreeSet<Integer>> dictionary, String... terms)
+    {
+        TreeSet<Integer> union = new TreeSet<>();
+        for (String term : terms)
+            union.addAll(dictionary.get(term));
+        return union;
+    }
+
+    private static byte[] utf8Bytes(String term)
+    {
+        return term.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static int compareUnsigned(byte[] a, byte[] b)
+    {
+        int len = Math.min(a.length, b.length);
+        for (int i = 0; i < len; i++)
+        {
+            int cmp = Integer.compare(a[i] & 0xFF, b[i] & 0xFF);
+            if (cmp != 0)
+                return cmp;
+        }
+        return Integer.compare(a.length, b.length);
+    }
+
+    /** Random term mixing plain ascii with accented, CJK and astral-plane characters. */
+    private String randomTerm()
+    {
+        StringBuilder sb = new StringBuilder();
+        int length = randomIntBetween(1, 12);
+        for (int i = 0; i < length; i++)
+        {
+            switch (nextInt(10))
+            {
+                case 0:
+                    sb.append("àéîöü".charAt(nextInt(5)));
+                    break;
+                case 1:
+                    sb.append("日本語中文".charAt(nextInt(5)));
+                    break;
+                case 2:
+                    sb.appendCodePoint(0x1F600 + nextInt(16)); // astral plane emoji
+                    break;
+                default:
+                    sb.append((char) ('a' + nextInt(6))); // deliberately small alphabet to force common prefixes
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Random automaton derived from an existing dictionary term so that queries frequently match. */
+    private CompiledAutomaton randomAutomaton(String seed)
+    {
+        switch (nextInt(5))
+        {
+            case 0: // prefix wildcard
+                return AutomatonQueries.fromLikePattern(seed.substring(0, seed.offsetByCodePoints(0, randomIntBetween(1, Math.max(1, seed.codePointCount(0, seed.length()) - 1)))) + '%');
+            case 1: // contains
+                return AutomatonQueries.fromLikePattern('%' + randomSubstring(seed) + '%');
+            case 2: // suffix
+                return AutomatonQueries.fromLikePattern('%' + randomSubstring(seed));
+            case 3: // fuzzy
+                return AutomatonQueries.fuzzy(seed, randomIntBetween(1, 2), nextInt(3), randomBoolean());
+            default: // wildcard with ? for a random code point
+            {
+                int cpCount = seed.codePointCount(0, seed.length());
+                int cpIndex = nextInt(cpCount);
+                int start = seed.offsetByCodePoints(0, cpIndex);
+                int end = seed.offsetByCodePoints(start, 1);
+                // escape wildcard metachars in the literal parts
+                String prefix = seed.substring(0, start).replaceAll("([*?\\\\])", "\\\\$1");
+                String suffix = seed.substring(end).replaceAll("([*?\\\\])", "\\\\$1");
+                return AutomatonQueries.fromLuceneWildcard(prefix + '?' + suffix);
+            }
+        }
+    }
+
+    private String randomSubstring(String seed)
+    {
+        int cpCount = seed.codePointCount(0, seed.length());
+        int fromCp = nextInt(cpCount);
+        int toCp = randomIntBetween(fromCp + 1, cpCount);
+        return seed.substring(seed.offsetByCodePoints(0, fromCp), seed.offsetByCodePoints(0, toCp));
+    }
+}

@@ -30,6 +30,8 @@ import java.util.stream.Collectors;
 
 import com.google.common.base.MoreObjects;
 import org.apache.cassandra.index.sai.plan.QueryController;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -220,6 +222,48 @@ public class InvertedIndexSearcher extends IndexSearcher
             return reader.rangeMatch(exp, lower, upper, listener, context);
         }
         throw new IllegalArgumentException(indexContext.logMessage("Unsupported expression: " + exp));
+    }
+
+    /**
+     * Automaton-driven term matching entry point (wildcard/regexp/fuzzy, see
+     * {@link org.apache.cassandra.index.sai.utils.AutomatonQueries}): intersects the segment's terms dictionary
+     * with the given byte-level automaton and returns the primary keys of the union of the posting lists of all
+     * matching terms, using the default {@link AutomatonQueries#DEFAULT_MAX_VISITED_TERMS} cap on visited terms.
+     * <p>
+     * NOTE: this is engine-level machinery only, not yet reachable from CQL; the query surface (LIKE variants and
+     * the fuzzy/regexp/wildcard pseudo-functions) is wired up by a later task.
+     *
+     * @throws org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException if the dictionary scan visits
+     *         more terms than the cap
+     */
+    public KeyRangeIterator searchAutomaton(CompiledAutomaton automaton, QueryContext context) throws IOException
+    {
+        return searchAutomaton(automaton, AutomatonQueries.DEFAULT_MAX_VISITED_TERMS, context);
+    }
+
+    /**
+     * Same as {@link #searchAutomaton(CompiledAutomaton, QueryContext)} with an explicit cap on the number of
+     * dictionary terms the intersection may visit.
+     */
+    public KeyRangeIterator searchAutomaton(CompiledAutomaton automaton, int maxVisitedTerms, QueryContext context) throws IOException
+    {
+        return toPrimaryKeyIterator(searchAutomatonPostings(automaton, maxVisitedTerms, context), context);
+    }
+
+    /**
+     * Posting-list-level variant of {@link #searchAutomaton(CompiledAutomaton, QueryContext)}, returning the union
+     * of the posting lists of all terms in this segment matching the automaton (consistent with what
+     * {@code searchPosting} returns for {@code Expression.Op.RANGE}).
+     */
+    public PostingList searchAutomatonPostings(CompiledAutomaton automaton, int maxVisitedTerms, QueryContext context)
+    {
+        // Automaton intersection runs directly over the stored term bytes, which only line up with the raw value
+        // bytes for non-composite literal types (see OnDiskFormat#encodeForTrie).
+        if (!indexContext.isLiteral() || TypeUtil.isComposite(indexContext.getValidator()))
+            throw new IllegalStateException(indexContext.logMessage("Automaton matching is only supported on non-composite literal indexes"));
+
+        QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
+        return reader.intersect(automaton, maxVisitedTerms, listener, context);
     }
 
     /**
