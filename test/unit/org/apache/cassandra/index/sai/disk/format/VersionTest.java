@@ -24,6 +24,10 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.index.sai.disk.v8.V8OnDiskFormat;
+import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -62,6 +66,12 @@ public class VersionTest
         assertEquals(Version.AA, Version.parse("aa"));
         assertEquals(Version.BA, Version.parse("ba"));
         assertEquals(Version.CA, Version.parse("ca"));
+        assertEquals(Version.FA, Version.parse("fa"));
+        assertEquals(Version.GA, Version.parse("ga"));
+
+        // every registered version should round-trip through parse
+        for (Version version : Version.ALL)
+            assertEquals(version, Version.parse(version.toString()));
     }
 
     @Test
@@ -74,9 +84,83 @@ public class VersionTest
     }
 
     @Test
+    public void testGaOrdering()
+    {
+        // GA is greater than every other registered version...
+        for (Version version : Version.ALL)
+        {
+            if (version == Version.GA)
+                continue;
+            assertTrue(Version.GA.after(version));
+            assertTrue(Version.GA.onOrAfter(version));
+            assertTrue(Version.GA.compareTo(version) > 0);
+            assertFalse(version.onOrAfter(Version.GA));
+        }
+        assertTrue(Version.GA.after(Version.FA));
+        assertTrue(Version.GA.onOrAfter(Version.GA));
+        // ...and is first in the reverse-chronologically ordered ALL list
+        assertEquals(Version.GA, Version.ALL.get(0));
+    }
+
+    @Test
+    public void testGaIsNotLatest()
+    {
+        // GA is scaffolding for in-progress features and must NOT be the default/latest write version yet.
+        assertEquals(Version.FA, Version.LATEST);
+        assertTrue(Version.GA.after(Version.LATEST));
+        assertTrue(Version.ALL.contains(Version.LATEST));
+    }
+
+    @Test
+    public void testGaOnDiskFormat()
+    {
+        assertThat(Version.GA.onDiskFormat()).isSameAs(V9OnDiskFormat.instance);
+        // V9 is scaffolding: it adds no new components by default, so it must behave exactly like V8 for both
+        // literal and numeric per-index component sets.
+        assertEquals(V8OnDiskFormat.instance.perIndexComponentTypes(UTF8Type.instance),
+                     V9OnDiskFormat.instance.perIndexComponentTypes(UTF8Type.instance));
+        assertEquals(V8OnDiskFormat.instance.perIndexComponentTypes(Int32Type.instance),
+                     V9OnDiskFormat.instance.perIndexComponentTypes(Int32Type.instance));
+        assertEquals(V8OnDiskFormat.instance.perSSTableComponentTypes(),
+                     V9OnDiskFormat.instance.perSSTableComponentTypes());
+        assertEquals(V8OnDiskFormat.instance.jvectorFileFormatVersion(),
+                     V9OnDiskFormat.instance.jvectorFileFormatVersion());
+    }
+
+    @Test
+    public void testEarliestFeatureVersions()
+    {
+        // pre-existing feature gates
+        assertEquals(Version.AA, Version.EARLIEST);
+        assertEquals(Version.BA, Version.VECTOR_EARLIEST);
+        assertEquals(Version.CA, Version.JVECTOR_EARLIEST);
+        assertEquals(Version.EC, Version.BM25_EARLIEST);
+
+        // SAI-vs-OpenSearch parity features are all introduced by GA
+        assertEquals(Version.GA, Version.AGGREGATION_EARLIEST);
+        assertEquals(Version.GA, Version.PHRASE_EARLIEST);
+        assertEquals(Version.GA, Version.NESTED_EARLIEST);
+
+        // sanity: GA supports the new features, LATEST (FA) does not yet
+        assertTrue(Version.GA.onOrAfter(Version.AGGREGATION_EARLIEST));
+        assertTrue(Version.GA.onOrAfter(Version.PHRASE_EARLIEST));
+        assertTrue(Version.GA.onOrAfter(Version.NESTED_EARLIEST));
+        assertFalse(Version.LATEST.onOrAfter(Version.AGGREGATION_EARLIEST));
+        assertFalse(Version.LATEST.onOrAfter(Version.PHRASE_EARLIEST));
+        assertFalse(Version.LATEST.onOrAfter(Version.NESTED_EARLIEST));
+
+        // all feature gates must be registered versions
+        assertTrue(Version.ALL.contains(Version.AGGREGATION_EARLIEST));
+        assertTrue(Version.ALL.contains(Version.PHRASE_EARLIEST));
+        assertTrue(Version.ALL.contains(Version.NESTED_EARLIEST));
+    }
+
+    @Test
     public void testAfterMethod()
     {
         // Do some basic checks, doesn't need to be updated for each new format.
+        assertTrue(Version.GA.after(Version.FA));
+        assertTrue(Version.FA.after(Version.ED));
         assertTrue(Version.ED.after(Version.EC));
         assertTrue(Version.EC.after(Version.EB));
         assertTrue(Version.EB.after(Version.DC));

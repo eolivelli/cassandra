@@ -484,6 +484,12 @@ public enum Operator
             throw new UnsupportedOperationException();
         }
     };
+
+    // Operator id reservations for the SAI-vs-OpenSearch parity workstreams (see docs/sai-parity/).
+    // These ids must not be allocated for any other purpose:
+    // - 105-109: text-query workstream (PHRASE, FUZZY, REGEXP, WILDCARD, MATCH_ANY)
+    // - 110-119: aggregations and nested-data workstreams
+
     /**
      * The binary representation of this <code>Enum</code> value.
      */

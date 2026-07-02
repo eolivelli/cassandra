@@ -40,6 +40,7 @@ import org.apache.cassandra.index.sai.disk.v5.V5OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v6.V6OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v7.V7OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v8.V8OnDiskFormat;
+import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -78,16 +79,29 @@ public class Version implements Comparable<Version>
     public static final Version ED = new Version("ed", V7OnDiskFormat.instance, (c, i, g) -> stargazerFileNameFormat(c, i, g, "ed"));
     // jvector file format version 6 (skipped 5)
     public static final Version FA = new Version("fa", V8OnDiskFormat.instance, (c, i, g) -> stargazerFileNameFormat(c, i, g, "fa"));
+    // Scaffolding for the SAI-vs-OpenSearch parity workstreams (see docs/sai-parity/): shared version bump for
+    // index-assisted aggregations (COLUMN_VALUES), phrase queries (POSITIONS) and nested data. It adds no new
+    // per-index components by default yet; feature tasks add conditional writing of the new components.
+    // NOTE: as for DB above, the version string must be coordinated with the CNDB fork lineage to prevent collisions
+    // with upstream file formats.
+    public static final Version GA = new Version("ga", V9OnDiskFormat.instance, (c, i, g) -> stargazerFileNameFormat(c, i, g, "ga"));
 
     // These are in reverse-chronological order so that the latest version is first. Version matching tests
     // are more likely to match the latest version, so we want to test that one first.
-    public static final List<Version> ALL = Lists.newArrayList(FA, ED, EC, EB, DC, DB, CA, BA, AA);
+    public static final List<Version> ALL = Lists.newArrayList(GA, FA, ED, EC, EB, DC, DB, CA, BA, AA);
 
     public static final Version EARLIEST = AA;
     public static final Version VECTOR_EARLIEST = BA;
     public static final Version JVECTOR_EARLIEST = CA;
     public static final Version BM25_EARLIEST = EC;
-    public static final Version LATEST = ALL.get(0);
+    // Earliest versions for the SAI-vs-OpenSearch parity features (all introduced by the GA scaffolding version).
+    public static final Version AGGREGATION_EARLIEST = GA;
+    public static final Version PHRASE_EARLIEST = GA;
+    public static final Version NESTED_EARLIEST = GA;
+    // The latest version that is fully wired to feature writers and safe to use as the default write version.
+    // GA is intentionally NOT the latest yet: it is scaffolding for in-progress features (aggregations, phrase,
+    // nested) and becomes the latest/default only when its feature writers land.
+    public static final Version LATEST = FA;
 
     // This is volatile rather than final so that tests may use reflection to change it and safely publish across threads,
     // but it should not be changed outside of tests.

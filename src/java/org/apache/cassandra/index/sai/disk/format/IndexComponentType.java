@@ -116,7 +116,19 @@ public enum IndexComponentType
     /**
      * Stores document length information for BM25 scoring
      */
-    DOC_LENGTHS("DocLengths");
+    DOC_LENGTHS("DocLengths"),
+
+    /**
+     * Row-ordered forward index of column values, used for index-assisted aggregations.
+     * Written conditionally (per-index configuration) from version GA (V9) onwards.
+     */
+    COLUMN_VALUES("ColumnValues"),
+
+    /**
+     * Term position information within analyzed documents, used for phrase queries.
+     * Written conditionally (per-index configuration) from version GA (V9) onwards.
+     */
+    POSITIONS("Positions");
 
     public final String representation;
 
