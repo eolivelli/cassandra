@@ -27,6 +27,7 @@ import java.util.List;
 import org.apache.cassandra.serializers.ListSerializer;
 
 import org.apache.cassandra.db.marshal.*;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 public enum Operator
@@ -233,7 +234,15 @@ public enum Operator
 
         public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
         {
-            return ByteBufferUtil.contains(leftOperand, rightOperand);
+            // The value is the whole LIKE pattern (no leading/trailing '%', see LikeRestriction#makeSpecific) and
+            // every '%' in it is an any-string wildcard; there are no escapes and '_' is a literal character. The
+            // pattern is evaluated with the exact same automaton the SAI index side uses
+            // (AutomatonQueries#fromLikePattern), keeping index results and post-filtering (e.g. replica filtering
+            // protection) in exact agreement (opensearch-catchup W3-T8, text-queries Area 3).
+            // Note: this used to be a plain 'contains' check, which treated the '%' wildcards as literal
+            // characters and could therefore never match a value for a pattern that actually contains a wildcard.
+            return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
+                                            ByteBufferUtil.getArray(leftOperand));
         }
     },
     LIKE(14)
@@ -486,6 +495,77 @@ public enum Operator
     },
 
     /**
+     * Fuzzy term matching within a bounded Damerau-Levenshtein edit distance, produced by the
+     * {@code col : fuzzy('<term>'[, <maxEdits>])} pseudo-function relation (opensearch-catchup W3-T8,
+     * text-queries Area 3). Applies to columns with a non-analyzed SAI index over a string type; served by
+     * automaton intersection with the index terms dictionary.
+     * <p>
+     * The restriction value is encoded as a single leading maxEdits byte followed by the raw UTF-8 term bytes
+     * (see {@code AutomatonQueries#encodeFuzzy}), so that the maxEdits argument survives {@code RowFilter}
+     * serialization. The default maxEdits is 2 ({@code AutomatonQueries#DEFAULT_FUZZY_EDIT_DISTANCE}, the same
+     * default as Lucene's {@code FuzzyQuery}); transpositions of adjacent characters count as single edits.
+     */
+    FUZZY(106)
+    {
+        @Override
+        public String toString()
+        {
+            return ": fuzzy()";
+        }
+
+        @Override
+        public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
+        {
+            return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
+                                            ByteBufferUtil.getArray(leftOperand));
+        }
+    },
+
+    /**
+     * Regular expression matching, produced by the {@code col : regexp('<pattern>')} pseudo-function relation
+     * (opensearch-catchup W3-T8, text-queries Area 3). The pattern is a Lucene {@code RegExp}, implicitly
+     * anchored at both ends. Applies to columns with a non-analyzed SAI index over a string type; served by
+     * automaton intersection with the index terms dictionary.
+     */
+    REGEXP(107)
+    {
+        @Override
+        public String toString()
+        {
+            return ": regexp()";
+        }
+
+        @Override
+        public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
+        {
+            return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
+                                            ByteBufferUtil.getArray(leftOperand));
+        }
+    },
+
+    /**
+     * Lucene-style wildcard matching ({@code *} = any string, {@code ?} = any single character, {@code \} escapes
+     * the next character), produced by the {@code col : wildcard('<pattern>')} pseudo-function relation
+     * (opensearch-catchup W3-T8, text-queries Area 3). Applies to columns with a non-analyzed SAI index over a
+     * string type; served by automaton intersection with the index terms dictionary.
+     */
+    WILDCARD(108)
+    {
+        @Override
+        public String toString()
+        {
+            return ": wildcard()";
+        }
+
+        @Override
+        public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
+        {
+            return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
+                                            ByteBufferUtil.getArray(leftOperand));
+        }
+    },
+
+    /**
      * The OR-of-tokens counterpart of {@link #ANALYZER_MATCHES}, produced by the {@code col : any('...')}
      * pseudo-function relation (opensearch-catchup W3-T5, text-queries Area 7): the analyzed query tokens are
      * unioned instead of intersected, i.e. a value matches if it shares at least one analyzed token with the
@@ -524,7 +604,8 @@ public enum Operator
 
     // Operator id reservations for the SAI-vs-OpenSearch parity workstreams (see docs/sai-parity/).
     // These ids must not be allocated for any other purpose:
-    // - 105-108: text-query workstream (PHRASE, FUZZY, REGEXP, WILDCARD); 109 is MATCH_ANY above (W3-T5)
+    // - 105: text-query workstream (PHRASE); 106-108 are FUZZY/REGEXP/WILDCARD above (W3-T8) and 109 is
+    //   MATCH_ANY above (W3-T5)
     // - 110-119: aggregations and nested-data workstreams
 
     /**
@@ -607,6 +688,17 @@ public enum Operator
     public boolean isLike()
     {
         return this == LIKE_PREFIX || this == LIKE_CONTAINS || this == LIKE_SUFFIX || this == LIKE_MATCHES;
+    }
+
+    /**
+     * Checks if this operator is one of the automaton-served pattern-matching pseudo-functions on the {@code :}
+     * relation ({@code fuzzy}, {@code regexp}, {@code wildcard}; opensearch-catchup W3-T8, text-queries Area 3).
+     *
+     * @return {@code true} if this operator is a pattern-matching pseudo-function, {@code false} otherwise.
+     */
+    public boolean isPatternPseudoFunction()
+    {
+        return this == FUZZY || this == REGEXP || this == WILDCARD;
     }
 
     /**

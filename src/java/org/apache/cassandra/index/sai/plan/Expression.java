@@ -46,12 +46,14 @@ import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.GeoUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.lucene.util.SloppyMath;
+import org.apache.lucene.util.automaton.CompiledAutomaton;
 
 public class Expression
 {
@@ -62,7 +64,7 @@ public class Expression
         EQ, MATCH, PREFIX, NOT_EQ, RANGE,
         CONTAINS_KEY, CONTAINS_VALUE,
         NOT_CONTAINS_VALUE, NOT_CONTAINS_KEY,
-        IN, ORDER_BY, BOUNDED_ANN;
+        IN, ORDER_BY, BOUNDED_ANN, AUTOMATON;
 
         public static Op valueOf(Operator operator)
         {
@@ -95,7 +97,18 @@ public class Expression
                 case LIKE_PREFIX:
                     return PREFIX;
 
+                // Automaton-served pattern matching (opensearch-catchup W3-T8, text-queries Area 3): the
+                // expression carries the raw pattern (see Expression#add) and lazily compiles it into a Lucene
+                // CompiledAutomaton (see Expression#getAutomaton) intersected with the terms dictionaries.
+                // LIKE_PREFIX stays on its dedicated bounded-range PREFIX path above.
+                case LIKE_SUFFIX:
+                case LIKE_CONTAINS:
                 case LIKE_MATCHES:
+                case FUZZY:
+                case REGEXP:
+                case WILDCARD:
+                    return AUTOMATON;
+
                 case ANALYZER_MATCHES:
                 // MATCH_ANY tokens are individually served as exact term matches, just like ANALYZER_MATCHES
                 // tokens; only the way the per-token expressions are combined differs (union instead of
@@ -153,6 +166,24 @@ public class Expression
     protected Op operation;
 
     public Bound lower, upper;
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, the pattern operator ({@link Operator#LIKE_SUFFIX},
+     * {@link Operator#LIKE_CONTAINS}, {@link Operator#LIKE_MATCHES}, {@link Operator#FUZZY},
+     * {@link Operator#REGEXP} or {@link Operator#WILDCARD}) the pattern in {@link #lower} came from; it defines
+     * the pattern syntax. {@code null} for all other operations. (opensearch-catchup W3-T8, text-queries Area 3.)
+     */
+    private Operator patternOperator;
+
+    /**
+     * The lazily compiled automaton of an {@link Op#AUTOMATON} expression. Plan expressions are not serialized
+     * (only the {@code RowFilter} expression carrying the raw pattern is), so the automaton is compiled here,
+     * at most once per query per index, and shared by all the segments/memtable shards the expression is
+     * intersected with. Volatile because segment searches may run concurrently; compilation is idempotent, so a
+     * lost race only costs a recompile.
+     */
+    private volatile CompiledAutomaton automaton;
+
     private float boundedAnnEuclideanDistanceThreshold = 0;
     private float searchRadiusMeters = 0;
     private float searchRadiusDegreesSquared = 0;
@@ -186,7 +217,12 @@ public class Expression
         switch (op)
         {
             case LIKE_PREFIX:
+            case LIKE_SUFFIX:
+            case LIKE_CONTAINS:
             case LIKE_MATCHES:
+            case FUZZY:
+            case REGEXP:
+            case WILDCARD:
             case ANALYZER_MATCHES:
             case MATCH_ANY:
             case EQ:
@@ -197,6 +233,10 @@ public class Expression
                 lower = new Bound(value, validator, true);
                 upper = lower;
                 operation = Op.valueOf(op);
+                // Automaton-served pattern expressions (opensearch-catchup W3-T8) remember which operator the
+                // pattern came from, because it defines the pattern syntax (see #getAutomaton()).
+                if (operation == Op.AUTOMATON)
+                    patternOperator = op;
                 break;
 
             case NEQ:
@@ -516,6 +556,12 @@ public class Expression
                     case PREFIX:
                         isMatch = ByteBufferUtil.startsWith(term, requestedValue);
                         break;
+
+                    case AUTOMATON:
+                        // pattern matching over the (possibly normalized) term, with the exact same automaton
+                        // used by the index searchers (opensearch-catchup W3-T8)
+                        isMatch = AutomatonQueries.accepts(getAutomaton(), ByteBufferUtil.getArray(term));
+                        break;
                 }
 
                 if (isMatch)
@@ -532,6 +578,32 @@ public class Expression
     public Op getOp()
     {
         return operation;
+    }
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, returns the pattern operator the expression was built from.
+     */
+    public Operator getPatternOperator()
+    {
+        assert operation == Op.AUTOMATON : "Pattern operator requested for operation " + operation;
+        return patternOperator;
+    }
+
+    /**
+     * For {@link Op#AUTOMATON} expressions, returns the compiled byte-level automaton of the pattern carried by
+     * this expression, compiling it on first use (opensearch-catchup W3-T8, text-queries Area 3). The pattern
+     * value in {@link #lower} is the (possibly normalized, e.g. lowercased) pattern produced by the analysis in
+     * {@code Operation#analyzeGroup}, matching how the stored terms are normalized.
+     *
+     * @throws org.apache.cassandra.exceptions.InvalidRequestException if the pattern is invalid or too complex
+     */
+    public CompiledAutomaton getAutomaton()
+    {
+        assert operation == Op.AUTOMATON : "Automaton requested for operation " + operation;
+        CompiledAutomaton compiled = automaton;
+        if (compiled == null)
+            automaton = compiled = AutomatonQueries.forPatternOperator(patternOperator, lower.value.raw, context.getColumnName());
+        return compiled;
     }
 
     private boolean hasLower()
@@ -594,6 +666,7 @@ public class Expression
     {
         return new HashCodeBuilder().append(context.getColumnName())
                                     .append(operation)
+                                    .append(patternOperator)
                                     .append(validator)
                                     .append(lower).append(upper)
                                     .append(exclusions).build();
@@ -612,6 +685,7 @@ public class Expression
         return Objects.equals(context.getColumnName(), o.context.getColumnName())
                 && validator.equals(o.validator)
                 && operation == o.operation
+                && patternOperator == o.patternOperator
                 && Objects.equals(lower, o.lower)
                 && Objects.equals(upper, o.upper)
                 && exclusions.equals(o.exclusions);

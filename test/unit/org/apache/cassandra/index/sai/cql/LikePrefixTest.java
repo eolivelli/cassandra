@@ -27,7 +27,6 @@ import java.util.Random;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.UntypedResultSet;
-import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.index.sai.SAITester;
@@ -159,23 +158,27 @@ public class LikePrefixTest extends SAITester
     }
 
     @Test
-    public void testUnsupportedLikeVariantsAreRejected()
+    public void testNonPrefixLikeVariantsAreServed()
     {
+        // Since opensearch-catchup W3-T8 (text-queries Area 3) the non-prefix LIKE variants are served by
+        // automaton intersection with the terms dictionary instead of being rejected; see AutomatonQueryTest for
+        // exhaustive coverage.
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
         createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
 
         execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "abc");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 2, "aXc");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 3, "x");
 
-        String error = String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'v');
         // suffix
-        assertInvalidMessage(error, "SELECT pk FROM %s WHERE v LIKE '%%x'");
+        assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%c'"), row(1), row(2));
         // contains
-        assertInvalidMessage(error, "SELECT pk FROM %s WHERE v LIKE '%%x%%'");
-        // matches (no wildcard, and wildcards in the middle are not interpreted by CQL)
-        assertInvalidMessage(error, "SELECT pk FROM %s WHERE v LIKE 'x'");
-        assertInvalidMessage(error, "SELECT pk FROM %s WHERE v LIKE 'a%%b'");
+        assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%x%%'"), row(3));
+        // matches (no wildcard = exact match; '%' in the middle is an any-string wildcard)
+        assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'x'"), row(3));
+        assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'a%%c'"), row(1), row(2));
 
-        // an empty prefix (LIKE '%%') is rejected by the CQL layer
+        // an empty prefix (LIKE '%%') is still rejected by the CQL layer
         assertInvalidMessage("LIKE value can't be empty", "SELECT pk FROM %s WHERE v LIKE '%%'");
         assertInvalidMessage("LIKE value can't be empty", "SELECT pk FROM %s WHERE v LIKE ''");
     }

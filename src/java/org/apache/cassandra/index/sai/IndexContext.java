@@ -843,10 +843,17 @@ public class IndexContext
         // LIKE restrictions are parsed as the generic LIKE operator and are only refined to
         // LIKE_PREFIX/LIKE_SUFFIX/LIKE_CONTAINS/LIKE_MATCHES once the queried value is bound and its wildcards
         // are examined. Non-tokenizing indexes over string types serve prefix queries (LIKE '<term>%') as a
-        // bounded scan over the sorted terms dictionary; the other LIKE variants are not supported yet (see
-        // SingleColumnRestriction.LikeRestriction#addToRowFilter for the resulting error message).
+        // bounded scan over the sorted terms dictionary, and the remaining variants (LIKE '%<term>',
+        // LIKE '%<term>%', LIKE '<a>%<b>') by automaton intersection with the terms dictionary
+        // (opensearch-catchup W3-T8, text-queries Area 3).
         if (op == Operator.LIKE || op.isLike())
-            return (op == Operator.LIKE || op == Operator.LIKE_PREFIX) && supportsRangeAndPrefixQueries();
+            return supportsRangeAndPrefixQueries();
+        // The fuzzy/regexp/wildcard pattern pseudo-functions (opensearch-catchup W3-T8) match whole stored terms
+        // by automaton intersection with the terms dictionary, so they additionally require the index to be
+        // non-analyzed: with any analyzer (even a non-tokenizing normalizer) the stored terms differ from the raw
+        // values, and blindly transforming a pattern (e.g. lowercasing a regexp) could corrupt its syntax.
+        if (op.isPatternPseudoFunction())
+            return !isAnalyzed && supportsRangeAndPrefixQueries();
         // Analyzed columns store the indexed result, so we are unable to compute raw equality.
         // The only supported operators are ANALYZER_MATCHES, MATCH_ANY and BM25.
         if (op == Operator.ANALYZER_MATCHES) return isAnalyzed;

@@ -18,13 +18,21 @@
 
 package org.apache.cassandra.index.sai.utils;
 
+import org.apache.cassandra.exceptions.InternalRequestExecutionException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+
 /**
  * Thrown when an automaton intersection with a SAI terms dictionary (see {@code TermsReader#intersect} and
  * {@code TrieMemoryIndex#automatonMatch}) visits more dictionary terms than the caller-supplied cap. The cap
  * bounds the work done by a single wildcard/regexp/fuzzy query over a dictionary segment; callers may either
  * surface the failure to the client or fall back to a post-filtering strategy.
+ * <p>
+ * As an {@link InternalRequestExecutionException}, this failure is reported to clients with
+ * {@link RequestFailureReason#SAI_AUTOMATON_EXPANSIONS_EXCEEDED}, following the
+ * {@code FeatureNeedsIndexRebuildException} precedent (the detailed message, including the suggestion of a more
+ * selective pattern, is available in the replica logs; the failure protocol only carries the reason code).
  */
-public class AutomatonTermsExceededException extends RuntimeException
+public class AutomatonTermsExceededException extends RuntimeException implements InternalRequestExecutionException
 {
     private final int maxVisitedTerms;
 
@@ -34,8 +42,24 @@ public class AutomatonTermsExceededException extends RuntimeException
         this.maxVisitedTerms = maxVisitedTerms;
     }
 
+    /**
+     * @param message a message with full query context (see {@code AutomatonQueries#EXPANSIONS_EXCEEDED_MESSAGE}),
+     *                used when re-throwing the raw dictionary-level failure with column/operator information
+     */
+    public AutomatonTermsExceededException(String message, int maxVisitedTerms)
+    {
+        super(message);
+        this.maxVisitedTerms = maxVisitedTerms;
+    }
+
     public int maxVisitedTerms()
     {
         return maxVisitedTerms;
+    }
+
+    @Override
+    public RequestFailureReason getReason()
+    {
+        return RequestFailureReason.SAI_AUTOMATON_EXPANSIONS_EXCEEDED;
     }
 }

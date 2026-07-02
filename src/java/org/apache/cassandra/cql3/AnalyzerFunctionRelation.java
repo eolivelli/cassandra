@@ -26,6 +26,7 @@ import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
 import org.apache.cassandra.cql3.statements.Bound;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 
@@ -47,13 +48,20 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
  *       ({@link Operator#ANALYZER_MATCHES});</li>
  *   <li>{@code any(text)} — OR-of-tokens semantics ({@link Operator#MATCH_ANY});</li>
  *   <li>{@code any(text, n)} — reserved for minimum_should_match (N-of-M); only {@code n = 1} (equivalent to
- *       {@code any(text)}) is currently accepted, {@code n > 1} is rejected with a clear message.</li>
+ *       {@code any(text)}) is currently accepted, {@code n > 1} is rejected with a clear message;</li>
+ *   <li>{@code wildcard(pattern)} — Lucene-style wildcard matching ({@code *}/{@code ?}/{@code \} escapes,
+ *       {@link Operator#WILDCARD}); requires a non-analyzed index (opensearch-catchup W3-T8);</li>
+ *   <li>{@code regexp(pattern)} — anchored Lucene {@code RegExp} matching ({@link Operator#REGEXP}); requires a
+ *       non-analyzed index (opensearch-catchup W3-T8);</li>
+ *   <li>{@code fuzzy(term[, maxEdits])} — Damerau-Levenshtein fuzzy matching ({@link Operator#FUZZY});
+ *       {@code maxEdits} must be 1 or 2 and defaults to 2 (the Lucene {@code FuzzyQuery} default); requires a
+ *       non-analyzed index (opensearch-catchup W3-T8).</li>
  * </ul>
  */
 public final class AnalyzerFunctionRelation extends Relation
 {
     /** The pseudo-function names known today, in the order they should be listed in error messages. */
-    public static final List<String> SUPPORTED_FUNCTIONS = List.of("any", "all");
+    public static final List<String> SUPPORTED_FUNCTIONS = List.of("any", "all", "wildcard", "regexp", "fuzzy");
 
     public static final String UNKNOWN_FUNCTION_ERROR =
         "Unknown analyzer matching function '%s' in '%s : %s(...)'. Supported functions are: %s. " +
@@ -67,6 +75,10 @@ public final class AnalyzerFunctionRelation extends Relation
     public static final String MIN_SHOULD_MATCH_NOT_SUPPORTED_ERROR =
         "minimum_should_match > 1 is not supported yet for '%s : any(...)' (got %d). " +
         "Only any(<text>) and any(<text>, 1) are currently supported.";
+    public static final String MAX_EDITS_NOT_A_CONSTANT_ERROR =
+        "The maxEdits argument of '%s : fuzzy(...)' must be an integer literal.";
+    public static final String MAX_EDITS_INVALID_ERROR =
+        "The maxEdits argument of '%s : fuzzy(...)' must be 1 or 2, but got %s.";
 
     private final ColumnIdentifier entity;
     private final String functionName;
@@ -81,7 +93,19 @@ public final class AnalyzerFunctionRelation extends Relation
         // Unknown names keep the ANALYZER_MATCHES dispatch and are rejected with UNKNOWN_FUNCTION_ERROR when the
         // relation is converted into a restriction (preparation time), so the error is an InvalidRequestException
         // rather than a syntax error, and later tasks can add function names without touching the grammar.
-        this.relationType = "any".equals(this.functionName) ? Operator.MATCH_ANY : Operator.ANALYZER_MATCHES;
+        this.relationType = operatorFor(this.functionName);
+    }
+
+    private static Operator operatorFor(String functionName)
+    {
+        switch (functionName)
+        {
+            case "any": return Operator.MATCH_ANY;
+            case "wildcard": return Operator.WILDCARD;
+            case "regexp": return Operator.REGEXP;
+            case "fuzzy": return Operator.FUZZY;
+            default: return Operator.ANALYZER_MATCHES; // "all" and unknown names (rejected at preparation time)
+        }
     }
 
     public ColumnIdentifier getEntity()
@@ -115,13 +139,14 @@ public final class AnalyzerFunctionRelation extends Relation
             throw invalidRequest(UNKNOWN_FUNCTION_ERROR,
                                  functionName, entity, functionName, String.join(", ", SUPPORTED_FUNCTIONS));
 
-        if ("all".equals(functionName) && args.size() != 1)
+        if (("all".equals(functionName) || "wildcard".equals(functionName) || "regexp".equals(functionName))
+            && args.size() != 1)
             throw invalidRequest(WRONG_ARGUMENT_COUNT_ERROR, functionName, entity, "exactly 1 argument", args.size());
 
-        if ("any".equals(functionName) && (args.isEmpty() || args.size() > 2))
+        if (("any".equals(functionName) || "fuzzy".equals(functionName)) && (args.isEmpty() || args.size() > 2))
             throw invalidRequest(WRONG_ARGUMENT_COUNT_ERROR, functionName, entity, "1 or 2 arguments", args.size());
 
-        if (args.size() == 2)
+        if ("any".equals(functionName) && args.size() == 2)
             validateMinimumShouldMatch(args.get(1));
 
         ColumnMetadata columnDef = table.getExistingColumn(entity);
@@ -161,6 +186,37 @@ public final class AnalyzerFunctionRelation extends Relation
             throw invalidRequest(MIN_SHOULD_MATCH_NOT_SUPPORTED_ERROR, entity, minimumShouldMatch);
     }
 
+    /**
+     * Validates and returns the optional maxEdits argument of {@code fuzzy(term, maxEdits)}. Lucene's
+     * {@code LevenshteinAutomata} supports distances up to 2, and a distance of 0 is a plain equality that should
+     * be expressed as {@code =}, so only 1 and 2 are accepted. When absent, the default is 2, the same default as
+     * Lucene's {@code FuzzyQuery}.
+     */
+    private int validateMaxEdits()
+    {
+        if (args.size() < 2)
+            return AutomatonQueries.DEFAULT_FUZZY_EDIT_DISTANCE;
+
+        Term.Raw raw = args.get(1);
+        if (!(raw instanceof Constants.Literal))
+            throw invalidRequest(MAX_EDITS_NOT_A_CONSTANT_ERROR, entity);
+
+        int maxEdits;
+        try
+        {
+            maxEdits = Integer.parseInt(raw.getText());
+        }
+        catch (NumberFormatException e)
+        {
+            throw invalidRequest(MAX_EDITS_INVALID_ERROR, entity, raw.getText());
+        }
+
+        if (maxEdits < 1 || maxEdits > 2)
+            throw invalidRequest(MAX_EDITS_INVALID_ERROR, entity, raw.getText());
+
+        return maxEdits;
+    }
+
     @Override
     protected Restriction newAnalyzerMatchesRestriction(TableMetadata table, VariableSpecifications boundNames)
     {
@@ -173,6 +229,15 @@ public final class AnalyzerFunctionRelation extends Relation
     {
         Term term = validate(table, boundNames);
         return new SingleColumnRestriction.MatchAnyRestriction(table.getExistingColumn(entity), term);
+    }
+
+    @Override
+    protected Restriction newPatternFunctionRestriction(TableMetadata table, VariableSpecifications boundNames, Operator operator)
+    {
+        // validate before validateMaxEdits so that arity problems are reported first
+        Term term = validate(table, boundNames);
+        int maxEdits = operator == Operator.FUZZY ? validateMaxEdits() : 0;
+        return new SingleColumnRestriction.PatternFunctionRestriction(table.getExistingColumn(entity), operator, term, maxEdits);
     }
 
     @Override

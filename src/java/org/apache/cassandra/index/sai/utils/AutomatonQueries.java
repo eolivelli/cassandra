@@ -18,10 +18,18 @@
 
 package org.apache.cassandra.index.sai.utils;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.search.WildcardQuery;
 import org.apache.lucene.util.BytesRef;
@@ -31,6 +39,7 @@ import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.apache.lucene.util.automaton.LevenshteinAutomata;
 import org.apache.lucene.util.automaton.Operations;
 import org.apache.lucene.util.automaton.RegExp;
+import org.apache.lucene.util.automaton.TooComplexToDeterminizeException;
 
 /**
  * Factory methods building Lucene {@link CompiledAutomaton}s to be intersected with the SAI terms dictionaries
@@ -44,21 +53,70 @@ import org.apache.lucene.util.automaton.RegExp;
  * bytes, and the terms are iterated by the dictionaries in exactly the unsigned-byte order the automaton bounds
  * assume.
  * <p>
- * This is engine-level machinery only: it is not reachable from CQL yet.
+ * The CQL surface riding this engine (opensearch-catchup W3-T8, text-queries Area 3) consists of the non-prefix
+ * {@code LIKE} variants ({@link Operator#LIKE_SUFFIX}, {@link Operator#LIKE_CONTAINS},
+ * {@link Operator#LIKE_MATCHES}) and the {@code col : fuzzy(...)} / {@code col : regexp(...)} /
+ * {@code col : wildcard(...)} pseudo-functions ({@link Operator#FUZZY}, {@link Operator#REGEXP},
+ * {@link Operator#WILDCARD}); see {@link #forPatternOperator}.
  */
 public final class AutomatonQueries
 {
     /**
      * Default cap on the number of dictionary terms an automaton intersection may visit before failing with
-     * {@link AutomatonTermsExceededException}.
+     * {@link AutomatonTermsExceededException}. Queries read the configurable cap via
+     * {@link #maxAutomatonExpansions()} instead.
      */
     public static final int DEFAULT_MAX_VISITED_TERMS = 8192;
 
     /** Maximum supported fuzzy edit distance, a Lucene {@link LevenshteinAutomata} limit. */
     public static final int MAX_FUZZY_EDIT_DISTANCE = LevenshteinAutomata.MAXIMUM_SUPPORTED_DISTANCE;
 
+    /**
+     * The default fuzzy edit distance used by {@code col : fuzzy('<term>')} when no explicit maxEdits argument is
+     * given. This matches Lucene's {@code FuzzyQuery#defaultMaxEdits}.
+     */
+    public static final int DEFAULT_FUZZY_EDIT_DISTANCE = 2;
+
+    /** Client-facing message when an automaton query visits more dictionary terms than the configured cap. */
+    public static final String EXPANSIONS_EXCEEDED_MESSAGE =
+        "The %s restriction on column %s matched too many indexed terms (more than %d in a single index segment). " +
+        "Use a more selective pattern, or raise the " +
+        CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.getKey() + " system property.";
+
+    /** Client-facing message when a regexp pattern is invalid or too complex to determinize. */
+    public static final String INVALID_PATTERN_MESSAGE = "Invalid pattern for %s restriction on column %s: %s";
+
+    /**
+     * A small bounded compile cache for pattern automatons, keyed by (operator, pattern bytes). Post-filtering
+     * ({@link Operator#isSatisfiedBy}) evaluates the same pattern against every candidate row, so caching the
+     * compiled automaton makes replica filtering protection and index post-filtering O(1) per row instead of
+     * recompiling per row. Access-ordered LRU, synchronized (compilation is idempotent, so a lost race only costs
+     * a recompile).
+     */
+    private static final int COMPILE_CACHE_MAX_ENTRIES = 128;
+    private static final Map<CacheKey, CompiledAutomaton> COMPILE_CACHE =
+        new LinkedHashMap<>(32, 0.75f, true)
+        {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<CacheKey, CompiledAutomaton> eldest)
+            {
+                return size() > COMPILE_CACHE_MAX_ENTRIES;
+            }
+        };
+
     private AutomatonQueries()
     {
+    }
+
+    /**
+     * The configured cap on the number of dictionary terms an automaton query may visit in a single index segment
+     * (or memtable index shard), read at query time from the
+     * {@link CassandraRelevantProperties#SAI_MAX_AUTOMATON_EXPANSIONS} system property (default
+     * {@value #DEFAULT_MAX_VISITED_TERMS}).
+     */
+    public static int maxAutomatonExpansions()
+    {
+        return CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.getInt();
     }
 
     /**
@@ -248,5 +306,151 @@ public final class AutomatonQueries
     private static byte[] bytesRefToArray(BytesRef ref)
     {
         return Arrays.copyOfRange(ref.bytes, ref.offset, ref.offset + ref.length);
+    }
+
+    /**
+     * Builds a byte-level automaton accepting all terms that end with the given literal suffix
+     * ({@code LIKE '%<term>'}; embedded {@code %} characters in the trimmed value are literal, consistently with
+     * how {@link Operator#LIKE_PREFIX} and {@link Operator#LIKE_CONTAINS} treat their trimmed value).
+     */
+    public static CompiledAutomaton suffixAutomaton(String suffix)
+    {
+        return compile(Operations.concatenate(Automata.makeAnyString(), Automata.makeString(suffix)));
+    }
+
+    /**
+     * Builds a byte-level automaton accepting all terms that contain the given literal substring
+     * ({@code LIKE '%<term>%'}; embedded {@code %} characters in the trimmed value are literal).
+     */
+    public static CompiledAutomaton containsAutomaton(String substring)
+    {
+        return compile(Operations.concatenate(List.of(Automata.makeAnyString(),
+                                                      Automata.makeString(substring),
+                                                      Automata.makeAnyString())));
+    }
+
+    /**
+     * Encodes the value of a {@link Operator#FUZZY} restriction: a single leading byte carrying the maximum edit
+     * distance, followed by the raw UTF-8 term bytes. {@code RowFilter} expressions carry a single value buffer
+     * across the wire, so the maxEdits argument of {@code col : fuzzy('<term>', <maxEdits>)} is folded into the
+     * value; {@link #forPatternOperator} and {@code Operator.FUZZY#isSatisfiedBy} decode it symmetrically.
+     */
+    public static ByteBuffer encodeFuzzy(ByteBuffer term, int maxEdits)
+    {
+        if (maxEdits < 0 || maxEdits > MAX_FUZZY_EDIT_DISTANCE)
+            throw new IllegalArgumentException("maxEdits must be between 0 and " + MAX_FUZZY_EDIT_DISTANCE + ": " + maxEdits);
+        ByteBuffer encoded = ByteBuffer.allocate(1 + term.remaining());
+        encoded.put((byte) maxEdits);
+        encoded.put(term.duplicate());
+        encoded.flip();
+        return encoded;
+    }
+
+    /**
+     * Builds (or fetches from a small LRU cache) the {@link CompiledAutomaton} for a pattern-matching operator and
+     * its restriction value, translating the CQL-level semantics of each operator:
+     * <ul>
+     *   <li>{@link Operator#LIKE_SUFFIX} / {@link Operator#LIKE_CONTAINS}: the value is the pattern with the
+     *       leading/trailing {@code %} already trimmed by {@code LikeRestriction#makeSpecific}; it is matched
+     *       literally (consistent with the literal treatment of the trimmed {@link Operator#LIKE_PREFIX} value);</li>
+     *   <li>{@link Operator#LIKE_MATCHES}: the value is the whole pattern and every {@code %} is an any-string
+     *       wildcard (see {@link #fromLikePattern});</li>
+     *   <li>{@link Operator#WILDCARD}: Lucene wildcard pattern, {@code *}/{@code ?}/{@code \} escapes;</li>
+     *   <li>{@link Operator#REGEXP}: Lucene {@link RegExp}, implicitly anchored;</li>
+     *   <li>{@link Operator#FUZZY}: value encoded by {@link #encodeFuzzy}.</li>
+     * </ul>
+     *
+     * @param operator the pattern operator
+     * @param value the restriction value, as stored in the {@code RowFilter} expression
+     * @param column the restricted column name, only used in error messages
+     * @return the compiled automaton
+     * @throws InvalidRequestException if the pattern is syntactically invalid or too complex to determinize
+     */
+    public static CompiledAutomaton forPatternOperator(Operator operator, ByteBuffer value, Object column)
+    {
+        CacheKey key = new CacheKey(operator, ByteBufferUtil.getArray(value));
+        synchronized (COMPILE_CACHE)
+        {
+            CompiledAutomaton cached = COMPILE_CACHE.get(key);
+            if (cached != null)
+                return cached;
+        }
+
+        CompiledAutomaton automaton;
+        try
+        {
+            automaton = buildForPatternOperator(operator, value);
+        }
+        catch (TooComplexToDeterminizeException | IllegalArgumentException e)
+        {
+            throw new InvalidRequestException(String.format(INVALID_PATTERN_MESSAGE, operator, column, e.getMessage()));
+        }
+
+        synchronized (COMPILE_CACHE)
+        {
+            COMPILE_CACHE.putIfAbsent(key, automaton);
+        }
+        return automaton;
+    }
+
+    private static CompiledAutomaton buildForPatternOperator(Operator operator, ByteBuffer value)
+    {
+        switch (operator)
+        {
+            case LIKE_SUFFIX:
+                return suffixAutomaton(utf8(value));
+            case LIKE_CONTAINS:
+                return containsAutomaton(utf8(value));
+            case LIKE_MATCHES:
+                return fromLikePattern(utf8(value));
+            case WILDCARD:
+                return fromLuceneWildcard(utf8(value));
+            case REGEXP:
+                return fromRegexp(utf8(value));
+            case FUZZY:
+            {
+                ByteBuffer encoded = value.duplicate();
+                if (!encoded.hasRemaining())
+                    throw new IllegalArgumentException("Empty fuzzy restriction value");
+                int maxEdits = encoded.get();
+                return fuzzy(StandardCharsets.UTF_8.decode(encoded).toString(), maxEdits);
+            }
+            default:
+                throw new AssertionError("Not a pattern operator: " + operator);
+        }
+    }
+
+    private static String utf8(ByteBuffer value)
+    {
+        return StandardCharsets.UTF_8.decode(value.duplicate()).toString();
+    }
+
+    private static final class CacheKey
+    {
+        private final Operator operator;
+        private final byte[] value;
+        private final int hash;
+
+        CacheKey(Operator operator, byte[] value)
+        {
+            this.operator = operator;
+            this.value = value;
+            this.hash = 31 * operator.hashCode() + Arrays.hashCode(value);
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            if (!(o instanceof CacheKey))
+                return false;
+            CacheKey other = (CacheKey) o;
+            return operator == other.operator && Arrays.equals(value, other.value);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return hash;
+        }
     }
 }

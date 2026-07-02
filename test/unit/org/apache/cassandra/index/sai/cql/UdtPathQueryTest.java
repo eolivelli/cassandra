@@ -163,10 +163,11 @@ public class UdtPathQueryTest extends SAITester
                 assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'Paris%%'"), row(1), row(2));
                 assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'Q%%'"));
 
-                // non-prefix LIKE variants are rejected with the prefix-only message
-                assertInvalidThrowMessage("only supports prefix LIKE restrictions",
-                                          InvalidRequestException.class,
-                                          "SELECT k FROM %s WHERE addr.city LIKE '%%aris'");
+                // non-prefix LIKE variants are served by automaton intersection with the terms dictionary since
+                // opensearch-catchup W3-T8 (see AutomatonQueryTest)
+                assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE '%%aris'"), row(1), row(2));
+                assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE '%%ari%%'"), row(1), row(2));
+                assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'P%%s'"), row(1), row(2));
 
                 if (i == 0)
                     flush();

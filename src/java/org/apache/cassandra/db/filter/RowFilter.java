@@ -1093,11 +1093,12 @@ public class RowFilter
             if (analyzer == null)
                 return operator.isSatisfiedBy(type, foundValue, value);
 
-            // Slice and prefix operators are only supported by indexes with non-tokenizing analyzers (e.g. case
+            // Slice and LIKE operators are only supported by indexes with non-tokenizing analyzers (e.g. case
             // or accent normalization), and their semantics apply to the normalized terms: each analyzed queried
             // token must be satisfied by one of the analyzed value tokens. Operator#isSatisfiedByAnalyzed doesn't
-            // implement them, so they are handled here.
-            if (operator.isSlice() || operator == Operator.LIKE_PREFIX)
+            // implement them, so they are handled here. (The fuzzy/regexp/wildcard pattern pseudo-functions never
+            // select an analyzed index, so they never reach this path.)
+            if (operator.isSlice() || operator.isLike())
             {
                 List<ByteBuffer> indexedTokens = analyzer.indexedTokens(foundValue);
                 for (ByteBuffer queriedToken : analyzer.queriedTokens())
@@ -1535,6 +1536,9 @@ public class RowFilter
                 case LIKE_MATCHES:
                 case ANALYZER_MATCHES:
                 case MATCH_ANY:
+                case FUZZY:
+                case REGEXP:
+                case WILDCARD:
                 case ANN:
                 case BM25:
                     {

@@ -186,6 +186,16 @@ public class Operation
                     case NOT_CONTAINS_KEY:
                     case LIKE_PREFIX:
                     case LIKE_MATCHES:
+                    // The automaton-served pattern operators (opensearch-catchup W3-T8, text-queries Area 3) only
+                    // apply to non-tokenizing indexes, so this "analyzed" path produces exactly one expression
+                    // carrying the (possibly normalized, e.g. lowercased) pattern. The fuzzy/regexp/wildcard
+                    // pseudo-functions additionally require a non-analyzed index, so their pattern (which for
+                    // FUZZY includes the leading maxEdits byte) passes through the NoOp analyzer untouched.
+                    case LIKE_SUFFIX:
+                    case LIKE_CONTAINS:
+                    case FUZZY:
+                    case REGEXP:
+                    case WILDCARD:
                     case ANALYZER_MATCHES:
                     // MATCH_ANY (col : any('...'), opensearch-catchup W3-T5) splits into one expression per
                     // analyzed token exactly like ANALYZER_MATCHES; the OR-of-tokens semantics comes from the
@@ -309,7 +319,12 @@ public class Operation
                 return 6;
 
             case LIKE_PREFIX:
+            case LIKE_SUFFIX:
+            case LIKE_CONTAINS:
             case LIKE_MATCHES:
+            case FUZZY:
+            case REGEXP:
+            case WILDCARD:
                 return 5;
 
             case GTE:

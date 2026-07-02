@@ -370,6 +370,23 @@ public class TrieMemoryIndex extends MemoryIndex
                 return rangeMatch(expression, keyRange);
             case PREFIX:
                 return prefixMatch(expression, keyRange);
+            case AUTOMATON:
+                // Automaton-served pattern matching (non-prefix LIKE variants and the fuzzy/regexp/wildcard
+                // pseudo-functions, opensearch-catchup W3-T8), with the configurable expansions cap.
+                try
+                {
+                    return automatonMatch(expression.getAutomaton(), AutomatonQueries.maxAutomatonExpansions(), keyRange);
+                }
+                catch (AutomatonTermsExceededException e)
+                {
+                    // re-throw with full query context; clients see the SAI_AUTOMATON_EXPANSIONS_EXCEEDED failure
+                    // reason, this detailed message lands in the logs
+                    throw new AutomatonTermsExceededException(String.format(AutomatonQueries.EXPANSIONS_EXCEEDED_MESSAGE,
+                                                                            expression.getPatternOperator(),
+                                                                            indexContext.getColumnName(),
+                                                                            e.maxVisitedTerms()),
+                                                              e.maxVisitedTerms());
+                }
             default:
                 throw new IllegalArgumentException("Unsupported expression: " + expression);
         }
@@ -412,8 +429,9 @@ public class TrieMemoryIndex extends MemoryIndex
      * their raw unterminated bytes (see {@code OnDiskFormat#encodeForTrie}), so a byte-level automaton can be run
      * directly over the stored bytes and the automaton's common prefix delimits a contiguous subtrie.
      * <p>
-     * NOTE: this is engine-level machinery only, not yet reachable from CQL; the query surface (LIKE variants and
-     * the fuzzy/regexp/wildcard pseudo-functions) is wired up by a later task.
+     * The CQL surface (non-prefix LIKE variants and the fuzzy/regexp/wildcard pseudo-functions,
+     * opensearch-catchup W3-T8) reaches this engine through the {@code Expression.Op.AUTOMATON} branch of
+     * {@link #search}, which uses the configurable {@link AutomatonQueries#maxAutomatonExpansions()} cap.
      *
      * @throws AutomatonTermsExceededException if the subtrie scan visits more terms than the cap
      */
@@ -538,6 +556,8 @@ public class TrieMemoryIndex extends MemoryIndex
                 return estimateNumRowsMatchingRange(expression);
             case PREFIX:
                 return estimateNumRowsMatchingPrefix(expression);
+            case AUTOMATON:
+                return estimateNumRowsMatchingAutomaton(expression);
             default:
                 throw new IllegalArgumentException("Unsupported expression: " + expression);
         }
@@ -568,6 +588,24 @@ public class TrieMemoryIndex extends MemoryIndex
     {
         ByteComparable queryLower = asByteComparable(expression.lower.value.encoded);
         ByteComparable queryUpper = expression.getPrefixUpperBoundByteComparable(version);
+        return estimateNumRowsInTermRange(queryLower, false, queryUpper, true);
+    }
+
+    /**
+     * Conservatively estimates the number of rows matching an automaton pattern expression
+     * (opensearch-catchup W3-T8): when the automaton has a non-empty common byte prefix, all matching terms live
+     * in {@code [prefix, nextOf(prefix))} and the estimate interpolates over that range exactly like a prefix
+     * expression; without a common prefix the automaton may match terms anywhere in the dictionary, so the whole
+     * index size is returned as a (very) conservative upper bound.
+     */
+    private long estimateNumRowsMatchingAutomaton(Expression expression)
+    {
+        byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(expression.getAutomaton());
+        if (commonPrefix.length == 0)
+            return indexedRows;
+        byte[] upperBytes = AutomatonQueries.prefixUpperBound(commonPrefix);
+        ByteComparable queryLower = asByteComparable(ByteBuffer.wrap(commonPrefix));
+        ByteComparable queryUpper = upperBytes == null ? null : asByteComparable(ByteBuffer.wrap(upperBytes));
         return estimateNumRowsInTermRange(queryLower, false, queryUpper, true);
     }
 

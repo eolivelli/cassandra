@@ -214,6 +214,10 @@ public abstract class Relation
                 return newAnalyzerMatchesRestriction(table, boundNames);
             case MATCH_ANY:
                 return newMatchAnyRestriction(table, boundNames);
+            case FUZZY:
+            case REGEXP:
+            case WILDCARD:
+                return newPatternFunctionRestriction(table, boundNames, relationType);
             default: throw invalidRequest("Unsupported \"!=\" relation: %s", this);
         }
     }
@@ -325,6 +329,17 @@ public abstract class Relation
     protected Restriction newMatchAnyRestriction(TableMetadata table, VariableSpecifications boundNames)
     {
         throw invalidRequest("Unsupported ': any()' relation: %s", this);
+    }
+
+    /**
+     * Creates a new pattern-matching pseudo-function restriction ({@link Operator#FUZZY}, {@link Operator#REGEXP}
+     * or {@link Operator#WILDCARD}, i.e. {@code col : fuzzy(...)} / {@code col : regexp(...)} /
+     * {@code col : wildcard(...)}). Only produced by {@link AnalyzerFunctionRelation}, hence the throwing default
+     * (opensearch-catchup W3-T8).
+     */
+    protected Restriction newPatternFunctionRestriction(TableMetadata table, VariableSpecifications boundNames, Operator operator)
+    {
+        throw invalidRequest("Unsupported '%s' relation: %s", operator, this);
     }
 
     /**

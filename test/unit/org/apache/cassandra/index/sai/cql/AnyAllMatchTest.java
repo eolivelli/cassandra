@@ -460,8 +460,10 @@ public class AnyAllMatchTest extends SAITester
     @Test
     public void testSupportedFunctionsListIsCurrent()
     {
-        // if this fails, a new pseudo-function has been registered: extend this test suite accordingly
-        assertEquals(new TreeSet<>(Arrays.asList("all", "any")),
+        // if this fails, a new pseudo-function has been registered: extend the pseudo-function test suites
+        // accordingly (this suite covers any/all; wildcard/regexp/fuzzy are covered by AutomatonQueryTest,
+        // opensearch-catchup W3-T8)
+        assertEquals(new TreeSet<>(Arrays.asList("all", "any", "fuzzy", "regexp", "wildcard")),
                      new TreeSet<>(AnalyzerFunctionRelation.SUPPORTED_FUNCTIONS));
     }
 

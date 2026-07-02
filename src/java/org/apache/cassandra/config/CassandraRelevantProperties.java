@@ -818,6 +818,15 @@ public enum CassandraRelevantProperties
     SAI_LATEST_VERSION("cassandra.sai.latest_version", "dc"),
 
     SAI_MAX_ANALYZED_SIZE("cassandra.sai.max_analyzed_size_kb", "8"),
+
+    /**
+     * Maximum number of terms an automaton-driven SAI query (LIKE with non-prefix wildcards, and the
+     * {@code : fuzzy()} / {@code : regexp()} / {@code : wildcard()} pseudo-functions) may visit in the terms
+     * dictionary of a single index segment (or memtable index shard) before the query is failed with an
+     * {@link org.apache.cassandra.exceptions.InvalidRequestException} suggesting a more selective pattern.
+     * Read at query time (opensearch-catchup W3-T8, text-queries Area 3).
+     */
+    SAI_MAX_AUTOMATON_EXPANSIONS("cassandra.sai.max_automaton_expansions", "8192"),
     SAI_MAX_FROZEN_TERM_SIZE("cassandra.sai.max_frozen_term_size_kb", "8"),
     SAI_MAX_STRING_TERM_SIZE("cassandra.sai.max_string_term_size_kb", "8"),
     SAI_MAX_VECTOR_TERM_SIZE("cassandra.sai.max_vector_term_size_kb", "16"),

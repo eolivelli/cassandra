@@ -432,12 +432,16 @@ public class AllowFilteringTest extends SAITester
         createIndex(String.format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'", StorageAttachedIndex.class.getName()));
         createIndex(String.format("CREATE CUSTOM INDEX ON %%s(d) USING '%s'", StorageAttachedIndex.class.getName()));
 
-        // Non-prefix LIKE restrictions are rejected with a message explaining what is supported
-        assertInvalidMessage(String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'b'), "SELECT * FROM %s WHERE b LIKE 'Test'");
-        assertInvalidMessage(String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'c'), "SELECT * FROM %s WHERE c LIKE 'Test'");
-        assertInvalidMessage(String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'd'), "SELECT * FROM %s WHERE d LIKE 'Test'");
+        // Since opensearch-catchup W3-T8 all LIKE variants are supported by the index and don't require
+        // ALLOW FILTERING (non-prefix variants are served by automaton intersection, see AutomatonQueryTest)
+        assertNotNull(execute("SELECT * FROM %s WHERE b LIKE 'Test'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE c LIKE 'Test'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE d LIKE 'Test'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE c LIKE '%%Test'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE c LIKE '%%Test%%'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE c LIKE 'Te%%st'"));
 
-        // ... while prefix LIKE restrictions are supported by the index and don't require ALLOW FILTERING
+        // ... and so are prefix LIKE restrictions
         assertNotNull(execute("SELECT * FROM %s WHERE b LIKE 'Test%%'"));
         assertNotNull(execute("SELECT * FROM %s WHERE c LIKE 'Test%%'"));
         assertNotNull(execute("SELECT * FROM %s WHERE d LIKE 'Test%%'"));

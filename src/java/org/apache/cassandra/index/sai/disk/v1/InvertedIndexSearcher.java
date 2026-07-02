@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 import com.google.common.base.MoreObjects;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
 import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -232,6 +233,27 @@ public class InvertedIndexSearcher extends IndexSearcher
             var upper = exp.getPrefixUpperBoundByteComparable(version);
             return reader.rangeMatch(exp, lower, upper, listener, context);
         }
+        else if (exp.getOp() == Expression.Op.AUTOMATON)
+        {
+            // Automaton-served pattern matching (non-prefix LIKE variants and the fuzzy/regexp/wildcard
+            // pseudo-functions, opensearch-catchup W3-T8): intersect the segment's terms dictionary with the
+            // expression's compiled automaton and union the posting lists of the accepted terms. Only supported
+            // on non-composite literal indexes (guarded by IndexContext#supports at the CQL layer).
+            try
+            {
+                return searchAutomatonPostings(exp.getAutomaton(), AutomatonQueries.maxAutomatonExpansions(), context);
+            }
+            catch (AutomatonTermsExceededException e)
+            {
+                // re-throw with full query context; clients see the SAI_AUTOMATON_EXPANSIONS_EXCEEDED failure
+                // reason, this detailed message lands in the logs
+                throw new AutomatonTermsExceededException(String.format(AutomatonQueries.EXPANSIONS_EXCEEDED_MESSAGE,
+                                                                        exp.getPatternOperator(),
+                                                                        indexContext.getColumnName(),
+                                                                        e.maxVisitedTerms()),
+                                                          e.maxVisitedTerms());
+            }
+        }
         throw new IllegalArgumentException(indexContext.logMessage("Unsupported expression: " + exp));
     }
 
@@ -241,8 +263,9 @@ public class InvertedIndexSearcher extends IndexSearcher
      * with the given byte-level automaton and returns the primary keys of the union of the posting lists of all
      * matching terms, using the default {@link AutomatonQueries#DEFAULT_MAX_VISITED_TERMS} cap on visited terms.
      * <p>
-     * NOTE: this is engine-level machinery only, not yet reachable from CQL; the query surface (LIKE variants and
-     * the fuzzy/regexp/wildcard pseudo-functions) is wired up by a later task.
+     * The CQL surface (non-prefix LIKE variants and the fuzzy/regexp/wildcard pseudo-functions,
+     * opensearch-catchup W3-T8) reaches this engine through the {@code Expression.Op.AUTOMATON} branch of
+     * {@code searchPosting}, which uses the configurable {@link AutomatonQueries#maxAutomatonExpansions()} cap.
      *
      * @throws org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException if the dictionary scan visits
      *         more terms than the cap

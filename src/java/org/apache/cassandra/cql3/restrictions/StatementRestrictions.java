@@ -113,6 +113,10 @@ public class StatementRestrictions
     public static final String INDEX_DOES_NOT_SUPPORT_MATCH_ANY_MESSAGE =
     "Index on column %s does not support ': any()' restrictions. any() requires an analyzed index.";
 
+    public static final String INDEX_DOES_NOT_SUPPORT_PATTERN_FUNCTION_MESSAGE =
+    "Index on column %s does not support '%s' restrictions. fuzzy(), regexp() and wildcard() require a " +
+    "non-analyzed index on a non-collection string column.";
+
     public static final String INDEX_DOES_NOT_SUPPORT_DISJUNCTION =
     "An index involved in this query does not support disjunctive queries using the OR operator";
 
@@ -478,7 +482,8 @@ public class StatementRestrictions
                             throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE, restriction.getFirstColumn());
                         }
                     }
-                    if (relation.operator() == Operator.ANALYZER_MATCHES || relation.operator() == Operator.MATCH_ANY)
+                    if (relation.operator() == Operator.ANALYZER_MATCHES || relation.operator() == Operator.MATCH_ANY
+                        || relation.operator().isPatternPseudoFunction())
                     {
                         if (!type.allowUseOfSecondaryIndices())
                         {
@@ -493,6 +498,11 @@ public class StatementRestrictions
                             else if (relation.operator() == Operator.MATCH_ANY)
                             {
                                 throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_MATCH_ANY_MESSAGE, restriction.getFirstColumn());
+                            }
+                            else if (relation.operator().isPatternPseudoFunction())
+                            {
+                                throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_PATTERN_FUNCTION_MESSAGE,
+                                                     restriction.getFirstColumn(), relation.operator());
                             }
                             else
                             {

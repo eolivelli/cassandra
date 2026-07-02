@@ -44,6 +44,7 @@ import org.apache.cassandra.index.sai.disk.io.IndexInput;
 import org.apache.cassandra.index.sai.disk.io.IndexOutput;
 import org.apache.cassandra.index.sai.disk.v6.TermsDistribution;
 import org.apache.cassandra.index.sai.plan.Expression;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -362,6 +363,20 @@ public class SegmentMetadata implements Comparable<SegmentMetadata>
                 // covered by the prefix.
                 var lower = asByteComparable(predicate.lower.value.encoded, predicate.validator);
                 var upper = predicate.getPrefixUpperBoundByteComparable(version);
+                return termsDistribution.estimateNumRowsInRange(lower, true, upper, false);
+            }
+            case AUTOMATON:
+            {
+                // Conservative estimate for automaton pattern expressions (opensearch-catchup W3-T8): all terms
+                // accepted by the automaton share its common byte prefix, so when one exists interpolate over
+                // [prefix, nextOf(prefix)) exactly like a PREFIX expression; without a common prefix the pattern
+                // may match anywhere in the dictionary, so return the segment size as the upper bound.
+                byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(predicate.getAutomaton());
+                if (commonPrefix.length == 0)
+                    return numRows;
+                byte[] upperBytes = AutomatonQueries.prefixUpperBound(commonPrefix);
+                var lower = asByteComparable(ByteBuffer.wrap(commonPrefix), predicate.validator);
+                var upper = upperBytes == null ? null : asByteComparable(ByteBuffer.wrap(upperBytes), predicate.validator);
                 return termsDistribution.estimateNumRowsInRange(lower, true, upper, false);
             }
             default:

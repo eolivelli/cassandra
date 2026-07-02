@@ -44,6 +44,7 @@ import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.serializers.ListSerializer;
 import org.apache.cassandra.service.ClientWarn;
@@ -1682,6 +1683,134 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         protected boolean isSupportedBy(Index index)
         {
             return index.supportsExpression(columnDef, Operator.MATCH_ANY);
+        }
+    }
+
+    /**
+     * A restriction produced by the pattern-matching pseudo-function relations {@code col : fuzzy(...)},
+     * {@code col : regexp(...)} and {@code col : wildcard(...)}
+     * ({@link org.apache.cassandra.cql3.AnalyzerFunctionRelation}, opensearch-catchup W3-T8, text-queries Area 3).
+     * Each pattern becomes an independent row filter expression with its {@link Operator} ({@link Operator#FUZZY},
+     * {@link Operator#REGEXP} or {@link Operator#WILDCARD}), served by automaton intersection with a non-analyzed
+     * SAI terms dictionary. The maxEdits argument of {@code fuzzy} is folded into the expression value (see
+     * {@link AutomatonQueries#encodeFuzzy}) so it survives {@code RowFilter} serialization.
+     */
+    public static final class PatternFunctionRestriction extends SingleColumnRestriction
+    {
+        public static final String CANNOT_BE_MERGED_ERROR =
+        "%s cannot be restricted by both a pattern matching function (fuzzy/regexp/wildcard) and other operators";
+
+        /** A single {@code (operator, pattern term, maxEdits)} predicate; merged conjunctions carry several. */
+        private static final class Pattern
+        {
+            private final Operator operator;
+            private final Term value;
+            private final int maxEdits;
+
+            Pattern(Operator operator, Term value, int maxEdits)
+            {
+                this.operator = operator;
+                this.value = value;
+                this.maxEdits = maxEdits;
+            }
+        }
+
+        private final List<Pattern> patterns;
+
+        public PatternFunctionRestriction(ColumnMetadata columnDef, Operator operator, Term value, int maxEdits)
+        {
+            this(columnDef, Collections.singletonList(new Pattern(operator, value, maxEdits)));
+        }
+
+        private PatternFunctionRestriction(ColumnMetadata columnDef, List<Pattern> patterns)
+        {
+            super(columnDef);
+            // Same reasoning as AnalyzerMatchesRestriction: fail early with a helpful message.
+            if (columnDef.isClusteringColumn())
+                throw invalidRequest(AnalyzerMatchesRestriction.CANNOT_BE_RESTRICTED_BY_CLUSTERING_ERROR, columnDef.name);
+            this.patterns = patterns;
+        }
+
+        @Override
+        public void addFunctionsTo(List<Function> functions)
+        {
+            for (Pattern pattern : patterns)
+                pattern.value.addFunctionsTo(functions);
+        }
+
+        @Override
+        MultiColumnRestriction toMultiColumnRestriction()
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void addToRowFilter(RowFilter.Builder filter,
+                                   IndexRegistry indexRegistry,
+                                   QueryOptions options,
+                                   ANNOptions annOptions,
+                                   IndexHints indexHints)
+        {
+            for (Pattern pattern : patterns)
+            {
+                ByteBuffer value = pattern.value.bindAndGet(options);
+                if (pattern.operator == Operator.FUZZY)
+                    value = AutomatonQueries.encodeFuzzy(value, pattern.maxEdits);
+                // Compile (and cache) the automaton eagerly so that syntactically invalid or too-complex patterns
+                // fail here, at the coordinator, with a clear InvalidRequestException.
+                AutomatonQueries.forPatternOperator(pattern.operator, value, columnDef.name);
+                filter.add(columnDef, pattern.operator, value);
+            }
+        }
+
+        @Override
+        public MultiClusteringBuilder appendTo(MultiClusteringBuilder builder, QueryOptions options)
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString()
+        {
+            StringBuilder sb = new StringBuilder("PATTERN(");
+            for (int i = 0; i < patterns.size(); i++)
+            {
+                if (i > 0)
+                    sb.append(", ");
+                sb.append(patterns.get(i).operator.name());
+            }
+            return sb.append(')').toString();
+        }
+
+        /**
+         * Merges this restriction with another restriction. Only called for conjunctive restrictions. Two pattern
+         * function restrictions on the same column keep their independent semantics: each pattern stays a separate
+         * row filter expression and the expressions are intersected (ANDed).
+         */
+        @Override
+        public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+        {
+            if (otherRestriction instanceof PatternFunctionRestriction)
+            {
+                List<Pattern> otherPatterns = ((PatternFunctionRestriction) otherRestriction).patterns;
+                List<Pattern> newPatterns = new ArrayList<>(patterns.size() + otherPatterns.size());
+                newPatterns.addAll(patterns);
+                newPatterns.addAll(otherPatterns);
+                return new PatternFunctionRestriction(columnDef, newPatterns);
+            }
+
+            throw invalidRequest(CANNOT_BE_MERGED_ERROR, columnDef.name);
+        }
+
+        @Override
+        protected boolean isSupportedBy(Index index)
+        {
+            for (Pattern pattern : patterns)
+            {
+                if (!index.supportsExpression(columnDef, pattern.operator))
+                    return false;
+            }
+            return true;
         }
     }
 
