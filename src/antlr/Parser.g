@@ -1822,8 +1822,13 @@ relationType returns [Operator op]
     ;
 
 relation[WhereClause.Builder clauses]
+    @init { List<FieldIdentifier> udtPath = new ArrayList<>(); }
     : name=cident type=relationType t=term { $clauses.add(new SingleColumnRelation(name, type, t)); }
     | name=cident K_LIKE t=term { $clauses.add(new SingleColumnRelation(name, Operator.LIKE, t)); }
+    | name=cident ('.' f=fident { udtPath.add(f); })+
+        ( type=relationType t=term { $clauses.add(new SingleColumnRelation(name, udtPath, type, t)); }
+        | K_LIKE t=term { $clauses.add(new SingleColumnRelation(name, udtPath, Operator.LIKE, t)); }
+        )
     | name=cident K_IS K_NOT K_NULL { $clauses.add(new SingleColumnRelation(name, Operator.IS_NOT, Constants.NULL_LITERAL)); }
     | K_TOKEN l=tupleOfIdentifiers type=relationType t=term
         { $clauses.add(new TokenRelation(l, type, t)); }

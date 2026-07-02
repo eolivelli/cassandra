@@ -253,8 +253,11 @@ public class StorageAttachedIndex implements Index
         this.config = config;
         TableMetadata tableMetadata = baseCfs.metadata();
         TargetParser.ParsedTarget target = TargetParser.parse(tableMetadata, config);
-        // Note (W2-T1, opensearch-catchup): for UDT field-path targets (target.hasPath()) the IndexContext is
-        // still built against the whole column; per-field value extraction is wired up in a follow-up task.
+        // For UDT field-path targets (target.hasPath()) the IndexContext extracts and indexes the values of the
+        // addressed field, using the terminal field type as its validator (opensearch-catchup W2-T4).
+        int[] fieldPath = target.hasPath()
+                          ? IndexTarget.resolvePathPositions(target.column.type, target.path, target.column.name)
+                          : null;
         this.indexContext = new IndexContext(tableMetadata.keyspace,
                                              tableMetadata.name,
                                              tableMetadata.id,
@@ -262,6 +265,7 @@ public class StorageAttachedIndex implements Index
                                              tableMetadata.comparator,
                                              target.column,
                                              target.type,
+                                             fieldPath,
                                              config,
                                              baseCfs);
     }
@@ -311,19 +315,6 @@ public class StorageAttachedIndex implements Index
             throw new InvalidRequestException("Failed to retrieve target column for: " + targetColumn);
         }
 
-        if (target.hasPath())
-        {
-            // W2-T1 (opensearch-catchup): the schema/DDL layer fully supports UDT field-path targets, but
-            // IndexContext cannot extract per-field values yet (that lands with the follow-up SAI plumbing task).
-            // Creating a path index on a *frozen* UDT column is safe: until then the index just indexes the whole
-            // frozen value, exactly like an index on the column itself, and builds without errors.
-            // A *non-frozen* UDT column, however, is a complex column that the current single-cell write path
-            // cannot handle (IndexContext.getValueOf would fail on every write), so reject it for now.
-            AbstractType<?> columnType = target.column.type.unwrap();
-            if (columnType.isUDT() && columnType.isMultiCell())
-                throw new InvalidRequestException("SAI indexes on field paths of non-frozen UDT columns are not yet supported: " + targetColumn);
-        }
-
         // Check for duplicate indexes considering both target and analyzer configuration
         boolean isAnalyzed = AbstractAnalyzer.isAnalyzed(options);
         long duplicateCount = metadata.indexes.stream()
@@ -352,7 +343,11 @@ public class StorageAttachedIndex implements Index
             }
         }
 
-        AbstractType<?> type = TypeUtil.cellValueType(target.column, target.type);
+        // For field-path targets the type checks below (analyzers, index writer config, supported types) run
+        // against the path-resolved terminal type, since that is what actually gets indexed.
+        AbstractType<?> type = target.hasPath()
+                               ? IndexTarget.resolvePathType(target.column.type, target.path, target.column.name)
+                               : TypeUtil.cellValueType(target.column, target.type);
 
         // Validate analyzers by building them
         try (AbstractAnalyzer.AnalyzerFactory analyzerFactory = AbstractAnalyzer.fromOptions(targetColumn, type, options))
@@ -756,7 +751,23 @@ public class StorageAttachedIndex implements Index
     @Override
     public boolean supportsExpression(ColumnMetadata column, Operator operator)
     {
-        return dependsOn(column) && indexContext.supports(operator);
+        // An index on a UDT field path only serves FIELD_PATH expressions with the same column and path
+        // (see the RowFilter.Expression overload below); it can never answer whole-column predicates.
+        return !indexContext.hasFieldPath() && dependsOn(column) && indexContext.supports(operator);
+    }
+
+    @Override
+    public boolean supportsExpression(RowFilter.Expression expression)
+    {
+        if (expression instanceof RowFilter.FieldPathExpression)
+        {
+            RowFilter.FieldPathExpression fieldPathExpression = (RowFilter.FieldPathExpression) expression;
+            return dependsOn(fieldPathExpression.column())
+                   && indexContext.matchesFieldPath(fieldPathExpression.path())
+                   && indexContext.supports(expression.operator());
+        }
+
+        return supportsExpression(expression.column(), expression.operator());
     }
 
     @Override

@@ -49,11 +49,11 @@ import static org.apache.cassandra.index.sai.plan.Operation.OperationType;
 public class FilterTree
 {
     protected final OperationType op;
-    protected final ListMultimap<ColumnMetadata, Expression> expressions;
+    protected final ListMultimap<Operation.ExpressionKey, Expression> expressions;
     protected final List<FilterTree> children = new ArrayList<>();
 
     FilterTree(OperationType operation,
-               ListMultimap<ColumnMetadata, Expression> expressions)
+               ListMultimap<Operation.ExpressionKey, Expression> expressions)
     {
         this.op = operation;
         this.expressions = expressions;
@@ -89,15 +89,21 @@ public class FilterTree
         final long now = FBUtilities.nowInSeconds();
         boolean result = op == OperationType.AND;
 
-        Iterator<ColumnMetadata> columnIterator = expressions.keySet().iterator();
-        while(columnIterator.hasNext())
+        Iterator<Operation.ExpressionKey> keyIterator = expressions.keySet().iterator();
+        while(keyIterator.hasNext())
         {
-            ColumnMetadata column = columnIterator.next();
+            Operation.ExpressionKey expressionKey = keyIterator.next();
+            ColumnMetadata column = expressionKey.column;
             Row row = column.kind == Kind.STATIC ? staticRow : (Row)currentCluster;
 
             // If there is a column with multiple expressions that can mean an OR or (in the case of map
             // collections) it can mean different map indexes.
-            List<Expression> filters = expressions.get(column);
+            List<Expression> filters = expressions.get(expressionKey);
+
+            // A UDT field-path target always yields at most one value; the per-expression (path-aware)
+            // IndexContext extracts it in getValueOf below. A non-frozen UDT column is multi-cell but not a
+            // collection, so it correctly takes the single-value branch.
+            boolean multiValued = expressionKey.fieldPath == null && TypeUtil.isNonFrozenCollection(column.type);
 
             // We do a reverse iteration over the filters because NOT_EQ operations will be at the end
             // of the filter list and we want to check them first.
@@ -106,7 +112,7 @@ public class FilterTree
             {
                 Expression filter = filterIterator.previous();
 
-                if (TypeUtil.isNonFrozenCollection(column.type))
+                if (multiValued)
                 {
                     Iterator<ByteBuffer> valueIterator = filter.context.getValuesOf(row, now);
                     result = op.apply(result, filter.isSatisfiedBy(valueIterator));

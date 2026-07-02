@@ -33,6 +33,8 @@ import org.apache.cassandra.cql3.Term.Raw;
 import org.apache.cassandra.cql3.restrictions.Restriction;
 import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
 import org.apache.cassandra.cql3.statements.Bound;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.MapType;
@@ -55,13 +57,28 @@ public final class SingleColumnRelation extends Relation
     private final Term.Raw value;
     private final List<Term.Raw> inValues;
 
+    /**
+     * An optional path of UDT field names allowing a relation to address a field nested inside a UDT column,
+     * e.g. {@code address.city = 'Paris'} or {@code address.geo.lat >= 48.0}; {@code null} for regular relations
+     * (opensearch-catchup W2-T3, nested-data stage N1).
+     */
+    private final List<FieldIdentifier> udtPath;
+
     private SingleColumnRelation(ColumnIdentifier entity, Term.Raw mapKey, Operator type, Term.Raw value, List<Term.Raw> inValues)
     {
+        this(entity, null, mapKey, type, value, inValues);
+    }
+
+    private SingleColumnRelation(ColumnIdentifier entity, List<FieldIdentifier> udtPath, Term.Raw mapKey, Operator type, Term.Raw value, List<Term.Raw> inValues)
+    {
         this.entity = entity;
+        this.udtPath = udtPath == null || udtPath.isEmpty() ? null : udtPath;
         this.mapKey = mapKey;
         this.relationType = type;
         this.value = value;
         this.inValues = inValues;
+
+        assert this.udtPath == null || mapKey == null;
 
         if (type == Operator.IS_NOT)
             assert value == Constants.NULL_LITERAL;
@@ -81,6 +98,19 @@ public final class SingleColumnRelation extends Relation
     }
 
     /**
+     * Creates a new relation on a field nested inside a UDT column.
+     *
+     * @param entity the UDT column the relation applies to.
+     * @param udtPath the path of UDT field names addressing the restricted field.
+     * @param type the type that describes how this entity relates to the value.
+     * @param value the value being compared.
+     */
+    public SingleColumnRelation(ColumnIdentifier entity, List<FieldIdentifier> udtPath, Operator type, Term.Raw value)
+    {
+        this(entity, udtPath, null, type, value, null);
+    }
+
+    /**
      * Creates a new relation.
      *
      * @param entity the kind of relation this is; what the term is being compared to.
@@ -89,7 +119,7 @@ public final class SingleColumnRelation extends Relation
      */
     public SingleColumnRelation(ColumnIdentifier entity, Operator type, Term.Raw value)
     {
-        this(entity, null, type, value);
+        this(entity, (Term.Raw) null, type, value);
     }
 
     public Term.Raw getValue()
@@ -140,8 +170,8 @@ public final class SingleColumnRelation extends Relation
     {
         switch (relationType)
         {
-            case GT: return new SingleColumnRelation(entity, Operator.GTE, value);
-            case LT: return new SingleColumnRelation(entity, Operator.LTE, value);
+            case GT: return new SingleColumnRelation(entity, udtPath, null, Operator.GTE, value, null);
+            case LT: return new SingleColumnRelation(entity, udtPath, null, Operator.LTE, value, null);
             default: return this;
         }
     }
@@ -149,7 +179,7 @@ public final class SingleColumnRelation extends Relation
     public Relation renameIdentifier(ColumnIdentifier from, ColumnIdentifier to)
     {
         return entity.equals(from)
-               ? new SingleColumnRelation(to, mapKey, operator(), value, inValues)
+               ? new SingleColumnRelation(to, udtPath, mapKey, operator(), value, inValues)
                : this;
     }
 
@@ -159,6 +189,13 @@ public final class SingleColumnRelation extends Relation
         String entityAsString = entity.toCQLString();
         if (mapKey != null)
             entityAsString = String.format("%s[%s]", entityAsString, mapKey);
+        if (udtPath != null)
+        {
+            StringBuilder sb = new StringBuilder(entityAsString);
+            for (FieldIdentifier field : udtPath)
+                sb.append('.').append(ColumnIdentifier.maybeQuote(field.toString()));
+            entityAsString = sb.toString();
+        }
 
         if (isIN())
             return String.format("%s IN %s", entityAsString, inValues == null ? value : Tuples.tupleToString(inValues));
@@ -169,7 +206,7 @@ public final class SingleColumnRelation extends Relation
     @Override
     public int hashCode()
     {
-        return Objects.hash(relationType, entity, mapKey, value, inValues);
+        return Objects.hash(relationType, entity, udtPath, mapKey, value, inValues);
     }
 
     @Override
@@ -184,15 +221,39 @@ public final class SingleColumnRelation extends Relation
         SingleColumnRelation scr = (SingleColumnRelation) o;
         return Objects.equals(entity, scr.entity)
             && Objects.equals(relationType, scr.relationType)
+            && Objects.equals(udtPath, scr.udtPath)
             && Objects.equals(mapKey, scr.mapKey)
             && Objects.equals(value, scr.value)
             && Objects.equals(inValues, scr.inValues);
+    }
+
+    /**
+     * Builds the receiver for a relation on a UDT field path: a specification named after the whole path and
+     * typed with the terminal field type. Resolution errors (unknown field, non-UDT intermediate segment)
+     * surface here as invalid-request errors.
+     */
+    private ColumnSpecification udtFieldReceiver(ColumnMetadata columnDef)
+    {
+        AbstractType<?> fieldType = IndexTarget.resolvePathType(columnDef.type, udtPath, columnDef.name);
+
+        StringBuilder name = new StringBuilder(columnDef.name.toCQLString());
+        for (FieldIdentifier field : udtPath)
+            name.append('.').append(ColumnIdentifier.maybeQuote(field.toString()));
+
+        return new ColumnSpecification(columnDef.ksName, columnDef.cfName, new ColumnIdentifier(name.toString(), true), fieldType);
+    }
+
+    private Term udtFieldTerm(ColumnMetadata columnDef, TableMetadata table, VariableSpecifications boundNames)
+    {
+        return toTerm(Collections.singletonList(udtFieldReceiver(columnDef)), value, table.keyspace, boundNames);
     }
 
     @Override
     protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexHints indexHints)
     {
         ColumnMetadata columnDef = table.getExistingColumn(entity);
+        if (udtPath != null)
+            return new SingleColumnRestriction.UdtFieldRestriction.Eq(columnDef, udtPath, udtFieldTerm(columnDef, table, boundNames));
         if (mapKey == null)
         {
             Term term = toTerm(toReceivers(columnDef), value, table.keyspace, boundNames);
@@ -232,6 +293,12 @@ public final class SingleColumnRelation extends Relation
     protected Restriction newNEQRestriction(TableMetadata table, VariableSpecifications boundNames)
     {
         ColumnMetadata columnDef = table.getExistingColumn(entity);
+        if (udtPath != null)
+        {
+            Term term = udtFieldTerm(columnDef, table, boundNames);
+            MarkerOrTerms skippedValues = new MarkerOrTerms.Terms(Collections.singletonList(term));
+            return SingleColumnRestriction.UdtFieldRestriction.Slice.fromSkippedValues(columnDef, udtPath, skippedValues);
+        }
         if (mapKey == null)
         {
             Term term = toTerm(toReceivers(columnDef), value, table.keyspace, boundNames);
@@ -291,6 +358,14 @@ public final class SingleColumnRelation extends Relation
     {
         ColumnMetadata columnDef = table.getExistingColumn(entity);
 
+        if (udtPath != null)
+        {
+            ColumnSpecification receiver = udtFieldReceiver(columnDef);
+            checkFalse(receiver.type.referencesDuration(), "Slice restrictions are not supported on duration fields");
+            Term term = toTerm(Collections.singletonList(receiver), value, table.keyspace, boundNames);
+            return SingleColumnRestriction.UdtFieldRestriction.Slice.fromBound(columnDef, udtPath, bound, inclusive, term);
+        }
+
         if (columnDef.type.referencesDuration())
         {
             checkFalse(columnDef.type.isCollection(), "Slice restrictions are not supported on collections containing durations");
@@ -347,6 +422,10 @@ public final class SingleColumnRelation extends Relation
             throw invalidRequest("%s can't be used with collections.", operator());
 
         ColumnMetadata columnDef = table.getExistingColumn(entity);
+
+        if (udtPath != null)
+            return new SingleColumnRestriction.UdtFieldRestriction.Like(columnDef, udtPath, operator, udtFieldTerm(columnDef, table, boundNames));
+
         Term term = toTerm(toReceivers(columnDef), value, table.keyspace, boundNames);
 
         return new SingleColumnRestriction.LikeRestriction(columnDef, operator, term);
@@ -373,6 +452,9 @@ public final class SingleColumnRelation extends Relation
     @Override
     protected Restriction newAnalyzerMatchesRestriction(TableMetadata table, VariableSpecifications boundNames)
     {
+        if (udtPath != null)
+            throw invalidRequest("%s is not supported on UDT field paths", operator());
+
         if (mapKey != null)
             throw invalidRequest("%s can't be used with collections.", operator());
 

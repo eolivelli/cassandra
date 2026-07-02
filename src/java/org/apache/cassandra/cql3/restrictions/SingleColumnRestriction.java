@@ -19,6 +19,7 @@ package org.apache.cassandra.cql3.restrictions;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -26,6 +27,8 @@ import java.util.Map;
 
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.cql3.MarkerOrTerms;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.QueryOptions;
@@ -33,6 +36,8 @@ import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.Terms;
 import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.statements.Bound;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.MultiClusteringBuilder;
 import org.apache.cassandra.db.filter.ANNOptions;
 import org.apache.cassandra.db.filter.IndexHints;
@@ -1068,7 +1073,7 @@ public abstract class SingleColumnRestriction implements SingleRestriction
          * @param value the bound value for the LIKE operation
          * @return  Pair containing the inferred LIKE subtype and the value with wildcards removed
          */
-        private static Pair<Operator, ByteBuffer> makeSpecific(ByteBuffer value)
+        static Pair<Operator, ByteBuffer> makeSpecific(ByteBuffer value)
         {
             Operator operator;
             int beginIndex = value.position();
@@ -1553,6 +1558,333 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         protected boolean isSupportedBy(Index index)
         {
             return index.supportsExpression(columnDef, Operator.ANALYZER_MATCHES);
+        }
+    }
+
+    /**
+     * A restriction on a field nested inside a UDT column, of the form
+     * {@code column.field[.field]* OPERATOR value}, e.g. {@code address.city = 'Paris'} or
+     * {@code address.geo.lat >= 48.0} (opensearch-catchup W2-T3, nested-data stage N1).
+     * <p>
+     * These restrictions produce {@link RowFilter.FieldPathExpression}s. They are index-supported iff some index
+     * (SAI on the same column + path) supports that expression; otherwise they require {@code ALLOW FILTERING},
+     * in which case the expression is evaluated by the row filter alone.
+     */
+    public static abstract class UdtFieldRestriction extends SingleColumnRestriction
+    {
+        /** The field names, only used for error messages and {@code toString}. */
+        protected final List<FieldIdentifier> path;
+
+        /** The positions of the addressed fields inside their enclosing UDT, from the column type down. */
+        protected final int[] fieldPositions;
+
+        /** The type of the terminal field. */
+        protected final AbstractType<?> fieldType;
+
+        protected UdtFieldRestriction(ColumnMetadata columnDef, List<FieldIdentifier> path)
+        {
+            super(columnDef);
+            assert path != null && !path.isEmpty();
+            this.path = path;
+            this.fieldPositions = IndexTarget.resolvePathPositions(columnDef.type, path, columnDef.name);
+            this.fieldType = IndexTarget.resolvePathType(columnDef.type, path, columnDef.name);
+        }
+
+        protected String pathAsString()
+        {
+            StringBuilder sb = new StringBuilder(columnDef.name.toCQLString());
+            for (FieldIdentifier field : path)
+                sb.append('.').append(ColumnIdentifier.maybeQuote(field.toString()));
+            return sb.toString();
+        }
+
+        @Override
+        public boolean shouldMerge(SingleRestriction other)
+        {
+            // Only merge with another field restriction addressing the same path: restrictions on different
+            // field paths of the same column (e.g. address.city = ... AND address.zip = ...) are independent
+            // conjuncts, as are a whole-column restriction and a field restriction.
+            return other instanceof UdtFieldRestriction
+                   && Arrays.equals(fieldPositions, ((UdtFieldRestriction) other).fieldPositions);
+        }
+
+        @Override
+        boolean canBeConvertedToMultiColumnRestriction()
+        {
+            return false;
+        }
+
+        @Override
+        MultiColumnRestriction toMultiColumnRestriction()
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public MultiClusteringBuilder appendTo(MultiClusteringBuilder builder, QueryOptions options)
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        /**
+         * @return a value-less {@link RowFilter.FieldPathExpression} with the given operator, used only to probe
+         * {@link Index#supportsExpression(RowFilter.Expression)}.
+         */
+        protected RowFilter.FieldPathExpression probe(Operator operator)
+        {
+            return new RowFilter.FieldPathExpression(columnDef, fieldPositions, operator, ByteBufferUtil.EMPTY_BYTE_BUFFER);
+        }
+
+        /**
+         * @return the analyzer of the index best supporting the given expression, if any, so that
+         * coordinator-side filtering stays consistent with the index behaviour (e.g. case-insensitive indexes).
+         */
+        @Nullable
+        protected Index.Analyzer analyzerFor(IndexRegistry indexRegistry, IndexHints indexHints, RowFilter.FieldPathExpression expression)
+        {
+            return indexHints.getBestIndexFor(indexRegistry.listIndexes(), index -> index.supportsExpression(expression), false)
+                             .flatMap(index -> index.getAnalyzer(expression.getIndexValue()))
+                             .orElse(null);
+        }
+
+        /**
+         * An equality restriction on a UDT field path: {@code column.field[.field]* = value}.
+         */
+        public static final class Eq extends UdtFieldRestriction
+        {
+            private final Term term;
+
+            public Eq(ColumnMetadata columnDef, List<FieldIdentifier> path, Term term)
+            {
+                super(columnDef, path);
+                this.term = term;
+            }
+
+            @Override
+            public boolean isEQ()
+            {
+                return true;
+            }
+
+            @Override
+            public void addFunctionsTo(List<Function> functions)
+            {
+                term.addFunctionsTo(functions);
+            }
+
+            @Override
+            public void addToRowFilter(RowFilter.Builder filter,
+                                       IndexRegistry indexRegistry,
+                                       QueryOptions options,
+                                       ANNOptions annOptions,
+                                       IndexHints indexHints)
+            {
+                ByteBuffer value = term.bindAndGet(options);
+                RowFilter.FieldPathExpression expression = new RowFilter.FieldPathExpression(columnDef, fieldPositions, Operator.EQ, value);
+                Index.Analyzer analyzer = analyzerFor(indexRegistry, indexHints, expression);
+                filter.add(analyzer == null
+                           ? expression
+                           : new RowFilter.FieldPathExpression(columnDef, fieldPositions, Operator.EQ, value, analyzer));
+            }
+
+            @Override
+            public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+            {
+                throw invalidRequest(EQRestriction.CANNOT_BE_MERGED_ERROR, pathAsString());
+            }
+
+            @Override
+            protected boolean isSupportedBy(Index index)
+            {
+                return index.supportsExpression(probe(Operator.EQ));
+            }
+
+            @Override
+            public String toString()
+            {
+                return String.format("EQ(%s)", pathAsString());
+            }
+        }
+
+        /**
+         * A slice and/or exclusion (NEQ) restriction on a UDT field path, e.g.
+         * {@code column.field > x AND column.field <= y AND column.field != z}.
+         */
+        public static final class Slice extends UdtFieldRestriction
+        {
+            private final TermSlice slice;
+            private final List<MarkerOrTerms> skippedValues; // values passed in !=
+
+            private Slice(ColumnMetadata columnDef, List<FieldIdentifier> path, TermSlice slice, List<MarkerOrTerms> skippedValues)
+            {
+                super(columnDef, path);
+                this.slice = slice;
+                this.skippedValues = skippedValues;
+            }
+
+            public static Slice fromBound(ColumnMetadata columnDef, List<FieldIdentifier> path, Bound bound, boolean inclusive, Term term)
+            {
+                return new Slice(columnDef, path, TermSlice.newInstance(bound, inclusive, term), Collections.emptyList());
+            }
+
+            public static Slice fromSkippedValues(ColumnMetadata columnDef, List<FieldIdentifier> path, MarkerOrTerms skippedValues)
+            {
+                return new Slice(columnDef, path, TermSlice.UNBOUNDED, Collections.singletonList(skippedValues));
+            }
+
+            @Override
+            public boolean isSlice()
+            {
+                return true;
+            }
+
+            @Override
+            public boolean hasBound(Bound b)
+            {
+                return slice.hasBound(b);
+            }
+
+            @Override
+            public boolean isInclusive(Bound b)
+            {
+                return slice.isInclusive(b);
+            }
+
+            @Override
+            public void addFunctionsTo(List<Function> functions)
+            {
+                slice.addFunctionsTo(functions);
+            }
+
+            @Override
+            public void addToRowFilter(RowFilter.Builder filter,
+                                       IndexRegistry indexRegistry,
+                                       QueryOptions options,
+                                       ANNOptions annOptions,
+                                       IndexHints indexHints)
+            {
+                for (Bound b : Bound.values())
+                    if (hasBound(b))
+                        filter.add(new RowFilter.FieldPathExpression(columnDef, fieldPositions, slice.getIndexOperator(b), slice.bound(b).bindAndGet(options)));
+
+                for (MarkerOrTerms markerOrTerms : skippedValues)
+                {
+                    for (ByteBuffer value : markerOrTerms.bindAndGet(options, columnDef.name))
+                        filter.add(new RowFilter.FieldPathExpression(columnDef, fieldPositions, Operator.NEQ, value));
+                }
+            }
+
+            @Override
+            public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+            {
+                checkTrue(otherRestriction.isSlice(),
+                          "Column \"%s\" cannot be restricted by both an equality and an inequality relation",
+                          pathAsString());
+
+                // shouldMerge only allows merging with a UdtFieldRestriction on the same path
+                Slice otherSlice = (Slice) otherRestriction;
+
+                checkFalse(hasBound(Bound.START) && otherSlice.hasBound(Bound.START),
+                           "More than one restriction was found for the start bound on %s", pathAsString());
+
+                checkFalse(hasBound(Bound.END) && otherSlice.hasBound(Bound.END),
+                           "More than one restriction was found for the end bound on %s", pathAsString());
+
+                List<MarkerOrTerms> newSkippedValues = new ArrayList<>(skippedValues.size() + otherSlice.skippedValues.size());
+                newSkippedValues.addAll(skippedValues);
+                newSkippedValues.addAll(otherSlice.skippedValues);
+                return new Slice(columnDef, path, slice.merge(otherSlice.slice), newSkippedValues);
+            }
+
+            @Override
+            protected boolean isSupportedBy(Index index)
+            {
+                boolean supportsSlice = (slice.hasBound(Bound.START) && index.supportsExpression(probe(slice.getIndexOperator(Bound.START))))
+                                        || (slice.hasBound(Bound.END) && index.supportsExpression(probe(slice.getIndexOperator(Bound.END))));
+                boolean supportsNeq = index.supportsExpression(probe(Operator.NEQ));
+                return supportsSlice || !skippedValues.isEmpty() && supportsNeq;
+            }
+
+            @Override
+            public String toString()
+            {
+                return String.format("SLICE{%s, %s, NOT IN %s}", pathAsString(), slice, skippedValues);
+            }
+        }
+
+        /**
+         * A LIKE restriction on a UDT field path: {@code column.field[.field]* LIKE 'prefix%'}. Like whole-column
+         * LIKE restrictions, these strictly require a supporting index.
+         */
+        public static final class Like extends UdtFieldRestriction
+        {
+            private final Operator operator;
+            private final Term value;
+
+            public Like(ColumnMetadata columnDef, List<FieldIdentifier> path, Operator operator, Term value)
+            {
+                super(columnDef, path);
+                this.operator = operator;
+                this.value = value;
+            }
+
+            @Override
+            public boolean isLIKE()
+            {
+                return true;
+            }
+
+            @Override
+            public void addFunctionsTo(List<Function> functions)
+            {
+                value.addFunctionsTo(functions);
+            }
+
+            @Override
+            public void addToRowFilter(RowFilter.Builder filter,
+                                       IndexRegistry indexRegistry,
+                                       QueryOptions options,
+                                       ANNOptions annOptions,
+                                       IndexHints indexHints)
+            {
+                Pair<Operator, ByteBuffer> operation = LikeRestriction.makeSpecific(value.bindAndGet(options));
+
+                RowFilter.FieldPathExpression expression =
+                    new RowFilter.FieldPathExpression(columnDef, fieldPositions, operation.left, operation.right);
+
+                // there must be a suitable index for LIKE_XXX expressions
+                indexHints.getBestIndexFor(indexRegistry.listIndexes(), index -> index.supportsExpression(expression), false)
+                          .orElseThrow(() -> {
+                              // If the path has an index that only supports prefix LIKE restrictions (e.g. SAI),
+                              // give a more specific error message for the unsupported LIKE variants.
+                              if (operation.left != Operator.LIKE_PREFIX
+                                  && indexHints.getBestIndexFor(indexRegistry.listIndexes(),
+                                                                index -> index.supportsExpression(probe(Operator.LIKE_PREFIX)),
+                                                                false).isPresent())
+                                  return invalidRequest(LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, pathAsString());
+                              return invalidRequest("%s is only supported on properly indexed columns", expression);
+                          });
+
+                filter.add(expression);
+            }
+
+            @Override
+            public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+            {
+                throw invalidRequest("%s cannot be restricted by more than one relation if it includes a %s", pathAsString(), operator);
+            }
+
+            @Override
+            protected boolean isSupportedBy(Index index)
+            {
+                return index.supportsExpression(probe(operator));
+            }
+
+            @Override
+            public String toString()
+            {
+                return String.format("%s(%s)", operator, pathAsString());
+            }
         }
     }
 }

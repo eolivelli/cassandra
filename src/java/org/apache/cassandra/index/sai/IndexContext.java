@@ -19,6 +19,7 @@
 package org.apache.cassandra.index.sai;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -56,9 +57,11 @@ import org.apache.cassandra.db.marshal.InetAddressType;
 import org.apache.cassandra.db.marshal.IntegerType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
+import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.IPartitioner;
@@ -87,6 +90,7 @@ import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -138,6 +142,16 @@ public class IndexContext
     private final TableId tableId;
     private final ColumnMetadata column;
     private final IndexTarget.Type indexType;
+
+    /**
+     * For indexes targeting a field nested inside a UDT column (e.g. {@code address.city}), the positions of the
+     * addressed fields inside their enclosing UDT, from the column's type down to the terminal field; {@code null}
+     * for regular whole-column indexes. When present, {@link #validator} is the terminal field type and
+     * {@link #getValueOf} extracts the field value from the row (opensearch-catchup W2-T4, nested-data stage N1).
+     */
+    @Nullable
+    private final int[] fieldPath;
+
     private final AbstractType<?> validator;
     private final ColumnFamilyStore cfs;
 
@@ -173,6 +187,20 @@ public class IndexContext
                         IndexMetadata config,
                         @Nonnull ColumnFamilyStore cfs)
     {
+        this(keyspace, table, tableId, partitionKeyType, clusteringComparator, column, indexType, null, config, cfs);
+    }
+
+    public IndexContext(@Nonnull String keyspace,
+                        @Nonnull String table,
+                        @Nonnull TableId tableId,
+                        @Nonnull AbstractType<?> partitionKeyType,
+                        @Nonnull ClusteringComparator clusteringComparator,
+                        @Nonnull ColumnMetadata column,
+                        @Nonnull IndexTarget.Type indexType,
+                        @Nullable int[] fieldPath,
+                        IndexMetadata config,
+                        @Nonnull ColumnFamilyStore cfs)
+    {
         this.keyspace = keyspace;
         this.table = table;
         this.tableId = tableId;
@@ -180,9 +208,14 @@ public class IndexContext
         this.clusteringComparator = clusteringComparator;
         this.column = column;
         this.indexType = indexType;
+        this.fieldPath = fieldPath != null && fieldPath.length > 0 ? fieldPath : null;
         this.config = config;
         this.viewManager = new IndexViewManager(this);
-        this.validator = TypeUtil.cellValueType(column, indexType);
+        // For UDT field-path targets everything downstream of the value extraction (trie vs BKD selection,
+        // analyzers, memtable/on-disk encodings, supported operators) works on the terminal field type.
+        this.validator = this.fieldPath == null
+                         ? TypeUtil.cellValueType(column, indexType)
+                         : RowFilter.FieldPathExpression.resolveTerminalType(column, this.fieldPath);
         this.cfs = cfs;
         this.version = Version.current(keyspace);
         this.primaryKeyFactory = version.onDiskFormat().newPrimaryKeyFactory(clusteringComparator);
@@ -223,13 +256,16 @@ public class IndexContext
             this.columnQueryMetrics = null;
         }
 
+        // For field-path targets the indexed terms are the terminal field values, so the frozen-blob limit only
+        // applies if the terminal type itself is a frozen composite.
+        boolean frozenTerms = this.fieldPath == null ? isFrozen() : TypeUtil.isFrozen(validator);
         // The per-index 'max_term_size' option, when set, overrides the global per-type default cap.
         int maxTermSizeOption = indexWriterConfig.getMaxTermSize();
         this.maxTermSize = maxTermSizeOption > 0
                            ? maxTermSizeOption
                            : isVector() ? MAX_VECTOR_TERM_SIZE
                                         : isAnalyzed ? MAX_ANALYZED_SIZE
-                                                     : isFrozen() ? MAX_FROZEN_TERM_SIZE : MAX_STRING_TERM_SIZE;
+                                                     : frozenTerms ? MAX_FROZEN_TERM_SIZE : MAX_STRING_TERM_SIZE;
 
 
         logger.debug(logMessage("Initialized index context with index writer config: {}"), indexWriterConfig);
@@ -594,6 +630,31 @@ public class IndexContext
         return validator;
     }
 
+    /**
+     * @return whether this index targets a field nested inside a UDT column rather than the whole column
+     */
+    public boolean hasFieldPath()
+    {
+        return fieldPath != null;
+    }
+
+    /**
+     * @return the UDT field positions of the index target path, or {@code null} for whole-column indexes
+     */
+    @Nullable
+    public int[] fieldPath()
+    {
+        return fieldPath;
+    }
+
+    /**
+     * @return whether this index targets exactly the given UDT field path
+     */
+    public boolean matchesFieldPath(int[] otherPath)
+    {
+        return Arrays.equals(fieldPath, otherPath);
+    }
+
     public boolean isNonFrozenCollection()
     {
         return TypeUtil.isNonFrozenCollection(column.type);
@@ -851,17 +912,22 @@ public class IndexContext
         if (row == null)
             return null;
 
+        ByteBuffer value;
         switch (column.kind)
         {
             case PARTITION_KEY:
                 if (key == null)
                     return null;
-                return partitionKeyType instanceof CompositeType
-                       ? CompositeType.extractComponent(key.getKey(), column.position())
-                       : key.getKey();
+                value = partitionKeyType instanceof CompositeType
+                        ? CompositeType.extractComponent(key.getKey(), column.position())
+                        : key.getKey();
+                break;
             case CLUSTERING:
                 // skip indexing of static clustering when regular column is indexed
-                return row.isStatic() ? null : row.clustering().bufferAt(column.position());
+                if (row.isStatic())
+                    return null;
+                value = row.clustering().bufferAt(column.position());
+                break;
 
             // treat static cell retrieval the same was as regular
             // only if row kind is STATIC otherwise return null
@@ -869,12 +935,29 @@ public class IndexContext
                 if (!row.isStatic())
                     return null;
             case REGULAR:
+                if (fieldPath != null && column.isComplex())
+                {
+                    // Non-frozen UDT column: the first path hop addresses a field cell directly by its cell path;
+                    // any deeper hops walk the (frozen) field value.
+                    Cell<?> cell = row.getCell(column, CellPath.create(ByteBufferUtil.bytes((short) fieldPath[0])));
+                    if (cell == null || !cell.isLive(nowInSecs))
+                        return null;
+                    AbstractType<?> fieldType = ((UserType) column.type.unwrap()).fieldType(fieldPath[0]);
+                    return RowFilter.FieldPathExpression.walkFieldPath(fieldType, cell.buffer(), fieldPath, 1);
+                }
                 Cell cell = row.getCell(column);
-                return cell == null || !cell.isLive(nowInSecs) ? null : cell.buffer();
+                value = cell == null || !cell.isLive(nowInSecs) ? null : cell.buffer();
+                break;
 
             default:
                 return null;
         }
+
+        if (value == null || fieldPath == null)
+            return value;
+
+        // Frozen UDT column (or UDT-typed primary key column): walk the serialized value along the field path.
+        return RowFilter.FieldPathExpression.walkFieldPath(column.type, value, fieldPath, 0);
     }
 
     public Iterator<ByteBuffer> getValuesOf(Row row, long nowInSecs)
@@ -966,6 +1049,7 @@ public class IndexContext
 
         return Objects.equals(column, other.column) &&
                Objects.equals(indexType, other.indexType) &&
+               Arrays.equals(fieldPath, other.fieldPath) &&
                Objects.equals(config, other.config) &&
                Objects.equals(partitionKeyType, other.partitionKeyType) &&
                Objects.equals(clusteringComparator, other.clusteringComparator);
@@ -973,7 +1057,7 @@ public class IndexContext
 
     public int hashCode()
     {
-        return Objects.hash(column, indexType, config, partitionKeyType, clusteringComparator);
+        return Objects.hash(column, indexType, Arrays.hashCode(fieldPath), config, partitionKeyType, clusteringComparator);
     }
 
     /**

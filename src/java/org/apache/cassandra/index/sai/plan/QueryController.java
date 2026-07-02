@@ -259,6 +259,12 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         if (index != null)
             return index.getIndexContext();
 
+        // For an unindexed FIELD_PATH expression the "fake" context must still be path-aware so that
+        // FilterTree post-filtering extracts and compares the addressed field value.
+        int[] fieldPath = expression instanceof RowFilter.FieldPathExpression
+                          ? ((RowFilter.FieldPathExpression) expression).path()
+                          : null;
+
         return new IndexContext(cfs.metadata().keyspace,
                                 cfs.metadata().name,
                                 cfs.metadata().id,
@@ -266,6 +272,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                                 cfs.metadata().comparator,
                                 expression.column(),
                                 determineIndexTargetType(expression),
+                                fieldPath,
                                 null,
                                 cfs);
     }
