@@ -333,7 +333,7 @@ public class GroupScanExecutor
      * @param indexGroups the per-term counts of the non-conflicted postings
      * @return the merged per-term counts, in ascending raw term byte order
      */
-    private static List<TermCount> resolveConflicts(QueryController controller,
+    public static List<TermCount> resolveConflicts(QueryController controller,
                                                     ReadCommand command,
                                                     QueryContext queryContext,
                                                     ReadExecutionController executionController,
@@ -408,18 +408,18 @@ public class GroupScanExecutor
      * Collects the conflicted (possibly-stale) posting primary keys of an exact-staleness scan, deduplicated
      * (a key conflicted in several sources is verified exactly once) and bounded by {@code max_conflict_rows}.
      */
-    private static final class ConflictSink
+    public static final class ConflictSink
     {
-        final TreeSet<PrimaryKey> keys = new TreeSet<>();
-        final int limit;
-        boolean overflowed;
+        public final TreeSet<PrimaryKey> keys = new TreeSet<>();
+        public final int limit;
+        public boolean overflowed;
 
-        ConflictSink(int limit)
+        public ConflictSink(int limit)
         {
             this.limit = limit;
         }
 
-        void add(PrimaryKey key)
+        public void add(PrimaryKey key)
         {
             if (overflowed)
                 return;
@@ -433,11 +433,29 @@ public class GroupScanExecutor
      * the counts of equal terms. If more than {@code maxGroups} distinct groups are found, the scan stops early and
      * the returned list has {@code maxGroups + 1} entries, which the caller reports as an overflow.
      */
-    private static List<TermCount> mergeAndAggregate(List<CloseableIterator<TermCount>> sources, int maxGroups)
+    public static List<TermCount> mergeAndAggregate(List<CloseableIterator<TermCount>> sources, int maxGroups)
     {
         List<TermCount> groups = new ArrayList<>();
+        Iterator<TermCount> merged = mergedTermCounts(sources);
+        while (merged.hasNext())
+        {
+            groups.add(merged.next());
+            if (groups.size() > maxGroups)
+                break;
+        }
+        return groups;
+    }
+
+    /**
+     * K-way merges the per-source {@code (term, count)} streams (each in ascending raw term byte order) into a
+     * single stream in ascending term order, summing the counts of equal terms. Used directly (without
+     * materializing the merged terms) by scans that fold the stream into bounded structures, e.g. the facet
+     * top-{@code shard_size} heaps.
+     */
+    public static Iterator<TermCount> mergedTermCounts(List<CloseableIterator<TermCount>> sources)
+    {
         if (sources.isEmpty())
-            return groups;
+            return Collections.emptyIterator();
 
         Comparator<TermCount> comparator = (a, b) -> ByteBufferUtil.compareUnsigned(a.term, b.term);
         Reducer<TermCount, TermCount> reducer = new Reducer<>()
@@ -466,14 +484,7 @@ public class GroupScanExecutor
             }
         };
 
-        Iterator<TermCount> merged = MergeIterator.get(sources, comparator, reducer);
-        while (merged.hasNext())
-        {
-            groups.add(merged.next());
-            if (groups.size() > maxGroups)
-                break;
-        }
-        return groups;
+        return MergeIterator.get(sources, comparator, reducer);
     }
 
     /**
@@ -534,7 +545,7 @@ public class GroupScanExecutor
         return new PartialGroupsIterator(metadata, columns, partitions);
     }
 
-    private static DecoratedKey fabricateKey(TableMetadata metadata, long scanId, int ordinal)
+    public static DecoratedKey fabricateKey(TableMetadata metadata, long scanId, int ordinal)
     {
         ByteBuffer keyBytes = ByteBuffer.allocate(Long.BYTES + Integer.BYTES);
         keyBytes.putLong(scanId).putInt(ordinal).flip();
@@ -542,12 +553,12 @@ public class GroupScanExecutor
     }
 
     /** A per-term partial: the raw term (= grouped column value) bytes and the number of matching rows. */
-    private static final class TermCount
+    public static final class TermCount
     {
-        final ByteBuffer term;
-        final long count;
+        public final ByteBuffer term;
+        public final long count;
 
-        TermCount(ByteBuffer term, long count)
+        public TermCount(ByteBuffer term, long count)
         {
             this.term = term;
             this.count = count;
@@ -570,7 +581,7 @@ public class GroupScanExecutor
      * exact-staleness mode ({@code conflicts != null}), postings whose primary key is possibly stale are diverted
      * into the conflict sink instead of being counted.
      */
-    private static final class SegmentTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
+    public static final class SegmentTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
     {
         private final AbstractBounds<PartitionPosition> keyRange;
         private final boolean unrestricted;
@@ -584,7 +595,7 @@ public class GroupScanExecutor
         private final PrimaryKeyMap primaryKeyMap;
         private final QueryContext queryContext;
 
-        SegmentTermCountIterator(SSTableIndex sstableIndex,
+        public SegmentTermCountIterator(SSTableIndex sstableIndex,
                                  Segment segment,
                                  AbstractBounds<PartitionPosition> keyRange,
                                  boolean unrestricted,
@@ -673,7 +684,7 @@ public class GroupScanExecutor
      * exact-staleness mode ({@code conflicts != null}), postings whose primary key is possibly stale are diverted
      * into the conflict sink instead of being counted.
      */
-    private static final class MemtableTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
+    public static final class MemtableTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
     {
         private final AbstractBounds<PartitionPosition> keyRange;
         private final boolean unrestricted;
@@ -684,7 +695,7 @@ public class GroupScanExecutor
         private final QueryContext queryContext;
         private final Iterator<Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>>> terms;
 
-        MemtableTermCountIterator(MemtableIndex memtableIndex,
+        public MemtableTermCountIterator(MemtableIndex memtableIndex,
                                   AbstractBounds<PartitionPosition> keyRange,
                                   boolean unrestricted,
                                   QueryContext queryContext,
@@ -733,13 +744,13 @@ public class GroupScanExecutor
     /**
      * An {@link UnfilteredPartitionIterator} over the synthetic per-group partitions, in partition key order.
      */
-    private static final class PartialGroupsIterator extends AbstractIterator<UnfilteredRowIterator> implements UnfilteredPartitionIterator
+    public static final class PartialGroupsIterator extends AbstractIterator<UnfilteredRowIterator> implements UnfilteredPartitionIterator
     {
         private final TableMetadata metadata;
         private final RegularAndStaticColumns columns;
         private final Iterator<Map.Entry<DecoratedKey, Row>> partitions;
 
-        PartialGroupsIterator(TableMetadata metadata, RegularAndStaticColumns columns, TreeMap<DecoratedKey, Row> partitions)
+        public PartialGroupsIterator(TableMetadata metadata, RegularAndStaticColumns columns, TreeMap<DecoratedKey, Row> partitions)
         {
             this.metadata = metadata;
             this.columns = columns;

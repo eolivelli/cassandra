@@ -76,6 +76,7 @@ import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Bounds;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SSTableIndex;
@@ -95,6 +96,7 @@ import org.apache.cassandra.index.sai.utils.RangeUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.CloseableIterator;
@@ -837,6 +839,26 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     {
         return cfs.indexManager.getBestIndexFor(expression, command.rowFilter().indexHints, StorageAttachedIndex.class)
                                .orElse(null);
+    }
+
+    /**
+     * Returns the {@link IndexContext} of the SAI index on the given column, used by facet scans (which read the
+     * ordered term dictionaries of several indexed columns in a single query; only the first facet's column is
+     * described by a filter expression/orderer). Returns {@code null} if the column has no SAI index.
+     */
+    @Nullable
+    public IndexContext indexContextFor(ColumnMetadata column)
+    {
+        for (Index index : cfs.indexManager.listIndexes())
+        {
+            if (index instanceof StorageAttachedIndex)
+            {
+                IndexContext context = ((StorageAttachedIndex) index).getIndexContext();
+                if (column.equals(context.getDefinition()))
+                    return context;
+            }
+        }
+        return null;
     }
 
     // Note: This method assumes that the selects method has already been called for the

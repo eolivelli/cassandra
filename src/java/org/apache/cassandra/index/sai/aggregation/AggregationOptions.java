@@ -49,6 +49,10 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
  *   <li>{@code max_conflict_rows} (staleness {@code 'exact'} only): maximum number of possibly-stale rows the
  *   replicas may verify (default {@value #DEFAULT_MAX_CONFLICT_ROWS}); the query fails when exceeded, suggesting
  *   mode {@code 'rows'}.</li>
+ *   <li>{@code max_buckets} ({@code FACET} queries only): maximum total number of facet buckets the query may
+ *   produce, enforced replica-side and in the coordinator's final reduce (default {@value #DEFAULT_MAX_BUCKETS},
+ *   matching the OpenSearch {@code search.max_buckets} default); the query fails when exceeded. For facet queries
+ *   {@code staleness} applies as for GROUP BY pushdown, while {@code mode} and {@code max_groups} do not apply.</li>
  * </ul>
  */
 public class AggregationOptions
@@ -57,17 +61,24 @@ public class AggregationOptions
     public static final String STALENESS_OPTION = "staleness";
     public static final String MAX_GROUPS_OPTION = "max_groups";
     public static final String MAX_CONFLICT_ROWS_OPTION = "max_conflict_rows";
+    public static final String MAX_BUCKETS_OPTION = "max_buckets";
 
     public static final int DEFAULT_MAX_GROUPS = 65536;
     public static final int DEFAULT_MAX_CONFLICT_ROWS = 65536;
 
-    public static final String UNKNOWN_OPTION_ERROR = "Unknown aggregation_options key '%s'; supported keys are: mode, staleness, max_groups, max_conflict_rows";
+    /** Default facet bucket budget, matching the OpenSearch {@code search.max_buckets} default. */
+    public static final int DEFAULT_MAX_BUCKETS = 65536;
+
+    public static final String UNKNOWN_OPTION_ERROR = "Unknown aggregation_options key '%s'; supported keys are: mode, staleness, max_groups, max_conflict_rows, max_buckets";
     public static final String INVALID_MODE_ERROR = "Invalid aggregation_options mode '%s'; supported values are: auto, rows, index";
     public static final String INVALID_STALENESS_ERROR = "Invalid aggregation_options staleness '%s'; supported values are: exact, assume_immutable";
     public static final String INVALID_MAX_GROUPS_ERROR = "Invalid aggregation_options max_groups '%s'; must be a positive integer";
     public static final String INVALID_MAX_CONFLICT_ROWS_ERROR = "Invalid aggregation_options max_conflict_rows '%s'; must be a positive integer";
+    public static final String INVALID_MAX_BUCKETS_ERROR = "Invalid aggregation_options max_buckets '%s'; must be a positive integer";
     public static final String MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR =
         "aggregation_options max_conflict_rows only applies to mode 'index' with staleness 'exact'";
+    public static final String MAX_BUCKETS_REQUIRES_FACETS_ERROR =
+        "aggregation_options max_buckets only applies to SELECT statements with FACET clauses";
 
     public enum Mode
     {
@@ -83,28 +94,58 @@ public class AggregationOptions
     public final Staleness staleness;
     public final int maxGroups;
     public final int maxConflictRows;
+    public final int maxBuckets;
 
-    private AggregationOptions(Mode mode, Staleness staleness, int maxGroups, int maxConflictRows)
+    /** Whether {@code mode} was explicitly provided (it does not apply to facet queries). */
+    public final boolean modeSpecified;
+
+    /** Whether {@code max_groups} was explicitly provided (it does not apply to facet queries). */
+    public final boolean maxGroupsSpecified;
+
+    /** Whether {@code max_conflict_rows} was explicitly provided (its applicability is statement-dependent). */
+    public final boolean maxConflictRowsSpecified;
+
+    /** Whether {@code max_buckets} was explicitly provided (it only applies to facet queries). */
+    public final boolean maxBucketsSpecified;
+
+    private AggregationOptions(Mode mode,
+                               boolean modeSpecified,
+                               Staleness staleness,
+                               int maxGroups,
+                               boolean maxGroupsSpecified,
+                               int maxConflictRows,
+                               boolean maxConflictRowsSpecified,
+                               int maxBuckets,
+                               boolean maxBucketsSpecified)
     {
         this.mode = mode;
+        this.modeSpecified = modeSpecified;
         this.staleness = staleness;
         this.maxGroups = maxGroups;
+        this.maxGroupsSpecified = maxGroupsSpecified;
         this.maxConflictRows = maxConflictRows;
+        this.maxConflictRowsSpecified = maxConflictRowsSpecified;
+        this.maxBuckets = maxBuckets;
+        this.maxBucketsSpecified = maxBucketsSpecified;
     }
 
     /**
-     * Parses and validates the {@code aggregation_options} map of a {@code SELECT ... WITH} clause.
+     * Parses and validates the {@code aggregation_options} map of a {@code SELECT ... WITH} clause. Option
+     * combination checks that depend on the statement shape (GROUP BY pushdown vs FACET) are done by
+     * {@code SelectStatement}/{@code FacetQueryPlan} at preparation time.
      *
      * @param map the user-provided options
      * @return the parsed options
-     * @throws InvalidRequestException if any option is unknown or invalid, or if the option combination is invalid
+     * @throws InvalidRequestException if any option is unknown or invalid
      */
     public static AggregationOptions fromMap(Map<String, String> map)
     {
         Mode mode = Mode.AUTO;
         Staleness staleness = Staleness.EXACT;
-        int maxGroups = DEFAULT_MAX_GROUPS;
+        Integer maxGroups = null;
         Integer maxConflictRows = null;
+        Integer maxBuckets = null;
+        boolean modeSpecified = false;
 
         for (Map.Entry<String, String> entry : map.entrySet())
         {
@@ -114,6 +155,7 @@ public class AggregationOptions
             {
                 case MODE_OPTION:
                     mode = parseEnum(Mode.class, value, INVALID_MODE_ERROR);
+                    modeSpecified = true;
                     break;
                 case STALENESS_OPTION:
                     staleness = parseEnum(Staleness.class, value, INVALID_STALENESS_ERROR);
@@ -124,16 +166,23 @@ public class AggregationOptions
                 case MAX_CONFLICT_ROWS_OPTION:
                     maxConflictRows = parsePositiveInt(value, INVALID_MAX_CONFLICT_ROWS_ERROR);
                     break;
+                case MAX_BUCKETS_OPTION:
+                    maxBuckets = parsePositiveInt(value, INVALID_MAX_BUCKETS_ERROR);
+                    break;
                 default:
                     throw new InvalidRequestException(String.format(UNKNOWN_OPTION_ERROR, entry.getKey()));
             }
         }
 
-        if (maxConflictRows != null && (mode != Mode.INDEX || staleness != Staleness.EXACT))
-            throw new InvalidRequestException(MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
-
-        return new AggregationOptions(mode, staleness, maxGroups,
-                                      maxConflictRows == null ? DEFAULT_MAX_CONFLICT_ROWS : maxConflictRows);
+        return new AggregationOptions(mode,
+                                      modeSpecified,
+                                      staleness,
+                                      maxGroups == null ? DEFAULT_MAX_GROUPS : maxGroups,
+                                      maxGroups != null,
+                                      maxConflictRows == null ? DEFAULT_MAX_CONFLICT_ROWS : maxConflictRows,
+                                      maxConflictRows != null,
+                                      maxBuckets == null ? DEFAULT_MAX_BUCKETS : maxBuckets,
+                                      maxBuckets != null);
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> clazz, String value, String error)
