@@ -22,9 +22,10 @@ CQL-integration tests, validated after merge (JDK 22, `ant testclasslist`).
 | `POSITIONS` component (`index_positions` option): write path + sequential reader | W3-T7 | `9faa1352f9` |
 | Pseudo-function relation grammar (`col : fn(...)`) + `any('…')`/`all('…')` (`MATCH_ANY`) | W3-T5 | `95c7768b77` |
 | Full `LIKE` (`%x%`, `%x`, `a%b`) + `col : fuzzy/regexp/wildcard(...)` over the automaton engine, expansion guardrail | W3-T8 | `d0ec7ee75d` |
+| Phrase queries `col : phrase('…')` — positions-verified intersection, per-segment fallback + re-analysis post-filter, Lucene match_phrase semantics | W3-phrase | `ed6c93d3fd` |
 
 ## In progress
-- Phrase queries: `col : phrase('…')` — token intersection + POSITIONS adjacency verification, re-analysis post-filter fallback.
+- FACET engine core: `FACET name AS terms(col,N) AGGREGATE (…)` — FacetSpec, segment aggregator on the Stage-1 scan, top-N over-fetch + coordinator reduce.
 
 ## Remaining (per docs/sai-parity/ specs)
 - **W1 Stage 2**: FACET engine (`FACET name AS terms(col,N) AGGREGATE (…)`) — segment aggregator framework, partial/final reduce, verb pair; then histogram/range/cardinality(HLL++)/percentiles(t-digest); star-tree sketch (Stage 3).
