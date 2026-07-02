@@ -210,7 +210,11 @@ public abstract class SegmentBuilder
 
         private boolean writeFrequencies()
         {
-            return !(analyzer instanceof NoOpAnalyzer) && components.version().onOrAfter(Version.BM25_EARLIEST);
+            // Frequencies are only written for analyzed indexes on BM25-capable format versions, and can be
+            // explicitly disabled with the 'enable_term_frequencies': 'false' index option (match_only_text analog).
+            return !(analyzer instanceof NoOpAnalyzer)
+                   && components.version().onOrAfter(Version.BM25_EARLIEST)
+                   && components.context().termFrequenciesEnabled();
         }
 
         public boolean isEmpty()
@@ -233,7 +237,9 @@ public abstract class SegmentBuilder
         @Override
         protected void flushInternal(SegmentMetadataBuilder metadataBuilder) throws IOException
         {
-            try (InvertedIndexWriter writer = new InvertedIndexWriter(components, writeFrequencies()))
+            // DOC_LENGTHS (like frequencies) is only useful for BM25, so it is skipped when term frequencies are
+            // disabled for this index.
+            try (InvertedIndexWriter writer = new InvertedIndexWriter(components, writeFrequencies(), components.context().termFrequenciesEnabled()))
             {
                 TermsIterator termsWithPostings = ramIndexer.getTermsWithPostings(minTerm, maxTerm, byteComparableVersion);
                 var docLengths = ramIndexer.getDocLengths();

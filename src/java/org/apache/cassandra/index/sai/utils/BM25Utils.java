@@ -38,8 +38,10 @@ import org.apache.cassandra.utils.CloseableIterator;
 
 public class BM25Utils
 {
-    private static final float K1 = 1.2f;  // BM25 term frequency saturation parameter
-    private static final float B = 0.75f;  // BM25 length normalization parameter
+    // The BM25 parameters k1 (term frequency saturation) and b (length normalization) default to
+    // IndexWriterConfig.DEFAULT_BM25_K1 = 1.2 and DEFAULT_BM25_B = 0.75 and can be overridden per index via the
+    // 'bm25_k1' and 'bm25_b' index options. They are pure query-time parameters (no on-disk format impact), but
+    // index options are immutable, so changing them requires dropping and recreating the index.
 
     /**
      * Term frequencies within a single document.  All instances of a term are counted. Allows us to optimize for
@@ -160,6 +162,9 @@ public class BM25Utils
         // Calculate BM25 scores.
         // Uses a NodeQueue that avoids allocating an object for each document.
         var nodeQueue = new NodeQueue(new BoundedLongHeap(documents.size()), NodeQueue.Order.MAX_HEAP);
+        // Per-index BM25 parameters (or the defaults if the options were not set)
+        float k1 = indexContext.getIndexWriterConfig().getBm25K1();
+        float b = indexContext.getIndexWriterConfig().getBm25B();
         // Create an anonymous NodeScoreIterator that holds the logic for computing BM25
         var iter = new NodeQueue.NodeScoreIterator() {
             int current = 0;
@@ -179,7 +184,7 @@ public class BM25Utils
                 // Compute BM25 for the current document
                 return scoreDoc(documents.get(current),
                                 docStats.getFrequencies(), docStats.getDocCount(), avgDocLength,
-                                queryTerms);
+                                queryTerms, k1, b);
             }
         };
         // pushMany is an O(n) operation where n is the final size of the queue. Iterative calls to push is O(n log n).
@@ -188,7 +193,7 @@ public class BM25Utils
         return new NodeQueueDocTFIterator(nodeQueue, documents, indexContext, source, docIterator);
     }
 
-    private static float scoreDoc(DocTF doc, Map<ByteBuffer, Long> frequencies, long docCount, double avgDocLength, List<ByteBuffer> queryTerms)
+    private static float scoreDoc(DocTF doc, Map<ByteBuffer, Long> frequencies, long docCount, double avgDocLength, List<ByteBuffer> queryTerms, float k1, float b)
     {
         double score = 0.0;
         for (var queryTerm : queryTerms)
@@ -198,7 +203,7 @@ public class BM25Utils
             // we shouldn't have more hits for a term than we counted total documents
             assert df <= docCount : String.format("df=%d, totalDocs=%d", df, docCount);
 
-            double normalizedTf = tf / (tf + K1 * (1 - B + B * doc.termCount() / avgDocLength));
+            double normalizedTf = tf / (tf + k1 * (1 - b + b * doc.termCount() / avgDocLength));
             double idf = Math.log(1 + (docCount - df + 0.5) / (df + 0.5));
             double deltaScore = normalizedTf * idf;
             assert deltaScore >= 0 : String.format("BM25 score for tf=%d, df=%d, tc=%d, totalDocs=%d is %f",

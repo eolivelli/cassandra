@@ -121,7 +121,7 @@ public class TrieMemoryIndex extends MemoryIndex
         this.version = indexContext.version();
         this.keyBounds = keyBounds;
         this.primaryKeysHeapAllocations = new LongAdder();
-        this.primaryKeysAccumulator = new PrimaryKeysAccumulator(primaryKeysHeapAllocations);
+        this.primaryKeysAccumulator = new PrimaryKeysAccumulator(primaryKeysHeapAllocations, indexContext.termFrequenciesEnabled());
         this.primaryKeysRemover = new PrimaryKeysRemover(primaryKeysHeapAllocations);
         this.analyzerTransformsValue = indexContext.getAnalyzerFactory().create().transformValue();
         this.data = InMemoryTrie.longLived(TypeUtil.byteComparableVersionForTermsData(indexContext.version()), TrieMemtable.BUFFER_TYPE, indexContext.columnFamilyStore().readOrdering());
@@ -616,11 +616,18 @@ public class TrieMemoryIndex extends MemoryIndex
     static class PrimaryKeysAccumulator implements InMemoryTrie.UpsertTransformer<PrimaryKeys, PrimaryKey>
     {
         private final LongAdder heapAllocations;
+        private final boolean trackFrequencies;
         private HashSet<PrimaryKeys> seenPrimaryKeys;
 
         PrimaryKeysAccumulator(LongAdder heapAllocations)
         {
+            this(heapAllocations, true);
+        }
+
+        PrimaryKeysAccumulator(LongAdder heapAllocations, boolean trackFrequencies)
+        {
             this.heapAllocations = heapAllocations;
+            this.trackFrequencies = trackFrequencies;
         }
 
         /**
@@ -641,6 +648,18 @@ public class TrieMemoryIndex extends MemoryIndex
             {
                 existing = new PrimaryKeys();
                 heapAllocations.add(PrimaryKeys.unsharedHeapSize());
+            }
+
+            // When term frequencies are disabled ('enable_term_frequencies': 'false') we skip the frequency
+            // accounting entirely and just record presence (frequency pinned to 1), saving heap. We must still
+            // register the PrimaryKeys object with seenPrimaryKeys, since the remover uses that set during updates
+            // to avoid removing a primary key that the add-part of the same update just (re-)inserted.
+            if (!trackFrequencies)
+            {
+                if (seenPrimaryKeys != null)
+                    seenPrimaryKeys.add(existing);
+                heapAllocations.add(existing.addAndResetFrequency(neww));
+                return existing;
             }
 
             // If we are tracking PrimaryKeys via the seenPrimaryKeys set, then we need to reset the

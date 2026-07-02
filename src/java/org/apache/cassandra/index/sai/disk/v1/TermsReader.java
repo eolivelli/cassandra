@@ -79,6 +79,7 @@ public class TermsReader implements Closeable
     private final long termDictionaryRoot;
     private final Version version;
     private final ByteComparable.Version termDictionaryFileEncodingVersion;
+    private final boolean readFrequencies;
 
     public TermsReader(IndexContext indexContext,
                        FileHandle termsData,
@@ -88,8 +89,25 @@ public class TermsReader implements Closeable
                        long termsFooterPointer,
                        Version version) throws IOException
     {
+        // Legacy frequency-presence derivation, for callers that don't have per-segment metadata at hand.
+        // Segments written since the 'enable_term_frequencies' option exists should use the explicit constructor
+        // with the value of the HAS_TERM_FREQUENCIES component metadata attribute.
+        this(indexContext, termsData, termsDataEncodingVersion, postingLists, root, termsFooterPointer, version,
+             indexContext.isAnalyzed() && version.onOrAfter(Version.BM25_EARLIEST));
+    }
+
+    public TermsReader(IndexContext indexContext,
+                       FileHandle termsData,
+                       ByteComparable.Version termsDataEncodingVersion,
+                       FileHandle postingLists,
+                       long root,
+                       long termsFooterPointer,
+                       Version version,
+                       boolean readFrequencies) throws IOException
+    {
         this.indexContext = indexContext;
         this.version = version;
+        this.readFrequencies = readFrequencies;
         termDictionaryFile = termsData;
         postingsFile = postingLists;
         termDictionaryRoot = root;
@@ -374,7 +392,9 @@ public class TermsReader implements Closeable
 
     private boolean readFrequencies()
     {
-        return indexContext.isAnalyzed() && version.onOrAfter(Version.BM25_EARLIEST);
+        // Whether the postings of the segment being read interleave term frequencies. This is a per-segment
+        // property (see InvertedIndexWriter#HAS_TERM_FREQUENCIES), passed in at construction time.
+        return readFrequencies;
     }
 
     private class TermsScanner implements TermsIterator

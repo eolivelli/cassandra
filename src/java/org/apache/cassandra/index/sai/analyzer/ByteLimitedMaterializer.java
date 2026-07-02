@@ -65,18 +65,20 @@ public class ByteLimitedMaterializer
 
             List<ByteBuffer> tokens = new ArrayList<>();
             int bytesCount = 0;
+            // Per-index cap ('max_term_size' option) or the global default (IndexContext.MAX_ANALYZED_SIZE)
+            int maxAnalyzedSize = indexContext.getMaxTermSize();
             while (analyzer.hasNext())
             {
                 final ByteBuffer token = analyzer.next();
                 tokens.add(token);
                 bytesCount += token.remaining();
-                if (bytesCount >= IndexContext.MAX_ANALYZED_SIZE)
+                if (bytesCount >= maxAnalyzedSize)
                 {
                     noSpamLogger.warn(indexContext.logMessage(ANALYZED_TERM_OVERSIZE_MESSAGE),
                                       indexContext.getColumnName(),
                                       indexContext.keyValidator().getString(primaryKey.partitionKey().getKey()),
                                       FBUtilities.prettyPrintMemory(bytesCount),
-                                      FBUtilities.prettyPrintMemory(IndexContext.MAX_ANALYZED_SIZE));
+                                      FBUtilities.prettyPrintMemory(maxAnalyzedSize));
                     return List.of();
                 }
             }

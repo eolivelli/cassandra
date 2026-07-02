@@ -223,9 +223,13 @@ public class IndexContext
             this.columnQueryMetrics = null;
         }
 
-        this.maxTermSize = isVector() ? MAX_VECTOR_TERM_SIZE
-                                      : isAnalyzed ? MAX_ANALYZED_SIZE
-                                                   : isFrozen() ? MAX_FROZEN_TERM_SIZE : MAX_STRING_TERM_SIZE;
+        // The per-index 'max_term_size' option, when set, overrides the global per-type default cap.
+        int maxTermSizeOption = indexWriterConfig.getMaxTermSize();
+        this.maxTermSize = maxTermSizeOption > 0
+                           ? maxTermSizeOption
+                           : isVector() ? MAX_VECTOR_TERM_SIZE
+                                        : isAnalyzed ? MAX_ANALYZED_SIZE
+                                                     : isFrozen() ? MAX_FROZEN_TERM_SIZE : MAX_STRING_TERM_SIZE;
 
 
         logger.debug(logMessage("Initialized index context with index writer config: {}"), indexWriterConfig);
@@ -697,6 +701,26 @@ public class IndexContext
     }
 
     /**
+     * @return whether term frequencies (and per-document lengths) are stored for this index. Defaults to true;
+     * disabled via the {@code 'enable_term_frequencies': 'false'} index option (the {@code match_only_text}
+     * analog), in which case BM25 ordering is not supported.
+     */
+    public boolean termFrequenciesEnabled()
+    {
+        return indexWriterConfig.isTermFrequenciesEnabled();
+    }
+
+    /**
+     * @return the maximum indexable term size for this index, in bytes. Larger terms are skipped (with a warning)
+     * rather than truncated: the row simply isn't indexed for that term. This is either the per-index
+     * {@code 'max_term_size'} option or the global per-type default.
+     */
+    public int getMaxTermSize()
+    {
+        return maxTermSize;
+    }
+
+    /**
      * Called when index is dropped. Mark all {@link SSTableIndex} as released and per-column index files
      * will be removed when in-flight queries completed and {@code obsolete} is true.
      *
@@ -743,7 +767,8 @@ public class IndexContext
         if (op == Operator.ANALYZER_MATCHES) return isAnalyzed;
         // BM25 frequency calculations only work on non-collection columns because it assumes a 1:1 mapping from PrK
         // to frequency, but collections have mulitple documents.
-        if (op == Operator.BM25) return isAnalyzed && !isCollection();
+        // BM25 also requires stored term frequencies, which the 'enable_term_frequencies': 'false' option disables.
+        if (op == Operator.BM25) return isAnalyzed && !isCollection() && termFrequenciesEnabled();
 
         // If the column is analyzed and the operator is EQ, we need to check if the analyzer supports it.
         if (op == Operator.EQ && isAnalyzed && !analyzerFactory.supportsEquals())

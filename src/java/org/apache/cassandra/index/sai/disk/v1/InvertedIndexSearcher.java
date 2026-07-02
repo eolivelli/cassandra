@@ -51,6 +51,7 @@ import org.apache.cassandra.index.sai.disk.TermsIterator;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.postings.IntersectingPostingList;
+import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.metrics.MulticastQueryEventListeners;
 import org.apache.cassandra.index.sai.metrics.QueryEventListener;
@@ -109,12 +110,35 @@ public class InvertedIndexSearcher extends IndexSearcher
         this.filterRangeResults = filterRangeResults;
         perColumnEventListener = (QueryEventListener.TrieIndexEventListener)indexContext.getColumnQueryMetrics();
         this.segmentRowIdOffset = segmentMetadata.segmentRowIdOffset;
-        this.docLengthsMeta = segmentMetadata.componentMetadatas.getOptional(IndexComponentType.DOC_LENGTHS);
-        this.docLengths = docLengthsMeta == null ? null : indexFiles.docLengths();
+        // The DOC_LENGTHS component only exists for indexes that store term frequencies (and on BM25-capable
+        // versions). Besides the segment metadata, also check that the component is actually part of the build:
+        // an index whose options expect no doc lengths must not fail to load because of a leftover metadata entry.
+        SegmentMetadata.ComponentMetadata docLengthsMeta = segmentMetadata.componentMetadatas.getOptional(IndexComponentType.DOC_LENGTHS);
+        if (docLengthsMeta != null && perIndexFiles.usedPerIndexComponents().has(IndexComponentType.DOC_LENGTHS))
+        {
+            this.docLengthsMeta = docLengthsMeta;
+            this.docLengths = indexFiles.docLengths();
+        }
+        else
+        {
+            this.docLengthsMeta = null;
+            this.docLengths = null;
+        }
 
         Map<String,String> map = metadata.componentMetadatas.get(IndexComponentType.TERMS_DATA).attributes;
         String footerPointerString = map.get(SAICodecUtils.FOOTER_POINTER);
         long footerPointer = footerPointerString == null ? -1 : Long.parseLong(footerPointerString);
+
+        // Whether the postings of this segment interleave term frequencies is a per-segment property: it is
+        // recorded in the segment metadata by InvertedIndexWriter. Segments written before that attribute existed
+        // fall back to the historical rule (analyzed index on a BM25-capable version implies frequencies).
+        SegmentMetadata.ComponentMetadata postingListsMeta = metadata.componentMetadatas.getOptional(IndexComponentType.POSTING_LISTS);
+        String hasFrequenciesAttribute = postingListsMeta == null
+                                         ? null
+                                         : postingListsMeta.attributes.get(InvertedIndexWriter.HAS_TERM_FREQUENCIES);
+        boolean hasFrequencies = hasFrequenciesAttribute != null
+                                 ? Boolean.parseBoolean(hasFrequenciesAttribute)
+                                 : indexContext.isAnalyzed() && version.onOrAfter(Version.BM25_EARLIEST);
 
         var perIndexComponents = perIndexFiles.usedPerIndexComponents();
         reader = new TermsReader(indexContext,
@@ -123,7 +147,8 @@ public class InvertedIndexSearcher extends IndexSearcher
                                  indexFiles.postingLists(),
                                  root,
                                  footerPointer,
-                                 version);
+                                 version,
+                                 hasFrequencies);
     }
 
     @Override

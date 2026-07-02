@@ -50,6 +50,12 @@ public class V7OnDiskFormat extends V6OnDiskFormat
                                                                                  IndexComponentType.POSTING_LISTS,
                                                                                  IndexComponentType.DOC_LENGTHS);
 
+    private static final Set<IndexComponentType> LITERAL_COMPONENTS_WITHOUT_DOC_LENGTHS =
+            EnumSet.of(IndexComponentType.COLUMN_COMPLETION_MARKER,
+                       IndexComponentType.META,
+                       IndexComponentType.TERMS_DATA,
+                       IndexComponentType.POSTING_LISTS);
+
     @Override
     public Set<IndexComponentType> perIndexComponentTypes(AbstractType<?> validator)
     {
@@ -60,6 +66,18 @@ public class V7OnDiskFormat extends V6OnDiskFormat
         if (TypeUtil.isLiteral(validator))
             return LITERAL_COMPONENTS;
         return super.perIndexComponentTypes(validator);
+    }
+
+    @Override
+    public Set<IndexComponentType> perIndexComponentTypes(IndexContext indexContext)
+    {
+        // DOC_LENGTHS only serves BM25 scoring and is not written when the index disables term frequencies
+        // ('enable_term_frequencies': 'false', the match_only_text analog), so it must not be part of the
+        // expected components of such indexes (a missing expected component marks the build invalid).
+        AbstractType<?> validator = indexContext.getValidator();
+        if (!validator.isVector() && TypeUtil.isLiteral(validator) && !indexContext.termFrequenciesEnabled())
+            return LITERAL_COMPONENTS_WITHOUT_DOC_LENGTHS;
+        return super.perIndexComponentTypes(indexContext);
     }
 
     @Override

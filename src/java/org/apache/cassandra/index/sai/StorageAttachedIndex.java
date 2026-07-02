@@ -214,6 +214,10 @@ public class StorageAttachedIndex implements Index
                                                                      IndexWriterConfig.SIMILARITY_FUNCTION,
                                                                      IndexWriterConfig.SOURCE_MODEL,
                                                                      IndexWriterConfig.OPTIMIZE_FOR,
+                                                                     IndexWriterConfig.ENABLE_TERM_FREQUENCIES,
+                                                                     IndexWriterConfig.MAX_TERM_SIZE,
+                                                                     IndexWriterConfig.BM25_K1,
+                                                                     IndexWriterConfig.BM25_B,
                                                                      LuceneAnalyzer.INDEX_ANALYZER,
                                                                      LuceneAnalyzer.QUERY_ANALYZER,
                                                                      AnalyzerEqOperatorSupport.OPTION);

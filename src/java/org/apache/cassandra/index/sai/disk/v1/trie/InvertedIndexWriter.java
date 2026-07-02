@@ -42,9 +42,19 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 @NotThreadSafe
 public class InvertedIndexWriter implements Closeable
 {
+    /**
+     * Per-segment metadata attribute (attached to the {@link IndexComponentType#POSTING_LISTS} component metadata)
+     * recording whether the posting lists of this segment interleave a term frequency with each row id. Readers must
+     * derive frequency presence from this attribute (falling back to the historical version/analyzer-based rule for
+     * segments written before the attribute existed) rather than from the format version alone, because the
+     * 'enable_term_frequencies' index option makes frequency presence a per-segment property.
+     */
+    public static final String HAS_TERM_FREQUENCIES = "HAS_TERM_FREQUENCIES";
+
     private final TrieTermsDictionaryWriter termsDictionaryWriter;
     private final PostingsWriter postingsWriter;
     private final DocLengthsWriter docLengthsWriter;
+    private final boolean writeFrequencies;
     private long postingsAdded;
 
     public InvertedIndexWriter(IndexComponents.ForWrite components) throws IOException
@@ -54,9 +64,17 @@ public class InvertedIndexWriter implements Closeable
 
     public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies) throws IOException
     {
+        this(components, writeFrequencies, true);
+    }
+
+    public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths) throws IOException
+    {
         this.termsDictionaryWriter = new TrieTermsDictionaryWriter(components);
+        this.writeFrequencies = writeFrequencies;
         this.postingsWriter = new PostingsWriter(components, writeFrequencies);
-        this.docLengthsWriter = components.version().onOrAfter(Version.BM25_EARLIEST) ? new DocLengthsWriter(components) : null;
+        this.docLengthsWriter = writeDocLengths && components.version().onOrAfter(Version.BM25_EARLIEST)
+                                ? new DocLengthsWriter(components)
+                                : null;
     }
 
     /**
@@ -97,7 +115,10 @@ public class InvertedIndexWriter implements Closeable
         map.put(SAICodecUtils.FOOTER_POINTER, "" + footerPointer.getValue());
 
         // Postings list file pointers are stored directly in TERMS_DATA, so a root is not needed.
-        components.put(IndexComponentType.POSTING_LISTS, -1, postingsOffset, postingsLength);
+        // Record whether this segment's postings interleave term frequencies so readers don't have to guess from
+        // the format version (see HAS_TERM_FREQUENCIES).
+        components.put(IndexComponentType.POSTING_LISTS, -1, postingsOffset, postingsLength,
+                       Map.of(HAS_TERM_FREQUENCIES, Boolean.toString(writeFrequencies)));
         components.put(IndexComponentType.TERMS_DATA, termsRoot, termsOffset, termsLength, map);
 
         // Write doc lengths

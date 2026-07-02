@@ -161,7 +161,9 @@ public class MemtableIndexWriter implements PerIndexWriter
         SegmentMetadata.ComponentMetadataMap indexMetas;
         if (TypeUtil.isLiteral(termComparator))
         {
-            try (InvertedIndexWriter writer = new InvertedIndexWriter(perIndexComponents, writeFrequencies()))
+            // DOC_LENGTHS (like frequencies) is only useful for BM25, so it is skipped when term frequencies are
+            // disabled for this index ('enable_term_frequencies': 'false').
+            try (InvertedIndexWriter writer = new InvertedIndexWriter(perIndexComponents, writeFrequencies(), indexContext().termFrequenciesEnabled()))
             {
                 // Convert PrimaryKey->length map to rowId->length using RowMapping
                 var docLengths = new Int2IntHashMap(Integer.MIN_VALUE);
@@ -229,7 +231,11 @@ public class MemtableIndexWriter implements PerIndexWriter
 
     private boolean writeFrequencies()
     {
-        return indexContext().isAnalyzed() && indexContext().version().onOrAfter(Version.BM25_EARLIEST);
+        // Frequencies are only written for analyzed indexes on BM25-capable format versions, and can be
+        // explicitly disabled with the 'enable_term_frequencies': 'false' index option (match_only_text analog).
+        return indexContext().isAnalyzed()
+               && indexContext().version().onOrAfter(Version.BM25_EARLIEST)
+               && indexContext().termFrequenciesEnabled();
     }
 
     private void flushVectorIndex(DecoratedKey minKey, DecoratedKey maxKey, long startTime, Stopwatch stopwatch) throws IOException
