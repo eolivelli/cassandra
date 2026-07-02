@@ -915,11 +915,13 @@ public class StorageAttachedIndex implements Index
         if (indexQueryPlan == null || !indexQueryPlan.isTopK())
             return;
 
-        // Index-ordered GROUP BY aggregations reuse the ORDER BY machinery but stream all the matching rows
-        // instead of selecting the top-k ones, so they are exempted from the top-k LIMIT requirement.
+        // Index-ordered GROUP BY aggregations and facet queries reuse the ORDER BY machinery but stream/scan all
+        // the matching data instead of selecting the top-k rows, so they are exempted from the top-k LIMIT
+        // requirement (facet queries even reject a statement LIMIT; their truncation is the per-facet top-N).
         AggregationSpecification aggregationSpec = command.limits().aggregationSpecification();
         boolean isIndexOrderedGroupBy = aggregationSpec != null
-                                        && aggregationSpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN;
+                                        && (aggregationSpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN
+                                            || aggregationSpec.kind() == AggregationSpecification.Kind.FACETS);
 
         // to avoid overflow HNSW internal data structure and avoid OOM when filtering top-k
         if (!isIndexOrderedGroupBy && (command.limits().isUnlimited() || command.limits().count() > MAX_TOP_K))

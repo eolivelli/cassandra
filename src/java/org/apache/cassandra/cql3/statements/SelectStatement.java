@@ -68,6 +68,9 @@ import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.WhereClause;
+import org.apache.cassandra.cql3.facets.FacetQueryPlan;
+import org.apache.cassandra.cql3.facets.FacetReducer;
+import org.apache.cassandra.cql3.facets.FacetSpec;
 import org.apache.cassandra.cql3.restrictions.ExternalRestriction;
 import org.apache.cassandra.cql3.restrictions.Restrictions;
 import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
@@ -234,6 +237,24 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         "(partial aggregates computed from the index cannot be reconciled across replicas). Consistency level %s " +
         "was requested; either lower the consistency level or use aggregation_options mode 'rows'.";
 
+    public static final String FACET_WITH_GROUP_BY_ERROR = "FACET clauses cannot be combined with GROUP BY";
+    public static final String FACET_WITH_ORDER_BY_ERROR = "FACET clauses cannot be combined with ORDER BY";
+    public static final String FACET_WITH_DISTINCT_ERROR = "FACET clauses are not supported with SELECT DISTINCT";
+    public static final String FACET_WITH_LIMIT_ERROR =
+        "LIMIT is not supported with FACET clauses: the per-facet bucket count comes from the facet function " +
+        "(e.g. terms(<column>, <N>))";
+    public static final String FACET_WITH_PER_PARTITION_LIMIT_ERROR =
+        "PER PARTITION LIMIT is not allowed with FACET clauses";
+    public static final String FACET_WITH_JSON_ERROR = "SELECT JSON is not supported with FACET clauses";
+    public static final String FACET_RESTRICTIONS_ERROR =
+        "FACET clauses do not support WHERE restrictions other than token range restrictions on the partition key " +
+        "in this version";
+    public static final String FACET_CL_ERROR =
+        "FACET queries can only be run at consistency level ONE/LOCAL_ONE/NODE_LOCAL (partial facet buckets " +
+        "computed from the index cannot be reconciled across replicas). Consistency level %s was requested.";
+    public static final String FACET_INDEX_MISSING_ERROR =
+        "FACET queries require a SAI index on every facet bucket column (has an index been dropped?)";
+
     private static final int NO_OFFSET = -1; // sentinel value meaning no offset has been explicitly requested
 
     private final String rawCQLStatement;
@@ -263,6 +284,13 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     private final AggregationPushdownPlan aggregationPushdown;
 
     /**
+     * When this statement carries {@code FACET} clauses, describes the facets, how the plain selection maps onto
+     * the implicit root facet row, and how the result set is rendered from the per-replica facet partials.
+     * {@code null} otherwise.
+     */
+    private final FacetQueryPlan facetPlan;
+
+    /**
      * The comparator used to orders results when multiple keys are selected (using IN).
      */
     private final ColumnComparator<List<ByteBuffer>> orderingComparator;
@@ -289,7 +317,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                            SelectOptions selectOptions)
     {
         this(queryString, table, bindVariables, parameters, selection, restrictions, isReversed,
-             aggregationSpecFactory, null, orderingComparator, limit, perPartitionLimit, offset, selectOptions);
+             aggregationSpecFactory, null, null, orderingComparator, limit, perPartitionLimit, offset, selectOptions);
     }
 
     public SelectStatement(String queryString,
@@ -301,6 +329,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                            boolean isReversed,
                            AggregationSpecification.Factory aggregationSpecFactory,
                            AggregationPushdownPlan aggregationPushdown,
+                           FacetQueryPlan facetPlan,
                            ColumnComparator<List<ByteBuffer>> orderingComparator,
                            Term limit,
                            Term perPartitionLimit,
@@ -315,6 +344,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         this.isReversed = isReversed;
         this.aggregationSpecFactory = aggregationSpecFactory;
         this.aggregationPushdown = aggregationPushdown;
+        this.facetPlan = facetPlan;
         this.orderingComparator = orderingComparator;
         this.parameters = parameters;
         this.limit = limit;
@@ -395,7 +425,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
     public ResultSet.ResultMetadata getResultMetadata()
     {
-        return selection.getResultMetadata();
+        // A facet-bearing statement returns only the facet rows, with the documented facet result shape
+        // (facet discriminator, bucket key and metric columns) instead of the selection's shape
+        return facetPlan != null ? facetPlan.resultMetadata(table) : selection.getResultMetadata();
     }
 
     public void authorize(ClientState state) throws InvalidRequestException, UnauthorizedException
@@ -455,6 +487,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                    isReversed,
                                    aggregationSpecFactory,
                                    aggregationPushdown,
+                                   facetPlan,
                                    orderingComparator,
                                    limit,
                                    perPartitionLimit,
@@ -479,6 +512,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                    isReversed,
                                    aggregationSpecFactory,
                                    aggregationPushdown,
+                                   facetPlan,
                                    orderingComparator,
                                    limit,
                                    perPartitionLimit,
@@ -563,9 +597,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (query.limits().isGroupByLimit() && pageSize != null && pageSize.isDefined() && pageSize.getUnit() == PageSize.PageUnit.BYTES)
             throw new InvalidRequestException("Paging in bytes cannot be specified for aggregation queries");
 
-        // GROUP BY on an indexed non-PK column is always executed without paging, like other top-k queries: the
-        // whole result set is computed in one go and the group limits are applied at the coordinator fold.
-        if ((aggregationSpec == null || isAggregationByIndexedColumn(aggregationSpec))
+        // GROUP BY on an indexed non-PK column and FACET queries are always executed without paging, like other
+        // top-k queries: the whole result set is computed in one go and the group limits are applied at the
+        // coordinator fold/reduce.
+        if ((aggregationSpec == null || isAggregationByIndexedColumn(aggregationSpec) || isFacets(aggregationSpec))
             && canSkipPaging(query.limits(), pageSize, query.isTopK()))
         {
             rows = execute(query, options, state.getClientState(), selectors, nowInSec, userLimit, userOffset, aggregationSpec, requestTime, unmask);
@@ -669,6 +704,33 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     }
 
     /**
+     * Checks whether the given aggregation specification describes a facet query ({@code SELECT ... FACET ...}).
+     * Facet queries are always index-computed: the replicas ship per-facet partial buckets as synthetic rows and
+     * the coordinator reduces them into the facet result shape (see {@link FacetReducer}).
+     */
+    private static boolean isFacets(AggregationSpecification aggregationSpec)
+    {
+        return aggregationSpec != null && aggregationSpec.kind() == AggregationSpecification.Kind.FACETS;
+    }
+
+    /**
+     * Returns a copy of the given column filter that also selects the columns used by facet queries to ship the
+     * per-facet partials from the replicas to the coordinator: every facet bucket column plus the synthetic facet
+     * ordinal and partial count columns (see
+     * {@code org.apache.cassandra.index.sai.aggregation.facets.FacetScanExecutor}).
+     */
+    private ColumnFilter addFacetColumns(ColumnFilter columnFilter)
+    {
+        ColumnMetadata sourceColumn = facetPlan.facet(0).bucketColumn;
+        RegularAndStaticColumns queried = columnFilter.queriedColumns();
+        queried = queried.mergeTo(RegularAndStaticColumns.of(ColumnMetadata.syntheticFacetOrdinalColumn(sourceColumn, Int32Type.instance)));
+        queried = queried.mergeTo(RegularAndStaticColumns.of(ColumnMetadata.syntheticGroupCountColumn(sourceColumn, LongType.instance)));
+        for (ColumnMetadata bucketColumn : facetPlan.bucketColumns())
+            queried = queried.mergeTo(RegularAndStaticColumns.of(bucketColumn));
+        return ColumnFilter.selection(queried);
+    }
+
+    /**
      * Returns a copy of the given column filter that also selects the synthetic column used by partial-aggregate
      * pushdown to ship the per-group partial counts from the replicas to the coordinator.
      */
@@ -707,6 +769,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (isAggregationPushdown(aggregationSpec))
             columnFilter = addSyntheticGroupCountColumn(columnFilter, aggregationSpec.groupedColumn());
 
+        // Facet queries similarly ship their partials in the facet bucket columns plus two synthetic columns
+        if (isFacets(aggregationSpec))
+            columnFilter = addFacetColumns(columnFilter);
+
         IndexRegistry indexRegistry = IndexRegistry.obtain(table);
         RowFilter rowFilter = getRowFilter(options, state, indexRegistry);
         DataLimits dataLimits = getDataLimits(state, userLimit, perPartitionLimit, userOffset, aggregationSpec);
@@ -737,6 +803,15 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                            options.getConsistency() != ConsistencyLevel.NODE_LOCAL,
                            String.format(AGGREGATION_PUSHDOWN_CL_ERROR, options.getConsistency()));
 
+            // Facet queries inherit the same single-replica-per-range consistency gate: partial facet buckets
+            // cannot be reconciled across replicas.
+            if (isFacets(aggregationSpec))
+                checkFalse(options.getConsistency() != null &&
+                           options.getConsistency() != ConsistencyLevel.ONE &&
+                           options.getConsistency() != ConsistencyLevel.LOCAL_ONE &&
+                           options.getConsistency() != ConsistencyLevel.NODE_LOCAL,
+                           String.format(FACET_CL_ERROR, options.getConsistency()));
+
             // Consistency levels with more than one replica are downgraded to ONE/LOCAL_ONE.
             if (options.getConsistency() != ConsistencyLevel.ONE &&
                 options.getConsistency() != ConsistencyLevel.LOCAL_ONE &&
@@ -751,17 +826,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             // We don't support offset for top-k queries.
             checkFalse(userOffset != NO_OFFSET, String.format(TOPK_OFFSET_ERROR, userOffset));
 
-            // We don't support aggregation for top-k queries because we don't support paging. The only exception is
+            // We don't support aggregation for top-k queries because we don't support paging. The exceptions are
             // GROUP BY on an indexed non-PK column, which reuses the index ordering machinery to stream all the
-            // matching rows in grouped column order and folds them into groups at the coordinator in a single page.
-            checkFalse(aggregationSpec != null && !isAggregationByIndexedColumn(aggregationSpec), TOPK_AGGREGATION_ERROR);
+            // matching rows in grouped column order and folds them into groups at the coordinator in a single page,
+            // and facet queries, which use the same machinery to ship per-facet partial buckets.
+            checkFalse(aggregationSpec != null && !isAggregationByIndexedColumn(aggregationSpec) && !isFacets(aggregationSpec),
+                       TOPK_AGGREGATION_ERROR);
         }
         else
         {
-            // GROUP BY on an indexed non-PK column requires the index ordering machinery. If we end up here without
-            // a top-k query plan (and the query isn't trivially empty), the index must have been dropped since the
-            // statement was prepared.
+            // GROUP BY on an indexed non-PK column and facet queries require the index ordering machinery. If we
+            // end up here without a top-k query plan (and the query isn't trivially empty), the index must have
+            // been dropped since the statement was prepared.
             checkFalse(isAggregationByIndexedColumn(aggregationSpec) && !query.isEmpty(), GROUP_BY_NON_PK_COLUMN_INDEX_MISSING_ERROR);
+            checkFalse(isFacets(aggregationSpec) && !query.isEmpty(), FACET_INDEX_MISSING_ERROR);
         }
 
         query.validateSelectOptions(selectOptions, state);
@@ -990,7 +1068,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         try (ReadExecutionController executionController = query.executionController())
         {
-            if ((aggregationSpec == null || isAggregationByIndexedColumn(aggregationSpec))
+            if ((aggregationSpec == null || isAggregationByIndexedColumn(aggregationSpec) || isFacets(aggregationSpec))
                 && canSkipPaging(query.limits(), pageSize, query.isTopK()))
             {
                 try (PartitionIterator data = query.executeInternal(executionController))
@@ -1304,11 +1382,13 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             if (parameters.isDistinct)
                 limits = DataLimits.distinctLimits(cqlRowLimit);
-            else if (isAggregationByIndexedColumn(aggregationSpec))
+            else if (isAggregationByIndexedColumn(aggregationSpec) || isFacets(aggregationSpec))
                 // For GROUP BY on an indexed non-PK column, the index scan must stream ALL matching rows in grouped
                 // column order: groups are global, so no replica can stop early based on a locally counted number of
                 // groups. The user LIMIT (a number of groups) is applied at the coordinator fold instead
-                // (see SelectStatement#sortedRowsBuilder).
+                // (see SelectStatement#sortedRowsBuilder). Facet queries similarly apply no replica-side row limits
+                // (their bucket truncation is the facet function's own top-N/shard_size, LIMIT is rejected); the
+                // group-by-style limits mainly carry the FACETS specification to the replicas.
                 limits = DataLimits.groupByLimits(NO_LIMIT,
                                                   NO_LIMIT,
                                                   NO_LIMIT,
@@ -1463,6 +1543,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                               boolean unmask,
                               ClientState state) throws InvalidRequestException
     {
+        // Facet queries: reduce the per-replica facet partials into the facet result shape
+        if (isFacets(aggregationSpec))
+            return FacetReducer.reduce(partitions, facetPlan, table);
+
         if (isAggregationPushdown(aggregationSpec))
             return processPushdownAggregation(partitions, userLimit);
 
@@ -1770,6 +1854,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         public final Term.Raw perPartitionLimit;
         public final Term.Raw offset;
         public final SelectOptions options;
+        public final List<FacetSpec.Raw> facets;
 
         public RawStatement(QualifiedName cfName,
                             Parameters parameters,
@@ -1780,6 +1865,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                             Term.Raw offset,
                             SelectOptions options)
         {
+            this(cfName, parameters, selectClause, whereClause, limit, perPartitionLimit, offset, options,
+                 Collections.emptyList());
+        }
+
+        public RawStatement(QualifiedName cfName,
+                            Parameters parameters,
+                            List<RawSelector> selectClause,
+                            WhereClause whereClause,
+                            Term.Raw limit,
+                            Term.Raw perPartitionLimit,
+                            Term.Raw offset,
+                            SelectOptions options,
+                            List<FacetSpec.Raw> facets)
+        {
             super(cfName);
             this.parameters = parameters;
             this.selectClause = selectClause;
@@ -1788,6 +1887,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             this.perPartitionLimit = perPartitionLimit;
             this.offset = offset;
             this.options = options;
+            this.facets = facets;
         }
 
         @Override
@@ -1820,14 +1920,55 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             // coordinator fold ordered by grouped column value and groups can be detected on value boundaries.
             ColumnMetadata indexedGroupByColumn = findIndexedGroupByColumn(table, indexRegistry, indexHints);
             AggregationOptions aggregationOptions = options.parseAggregationOptions();
-            checkFalse(aggregationOptions != null && indexedGroupByColumn == null,
+            checkFalse(aggregationOptions != null && indexedGroupByColumn == null && facets.isEmpty(),
                        AGGREGATION_OPTIONS_WITHOUT_INDEXED_GROUP_BY_ERROR);
             AggregationPushdownPlan aggregationPushdown = null;
-            if (indexedGroupByColumn != null)
+            FacetQueryPlan facetPlan = null;
+            if (!facets.isEmpty())
+            {
+                // FACET queries replace the row/aggregate result set with the facet result shape, so the query
+                // shapes below make no sense combined with them. The per-facet bucket count comes from the facet
+                // function itself (e.g. terms(col, N)), so a statement LIMIT is rejected rather than given
+                // ambiguous semantics.
+                checkTrue(parameters.groups.isEmpty(), FACET_WITH_GROUP_BY_ERROR);
+                checkTrue(orderings.isEmpty(), FACET_WITH_ORDER_BY_ERROR);
+                checkFalse(parameters.isDistinct, FACET_WITH_DISTINCT_ERROR);
+                checkNull(limit, FACET_WITH_LIMIT_ERROR);
+                checkNull(perPartitionLimit, FACET_WITH_PER_PARTITION_LIMIT_ERROR);
+                checkFalse(parameters.isJson, FACET_WITH_JSON_ERROR);
+
+                // Same WHERE restrictions as Stage 1 "Mode P" pushdown: only token range restrictions on the
+                // partition key (intersecting arbitrary index filters with the facet scans is a later slice).
+                checkFalse(whereClause.containsCustomExpressions(), FACET_RESTRICTIONS_ERROR);
+                for (Relation relation : whereClause.root().relations())
+                    checkTrue(relation.onToken(), FACET_RESTRICTIONS_ERROR);
+
+                facetPlan = FacetQueryPlan.prepare(table, indexRegistry, indexHints, facets, selectables, aggregationOptions);
+
+                // Ride the Stage-1 index-ordering machinery: internally order the query by the first facet's
+                // bucket column, so the SAI query plan is selected (making the query top-k, single page) and
+                // StorageAttachedIndexSearcher dispatches the scan (see FacetScanExecutor).
+                orderings = Collections.singletonList(
+                    new Ordering(new Ordering.SingleColumn(facetPlan.facet(0).bucketColumn, Ordering.Direction.ASC),
+                                 Ordering.Direction.ASC));
+            }
+            else if (indexedGroupByColumn != null)
             {
                 checkTrue(orderings.isEmpty(), GROUP_BY_NON_PK_COLUMN_WITH_ORDER_BY_ERROR);
                 checkFalse(parameters.isDistinct, GROUP_BY_NON_PK_COLUMN_WITH_DISTINCT_ERROR);
                 checkNull(perPartitionLimit, GROUP_BY_NON_PK_COLUMN_WITH_PER_PARTITION_LIMIT_ERROR);
+
+                if (aggregationOptions != null)
+                {
+                    // These combination checks are statement-shape-dependent (max_conflict_rows has facet-specific
+                    // rules and max_buckets is facet-only), so they live here rather than in the options parsing
+                    checkFalse(aggregationOptions.maxConflictRowsSpecified
+                               && (aggregationOptions.mode != AggregationOptions.Mode.INDEX
+                                   || aggregationOptions.staleness != AggregationOptions.Staleness.EXACT),
+                               AggregationOptions.MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
+                    checkFalse(aggregationOptions.maxBucketsSpecified,
+                               AggregationOptions.MAX_BUCKETS_REQUIRES_FACETS_ERROR);
+                }
 
                 // aggregation_options mode 'index' selects "Mode P" partial-aggregate pushdown: the replicas compute
                 // per-group partial counts directly from the index structures (term dictionaries and postings)
@@ -1866,13 +2007,15 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 validateDistinctSelection(table, selection, restrictions);
             }
 
-            AggregationSpecification.Factory aggregationSpecFactory = getAggregationSpecFactory(table,
-                                                                                                bindVariables,
-                                                                                                selection,
-                                                                                                restrictions,
-                                                                                                parameters.isDistinct,
-                                                                                                indexedGroupByColumn,
-                                                                                                aggregationPushdown);
+            AggregationSpecification.Factory aggregationSpecFactory =
+                facetPlan != null ? facetsSpecificationFactory(facetPlan)
+                                  : getAggregationSpecFactory(table,
+                                                              bindVariables,
+                                                              selection,
+                                                              restrictions,
+                                                              parameters.isDistinct,
+                                                              indexedGroupByColumn,
+                                                              aggregationPushdown);
 
             checkFalse(aggregationSpecFactory == AggregationSpecification.AGGREGATE_EVERYTHING_FACTORY
                        && perPartitionLimit != null,
@@ -1904,11 +2047,30 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                        isReversed,
                                        aggregationSpecFactory,
                                        aggregationPushdown,
+                                       facetPlan,
                                        orderingComparator,
                                        prepareLimit(bindVariables, limit, ks, limitReceiver()),
                                        prepareLimit(bindVariables, perPartitionLimit, ks, perPartitionLimitReceiver()),
                                        prepareLimit(bindVariables, offset, ks, offsetReceiver()),
                                        options);
+        }
+
+        /**
+         * Builds the {@link AggregationSpecification.Kind#FACETS} factory shipping the minimal replica-side facet
+         * scan description (bucket columns, per-facet shard sizes, bucket budget and staleness regime) to the
+         * replicas inside the group-by data limits (the Stage-1 serialization seam).
+         */
+        private static AggregationSpecification.Factory facetsSpecificationFactory(FacetQueryPlan facetPlan)
+        {
+            List<ColumnMetadata> columns = facetPlan.bucketColumns();
+            int[] shardSizes = new int[columns.size()];
+            for (int i = 0; i < shardSizes.length; i++)
+                shardSizes[i] = facetPlan.facet(i).shardSize;
+            return AggregationSpecification.facetsFactory(columns,
+                                                          shardSizes,
+                                                          facetPlan.maxBuckets(),
+                                                          facetPlan.exactStaleness(),
+                                                          facetPlan.maxConflictRows());
         }
 
         private Map<ColumnMetadata, Ordering> getScoreOrdering(List<Ordering> orderings)

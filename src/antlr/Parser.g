@@ -260,6 +260,7 @@ selectStatement returns [SelectStatement.RawStatement expr]
         Term.Raw offset = null;
         List<Ordering.Raw> orderings = new ArrayList<>();
         List<Selectable.Raw> groups = new ArrayList<>();
+        List<FacetSpec.Raw> facets = new ArrayList<>();
         boolean allowFiltering = false;
         boolean isJson = false;
         SelectOptions options = new SelectOptions();
@@ -269,6 +270,7 @@ selectStatement returns [SelectStatement.RawStatement expr]
       ( (K_JSON selectClause)=> K_JSON { isJson = true; } )? sclause=selectClause
       K_FROM cf=columnFamilyName
       ( K_WHERE wclause=whereClause )?
+      ( fc=facetClause { facets.add(fc); } )*
       ( K_GROUP K_BY groupByClause[groups] ( ',' groupByClause[groups] )* )?
       ( K_ORDER K_BY orderByClause[orderings] ( ',' orderByClause[orderings] )* )?
       ( K_PER K_PARTITION K_LIMIT rows=intValue { perPartitionLimit = rows; } )?
@@ -282,8 +284,30 @@ selectStatement returns [SelectStatement.RawStatement expr]
                                                                              allowFiltering,
                                                                              isJson);
           WhereClause where = wclause == null ? WhereClause.empty() : wclause.build();
-          $expr = new SelectStatement.RawStatement(cf, params, $sclause.selectors, where, limit, perPartitionLimit, offset, options);
+          $expr = new SelectStatement.RawStatement(cf, params, $sclause.selectors, where, limit, perPartitionLimit, offset, options, facets);
       }
+    ;
+
+/**
+ * FACET <name> AS <function>(<args>) AGGREGATE (<aggregate>, <aggregate>, ...)
+ *
+ * The facet function and aggregate names are deliberately parsed as plain identifiers/selectors and validated in
+ * Java (see FacetSpec), so that new facet functions and metrics can be added without grammar changes.
+ */
+facetClause returns [FacetSpec.Raw spec]
+    @init {
+        List<FacetSpec.RawArg> args = new ArrayList<>();
+        List<Selectable.Raw> aggregates = new ArrayList<>();
+    }
+    : K_FACET n=noncol_ident K_AS fn=noncol_ident
+      '(' a1=facetFunctionArg { args.add(a1); } ( ',' an=facetFunctionArg { args.add(an); } )* ')'
+      K_AGGREGATE '(' s1=unaliasedSelector { aggregates.add(s1); } ( ',' sn=unaliasedSelector { aggregates.add(sn); } )* ')'
+      { $spec = new FacetSpec.Raw(n, fn, args, aggregates); }
+    ;
+
+facetFunctionArg returns [FacetSpec.RawArg arg]
+    : c=cident   { $arg = FacetSpec.RawArg.column(c); }
+    | t=INTEGER  { $arg = FacetSpec.RawArg.literal($t.text); }
     ;
 
 selectClause returns [boolean isDistinct, List<RawSelector> selectors]
@@ -2116,6 +2140,7 @@ basic_unreserved_keyword returns [String str]
         | K_TUPLE
         | K_FUNCTION
         | K_FUNCTIONS
+        | K_FACET
         | K_AGGREGATE
         | K_AGGREGATES
         | K_SFUNC

@@ -23,12 +23,13 @@ CQL-integration tests, validated after merge (JDK 22, `ant testclasslist`).
 | Pseudo-function relation grammar (`col : fn(...)`) + `any('…')`/`all('…')` (`MATCH_ANY`) | W3-T5 | `95c7768b77` |
 | Full `LIKE` (`%x%`, `%x`, `a%b`) + `col : fuzzy/regexp/wildcard(...)` over the automaton engine, expansion guardrail | W3-T8 | `d0ec7ee75d` |
 | Phrase queries `col : phrase('…')` — positions-verified intersection, per-segment fallback + re-analysis post-filter, Lucene match_phrase semantics | W3-phrase | `ed6c93d3fd` |
+| FACET engine slice 1: `FACET name AS terms(col, N) AGGREGATE (count/min/max)` + implicit root facet row, per-facet term-merge scans over the Stage-1 machinery, `shard_size = N*1.5+10` over-fetch, synthetic-row transport, coordinator top-N reduce with `doc_count_error_upper_bound` analog, `staleness:'exact'` via `StalenessDetector`, `max_buckets` budget, CL ONE/LOCAL_ONE gate | W1 Stage 2 (slice 1) | `6bb223d703` |
 
 ## In progress
 - FACET engine core: `FACET name AS terms(col,N) AGGREGATE (…)` — FacetSpec, segment aggregator on the Stage-1 scan, top-N over-fetch + coordinator reduce.
 
 ## Remaining (per docs/sai-parity/ specs)
-- **W1 Stage 2**: FACET engine (`FACET name AS terms(col,N) AGGREGATE (…)`) — segment aggregator framework, partial/final reduce, verb pair; then histogram/range/cardinality(HLL++)/percentiles(t-digest); star-tree sketch (Stage 3).
+- **W1 Stage 2** (terms slice landed): histogram/date_histogram/range/cardinality(HLL++)/percentiles(t-digest) facet functions; nested sub-facets; metrics over non-bucket columns (sum/avg via `COLUMN_VALUES`, min/max of other indexed columns); WHERE-filtered facets (index intersection); dedicated `SAI_FACET_REQ/RSP` verb pair (spec 2.2) replacing the synthetic-row transport; `NamedMemoryLimiter` byte accounting for variable-size partials; star-tree sketch (Stage 3).
 - **W1**: sum/avg pushdown via `COLUMN_VALUES` (component landed, consumer not wired); digest-compare consistency for CL>ONE; Mode P for numeric (BKD) grouped columns; paging for pushdown; cost-model auto mode.
 - **W2 N3b**: element-ordinal postings (`(rowId, ordinal)` interleave) + `NestedIntersectionIterator` precision layer; KD-tree ordinals; `[*]` query sugar; guardrails/virtual-table columns.
 - **W3**: slop/intervals, `match_phrase_prefix`, N-of-M `minimum_should_match`, relation-level index hints, memtable/flush positions (currently compaction-only).
@@ -38,4 +39,5 @@ CQL-integration tests, validated after merge (JDK 22, `ant testclasslist`).
 - New `RowFilter.Expression` kinds (FIELD_PATH, NESTED) and `AggregationSpecification` kinds serialize without messaging-version gates — mixed-version clusters unsupported (POC).
 - Mode P pushdown: literal (trie) grouped columns only; no WHERE besides token ranges; single page; CL ONE/LOCAL_ONE.
 - Flush-produced segments carry no POSITIONS (compaction/rebuild adds them); phrase relies on post-filter fallback there.
+- FACET slice 1: partials ride the Stage-1 synthetic-row transport instead of the spec's dedicated verb pair (transport already proven; verb deferred to a later slice). Root `count(*)` is computed from the first facet's index scan, so rows with a null value in that column are not counted (no index entry). WHERE limited to token ranges; bucket columns limited to non-analyzed text/ascii SAI-indexed columns; CL ONE/LOCAL_ONE only; facet result metadata replaces the selection's metadata for the prepared statement.
 - Tests must run under JDK 22 (fork's build.xml lacks JDK 17 test-JVM args).

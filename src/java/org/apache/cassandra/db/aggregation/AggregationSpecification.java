@@ -19,8 +19,11 @@ package org.apache.cassandra.db.aggregation;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+
+import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.functions.Function;
@@ -68,7 +71,7 @@ public abstract class AggregationSpecification
      */
     public enum Kind
     {
-        AGGREGATE_EVERYTHING, AGGREGATE_BY_PK_PREFIX, AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR, AGGREGATE_BY_INDEXED_COLUMN
+        AGGREGATE_EVERYTHING, AGGREGATE_BY_PK_PREFIX, AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR, AGGREGATE_BY_INDEXED_COLUMN, FACETS
     }
 
     /**
@@ -182,9 +185,32 @@ public abstract class AggregationSpecification
     }
 
     /**
+     * Creates a new {@code Factory} instance to create the {@link Kind#FACETS} specification shipped to the
+     * replicas for a facet-bearing {@code SELECT} (Stage 2 of the SAI aggregation work). It carries the minimal
+     * replica-side description of the facet scans: the bucket columns (in facet ordinal order), the per-facet
+     * {@code shard_size} bucket over-fetch, the bucket budget and the staleness regime. The richer coordinator-side
+     * plan (facet names, top-N sizes, metric/root rendering) stays on the statement (see
+     * {@code org.apache.cassandra.cql3.facets.FacetQueryPlan}).
+     *
+     * @param columns the bucket columns, in facet ordinal order
+     * @param shardSizes the per-facet number of top buckets each replica scan keeps and ships
+     * @param maxBuckets the maximum total number of buckets a replica scan (and the final reduce) may produce
+     * @param exactStaleness whether possibly-stale postings must be verified by materializing the affected rows
+     * @param maxConflictRows the maximum number of possibly-stale rows an exact-staleness scan may verify, per facet
+     */
+    public static AggregationSpecification.Factory facetsFactory(final List<ColumnMetadata> columns,
+                                                                 final int[] shardSizes,
+                                                                 final int maxBuckets,
+                                                                 final boolean exactStaleness,
+                                                                 final int maxConflictRows)
+    {
+        return options -> new Facets(columns, shardSizes, maxBuckets, exactStaleness, maxConflictRows);
+    }
+
+    /**
      * @return whether this specification uses partial-aggregate pushdown (the replicas compute per-group partial
      * aggregates directly from the index structures instead of streaming the matching rows). Only meaningful for
-     * {@link Kind#AGGREGATE_BY_INDEXED_COLUMN}.
+     * {@link Kind#AGGREGATE_BY_INDEXED_COLUMN} and {@link Kind#FACETS} (facets are always index-computed).
      */
     public boolean isPushdown()
     {
@@ -394,6 +420,82 @@ public abstract class AggregationSpecification
         }
     }
 
+    /**
+     * The {@link Kind#FACETS} specification of a facet-bearing {@code SELECT}: the minimal description the replicas
+     * need to run the per-facet index scans (see {@code org.apache.cassandra.index.sai.aggregation.facets.FacetScanExecutor}).
+     * The replicas ship the per-facet partials as synthetic rows and no coordinator-side row grouping happens
+     * (the coordinator reduce is done by {@code org.apache.cassandra.cql3.facets.FacetReducer}), so the group maker
+     * is the pass-through {@link GroupMaker#GROUP_EVERYTHING}.
+     */
+    public static final class Facets extends AggregationSpecification
+    {
+        /** The facets' bucket columns, in facet ordinal order (duplicates allowed). */
+        private final ImmutableList<ColumnMetadata> columns;
+
+        /** Per facet, the number of top buckets each replica scan keeps and ships ({@code shard_size}). */
+        private final int[] shardSizes;
+
+        /** The maximum total number of buckets a replica scan may produce across all facets. */
+        private final int maxBuckets;
+
+        private final boolean exactStaleness;
+        private final int maxConflictRows;
+
+        public Facets(List<ColumnMetadata> columns,
+                      int[] shardSizes,
+                      int maxBuckets,
+                      boolean exactStaleness,
+                      int maxConflictRows)
+        {
+            super(Kind.FACETS);
+            assert columns.size() == shardSizes.length;
+            this.columns = ImmutableList.copyOf(columns);
+            this.shardSizes = shardSizes;
+            this.maxBuckets = maxBuckets;
+            this.exactStaleness = exactStaleness;
+            this.maxConflictRows = maxConflictRows;
+        }
+
+        public List<ColumnMetadata> columns()
+        {
+            return columns;
+        }
+
+        public int shardSize(int facet)
+        {
+            return shardSizes[facet];
+        }
+
+        public int maxBuckets()
+        {
+            return maxBuckets;
+        }
+
+        @Override
+        public boolean isPushdown()
+        {
+            return true;
+        }
+
+        @Override
+        public boolean exactStaleness()
+        {
+            return exactStaleness;
+        }
+
+        @Override
+        public int maxConflictRows()
+        {
+            return maxConflictRows;
+        }
+
+        @Override
+        public GroupMaker newGroupMaker(GroupingState state)
+        {
+            return GroupMaker.GROUP_EVERYTHING;
+        }
+    }
+
     public static class Serializer
     {
         public void serialize(AggregationSpecification aggregationSpec, DataOutputPlus out, int version) throws IOException
@@ -426,6 +528,22 @@ public abstract class AggregationSpecification
                         out.writeUnsignedVInt32(indexedSpec.maxGroups);
                     if (indexedSpec.exactStaleness)
                         out.writeUnsignedVInt32(indexedSpec.maxConflictRows);
+                    break;
+                case FACETS:
+                    // Note: like AGGREGATE_BY_INDEXED_COLUMN above, this new kind is serialized unconditionally
+                    // (no messaging-version gate): replicas that predate it cannot deserialize it, so mixed-mode
+                    // clusters are not supported for facet queries (local-only POC).
+                    Facets facetsSpec = (Facets) aggregationSpec;
+                    out.writeUnsignedVInt32(facetsSpec.columns.size());
+                    for (int i = 0; i < facetsSpec.columns.size(); i++)
+                    {
+                        ByteBufferUtil.writeWithShortLength(facetsSpec.columns.get(i).name.bytes, out);
+                        out.writeUnsignedVInt32(facetsSpec.shardSizes[i]);
+                    }
+                    out.writeByte(facetsSpec.exactStaleness ? 1 : 0);
+                    out.writeUnsignedVInt32(facetsSpec.maxBuckets);
+                    if (facetsSpec.exactStaleness)
+                        out.writeUnsignedVInt32(facetsSpec.maxConflictRows);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());
@@ -461,6 +579,24 @@ public abstract class AggregationSpecification
                     int maxGroups = pushdown ? in.readUnsignedVInt32() : 0;
                     int maxConflictRows = exactStaleness ? in.readUnsignedVInt32() : 0;
                     return new AggregateByIndexedColumn(column, pushdown, maxGroups, exactStaleness, maxConflictRows);
+                case FACETS:
+                    int facetCount = in.readUnsignedVInt32();
+                    List<ColumnMetadata> facetColumns = new ArrayList<>(facetCount);
+                    int[] shardSizes = new int[facetCount];
+                    for (int i = 0; i < facetCount; i++)
+                    {
+                        ByteBuffer columnName = ByteBufferUtil.readWithShortLength(in);
+                        ColumnMetadata facetColumn = metadata.getColumn(columnName);
+                        if (facetColumn == null)
+                            throw new IOException(String.format("Unknown column %s in FACET aggregation specification for table %s",
+                                                                UTF8Type.instance.getString(columnName), metadata));
+                        facetColumns.add(facetColumn);
+                        shardSizes[i] = in.readUnsignedVInt32();
+                    }
+                    boolean facetsExact = in.readUnsignedByte() != 0;
+                    int maxBuckets = in.readUnsignedVInt32();
+                    int facetsMaxConflictRows = facetsExact ? in.readUnsignedVInt32() : 0;
+                    return new Facets(facetColumns, shardSizes, maxBuckets, facetsExact, facetsMaxConflictRows);
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + kind);
             }
@@ -489,6 +625,19 @@ public abstract class AggregationSpecification
                         size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxGroups);
                     if (indexedSpec.exactStaleness)
                         size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxConflictRows);
+                    break;
+                case FACETS:
+                    Facets facetsSpec = (Facets) aggregationSpec;
+                    size += TypeSizes.sizeofUnsignedVInt(facetsSpec.columns.size());
+                    for (int i = 0; i < facetsSpec.columns.size(); i++)
+                    {
+                        size += ByteBufferUtil.serializedSizeWithShortLength(facetsSpec.columns.get(i).name.bytes);
+                        size += TypeSizes.sizeofUnsignedVInt(facetsSpec.shardSizes[i]);
+                    }
+                    size += TypeSizes.sizeof((byte) 0);
+                    size += TypeSizes.sizeofUnsignedVInt(facetsSpec.maxBuckets);
+                    if (facetsSpec.exactStaleness)
+                        size += TypeSizes.sizeofUnsignedVInt(facetsSpec.maxConflictRows);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());

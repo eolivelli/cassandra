@@ -108,6 +108,13 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static final ColumnIdentifier SYNTHETIC_GROUP_COUNT_ID = ColumnIdentifier.getInterned("+:!group_count", true);
 
     /**
+     * Identifier of the synthetic column used by SAI facet queries ({@code SELECT ... FACET ...}) to tag each
+     * synthetic partial row with the facet it belongs to and the partial kind (bucket, scan total, min/max term,
+     * error bound); see {@code org.apache.cassandra.index.sai.aggregation.facets.FacetScanExecutor}.
+     */
+    public static final ColumnIdentifier SYNTHETIC_FACET_ORDINAL_ID = ColumnIdentifier.getInterned("+:!facet_ordinal", true);
+
+    /**
      * Whether this is a dropped column.
      */
     private final boolean isDropped;
@@ -218,6 +225,19 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static ColumnMetadata syntheticGroupCountColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
     {
         return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_GROUP_COUNT_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
+    }
+
+    /**
+     * Creates the synthetic column tagging the per-facet partial rows of a SAI facet query ({@code int}-typed:
+     * {@code facet ordinal * 8 + partial kind}).
+     *
+     * @param sourceColumn the source column used for serialization plumbing (by convention the first facet's
+     * bucket column; the same source must be used by the coordinator and the replicas)
+     * @param type the type of the ordinal values (an {@code int}-compatible type)
+     */
+    public static ColumnMetadata syntheticFacetOrdinalColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
+    {
+        return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_FACET_ORDINAL_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
     }
 
     /**
