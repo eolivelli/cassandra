@@ -132,28 +132,38 @@ public class UdtPathIndexDdlTest extends SAITester
     }
 
     @Test
-    public void testPathThroughCollectionRejected()
+    public void testPathTargetsOnCollections()
     {
         String type = createAddressType();
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, tags list<frozen<" + type + ">>, attrs map<text, frozen<" + type + ">>)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, tags list<frozen<" + type + ">>, attrs map<text, frozen<" + type + ">>, " +
+                    "ftags frozen<list<frozen<" + type + ">>>, nums list<int>)");
 
-        // implicit VALUES on a collection column
-        assertInvalidThrowMessage("field paths through collections are not supported",
-                                  InvalidRequestException.class,
-                                  "CREATE CUSTOM INDEX ON %s(tags.city) USING 'StorageAttachedIndex'");
+        // Stage N2 (opensearch-catchup W2-T7): values() paths over non-frozen collections of frozen UDTs are
+        // supported, both explicitly and via the implicit VALUES correction.
+        String explicitValues = createIndex("CREATE CUSTOM INDEX tags_city_n2_idx ON %s(values(tags).city) USING 'StorageAttachedIndex'");
+        assertEquals("values(tags).city", indexMetadata(explicitValues).options.get(IndexTarget.TARGET_OPTION_NAME));
 
-        // explicit values()/keys()/entries() with a path (stage N2, not yet supported)
-        assertInvalidThrowMessage("field paths through collections are not supported",
-                                  InvalidRequestException.class,
-                                  "CREATE CUSTOM INDEX ON %s(values(tags).city) USING 'StorageAttachedIndex'");
+        String implicitValues = createIndex("CREATE CUSTOM INDEX attrs_city_n2_idx ON %s(attrs.city) USING 'StorageAttachedIndex'");
+        assertEquals("values(attrs).city", indexMetadata(implicitValues).options.get(IndexTarget.TARGET_OPTION_NAME));
 
-        assertInvalidThrowMessage("field paths through collections are not supported",
+        // keys()/entries() paths remain unsupported
+        assertInvalidThrowMessage("only values() targets support field paths",
                                   InvalidRequestException.class,
                                   "CREATE CUSTOM INDEX ON %s(keys(attrs).city) USING 'StorageAttachedIndex'");
 
-        assertInvalidThrowMessage("field paths through collections are not supported",
+        assertInvalidThrowMessage("only values() targets support field paths",
                                   InvalidRequestException.class,
                                   "CREATE CUSTOM INDEX ON %s(entries(attrs).city) USING 'StorageAttachedIndex'");
+
+        // ... as are paths into frozen outer collections
+        assertInvalidThrowMessage("only supported for non-frozen collections",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(values(ftags).city) USING 'StorageAttachedIndex'");
+
+        // ... and paths into collections of non-UDT elements
+        assertInvalidThrowMessage("only user type elements support field paths",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(values(nums).city) USING 'StorageAttachedIndex'");
     }
 
     @Test

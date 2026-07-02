@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.StreamSupport;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -51,6 +52,7 @@ import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BooleanType;
+import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.DecimalType;
 import org.apache.cassandra.db.marshal.InetAddressType;
@@ -62,6 +64,7 @@ import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
+import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.IPartitioner;
@@ -152,6 +155,14 @@ public class IndexContext
     @Nullable
     private final int[] fieldPath;
 
+    /**
+     * The type against which {@link #fieldPath} resolves: the (unwrapped) column type for UDT columns, or the
+     * (unwrapped, frozen UDT) element type for {@code values()} targets on collections (stage N2 of nested-data
+     * support, opensearch-catchup W2-T7); {@code null} when {@link #fieldPath} is {@code null}.
+     */
+    @Nullable
+    private final AbstractType<?> fieldPathRoot;
+
     private final AbstractType<?> validator;
     private final ColumnFamilyStore cfs;
 
@@ -212,10 +223,13 @@ public class IndexContext
         this.config = config;
         this.viewManager = new IndexViewManager(this);
         // For UDT field-path targets everything downstream of the value extraction (trie vs BKD selection,
-        // analyzers, memtable/on-disk encodings, supported operators) works on the terminal field type.
+        // analyzers, memtable/on-disk encodings, supported operators) works on the terminal field type. For
+        // values() targets on collections of frozen UDTs (stage N2, opensearch-catchup W2-T7) the path resolves
+        // against the collection's element type and the field is extracted from each element.
+        this.fieldPathRoot = this.fieldPath == null ? null : IndexTarget.pathRootType(column.type, indexType);
         this.validator = this.fieldPath == null
                          ? TypeUtil.cellValueType(column, indexType)
-                         : RowFilter.FieldPathExpression.resolveTerminalType(column, this.fieldPath);
+                         : RowFilter.FieldPathExpression.resolveTerminalType(fieldPathRoot, this.fieldPath);
         this.cfs = cfs;
         this.version = Version.current(keyspace);
         this.primaryKeyFactory = version.onDiskFormat().newPrimaryKeyFactory(clusteringComparator);
@@ -973,11 +987,39 @@ public class IndexContext
                 if (!row.isStatic())
                     return null;
             case REGULAR:
+                // For values(col).field targets (stage N2, opensearch-catchup W2-T7) each element of the
+                // (non-frozen) collection is a frozen UDT blob from which the addressed field is extracted;
+                // elements without the field (null field value) simply contribute no term.
+                if (fieldPath != null)
+                    return collectionFieldIterator(row.getComplexColumnData(column), nowInSecs);
                 return TypeUtil.collectionIterator(validator, row.getComplexColumnData(column), column, indexType, nowInSecs);
 
             default:
                 return null;
         }
+    }
+
+    /**
+     * Iterates the live elements of a non-frozen collection of frozen UDTs and extracts the field addressed by
+     * {@link #fieldPath} from each element. The element value is the cell value for lists and maps (the map
+     * value; keys are not addressable) and the cell path for sets.
+     */
+    @Nullable
+    private Iterator<ByteBuffer> collectionFieldIterator(@Nullable ComplexColumnData complexData, long nowInSecs)
+    {
+        if (complexData == null)
+            return null;
+
+        boolean elementInCellPath = ((CollectionType<?>) column.type.unwrap()).kind == CollectionType.Kind.SET;
+
+        return StreamSupport.stream(complexData.spliterator(), false)
+                            .filter(cell -> cell != null && cell.isLive(nowInSecs))
+                            .map(cell -> elementInCellPath ? cell.path().get(0) : cell.buffer())
+                            .map(element -> element == null
+                                            ? null
+                                            : RowFilter.FieldPathExpression.walkFieldPath(fieldPathRoot, element, fieldPath, 0))
+                            .filter(java.util.Objects::nonNull)
+                            .iterator();
     }
 
     @Override

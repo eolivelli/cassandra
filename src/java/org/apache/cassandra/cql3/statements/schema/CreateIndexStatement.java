@@ -375,7 +375,10 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         if (kind != IndexMetadata.Kind.CUSTOM || !isStorageAttachedIndex())
             throw ire(FIELD_PATH_REQUIRES_SAI, target.asCqlString());
 
-        AbstractType<?> terminalType = IndexTarget.resolvePathType(column.type, target.path, column.name).unwrap();
+        // For values() targets on collections the path resolves against the element type (map values for maps),
+        // see IndexTarget#pathRootType (stage N2 of nested-data support).
+        AbstractType<?> pathRoot = IndexTarget.pathRootType(column.type, target.type);
+        AbstractType<?> terminalType = IndexTarget.resolvePathType(pathRoot, target.path, column.name).unwrap();
 
         // Terminal types must be directly supported by SAI. This intentionally excludes counters (which cannot
         // appear in UDTs anyway), durations (already rejected above via referencesDuration), vectors (deferred),

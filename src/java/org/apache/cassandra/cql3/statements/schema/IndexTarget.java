@@ -25,6 +25,10 @@ import com.google.common.collect.ImmutableList;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.CollectionType;
+import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -75,6 +79,31 @@ public class IndexTarget
         for (FieldIdentifier field : path)
             sb.append('.').append(ColumnIdentifier.maybeQuote(field.toString()));
         return sb.toString();
+    }
+
+    /**
+     * Returns the type against which a field path on the given target resolves: for {@code values()} targets on
+     * collection columns this is the (unwrapped) element type of lists and sets and the value type of maps (stage
+     * N2 of nested-data support, per-element field indexing); for everything else it is the (unwrapped) column
+     * type itself.
+     */
+    public static AbstractType<?> pathRootType(AbstractType<?> columnType, Type targetType)
+    {
+        AbstractType<?> type = columnType.unwrap();
+        if (type.isCollection() && targetType == Type.VALUES)
+        {
+            CollectionType<?> collectionType = (CollectionType<?>) type;
+            switch (collectionType.kind)
+            {
+                case LIST:
+                    return ((ListType<?>) collectionType).getElementsType().unwrap();
+                case SET:
+                    return ((SetType<?>) collectionType).getElementsType().unwrap();
+                case MAP:
+                    return ((MapType<?, ?>) collectionType).getValuesType().unwrap();
+            }
+        }
+        return type;
     }
 
     /**
@@ -220,13 +249,40 @@ public class IndexTarget
             if (path.isEmpty())
                 return new IndexTarget(columnDef.name, actualType);
 
-            // Stage N1 of nested-data support: field paths are only supported directly on UDT columns.
-            // Paths on collection targets (values()/keys()/entries(), or the implicit VALUES correction
-            // above) are part of stage N2 and rejected here (rather than in the grammar) for better errors.
+            AbstractType<?> unwrapped = columnDef.type.unwrap();
+            if (unwrapped.isCollection())
+            {
+                // Stage N2 of nested-data support: field paths into collections are supported for values()
+                // targets (explicit or via the implicit VALUES correction above) over non-frozen collections
+                // whose elements (map values for maps) are frozen UDTs. keys()/entries() paths and frozen outer
+                // collections are not supported yet.
+                if (actualType != Type.VALUES)
+                    throw invalidRequest("Cannot create index on %s(%s) with a field path: only values() targets " +
+                                         "support field paths into collections",
+                                         actualType, columnDef.name.toCQLString());
+
+                if (!unwrapped.isMultiCell())
+                    throw invalidRequest("Cannot create index with a field path on frozen collection column %s: " +
+                                         "field paths into collections are only supported for non-frozen collections",
+                                         columnDef.name.toCQLString());
+
+                AbstractType<?> elementType = pathRootType(columnDef.type, actualType);
+                if (!(elementType instanceof UserType))
+                    throw invalidRequest("Cannot create index on values(%s) with a field path: the collection " +
+                                         "elements are of type %s, but only user type elements support field paths",
+                                         columnDef.name.toCQLString(), elementType.asCQL3Type());
+
+                // resolve the path against the element type to fail fast on unknown fields / non-UDT segments
+                resolvePathType(elementType, path, columnDef.name);
+
+                return new IndexTarget(columnDef.name, actualType, path);
+            }
+
+            // Stage N1: field paths directly on UDT columns.
             if (actualType != Type.SIMPLE)
-                throw invalidRequest("Cannot create index on %s(%s) with a field path: field paths through " +
-                                     "collections are not supported (only UDT columns support field paths)",
-                                     actualType, columnDef.name.toCQLString());
+                throw invalidRequest("Cannot create index on %s(%s) with a field path: %s targets do not support " +
+                                     "field paths (only UDT columns and values() of collections of UDTs do)",
+                                     actualType, columnDef.name.toCQLString(), actualType);
 
             // resolve the path against the column type to fail fast on unknown fields / non-UDT segments
             resolvePathType(columnDef.type, path, columnDef.name);

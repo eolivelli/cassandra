@@ -62,6 +62,7 @@ import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.Redaction;
+import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.marshal.VectorType;
@@ -86,6 +87,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -1015,7 +1017,7 @@ public class RowFilter
         // VECTOR
         protected enum Kind
         {
-            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), FIELD_PATH(5), VECTOR_RADIUS(100);
+            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), FIELD_PATH(5), NESTED(6), VECTOR_RADIUS(100);
             private final int val;
             Kind(int v) { val = v; }
             public int getVal() { return val; }
@@ -1029,6 +1031,7 @@ public class RowFilter
                     case 3: return CUSTOM;
                     case 4: return USER;
                     case 5: return FIELD_PATH;
+                    case 6: return NESTED;
                     case 100: return VECTOR_RADIUS;
                     default: throw new IllegalArgumentException("Unknown index expression kind: " + val);
                 }
@@ -1302,6 +1305,20 @@ public class RowFilter
                             out.writeUnsignedVInt32(position);
                         ByteBufferUtil.writeWithShortLength(fpexpr.value, out);
                         break;
+                    case NESTED:
+                        // TODO (opensearch-catchup, W2-T7): local-only POC, see the Kind.FIELD_PATH comment above:
+                        // serialization must be gated on the messaging version before this can ship in production.
+                        NestedExpression nexpr = (NestedExpression) expression;
+                        out.writeUnsignedVInt32(nexpr.subPredicates.size());
+                        for (NestedExpression.SubPredicate sub : nexpr.subPredicates)
+                        {
+                            out.writeUnsignedVInt32(sub.path.length);
+                            for (int position : sub.path)
+                                out.writeUnsignedVInt32(position);
+                            sub.operator.writeTo(out);
+                            ByteBufferUtil.writeWithShortLength(sub.value, out);
+                        }
+                        break;
                 }
             }
 
@@ -1353,6 +1370,21 @@ public class RowFilter
                             path[i] = in.readUnsignedVInt32();
                         ByteBuffer pathValue = ByteBufferUtil.readWithShortLength(in);
                         return new FieldPathExpression(column, path, operator, pathValue);
+                    case NESTED:
+                        int subCount = in.readUnsignedVInt32();
+                        List<NestedExpression.SubPredicate> subs = new ArrayList<>(subCount);
+                        AbstractType<?> elementType = NestedExpression.elementType(column);
+                        for (int i = 0; i < subCount; i++)
+                        {
+                            int subPathLength = in.readUnsignedVInt32();
+                            int[] subPath = new int[subPathLength];
+                            for (int j = 0; j < subPathLength; j++)
+                                subPath[j] = in.readUnsignedVInt32();
+                            Operator subOperator = Operator.readFrom(in);
+                            ByteBuffer subValue = ByteBufferUtil.readWithShortLength(in);
+                            subs.add(new NestedExpression.SubPredicate(elementType, subPath, subOperator, subValue));
+                        }
+                        return new NestedExpression(column, subs);
                 }
                 throw new AssertionError();
             }
@@ -1398,6 +1430,18 @@ public class RowFilter
                         for (int position : fpexpr.path)
                             size += TypeSizes.sizeofUnsignedVInt(position);
                         size += ByteBufferUtil.serializedSizeWithShortLength(fpexpr.value);
+                        break;
+                    case NESTED:
+                        NestedExpression nexpr = (NestedExpression) expression;
+                        size += TypeSizes.sizeofUnsignedVInt(nexpr.subPredicates.size());
+                        for (NestedExpression.SubPredicate sub : nexpr.subPredicates)
+                        {
+                            size += TypeSizes.sizeofUnsignedVInt(sub.path.length);
+                            for (int position : sub.path)
+                                size += TypeSizes.sizeofUnsignedVInt(position);
+                            size += sub.operator.serializedSize();
+                            size += ByteBufferUtil.serializedSizeWithShortLength(sub.value);
+                        }
                         break;
                 }
                 return size;
@@ -1869,16 +1913,25 @@ public class RowFilter
 
         public static AbstractType<?> resolveTerminalType(ColumnMetadata column, int[] path)
         {
-            AbstractType<?> current = column.type.unwrap();
+            return resolveTerminalType(column.type, path);
+        }
+
+        /**
+         * Resolves the type of the field addressed by the given field positions, walking from the given root
+         * type (a UDT column type, or the element type of a collection for per-element field paths).
+         */
+        public static AbstractType<?> resolveTerminalType(AbstractType<?> rootType, int[] path)
+        {
+            AbstractType<?> current = rootType.unwrap();
             for (int position : path)
             {
                 if (!(current instanceof UserType))
-                    throw new IllegalArgumentException(String.format("Invalid field path %s for column %s: %s is not a UDT",
-                                                                     Arrays.toString(path), column.name, current.asCQL3Type()));
+                    throw new IllegalArgumentException(String.format("Invalid field path %s on type %s: not a UDT",
+                                                                     Arrays.toString(path), current.asCQL3Type()));
                 UserType userType = (UserType) current;
                 if (position < 0 || position >= userType.size())
-                    throw new IllegalArgumentException(String.format("Invalid field position %d for UDT %s in field path %s of column %s",
-                                                                     position, userType.getCqlTypeName(), Arrays.toString(path), column.name));
+                    throw new IllegalArgumentException(String.format("Invalid field position %d for UDT %s in field path %s",
+                                                                     position, userType.getCqlTypeName(), Arrays.toString(path)));
                 current = userType.fieldType(position).unwrap();
             }
             return current;
@@ -2016,6 +2069,304 @@ public class RowFilter
         protected Kind kind()
         {
             return Kind.FIELD_PATH;
+        }
+    }
+
+    /**
+     * An expression restricting the elements of a collection of (frozen) UDT elements with same-element semantics:
+     * {@code column CONTAINS ELEMENT (field OP value [AND field OP value]*)}. A row satisfies the expression iff
+     * at least ONE element of the collection satisfies ALL sub-predicates; two different elements each satisfying
+     * one sub-predicate must NOT match (the OpenSearch {@code nested} query analog).
+     * <p>
+     * Part of the SAI nested-data work (opensearch-catchup W2-T7/T8, stage N3a): this expression is the single
+     * per-element evaluation point that guarantees correctness, both at replica post-filtering (SAI's
+     * {@code FilterTree} delegates to it) and at coordinator/replica-filtering-protection. Per-path SAI indexes
+     * ({@code values(col).field}) only contribute a row-level AND intersection of candidates, which is a strict
+     * superset of the per-element matches; this expression rejects the cross-element false positives.
+     * <p>
+     * For map columns the addressed elements are the map values; map keys are not addressable in this stage.
+     */
+    public static class NestedExpression extends Expression
+    {
+        /** One {@code field OP value} predicate applying to an element of the collection. */
+        public static final class SubPredicate
+        {
+            /** Positions of the addressed fields inside the element UDT, from the element type down to the terminal field. */
+            private final int[] path;
+            private final Operator operator;
+            private final ByteBuffer value;
+            /** The type of the terminal field, used to compare values. */
+            private final AbstractType<?> terminalType;
+
+            public SubPredicate(AbstractType<?> elementType, int[] path, Operator operator, ByteBuffer value)
+            {
+                assert path.length > 0 : "Field path must have at least one segment";
+                assert operator == Operator.EQ || operator.isSlice()
+                    : "Unsupported operator for nested element predicate: " + operator;
+                this.path = path;
+                this.operator = operator;
+                this.value = value;
+                this.terminalType = FieldPathExpression.resolveTerminalType(elementType, path);
+            }
+
+            public int[] path()
+            {
+                return path;
+            }
+
+            public Operator operator()
+            {
+                return operator;
+            }
+
+            public ByteBuffer value()
+            {
+                return value;
+            }
+
+            public AbstractType<?> terminalType()
+            {
+                return terminalType;
+            }
+
+            private boolean isSatisfiedByElement(AbstractType<?> elementType, ByteBuffer element)
+            {
+                ByteBuffer fieldValue = FieldPathExpression.walkFieldPath(elementType, element, path, 0);
+                return fieldValue != null && operator.isSatisfiedBy(terminalType, fieldValue, value);
+            }
+
+            @Override
+            public boolean equals(Object o)
+            {
+                if (this == o)
+                    return true;
+                if (!(o instanceof SubPredicate))
+                    return false;
+                SubPredicate that = (SubPredicate) o;
+                return this.operator == that.operator
+                       && Arrays.equals(this.path, that.path)
+                       && Objects.equal(this.value, that.value);
+            }
+
+            @Override
+            public int hashCode()
+            {
+                return Objects.hashCode(Arrays.hashCode(path), operator, value);
+            }
+        }
+
+        private final List<SubPredicate> subPredicates;
+
+        /** The unwrapped collection type of the column. */
+        private final CollectionType<?> collectionType;
+
+        /** The unwrapped (frozen UDT) type of the addressed collection elements (map values for map columns). */
+        private final AbstractType<?> elementUdtType;
+
+        public NestedExpression(ColumnMetadata column, List<SubPredicate> subPredicates)
+        {
+            // The outer operator is CONTAINS: the expression is a (grouped, per-element) containment check. The
+            // outer value is unused; the actual operands live in the sub-predicates.
+            super(column, Operator.CONTAINS, ByteBufferUtil.EMPTY_BYTE_BUFFER);
+            assert !subPredicates.isEmpty() : "A nested expression requires at least one sub-predicate";
+            this.subPredicates = subPredicates;
+            this.collectionType = (CollectionType<?>) column.type.unwrap();
+            this.elementUdtType = elementType(column);
+        }
+
+        /**
+         * @return the unwrapped element type addressed by nested element predicates on the given collection
+         * column: the element type of lists and sets, and the value type of maps (keys are not addressable).
+         */
+        public static AbstractType<?> elementType(ColumnMetadata column)
+        {
+            AbstractType<?> type = column.type.unwrap();
+            if (!(type instanceof CollectionType))
+                throw new IllegalArgumentException(String.format("Column %s of type %s is not a collection",
+                                                                 column.name, type.asCQL3Type()));
+            CollectionType<?> collectionType = (CollectionType<?>) type;
+            switch (collectionType.kind)
+            {
+                case LIST:
+                    return ((ListType<?>) collectionType).getElementsType().unwrap();
+                case SET:
+                    return ((SetType<?>) collectionType).getElementsType().unwrap();
+                case MAP:
+                    return ((MapType<?, ?>) collectionType).getValuesType().unwrap();
+                default:
+                    throw new AssertionError("Unknown collection kind: " + collectionType.kind);
+            }
+        }
+
+        public List<SubPredicate> subPredicates()
+        {
+            return subPredicates;
+        }
+
+        public AbstractType<?> elementUdtType()
+        {
+            return elementUdtType;
+        }
+
+        /**
+         * @return a single-sub-predicate copy of this expression, used to probe/route per-path indexes for the
+         * given sub-predicate (each sub-predicate may be served by a different {@code values(col).field} index).
+         */
+        public NestedExpression probe(SubPredicate subPredicate)
+        {
+            return new NestedExpression(column, Collections.singletonList(subPredicate));
+        }
+
+        @Override
+        public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            // We support null conditions for LWT (in ColumnCondition) but not for RowFilter.
+            assert value != null;
+
+            if (row.isStatic() != column.isStatic())
+                return true;
+
+            return isSatisfiedBy(row, nowInSec);
+        }
+
+        /**
+         * Evaluates this expression against the given (merged) row: returns true iff one element of the collection
+         * satisfies all sub-predicates. Only live cells/values are considered.
+         * <p>
+         * This overload doesn't need table metadata and is the delegation point for SAI's
+         * {@code FilterTree} post-filtering.
+         */
+        public boolean isSatisfiedBy(Row row, long nowInSec)
+        {
+            if (row == null)
+                return false;
+
+            if (column.isComplex())
+            {
+                // non-frozen collection: one element per live cell
+                ComplexColumnData complexData = row.getComplexColumnData(column);
+                if (complexData == null)
+                    return false;
+
+                for (Cell<?> cell : complexData)
+                {
+                    if (cell == null || !cell.isLive(nowInSec))
+                        continue;
+
+                    ByteBuffer element = elementBuffer(cell);
+                    if (element != null && isSatisfiedByElement(element))
+                        return true;
+                }
+                return false;
+            }
+
+            // frozen collection: iterate the elements of the single serialized value
+            Cell<?> cell = row.getCell(column);
+            if (cell == null || cell.isTombstone() || !cell.isLive(nowInSec))
+                return false;
+
+            return anySerializedElementMatches(cell.buffer());
+        }
+
+        /**
+         * @return the serialized element addressed by nested predicates for a cell of the (non-frozen) collection:
+         * the cell value for lists, the cell path for sets (set "values" live in the path), and the cell value for
+         * maps (the map value; keys are not addressable).
+         */
+        private ByteBuffer elementBuffer(Cell<?> cell)
+        {
+            return collectionType.kind == CollectionType.Kind.SET ? cell.path().get(0) : cell.buffer();
+        }
+
+        private boolean anySerializedElementMatches(ByteBuffer serializedCollection)
+        {
+            int size = CollectionSerializer.readCollectionSize(serializedCollection, ByteBufferAccessor.instance);
+            int offset = CollectionSerializer.sizeOfCollectionSize();
+            boolean isMap = collectionType.kind == CollectionType.Kind.MAP;
+
+            for (int i = 0; i < size; i++)
+            {
+                if (isMap)
+                {
+                    // skip the key, elements addressed by nested predicates are the map values
+                    ByteBuffer key = CollectionSerializer.readValue(serializedCollection, ByteBufferAccessor.instance, offset);
+                    offset += CollectionSerializer.sizeOfValue(key, ByteBufferAccessor.instance);
+                }
+                ByteBuffer element = CollectionSerializer.readValue(serializedCollection, ByteBufferAccessor.instance, offset);
+                offset += CollectionSerializer.sizeOfValue(element, ByteBufferAccessor.instance);
+
+                if (element != null && isSatisfiedByElement(element))
+                    return true;
+            }
+            return false;
+        }
+
+        private boolean isSatisfiedByElement(ByteBuffer element)
+        {
+            for (SubPredicate subPredicate : subPredicates)
+            {
+                if (!subPredicate.isSatisfiedByElement(elementUdtType, element))
+                    return false;
+            }
+            return true;
+        }
+
+        @Override
+        protected int numFilteredValues()
+        {
+            return subPredicates.size();
+        }
+
+        @Override
+        public String toCQLString(boolean redact)
+        {
+            StringBuilder sb = new StringBuilder(column.name.toCQLString());
+            sb.append(" CONTAINS ELEMENT (");
+            for (int i = 0; i < subPredicates.size(); i++)
+            {
+                SubPredicate sub = subPredicates.get(i);
+                if (i > 0)
+                    sb.append(" AND ");
+
+                AbstractType<?> current = elementUdtType;
+                for (int j = 0; j < sub.path.length; j++)
+                {
+                    UserType userType = (UserType) current.unwrap();
+                    if (j > 0)
+                        sb.append('.');
+                    sb.append(ColumnIdentifier.maybeQuote(userType.fieldName(sub.path[j]).toString()));
+                    current = userType.fieldType(sub.path[j]);
+                }
+                sb.append(' ').append(sub.operator).append(' ').append(sub.terminalType.toCQLString(sub.value, redact));
+            }
+            return sb.append(')').toString();
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            if (this == o)
+                return true;
+
+            if (!(o instanceof NestedExpression))
+                return false;
+
+            NestedExpression that = (NestedExpression) o;
+
+            return Objects.equal(this.column.name, that.column.name)
+                && this.subPredicates.equals(that.subPredicates);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return Objects.hashCode(column.name, subPredicates);
+        }
+
+        @Override
+        protected Kind kind()
+        {
+            return Kind.NESTED;
         }
     }
 
