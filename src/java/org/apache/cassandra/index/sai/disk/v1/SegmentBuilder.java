@@ -174,11 +174,15 @@ public abstract class SegmentBuilder
                                                                     TypeUtil.fixedSizeOf(termComparator),
                                                                     maxSegmentRowId,
                                                                     kdTreeRamBuffer.numPoints(),
-                                                                    indexWriterConfig))
+                                                                    indexWriterConfig);
+                 ColumnValuesWriter columnValuesWriter = ColumnValuesWriter.createIfExpected(components))
             {
-
-                MutableOneDimPointValues values = kdTreeRamBuffer.asPointValues();
-                var metadataMap = writer.writeAll(metadataBuilder.intercept(values));
+                MutableOneDimPointValues values = metadataBuilder.intercept(kdTreeRamBuffer.asPointValues());
+                if (columnValuesWriter != null)
+                    values = columnValuesWriter.intercept(values);
+                var metadataMap = writer.writeAll(values);
+                if (columnValuesWriter != null)
+                    columnValuesWriter.complete(metadataMap);
                 metadataBuilder.setComponentsMetadata(metadataMap);
             }
         }

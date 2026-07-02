@@ -110,6 +110,12 @@ public class PerIndexFiles implements Closeable
         return getFile(IndexComponentType.DOC_LENGTHS).sharedCopy();
     }
 
+    /** It is the caller's responsibility to close the returned file handle. */
+    public FileHandle columnValues()
+    {
+        return getFile(IndexComponentType.COLUMN_VALUES).sharedCopy();
+    }
+
     public FileHandle getFile(IndexComponentType indexComponentType)
     {
         FileHandle file = files.get(indexComponentType);
