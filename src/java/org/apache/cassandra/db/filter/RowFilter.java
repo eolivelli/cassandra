@@ -1831,9 +1831,9 @@ public class RowFilter
      * {@code address.geo.lat >= 48.0}. The path is carried as UDT field positions (not names) so that it stays
      * valid across {@code ALTER TYPE ... RENAME} operations, mirroring how UDT cell paths are stored.
      * <p>
-     * Part of the SAI nested-data work (opensearch-catchup W2-T2): this expression is the post-filtering
-     * evaluation point for UDT field-path predicates. Nothing creates it from CQL yet (relation grammar and
-     * restrictions land in a later task).
+     * Part of the SAI nested-data work (opensearch-catchup W2-T2/T3): this expression is the post-filtering
+     * evaluation point for UDT field-path predicates, produced from CQL relations of the form
+     * {@code WHERE column.field [.field]* OPERATOR value} (see SingleColumnRestriction.UdtFieldRestriction).
      */
     public static class FieldPathExpression extends Expression
     {
@@ -1843,17 +1843,31 @@ public class RowFilter
         /** The type of the terminal field, used to compare values. */
         private final AbstractType<?> terminalType;
 
+        /**
+         * The optional analyzer of the index serving this expression (e.g. a case-insensitive SAI index on the
+         * field path), used to filter reconciled rows in the coordinator consistently with the index behaviour.
+         * Not serialized, like the analyzer of {@link SimpleExpression}.
+         */
+        @Nullable
+        private final Index.Analyzer indexAnalyzer;
+
         public FieldPathExpression(ColumnMetadata column, int[] path, Operator operator, ByteBuffer value)
+        {
+            this(column, path, operator, value, null);
+        }
+
+        public FieldPathExpression(ColumnMetadata column, int[] path, Operator operator, ByteBuffer value, @Nullable Index.Analyzer indexAnalyzer)
         {
             super(column, operator, value);
             assert path.length > 0 : "Field path must have at least one segment";
-            assert operator == Operator.EQ || operator == Operator.NEQ || operator.isSlice()
+            assert operator == Operator.EQ || operator == Operator.NEQ || operator.isSlice() || operator == Operator.LIKE || operator.isLike()
                 : "Unsupported operator for field path expression: " + operator;
             this.path = path;
             this.terminalType = resolveTerminalType(column, path);
+            this.indexAnalyzer = indexAnalyzer;
         }
 
-        private static AbstractType<?> resolveTerminalType(ColumnMetadata column, int[] path)
+        public static AbstractType<?> resolveTerminalType(ColumnMetadata column, int[] path)
         {
             AbstractType<?> current = column.type.unwrap();
             for (int position : path)
@@ -1881,6 +1895,13 @@ public class RowFilter
         }
 
         @Override
+        @Nullable
+        public Index.Analyzer analyzer()
+        {
+            return indexAnalyzer;
+        }
+
+        @Override
         public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
         {
             // We support null conditions for LWT (in ColumnCondition) but not for RowFilter.
@@ -1892,11 +1913,8 @@ public class RowFilter
             ByteBuffer foundValue = extractFieldValue(metadata, partitionKey, row, nowInSec);
 
             // Keep the null semantics simple: a missing column/cell/field never satisfies the expression,
-            // whatever the operator (including NEQ).
-            if (foundValue == null)
-                return false;
-
-            return operator.isSatisfiedBy(terminalType, foundValue, value);
+            // whatever the operator (including NEQ). The inherited helper applies the index analyzer, if any.
+            return isSatisfiedBy(terminalType, foundValue);
         }
 
         /**
@@ -1916,7 +1934,7 @@ public class RowFilter
                 if (cell == null || cell.isTombstone() || !cell.isLive(nowInSec))
                     return null;
                 buffer = cell.buffer();
-                current = ((UserType) current).fieldType(path[0]).unwrap();
+                current = ((UserType) current).fieldType(path[0]);
                 firstSplitHop = 1;
             }
             else
@@ -1927,7 +1945,25 @@ public class RowFilter
                     return null;
             }
 
-            for (int i = firstSplitHop; i < path.length; i++)
+            return walkFieldPath(current, buffer, path, firstSplitHop);
+        }
+
+        /**
+         * Walks a serialized (frozen) UDT value along the given field positions, starting at hop
+         * {@code firstHop}, and returns the addressed field value, or {@code null} if any field along the
+         * remaining path is missing/null.
+         *
+         * @param type the type of {@code value} (a UDT unless {@code firstHop == path.length})
+         * @param value the serialized value to walk into
+         * @param path the field positions from the column's type down to the terminal field
+         * @param firstHop the first position of {@code path} that applies to {@code value}
+         */
+        @Nullable
+        public static ByteBuffer walkFieldPath(AbstractType<?> type, ByteBuffer value, int[] path, int firstHop)
+        {
+            AbstractType<?> current = type.unwrap();
+            ByteBuffer buffer = value;
+            for (int i = firstHop; i < path.length; i++)
             {
                 UserType userType = (UserType) current;
                 ByteBuffer[] components = userType.split(ByteBufferAccessor.instance, buffer);

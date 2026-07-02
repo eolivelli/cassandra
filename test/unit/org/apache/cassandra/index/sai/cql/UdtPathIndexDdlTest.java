@@ -82,18 +82,20 @@ public class UdtPathIndexDdlTest extends SAITester
     }
 
     @Test
-    public void testNonFrozenUdtPathRejectedForNow()
+    public void testNonFrozenUdtPathSupported()
     {
-        // The schema/DDL layer accepts field paths on non-frozen UDT columns (the historical
-        // "Cannot create index on non-frozen UDT column" rejection is relaxed for SAI paths), but SAI itself
-        // rejects them until per-field value extraction is implemented, because the current write path can't
-        // handle complex (multi-cell) UDT columns.
+        // Field-path indexes on non-frozen UDT columns are supported (opensearch-catchup W2-T4): the index
+        // extracts the addressed field cell. Whole-column indexes on non-frozen UDTs remain rejected.
         String type = createAddressType();
         createTable("CREATE TABLE %s (k int PRIMARY KEY, address " + type + ')');
 
-        assertInvalidThrowMessage("not yet supported",
-                                  InvalidRequestException.class,
-                                  "CREATE CUSTOM INDEX ON %s(address.city) USING 'StorageAttachedIndex'");
+        String index = createIndex("CREATE CUSTOM INDEX idx_nf_city ON %s(address.city) USING 'StorageAttachedIndex'");
+        assertEquals("address.city", indexMetadata(index).options.get(IndexTarget.TARGET_OPTION_NAME));
+
+        execute("INSERT INTO %s (k, address) VALUES (1, {city: 'Paris', zip: '75001', geo: {lat: 48.85, lon: 2.35}})");
+        execute("UPDATE %s SET address.city = 'Lyon' WHERE k = 1");
+        flush();
+        compact();
 
         // whole-column indexes on non-frozen UDTs remain rejected with the historical message
         assertInvalidThrowMessage("Cannot create index on non-frozen UDT column",

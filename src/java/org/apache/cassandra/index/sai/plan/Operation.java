@@ -20,10 +20,13 @@ package org.apache.cassandra.index.sai.plan;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ArrayListMultimap;
@@ -64,26 +67,94 @@ public class Operation
         }
     }
 
-    @VisibleForTesting
-    protected static ListMultimap<ColumnMetadata, Expression> analyzeGroup(QueryController controller,
-                                                                           OperationType op,
-                                                                           List<RowFilter.Expression> expressions)
+    /**
+     * The key used to group {@link RowFilter.Expression}s during analysis and filtering. Expressions are grouped
+     * by the indexed target they address: the column plus, for {@link RowFilter.FieldPathExpression}s, the UDT
+     * field path. Keying by column alone would wrongly merge predicates on two different field paths of the same
+     * UDT column (e.g. {@code address.city} and {@code address.zip}) into a single range/equality group.
+     */
+    public static final class ExpressionKey
     {
-        ListMultimap<ColumnMetadata, Expression> analyzed = ArrayListMultimap.create();
-        Map<ColumnMetadata, Boolean> columnIsMultiExpression = new HashMap<>();
+        public final ColumnMetadata column;
+        @Nullable
+        public final int[] fieldPath;
 
-        // sort all of the expressions in the operation by name and priority of the logical operator
-        // this gives us an efficient way to handle inequality and combining into ranges without extra processing
-        // and converting expressions from one type to another.
+        private ExpressionKey(ColumnMetadata column, @Nullable int[] fieldPath)
+        {
+            this.column = column;
+            this.fieldPath = fieldPath;
+        }
+
+        public static ExpressionKey of(ColumnMetadata column)
+        {
+            return new ExpressionKey(column, null);
+        }
+
+        public static ExpressionKey of(RowFilter.Expression expression)
+        {
+            return new ExpressionKey(expression.column(),
+                                     expression instanceof RowFilter.FieldPathExpression
+                                     ? ((RowFilter.FieldPathExpression) expression).path()
+                                     : null);
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            if (this == o)
+                return true;
+            if (!(o instanceof ExpressionKey))
+                return false;
+            ExpressionKey that = (ExpressionKey) o;
+            return column.equals(that.column) && Arrays.equals(fieldPath, that.fieldPath);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return column.hashCode() * 31 + Arrays.hashCode(fieldPath);
+        }
+
+        @Override
+        public String toString()
+        {
+            return column + (fieldPath == null ? "" : Arrays.toString(fieldPath));
+        }
+    }
+
+    private static int comparePaths(@Nullable int[] a, @Nullable int[] b)
+    {
+        if (a == null)
+            return b == null ? 0 : -1;
+        if (b == null)
+            return 1;
+        return Arrays.compare(a, b);
+    }
+
+    @VisibleForTesting
+    protected static ListMultimap<ExpressionKey, Expression> analyzeGroup(QueryController controller,
+                                                                          OperationType op,
+                                                                          List<RowFilter.Expression> expressions)
+    {
+        ListMultimap<ExpressionKey, Expression> analyzed = ArrayListMultimap.create();
+        Map<ExpressionKey, Boolean> columnIsMultiExpression = new HashMap<>();
+
+        // sort all of the expressions in the operation by name (and field path) and priority of the logical
+        // operator; this gives us an efficient way to handle inequality and combining into ranges without extra
+        // processing and converting expressions from one type to another.
         expressions.sort((a, b) -> {
             int cmp = a.column().compareTo(b.column());
+            if (cmp != 0)
+                return cmp;
+            cmp = comparePaths(ExpressionKey.of(a).fieldPath, ExpressionKey.of(b).fieldPath);
             return cmp == 0 ? -Integer.compare(getPriority(a.operator()), getPriority(b.operator())) : cmp;
         });
 
         for (final RowFilter.Expression e : expressions)
         {
+            ExpressionKey key = ExpressionKey.of(e);
             IndexContext indexContext = controller.getContext(e);
-            List<Expression> perColumn = analyzed.get(e.column());
+            List<Expression> perColumn = analyzed.get(key);
 
             AbstractAnalyzer.AnalyzerFactory analyzerFactory = indexContext.getQueryAnalyzerFactory();
             AbstractAnalyzer analyzer = analyzerFactory.create();
@@ -98,7 +169,7 @@ public class Operation
                 // if there is no EQ operations and NOT_EQ is met or a single NOT_EQ expression present,
                 // in such case we know exactly that there would be no more EQ/RANGE expressions for given column
                 // since NOT_EQ has the lowest priority.
-                boolean isMultiExpression = columnIsMultiExpression.getOrDefault(e.column(), Boolean.FALSE);
+                boolean isMultiExpression = columnIsMultiExpression.getOrDefault(key, Boolean.FALSE);
                 switch (e.operator())
                 {
                     // case BM25: leave it at the default of `false`
@@ -124,7 +195,7 @@ public class Operation
                         isMultiExpression = isMultiExpression || perColumn.isEmpty();
                         break;
                 }
-                columnIsMultiExpression.put(e.column(), isMultiExpression);
+                columnIsMultiExpression.put(key, isMultiExpression);
 
                 if (isMultiExpression)
                 {
@@ -259,7 +330,7 @@ public class Operation
 
     public static abstract class Node
     {
-        ListMultimap<ColumnMetadata, Expression> expressionMap;
+        ListMultimap<ExpressionKey, Expression> expressionMap;
 
         boolean canFilter()
         {

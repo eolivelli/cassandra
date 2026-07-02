@@ -112,6 +112,43 @@ public class IndexTarget
         return current;
     }
 
+    /**
+     * Resolves a UDT field path against the type of the column it applies to, returning the positions of each
+     * addressed field inside its enclosing UDT. Positions (not names) are the stable representation of a path:
+     * they survive {@code ALTER TYPE ... RENAME} and are how UDT cell paths are stored.
+     *
+     * @param rootType the type of the indexed column
+     * @param path the field path (must not be empty)
+     * @param columnName the name of the column, only used for error messages
+     * @return the field positions addressed by the path segments, one per segment
+     * @throws org.apache.cassandra.exceptions.InvalidRequestException if any segment doesn't resolve
+     */
+    public static int[] resolvePathPositions(AbstractType<?> rootType, List<FieldIdentifier> path, ColumnIdentifier columnName)
+    {
+        assert !path.isEmpty();
+
+        int[] positions = new int[path.size()];
+        AbstractType<?> current = rootType.unwrap();
+        for (int i = 0; i < path.size(); i++)
+        {
+            FieldIdentifier field = path.get(i);
+            current = current.unwrap();
+            if (!(current instanceof UserType))
+                throw invalidRequest("Cannot resolve field '%s' on column '%s' of type %s: only UDT fields support field paths",
+                                     field, columnName, current.asCQL3Type());
+
+            UserType userType = (UserType) current;
+            int position = userType.fieldPosition(field);
+            if (position < 0)
+                throw invalidRequest("Unknown field '%s' in UDT %s referenced by field path on column '%s'",
+                                     field, userType.getCqlTypeName(), columnName);
+
+            positions[i] = position;
+            current = userType.fieldType(position);
+        }
+        return positions;
+    }
+
     public static class Raw
     {
         private final ColumnIdentifier column;

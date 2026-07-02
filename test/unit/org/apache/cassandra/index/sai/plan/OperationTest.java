@@ -221,7 +221,7 @@ public class OperationTest extends IndexingSchemaLoader
                             }}, expressions.get(Expression.Op.EQ));
 
         // comment = 'soft eng' and comment != 'likes do'
-        ListMultimap<ColumnMetadata, Expression> e = Operation.analyzeGroup(controller, Operation.OperationType.OR,
+        ListMultimap<Operation.ExpressionKey, Expression> e = Operation.analyzeGroup(controller, Operation.OperationType.OR,
                                                                             Arrays.asList(new SimpleExpression(comment, Operator.LIKE_MATCHES, UTF8Type.instance.decompose("soft eng")),
                                                                   new SimpleExpression(comment, Operator.NEQ, UTF8Type.instance.decompose("likes do"))));
 
@@ -242,7 +242,7 @@ public class OperationTest extends IndexingSchemaLoader
                 }});
         }};
 
-        Assert.assertEquals(expectedExpressions, e.get(comment));
+        Assert.assertEquals(expectedExpressions, e.get(Operation.ExpressionKey.of(comment)));
 
         // first_name = 'j' and comment != 'likes do'
         e = Operation.analyzeGroup(controller, Operation.OperationType.OR,
@@ -259,7 +259,7 @@ public class OperationTest extends IndexingSchemaLoader
                 }});
         }};
 
-        Assert.assertEquals(expectedExpressions, e.get(comment));
+        Assert.assertEquals(expectedExpressions, e.get(Operation.ExpressionKey.of(comment)));
 
         // age != 27 first_name = 'j' and age != 25
         e = Operation.analyzeGroup(controller, Operation.OperationType.OR,
@@ -284,7 +284,7 @@ public class OperationTest extends IndexingSchemaLoader
                 }});
         }};
 
-        Assert.assertEquals(expectedExpressions, e.get(age));
+        Assert.assertEquals(expectedExpressions, e.get(Operation.ExpressionKey.of(age)));
     }
 
     @Test
@@ -555,7 +555,7 @@ public class OperationTest extends IndexingSchemaLoader
         Assert.assertTrue(node.buildFilter(controllerClustering).isSatisfiedBy(key, row, staticRow));
     }
 
-    private Map<Expression.Op, Expression> convert(Multimap<ColumnMetadata, Expression> expressions)
+    private Map<Expression.Op, Expression> convert(Multimap<Operation.ExpressionKey, Expression> expressions)
     {
         Map<Expression.Op, Expression> converted = new HashMap<>();
         for (Expression expression : expressions.values())

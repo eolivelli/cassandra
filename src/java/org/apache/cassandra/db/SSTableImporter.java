@@ -32,6 +32,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.index.Index;
@@ -145,6 +146,9 @@ public class SSTableImporter
                                         TableMetadata tableMetadata = cfs.metadata();
                                         IndexMetadata indexMetadata = index.getIndexMetadata();
                                         TargetParser.ParsedTarget target = TargetParser.parse(tableMetadata, indexMetadata);
+                                        int[] fieldPath = target.hasPath()
+                                                          ? IndexTarget.resolvePathPositions(target.column.type, target.path, target.column.name)
+                                                          : null;
                                         IndexContext indexContext = new IndexContext(tableMetadata.keyspace,
                                                                                      tableMetadata.name,
                                                                                      tableMetadata.id,
@@ -152,6 +156,7 @@ public class SSTableImporter
                                                                                      tableMetadata.comparator,
                                                                                      target.column,
                                                                                      target.type,
+                                                                                     fieldPath,
                                                                                      indexMetadata,
                                                                                      cfs);
                                         if (!indexDescriptor.perIndexComponents(indexContext).isComplete())
