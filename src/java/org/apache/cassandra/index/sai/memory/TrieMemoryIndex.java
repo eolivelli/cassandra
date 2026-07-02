@@ -47,6 +47,8 @@ import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.util.RamUsageEstimator;
 import io.netty.util.concurrent.FastThreadLocal;
+import org.apache.lucene.util.automaton.ByteRunAutomaton;
+import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.PartitionPosition;
@@ -68,6 +70,8 @@ import org.apache.cassandra.index.sai.plan.Orderer;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithByteComparable;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
 import org.apache.cassandra.index.sai.utils.PrimaryKeys;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.AbstractGuavaIterator;
@@ -396,6 +400,93 @@ public class TrieMemoryIndex extends MemoryIndex
         ByteComparable upperBound = expression.getPrefixUpperBoundByteComparable(version);
         Trie<PrimaryKeys> subtrie = data.subtrie(lowerBound, true, upperBound, false);
         return iterateSubtrie(subtrie, expression, keyRange);
+    }
+
+    /**
+     * Automaton-driven term matching over the in-memory trie (wildcard/regexp/fuzzy, see
+     * {@link org.apache.cassandra.index.sai.utils.AutomatonQueries}): returns the primary keys of all terms
+     * accepted by the given byte-level automaton, using the default
+     * {@link AutomatonQueries#DEFAULT_MAX_VISITED_TERMS} cap on visited terms.
+     * <p>
+     * This is only correct for indexes over non-composite literal types, whose terms are stored in the trie as
+     * their raw unterminated bytes (see {@code OnDiskFormat#encodeForTrie}), so a byte-level automaton can be run
+     * directly over the stored bytes and the automaton's common prefix delimits a contiguous subtrie.
+     * <p>
+     * NOTE: this is engine-level machinery only, not yet reachable from CQL; the query surface (LIKE variants and
+     * the fuzzy/regexp/wildcard pseudo-functions) is wired up by a later task.
+     *
+     * @throws AutomatonTermsExceededException if the subtrie scan visits more terms than the cap
+     */
+    public KeyRangeIterator automatonMatch(CompiledAutomaton automaton, AbstractBounds<PartitionPosition> keyRange)
+    {
+        return automatonMatch(automaton, AutomatonQueries.DEFAULT_MAX_VISITED_TERMS, keyRange);
+    }
+
+    /**
+     * Same as {@link #automatonMatch(CompiledAutomaton, AbstractBounds)} with an explicit cap on the number of
+     * trie terms the scan may visit.
+     */
+    public KeyRangeIterator automatonMatch(CompiledAutomaton automaton, int maxVisitedTerms, AbstractBounds<PartitionPosition> keyRange)
+    {
+        if (!TypeUtil.isLiteral(indexContext.getValidator()) || TypeUtil.isComposite(indexContext.getValidator()))
+            throw new IllegalStateException("Automaton matching is only supported on non-composite literal indexes");
+
+        switch (automaton.type)
+        {
+            case NONE:
+                return KeyRangeIterator.empty();
+            case SINGLE:
+            {
+                byte[] termBytes = new byte[automaton.term.length];
+                System.arraycopy(automaton.term.bytes, automaton.term.offset, termBytes, 0, automaton.term.length);
+                PrimaryKeys primaryKeys = data.get(asByteComparable(ByteBuffer.wrap(termBytes)));
+                if (primaryKeys == null || primaryKeys.keys().isEmpty())
+                    return KeyRangeIterator.empty();
+                return new FilteringKeyRangeIterator(new SortedSetKeyRangeIterator(primaryKeys.keys()), keyRange);
+            }
+            case ALL:
+            case NORMAL:
+                break;
+            default:
+                throw new AssertionError("Unknown automaton type: " + automaton.type);
+        }
+
+        // A match-all automaton has no run automaton; every term in the trie is accepted.
+        ByteRunAutomaton runAutomaton = automaton.type == CompiledAutomaton.AUTOMATON_TYPE.ALL
+                                        ? null
+                                        : automaton.runAutomaton;
+
+        // Bound the scan to the subtrie of terms starting with the automaton's common byte prefix,
+        // [commonPrefix, nextOf(commonPrefix)), mirroring prefixMatch above.
+        byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(automaton);
+        ByteComparable lowerBound = commonPrefix.length == 0 ? null : asByteComparable(ByteBuffer.wrap(commonPrefix));
+        byte[] upperBytes = AutomatonQueries.prefixUpperBound(commonPrefix);
+        ByteComparable upperBound = upperBytes == null ? null : asByteComparable(ByteBuffer.wrap(upperBytes));
+        Trie<PrimaryKeys> subtrie = data.subtrie(lowerBound, true, upperBound, false);
+
+        var capacity = Math.max(MINIMUM_QUEUE_SIZE, lastQueueSize.get());
+        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
+        lastQueueSize.set(mergingIteratorBuilder.size());
+
+        int visitedTerms = 0;
+        for (Map.Entry<ByteComparable.Preencoded, PrimaryKeys> entry : subtrie.entrySet())
+        {
+            if (++visitedTerms > maxVisitedTerms)
+                throw new AutomatonTermsExceededException(maxVisitedTerms);
+
+            if (runAutomaton != null)
+            {
+                // For non-composite literal types the pre-encoded trie key bytes are the raw term bytes.
+                byte[] termBytes = ByteSourceInverse.readBytes(entry.getKey().getPreencodedBytes());
+                if (!runAutomaton.run(termBytes, 0, termBytes.length))
+                    continue;
+            }
+            mergingIteratorBuilder.add(entry.getValue());
+        }
+
+        return mergingIteratorBuilder.isEmpty()
+               ? KeyRangeIterator.empty()
+               : new FilteringKeyRangeIterator(mergingIteratorBuilder.build(), keyRange);
     }
 
     private KeyRangeIterator iterateSubtrie(@Nullable Trie<PrimaryKeys> subtrie, Expression expression, AbstractBounds<PartitionPosition> keyRange)

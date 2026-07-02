@@ -22,12 +22,15 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.lucene.util.automaton.ByteRunAutomaton;
+import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -44,6 +47,8 @@ import org.apache.cassandra.index.sai.disk.v1.trie.TrieTermsDictionaryReader;
 import org.apache.cassandra.index.sai.metrics.QueryEventListener;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
+import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
@@ -173,6 +178,54 @@ public class TermsReader implements Closeable
     {
         perQueryEventListener.onSegmentHit();
         return new RangeQuery(exp, lower, upper, perQueryEventListener, context).execute();
+    }
+
+    /**
+     * Intersects the terms dictionary with a Lucene byte-level automaton (wildcard/regexp/fuzzy matching engine,
+     * see {@link AutomatonQueries}) and returns the union of the posting lists of all accepted terms.
+     * <p>
+     * This is only correct for indexes over non-composite literal types: those store the raw, unterminated term
+     * bytes in the trie at every index version (see {@code OnDiskFormat#encodeForTrie}), so the dictionary iterates
+     * terms in exactly the unsigned-byte order the automaton bounds assume, and the automaton can be run directly
+     * over the stored bytes. Callers are responsible for that guard.
+     * <p>
+     * The intersection is implemented as a bounded scan: the dictionary range is restricted to
+     * {@code [commonPrefix(automaton), nextOf(commonPrefix(automaton)))} and each term in the range is tested
+     * against the automaton's {@link ByteRunAutomaton}.
+     *
+     * @param automaton the compiled byte-level automaton to intersect with the dictionary
+     * @param maxVisitedTerms cap on the number of dictionary terms the scan may visit before failing with
+     *        {@link AutomatonTermsExceededException}
+     * @param perQueryEventListener the event listener
+     * @param context the query context
+     * @return the union of the posting lists of all matching terms, possibly {@link PostingList#EMPTY}
+     * @throws AutomatonTermsExceededException if the scan visits more than {@code maxVisitedTerms} terms
+     */
+    public PostingList intersect(CompiledAutomaton automaton,
+                                 int maxVisitedTerms,
+                                 QueryEventListener.TrieIndexEventListener perQueryEventListener,
+                                 QueryContext context)
+    {
+        switch (automaton.type)
+        {
+            case NONE:
+                return PostingList.EMPTY;
+            case SINGLE:
+            {
+                perQueryEventListener.onSegmentHit();
+                byte[] termBytes = new byte[automaton.term.length];
+                System.arraycopy(automaton.term.bytes, automaton.term.offset, termBytes, 0, automaton.term.length);
+                ByteComparable term = ByteComparable.preencoded(termDictionaryFileEncodingVersion, termBytes);
+                PostingList postings = new TermQuery(term, perQueryEventListener, context).execute();
+                return postings == null ? PostingList.EMPTY : postings;
+            }
+            case ALL:
+            case NORMAL:
+                perQueryEventListener.onSegmentHit();
+                return new AutomatonIntersection(automaton, maxVisitedTerms, perQueryEventListener, context).execute();
+            default:
+                throw new AssertionError("Unknown automaton type: " + automaton.type);
+        }
     }
 
     @VisibleForTesting
@@ -387,6 +440,132 @@ public class TermsReader implements Closeable
                                       readFrequencies(),
                                       listener.postingListEventListener(),
                                       PostingsReader.InputCloser.NOOP);
+        }
+    }
+
+    /**
+     * Bounded-scan automaton intersection over the terms dictionary: restricts the dictionary to the range implied
+     * by the automaton's common byte prefix and filters the visited terms with the automaton's
+     * {@link ByteRunAutomaton}. The posting lists of the accepted terms are merged into a single posting list.
+     */
+    private class AutomatonIntersection
+    {
+        private final QueryEventListener.TrieIndexEventListener listener;
+        private final long lookupStartTime;
+        private final QueryContext context;
+
+        private final CompiledAutomaton automaton;
+        private final int maxVisitedTerms;
+
+        AutomatonIntersection(CompiledAutomaton automaton,
+                              int maxVisitedTerms,
+                              QueryEventListener.TrieIndexEventListener listener,
+                              QueryContext context)
+        {
+            this.listener = listener;
+            this.automaton = automaton;
+            this.maxVisitedTerms = maxVisitedTerms;
+            this.lookupStartTime = Clock.Global.nanoTime();
+            this.context = context;
+        }
+
+        public PostingList execute()
+        {
+            // A match-all automaton has no run automaton; every term in the dictionary is accepted.
+            ByteRunAutomaton runAutomaton = automaton.type == CompiledAutomaton.AUTOMATON_TYPE.ALL
+                                            ? null
+                                            : automaton.runAutomaton;
+
+            // The scan is restricted to [commonPrefix, nextOf(commonPrefix)). The end bound of the trie scan is
+            // inclusive, so a term exactly equal to nextOf(commonPrefix) is explicitly skipped by the scan below
+            // (it does not start with the common prefix, so it can never be accepted by the automaton).
+            byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(automaton);
+            ByteComparable lower = commonPrefix.length == 0
+                                   ? null
+                                   : ByteComparable.preencoded(termDictionaryFileEncodingVersion, commonPrefix);
+            byte[] upperBytes = AutomatonQueries.prefixUpperBound(commonPrefix);
+            ByteComparable upper = upperBytes == null
+                                   ? null
+                                   : ByteComparable.preencoded(termDictionaryFileEncodingVersion, upperBytes);
+
+            try (TrieTermsDictionaryReader reader = new TrieTermsDictionaryReader(termDictionaryFile.instantiateRebufferer(null, ReadPattern.SEQUENTIAL),
+                                                                                  termDictionaryRoot,
+                                                                                  lower,
+                                                                                  upper,
+                                                                                  true,
+                                                                                  true,
+                                                                                  termDictionaryFileEncodingVersion))
+            {
+                if (!reader.hasNext())
+                    return PostingList.EMPTY;
+
+                context.checkpoint();
+                PostingList postings = scanFilterAndMergePostings(reader, runAutomaton, upperBytes);
+
+                listener.onTraversalComplete(Clock.Global.nanoTime() - lookupStartTime, TimeUnit.NANOSECONDS);
+
+                return postings;
+            }
+            catch (Throwable e)
+            {
+                if (!(e instanceof AbortedOperationException) && !(e instanceof AutomatonTermsExceededException))
+                    logger.error(indexContext.logMessage("Failed to execute automaton intersection"), e);
+
+                throw Throwables.cleaned(e);
+            }
+        }
+
+        /**
+         * Scans the bounded dictionary range, keeps the terms accepted by the automaton and merges their posting
+         * lists into a single (sorted, deduplicated) posting list.
+         */
+        private PostingList scanFilterAndMergePostings(TrieTermsDictionaryReader reader, ByteRunAutomaton runAutomaton, byte[] upperBytes) throws IOException
+        {
+            assert reader.hasNext();
+            ArrayList<PostingList> postingLists = new ArrayList<>();
+
+            // index inputs will be closed with the onClose method of the returned merged posting list
+            IndexInput postingsInput = IndexFileUtils.instance().openInput(postingsFile);
+            IndexInput postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+
+            try
+            {
+                int visitedTerms = 0;
+                do
+                {
+                    Pair<ByteComparable, Long> entry = reader.next();
+                    byte[] termBytes = ByteSourceInverse.readBytes(entry.left.asComparableBytes(termDictionaryFileEncodingVersion));
+
+                    // The end bound of the trie scan is inclusive; the term equal to the exclusive upper bound of
+                    // the prefix range must not be visited (it is necessarily the last term of the scan).
+                    if (upperBytes != null && Arrays.equals(termBytes, upperBytes))
+                        break;
+
+                    if (++visitedTerms > maxVisitedTerms)
+                        throw new AutomatonTermsExceededException(maxVisitedTerms);
+
+                    if (runAutomaton != null && !runAutomaton.run(termBytes, 0, termBytes.length))
+                        continue;
+
+                    var summary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
+                    var currentReader = new PostingsReader(postingsInput, summary, readFrequencies(), listener.postingListEventListener(), PostingsReader.InputCloser.NOOP);
+
+                    if (!currentReader.isEmpty())
+                        postingLists.add(currentReader);
+                    else
+                        FileUtils.close(currentReader);
+                } while (reader.hasNext());
+            }
+            catch (Throwable e)
+            {
+                FileUtils.closeQuietly(postingLists);
+                FileUtils.closeQuietly(postingsInput);
+                FileUtils.closeQuietly(postingsSummaryInput);
+                throw e;
+            }
+
+            return MergePostingList.merge(postingLists)
+                                   .onClose(() -> FileUtils.close(postingsInput, postingsSummaryInput));
         }
     }
 
