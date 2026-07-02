@@ -451,7 +451,7 @@ public class CustomIndexTest extends CQLTester
         public ColumnTargetedIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
         {
             super(baseCfs, metadata);
-            indexedColumn = TargetParser.parse(baseCfs.metadata(), metadata).left;
+            indexedColumn = TargetParser.parse(baseCfs.metadata(), metadata).column;
         }
 
         @Override

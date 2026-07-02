@@ -101,14 +101,14 @@ public abstract class AbstractTrieMemoryIndexBench
         integerOptions.put(IndexTarget.TARGET_OPTION_NAME, INTEGER_COLUMN);
 
         IndexMetadata stringMetadata = IndexMetadata.fromSchemaMetadata(STRING_INDEX, IndexMetadata.Kind.CUSTOM, stringOptions);
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(table, stringMetadata);
+        TargetParser.ParsedTarget target = TargetParser.parse(table, stringMetadata);
         stringContext = new IndexContext(table.keyspace,
                                          table.name,
                                          table.id,
                                          table.partitionKeyType,
                                          table.comparator,
-                                         target.left,
-                                         target.right,
+                                         target.column,
+                                         target.type,
                                          stringMetadata,
                                          MockSchema.newCFS(table));
 
@@ -118,8 +118,8 @@ public abstract class AbstractTrieMemoryIndexBench
                                           table.id,
                                           table.partitionKeyType,
                                           table.comparator,
-                                          target.left,
-                                          target.right,
+                                          target.column,
+                                          target.type,
                                           integerMetadata,
                                           MockSchema.newCFS(table));
     }

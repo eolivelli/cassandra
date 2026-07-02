@@ -898,10 +898,15 @@ createIndexStatement returns [CreateIndexStatement.Raw stmt]
     ;
 
 indexIdent [List<IndexTarget.Raw> targets]
-    : c=cident                   { $targets.add(IndexTarget.Raw.simpleIndexOn(c)); }
-    | K_VALUES '(' c=cident ')'  { $targets.add(IndexTarget.Raw.valuesOf(c)); }
-    | K_KEYS '(' c=cident ')'    { $targets.add(IndexTarget.Raw.keysOf(c)); }
-    | K_ENTRIES '(' c=cident ')' { $targets.add(IndexTarget.Raw.keysAndValuesOf(c)); }
+    @init { List<FieldIdentifier> path = new ArrayList<>(); }
+    : c=cident ('.' f=fident { path.add(f); })*
+                                 { $targets.add(IndexTarget.Raw.simpleIndexOn(c, path)); }
+    | K_VALUES '(' c=cident ')' ('.' f=fident { path.add(f); })*
+                                 { $targets.add(IndexTarget.Raw.valuesOf(c, path)); }
+    | K_KEYS '(' c=cident ')' ('.' f=fident { path.add(f); })*
+                                 { $targets.add(IndexTarget.Raw.keysOf(c, path)); }
+    | K_ENTRIES '(' c=cident ')' ('.' f=fident { path.add(f); })*
+                                 { $targets.add(IndexTarget.Raw.keysAndValuesOf(c, path)); }
     | K_FULL '(' c=cident ')'    { $targets.add(IndexTarget.Raw.fullCollection(c)); }
     ;
 

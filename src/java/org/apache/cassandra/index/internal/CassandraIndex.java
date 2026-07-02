@@ -50,6 +50,7 @@ import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.dht.LocalPartitioner;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.*;
 import org.apache.cassandra.index.internal.composites.CompositesSearcher;
@@ -64,7 +65,6 @@ import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.concurrent.Refs;
 
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkFalse;
@@ -240,14 +240,14 @@ public abstract class CassandraIndex implements Index
     private void setMetadata(IndexMetadata indexDef)
     {
         metadata = indexDef;
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(baseCfs.metadata(), indexDef);
+        TargetParser.ParsedTarget target = TargetParser.parse(baseCfs.metadata(), indexDef);
         functions = getFunctions(indexDef, target);
         TableMetadataRef tableRef = TableMetadataRef.forOfflineTools(indexCfsMetadata(baseCfs.metadata(), indexDef));
         indexCfs = ColumnFamilyStore.createColumnFamilyStore(baseCfs.keyspace,
                                                              tableRef.name,
                                                              tableRef,
                                                              baseCfs.getTracker().loadsstables);
-        indexedColumn = target.left;
+        indexedColumn = target.column;
     }
 
     public Callable<?> getTruncateTask(final long truncatedAt)
@@ -751,9 +751,9 @@ public abstract class CassandraIndex implements Index
      */
     public static TableMetadata indexCfsMetadata(TableMetadata baseCfsMetadata, IndexMetadata indexMetadata)
     {
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(baseCfsMetadata, indexMetadata);
+        TargetParser.ParsedTarget target = TargetParser.parse(baseCfsMetadata, indexMetadata);
         CassandraIndexFunctions utils = getFunctions(indexMetadata, target);
-        ColumnMetadata indexedColumn = target.left;
+        ColumnMetadata indexedColumn = target.column;
         AbstractType<?> indexedValueType = utils.getIndexedValueType(indexedColumn);
 
         // if Cassandra's major version is before 5, use the old behaviour
@@ -784,12 +784,18 @@ public abstract class CassandraIndex implements Index
     }
 
     static CassandraIndexFunctions getFunctions(IndexMetadata indexDef,
-                                                Pair<ColumnMetadata, IndexTarget.Type> target)
+                                                TargetParser.ParsedTarget target)
     {
+        // Legacy secondary indexes don't support UDT field-path targets (only SAI does, see CEP nested-data work)
+        if (target.hasPath())
+            throw new ConfigurationException(String.format("Index %s: UDT field path index targets are not supported " +
+                                                           "by legacy secondary indexes, only by StorageAttachedIndex",
+                                                           indexDef.name));
+
         if (indexDef.isKeys())
             return CassandraIndexFunctions.KEYS_INDEX_FUNCTIONS;
 
-        ColumnMetadata indexedColumn = target.left;
+        ColumnMetadata indexedColumn = target.column;
         if (indexedColumn.type.isCollection() && indexedColumn.type.isMultiCell())
         {
             switch (((CollectionType)indexedColumn.type).kind)
@@ -799,7 +805,7 @@ public abstract class CassandraIndex implements Index
                 case SET:
                     return CassandraIndexFunctions.COLLECTION_KEY_INDEX_FUNCTIONS;
                 case MAP:
-                    switch (target.right)
+                    switch (target.type)
                     {
                         case KEYS:
                             return CassandraIndexFunctions.COLLECTION_KEY_INDEX_FUNCTIONS;

@@ -102,7 +102,6 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.FutureCombiner;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
@@ -248,14 +247,16 @@ public class StorageAttachedIndex implements Index
         this.baseCfs = baseCfs;
         this.config = config;
         TableMetadata tableMetadata = baseCfs.metadata();
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(tableMetadata, config);
+        TargetParser.ParsedTarget target = TargetParser.parse(tableMetadata, config);
+        // Note (W2-T1, opensearch-catchup): for UDT field-path targets (target.hasPath()) the IndexContext is
+        // still built against the whole column; per-field value extraction is wired up in a follow-up task.
         this.indexContext = new IndexContext(tableMetadata.keyspace,
                                              tableMetadata.name,
                                              tableMetadata.id,
                                              tableMetadata.partitionKeyType,
                                              tableMetadata.comparator,
-                                             target.left,
-                                             target.right,
+                                             target.column,
+                                             target.type,
                                              config,
                                              baseCfs);
     }
@@ -298,11 +299,24 @@ public class StorageAttachedIndex implements Index
             throw new InvalidRequestException("A storage-attached index cannot be created over multiple columns: " + targetColumn);
         }
 
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(metadata, targetColumn);
+        TargetParser.ParsedTarget target = TargetParser.parse(metadata, targetColumn);
 
         if (target == null)
         {
             throw new InvalidRequestException("Failed to retrieve target column for: " + targetColumn);
+        }
+
+        if (target.hasPath())
+        {
+            // W2-T1 (opensearch-catchup): the schema/DDL layer fully supports UDT field-path targets, but
+            // IndexContext cannot extract per-field values yet (that lands with the follow-up SAI plumbing task).
+            // Creating a path index on a *frozen* UDT column is safe: until then the index just indexes the whole
+            // frozen value, exactly like an index on the column itself, and builds without errors.
+            // A *non-frozen* UDT column, however, is a complex column that the current single-cell write path
+            // cannot handle (IndexContext.getValueOf would fail on every write), so reject it for now.
+            AbstractType<?> columnType = target.column.type.unwrap();
+            if (columnType.isUDT() && columnType.isMultiCell())
+                throw new InvalidRequestException("SAI indexes on field paths of non-frozen UDT columns are not yet supported: " + targetColumn);
         }
 
         // Check for duplicate indexes considering both target and analyzer configuration
@@ -321,19 +335,19 @@ public class StorageAttachedIndex implements Index
                                               .count();
         // >1 because "metadata.indexes" already includes current index
         if (duplicateCount > 1)
-            throw new InvalidRequestException(String.format("Cannot create duplicate storage-attached index on column: %s", target.left));
+            throw new InvalidRequestException(String.format("Cannot create duplicate storage-attached index on column: %s", target.hasPath() ? targetColumn : target.column));
 
         // Analyzer is not supported against PK columns
         if (isAnalyzed)
         {
             for (ColumnMetadata column : metadata.primaryKeyColumns())
             {
-                if (column.name.equals(target.left.name))
-                    logger.warn("Schema contains an invalid index analyzer on primary key column, allowed for backwards compatibility: " + target.left);
+                if (column.name.equals(target.column.name))
+                    logger.warn("Schema contains an invalid index analyzer on primary key column, allowed for backwards compatibility: " + target.column);
             }
         }
 
-        AbstractType<?> type = TypeUtil.cellValueType(target.left, target.right);
+        AbstractType<?> type = TypeUtil.cellValueType(target.column, target.type);
 
         // Validate analyzers by building them
         try (AbstractAnalyzer.AnalyzerFactory analyzerFactory = AbstractAnalyzer.fromOptions(targetColumn, type, options))

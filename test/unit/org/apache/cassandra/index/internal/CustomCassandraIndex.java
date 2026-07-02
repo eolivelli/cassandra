@@ -163,14 +163,14 @@ public class CustomCassandraIndex implements Index
     private void setMetadata(IndexMetadata indexDef)
     {
         metadata = indexDef;
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(baseCfs.metadata(), indexDef);
+        TargetParser.ParsedTarget target = TargetParser.parse(baseCfs.metadata(), indexDef);
         functions = getFunctions(indexDef, target);
         TableMetadata cfm = indexCfsMetadata(baseCfs.metadata(), indexDef);
         indexCfs = ColumnFamilyStore.createColumnFamilyStore(baseCfs.keyspace,
                                                              cfm.name,
                                                              TableMetadataRef.forOfflineTools(cfm),
                                                              baseCfs.getTracker().loadsstables);
-        indexedColumn = target.left;
+        indexedColumn = target.column;
     }
 
     public Callable<?> getTruncateTask(final long truncatedAt)

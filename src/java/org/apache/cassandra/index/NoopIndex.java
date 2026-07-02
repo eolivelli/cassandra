@@ -68,7 +68,7 @@ public final class NoopIndex implements Index, INotificationConsumer
     public NoopIndex(ColumnFamilyStore baseCfs, IndexMetadata config)
     {
         this.config = config;
-        column = TargetParser.parse(baseCfs.metadata(), config).left;
+        column = TargetParser.parse(baseCfs.metadata(), config).column;
     }
 
     public String getUnsupportedMessage()

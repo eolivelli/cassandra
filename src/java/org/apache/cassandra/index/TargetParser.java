@@ -17,18 +17,23 @@
  */
 package org.apache.cassandra.index;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 
-import org.apache.cassandra.schema.ColumnMetadata;
-import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
-import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.schema.TableMetadata;
 
 public class TargetParser
 {
@@ -36,20 +41,67 @@ public class TargetParser
     private static final Pattern TWO_QUOTES = Pattern.compile("\"\"");
     private static final String QUOTE = "\"";
 
-    public static Pair<ColumnMetadata, IndexTarget.Type> parse(TableMetadata metadata, IndexMetadata indexDef)
+    /**
+     * The result of parsing the {@code "target"} option of an index: the indexed column, the index target type,
+     * and an optional UDT field path (empty for regular whole-column targets).
+     */
+    public static final class ParsedTarget
+    {
+        public final ColumnMetadata column;
+        public final IndexTarget.Type type;
+        public final List<FieldIdentifier> path;
+
+        public ParsedTarget(ColumnMetadata column, IndexTarget.Type type, List<FieldIdentifier> path)
+        {
+            this.column = column;
+            this.type = type;
+            this.path = path;
+        }
+
+        public boolean hasPath()
+        {
+            return !path.isEmpty();
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            if (this == o)
+                return true;
+            if (!(o instanceof ParsedTarget))
+                return false;
+            ParsedTarget that = (ParsedTarget) o;
+            return Objects.equals(column, that.column) && type == that.type && Objects.equals(path, that.path);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return Objects.hash(column, type, path);
+        }
+
+        @Override
+        public String toString()
+        {
+            return column + "/" + type + (path.isEmpty() ? "" : "/" + path);
+        }
+    }
+
+    public static ParsedTarget parse(TableMetadata metadata, IndexMetadata indexDef)
     {
         String target = indexDef.options.get("target");
         assert target != null : String.format("No target definition found for index %s", indexDef.name);
-        Pair<ColumnMetadata, IndexTarget.Type> result = parse(metadata, target);
+        ParsedTarget result = parse(metadata, target);
         if (result == null)
             throw new ConfigurationException(String.format("Unable to parse targets for index %s (%s)", indexDef.name, target));
         return result;
     }
 
-    public static Pair<ColumnMetadata, IndexTarget.Type> parse(TableMetadata metadata, String target)
+    public static ParsedTarget parse(TableMetadata metadata, String target)
     {
         // if the regex matches then the target is in the form "keys(foo)", "entries(bar)" etc
-        // if not, then it must be a simple column name and implictly its type is VALUES
+        // if not, then it must be a simple column name (optionally followed by a UDT field path)
+        // and implicitly its type is VALUES
         Matcher matcher = TARGET_REGEX.matcher(target);
         String columnName;
         IndexTarget.Type targetType;
@@ -64,30 +116,122 @@ public class TargetParser
             targetType = IndexTarget.Type.VALUES;
         }
 
-        // in the case of a quoted column name the name in the target string
-        // will be enclosed in quotes, which we need to unwrap. It may also
-        // include quote characters internally, escaped like so:
-        //      abc"def -> abc""def.
-        // Because the target string is stored in a CQL compatible form, we
-        // need to un-escape any such quotes to get the actual column name
-        if (columnName.startsWith(QUOTE))
+        // First try the whole string as a column name. This must take precedence over any field-path
+        // interpretation for backwards compatibility: quoted column names may legally contain dots.
+        ColumnMetadata cd = findColumn(metadata, columnName);
+        if (cd != null)
+            return new ParsedTarget(cd, targetType, Collections.emptyList());
+
+        // Otherwise, attempt to interpret the target as a UDT field path: split the string into quote-aware
+        // '.'-separated segments and find the longest prefix naming an existing column; the remaining segments
+        // form the field path into that column's (UDT) type.
+        List<String> segments = splitQuoteAware(columnName);
+        if (segments == null || segments.size() < 2)
+            return null;
+
+        for (int prefixLength = segments.size() - 1; prefixLength >= 1; prefixLength--)
         {
-            columnName = StringUtils.substring(StringUtils.substring(columnName, 1), 0, -1);
-            columnName = TWO_QUOTES.matcher(columnName).replaceAll(QUOTE);
+            ColumnMetadata column = findColumn(metadata, String.join(".", segments.subList(0, prefixLength)));
+            if (column == null)
+                continue;
+
+            List<FieldIdentifier> path = new ArrayList<>(segments.size() - prefixLength);
+            for (String segment : segments.subList(prefixLength, segments.size()))
+                path.add(FieldIdentifier.forQuoted(unquote(segment)));
+
+            try
+            {
+                // validate that the path resolves against the column type
+                IndexTarget.resolvePathType(column.type, path, column.name);
+            }
+            catch (InvalidRequestException e)
+            {
+                continue;
+            }
+
+            return new ParsedTarget(column, targetType, Collections.unmodifiableList(path));
         }
+
+        return null;
+    }
+
+    /**
+     * Looks up a column by its (possibly quoted) CQL name.
+     */
+    private static ColumnMetadata findColumn(TableMetadata metadata, String columnName)
+    {
+        String unquoted = unquote(columnName);
 
         // if it's not a CQL table, we can't assume that the column name is utf8, so
         // in that case we have to do a linear scan of the cfm's columns to get the matching one.
         // After dropping compact storage (see CASSANDRA-10857), we can't distinguish between the
         // former compact/thrift table, so we have to fall back to linear scan in both cases.
-        ColumnMetadata cd = metadata.getColumn(new ColumnIdentifier(columnName, true));
+        ColumnMetadata cd = metadata.getColumn(new ColumnIdentifier(unquoted, true));
         if (cd != null)
-            return Pair.create(cd, targetType);
+            return cd;
 
         for (ColumnMetadata column : metadata.columns())
-            if (column.name.toString().equals(columnName))
-                return Pair.create(column, targetType);
+            if (column.name.toString().equals(unquoted))
+                return column;
 
         return null;
+    }
+
+    /**
+     * In the case of a quoted name the name in the target string will be enclosed in quotes, which we need
+     * to unwrap. It may also include quote characters internally, escaped like so: {@code abc"def -> abc""def}.
+     * Because the target string is stored in a CQL compatible form, we need to un-escape any such quotes to get
+     * the actual name.
+     */
+    private static String unquote(String name)
+    {
+        if (!name.startsWith(QUOTE))
+            return name;
+        String unquoted = StringUtils.substring(StringUtils.substring(name, 1), 0, -1);
+        return TWO_QUOTES.matcher(unquoted).replaceAll(QUOTE);
+    }
+
+    /**
+     * Splits a stored target string of the form {@code col.f1."f.2".f3} into its '.'-separated segments,
+     * ignoring dots inside quoted identifiers. Segments are returned in their original (still quoted/escaped)
+     * form so that joining a prefix with '.' reproduces the original substring.
+     *
+     * @return the segments, or {@code null} if the string contains unbalanced quotes
+     */
+    private static List<String> splitQuoteAware(String target)
+    {
+        List<String> segments = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < target.length(); i++)
+        {
+            char c = target.charAt(i);
+            if (c == '"')
+            {
+                if (inQuotes && i + 1 < target.length() && target.charAt(i + 1) == '"')
+                {
+                    current.append("\"\"");
+                    i++;
+                }
+                else
+                {
+                    inQuotes = !inQuotes;
+                    current.append(c);
+                }
+            }
+            else if (c == '.' && !inQuotes)
+            {
+                segments.add(current.toString());
+                current.setLength(0);
+            }
+            else
+            {
+                current.append(c);
+            }
+        }
+        if (inQuotes)
+            return null;
+        segments.add(current.toString());
+        return segments;
     }
 }

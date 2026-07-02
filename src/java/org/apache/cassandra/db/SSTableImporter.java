@@ -32,7 +32,6 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.index.Index;
@@ -145,14 +144,14 @@ public class SSTableImporter
                                     {
                                         TableMetadata tableMetadata = cfs.metadata();
                                         IndexMetadata indexMetadata = index.getIndexMetadata();
-                                        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(tableMetadata, indexMetadata);
+                                        TargetParser.ParsedTarget target = TargetParser.parse(tableMetadata, indexMetadata);
                                         IndexContext indexContext = new IndexContext(tableMetadata.keyspace,
                                                                                      tableMetadata.name,
                                                                                      tableMetadata.id,
                                                                                      tableMetadata.partitionKeyType,
                                                                                      tableMetadata.comparator,
-                                                                                     target.left,
-                                                                                     target.right,
+                                                                                     target.column,
+                                                                                     target.type,
                                                                                      indexMetadata,
                                                                                      cfs);
                                         if (!indexDescriptor.perIndexComponents(indexContext).isComplete())
