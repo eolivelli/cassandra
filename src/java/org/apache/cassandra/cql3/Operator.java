@@ -495,6 +495,34 @@ public enum Operator
     },
 
     /**
+     * Exact phrase matching over an analyzed column, produced by the {@code col : phrase('...')} pseudo-function
+     * relation (opensearch-catchup W3-phrase, text-queries Area 2), with Lucene {@code match_phrase} semantics:
+     * the queried value is analyzed with the query analyzer (preserving token positions, including position
+     * increment gaps left by filters such as stopword removal), and a value matches iff the query tokens occur
+     * in it at consecutive positions (respecting the position increments of both analyses).
+     * <p>
+     * Requires an analyzed, non-collection SAI index with the {@code 'index_positions': 'true'} option. The
+     * restriction value is the raw phrase text; analysis happens wherever the phrase is evaluated. The
+     * evaluation itself is position-aware and needs the index analyzers, so it lives in
+     * {@code Index.Analyzer#phraseMatches} (routed from {@code RowFilter.Expression#isSatisfiedBy}) rather than
+     * in {@link #isSatisfiedByAnalyzed}, whose token lists don't carry positions.
+     */
+    PHRASE(105)
+    {
+        @Override
+        public String toString()
+        {
+            return ": phrase()";
+        }
+
+        @Override
+        public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
+        {
+            throw new UnsupportedOperationException(": phrase() operation can only be computed by an indexed column with a configured analyzer and 'index_positions': 'true'");
+        }
+    },
+
+    /**
      * Fuzzy term matching within a bounded Damerau-Levenshtein edit distance, produced by the
      * {@code col : fuzzy('<term>'[, <maxEdits>])} pseudo-function relation (opensearch-catchup W3-T8,
      * text-queries Area 3). Applies to columns with a non-analyzed SAI index over a string type; served by
@@ -604,8 +632,8 @@ public enum Operator
 
     // Operator id reservations for the SAI-vs-OpenSearch parity workstreams (see docs/sai-parity/).
     // These ids must not be allocated for any other purpose:
-    // - 105: text-query workstream (PHRASE); 106-108 are FUZZY/REGEXP/WILDCARD above (W3-T8) and 109 is
-    //   MATCH_ANY above (W3-T5)
+    // - 105-109 are taken by the text-query workstream: PHRASE (W3-phrase), FUZZY/REGEXP/WILDCARD (W3-T8) and
+    //   MATCH_ANY (W3-T5) above
     // - 110-119: aggregations and nested-data workstreams
 
     /**

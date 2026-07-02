@@ -162,6 +162,32 @@ public class Operation
             {
                 analyzer.reset(e.getIndexValue());
 
+                // PHRASE (col : phrase('...'), opensearch-catchup W3-phrase) is deliberately NOT token-split:
+                // a single Op.PHRASE expression carries the whole ordered query-analyzed phrase (tokens plus
+                // their positions, accumulated from the analyzer's position increments so that token-removing
+                // filters, e.g. stopwords, leave gaps), because the index-side evaluation intersects the
+                // per-token postings AND verifies token adjacency as one unit.
+                if (e.operator() == Operator.PHRASE)
+                {
+                    List<ByteBuffer> tokens = new ArrayList<>();
+                    List<Integer> tokenPositions = new ArrayList<>();
+                    int position = -1;
+                    while (analyzer.hasNext())
+                    {
+                        ByteBuffer token = analyzer.next();
+                        tokens.add(token.duplicate());
+                        // guard against a (technically invalid) leading zero increment, mirroring
+                        // ByteLimitedMaterializer#materializeTokensWithPositions on the write path
+                        position = Math.max(0, position + analyzer.getPositionIncrement());
+                        tokenPositions.add(position);
+                    }
+                    int[] positions = new int[tokenPositions.size()];
+                    for (int i = 0; i < positions.length; i++)
+                        positions[i] = tokenPositions.get(i);
+                    perColumn.add(new Expression(indexContext).phrase(e.getIndexValue().duplicate(), tokens, positions));
+                    continue;
+                }
+
                 // EQ/LIKE_*/NOT_EQ can have multiple expressions e.g. text = "Hello World",
                 // becomes text = "Hello" AND text = "World" because "space" is always interpreted as a split point (by analyzer),
                 // CONTAINS/CONTAINS_KEY are always treated as multiple expressions since they currently only targetting

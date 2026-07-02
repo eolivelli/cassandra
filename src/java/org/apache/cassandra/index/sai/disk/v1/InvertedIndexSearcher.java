@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,6 +76,7 @@ import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.AbstractIterator;
 import org.apache.cassandra.utils.CloseableIterator;
+import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.index.sai.disk.PostingList.END_OF_STREAM;
@@ -233,6 +235,10 @@ public class InvertedIndexSearcher extends IndexSearcher
             var upper = exp.getPrefixUpperBoundByteComparable(version);
             return reader.rangeMatch(exp, lower, upper, listener, context);
         }
+        else if (exp.getOp() == Expression.Op.PHRASE)
+        {
+            return searchPhrasePostings(exp, context);
+        }
         else if (exp.getOp() == Expression.Op.AUTOMATON)
         {
             // Automaton-served pattern matching (non-prefix LIKE variants and the fuzzy/regexp/wildcard
@@ -255,6 +261,92 @@ public class InvertedIndexSearcher extends IndexSearcher
             }
         }
         throw new IllegalArgumentException(indexContext.logMessage("Unsupported expression: " + exp));
+    }
+
+    /**
+     * Serves an {@link Expression.Op#PHRASE} expression (opensearch-catchup W3-phrase, text-queries Area 2)
+     * against this segment.
+     * <p>
+     * When the segment stores token positions ({@link PositionsReader#hasPositions}, i.e. it was written by a
+     * compaction/full build of a {@code 'index_positions': 'true'} index at a phrase-capable format version),
+     * the result is the exact positions-verified phrase intersection ({@link PhrasePostingList}): the distinct
+     * phrase terms' posting lists are walked in lockstep with their sequential positions cursors and only rowIds
+     * passing the token-adjacency check are produced.
+     * <p>
+     * When the segment does not store positions (memtable-flushed segments of a positions-enabled index, or
+     * segments from pre-GA versions/option-off builds), the query is NOT failed: the segment gracefully degrades
+     * to the plain intersection of the per-token posting lists, whose over-matches are rejected by the
+     * {@code FilterTree} row post-filter ({@code Expression#isSatisfiedBy} re-analyzes the actual stored value
+     * with positions) — the same correctness backstop the exact path is covered by.
+     */
+    private PostingList searchPhrasePostings(Expression exp, QueryContext context)
+    {
+        List<Expression.Value> tokens = exp.getPhraseTokens();
+        int[] offsets = exp.getPhraseOffsets();
+        QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
+
+        // A single-token phrase is a plain exact token match: adjacency trivially holds wherever the token
+        // occurs, so no positions are needed (this also keeps phrase('x') equivalent to `: 'x'`).
+        if (tokens.size() == 1)
+        {
+            ByteComparable term = version.onDiskFormat().encodeForTrie(tokens.get(0).encoded, indexContext.getValidator());
+            PostingList postings = reader.exactMatch(term, listener, context);
+            return postings == null ? PostingList.EMPTY : postings;
+        }
+
+        // map the query tokens onto distinct terms (repeated phrase tokens share one posting/positions walk)
+        Map<ByteBuffer, Integer> ordinalByTerm = new LinkedHashMap<>();
+        int[] tokenTermOrdinals = new int[tokens.size()];
+        for (int i = 0; i < tokens.size(); i++)
+            tokenTermOrdinals[i] = ordinalByTerm.computeIfAbsent(tokens.get(i).encoded, k -> ordinalByTerm.size());
+        int distinctTerms = ordinalByTerm.size();
+
+        PositionsReader positionsReader = null;
+        PostingList[] postingsPerTerm = new PostingList[distinctTerms];
+        long[] postingsOffsets = new long[distinctTerms];
+        try
+        {
+            positionsReader = PositionsReader.open(indexFiles, metadata);
+
+            int ordinal = 0;
+            for (ByteBuffer termBytes : ordinalByTerm.keySet())
+            {
+                ByteComparable term = version.onDiskFormat().encodeForTrie(termBytes, indexContext.getValidator());
+                TermsReader.TermMatch match = reader.exactMatchWithOffset(term, listener, context);
+                if (match == null)
+                {
+                    // a missing term makes the whole phrase unmatchable in this segment
+                    FileUtils.closeQuietly(positionsReader);
+                    for (PostingList opened : postingsPerTerm)
+                        FileUtils.closeQuietly(opened);
+                    return PostingList.EMPTY;
+                }
+                postingsPerTerm[ordinal] = match.postings;
+                postingsOffsets[ordinal] = match.postingsOffset;
+                ordinal++;
+            }
+
+            if (positionsReader == null)
+            {
+                // graceful per-segment fallback: token intersection only, the row post-filter verifies adjacency
+                Map<ByteBuffer, PostingList> postingsByTerm = new LinkedHashMap<>();
+                for (Map.Entry<ByteBuffer, Integer> entry : ordinalByTerm.entrySet())
+                    postingsByTerm.put(entry.getKey(), postingsPerTerm[entry.getValue()]);
+                return IntersectingPostingList.intersect(postingsByTerm);
+            }
+
+            PhrasePostingList.TermCursor[] cursors = new PhrasePostingList.TermCursor[distinctTerms];
+            for (int i = 0; i < distinctTerms; i++)
+                cursors[i] = new PhrasePostingList.TermCursor(postingsPerTerm[i], positionsReader.positionsForTerm(postingsOffsets[i]));
+            return new PhrasePostingList(positionsReader, cursors, tokenTermOrdinals, offsets);
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(positionsReader);
+            for (PostingList opened : postingsPerTerm)
+                FileUtils.closeQuietly(opened);
+            throw Throwables.cleaned(t);
+        }
     }
 
     /**

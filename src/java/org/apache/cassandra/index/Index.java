@@ -572,6 +572,21 @@ public interface Index
         List<ByteBuffer> indexedTokens(ByteBuffer indexedValue);
 
         List<ByteBuffer> queriedTokens();
+
+        /**
+         * Position-aware phrase evaluation for {@link org.apache.cassandra.cql3.Operator#PHRASE} expressions
+         * (opensearch-catchup W3-phrase): whether the queried value, analyzed as a phrase with the query
+         * analyzer, occurs at consecutive token positions (respecting position increments, e.g. stopword gaps)
+         * within the analysis of the given indexed value. The token lists returned by {@link #indexedTokens} and
+         * {@link #queriedTokens} don't carry positions, hence this dedicated entry point.
+         *
+         * @param indexedValue the raw stored column value to evaluate
+         * @return whether the value matches the queried phrase
+         */
+        default boolean phraseMatches(ByteBuffer indexedValue)
+        {
+            throw new UnsupportedOperationException("phrase matching is not supported by this index analyzer");
+        }
     }
 
     /**

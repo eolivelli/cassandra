@@ -94,28 +94,41 @@ matrix; collections excluded. **Size: M**
 - Opt-in: index option `'index_positions': true` (in `StorageAttachedIndex.VALID_OPTIONS` + `IndexWriterConfig`),
   default false to avoid a universal space regression.
 
-### Query surface
-- CQL: `col : phrase('quick brown fox')` — extend the `relation` rule in `Parser.g` with
-  `name=cident ':' K_PHRASE '(' t=term (',' slop=INTEGER)? ')'` mapping to new `Operator.PHRASE(105)`
-  (pseudo-function on the RHS of `:`; `GEO_DISTANCE` at `Parser.g:1825` is precedent for special-cased relation
-  syntax). Slop optional, phase-2.
-- Pipeline: `Operator.PHRASE` → do **not** token-split in `Operation.analyzeGroup`; keep one `Expression` with
-  `Op.PHRASE` carrying the ordered token list (analyzed with `query_analyzer`, retaining positions). Execution:
-  intersect per-token posting lists (existing `KeyRangeIntersectionIterator`), then verify adjacency by reading
-  POSITIONS. Memtable: intersect tokens, then **post-filter by re-analyzing the raw stored value**.
-- Post-filtering / replica-filtering-protection: implement `Operator.PHRASE.isSatisfiedBy` by re-analyzing the
-  column value with the index analyzer and checking ordered adjacency (same mechanism as
-  `ANALYZER_MATCHES.isSatisfiedByAnalyzed`, `cql3/Operator.java:383+`).
-- Reject phrase on indexes lacking POSITIONS with `FeatureNeedsIndexRebuildException` (BM25 precedent).
+### Query surface — LANDED (opensearch-catchup W3-phrase)
+- CQL: `col : phrase('quick brown fox'[, slop])` via the generic pseudo-function relation grammar of W3-T5
+  (`AnalyzerFunctionRelation`, no `Parser.g` change needed), mapping to `Operator.PHRASE(105)`. Slop is parsed
+  and validated but only `slop = 0` (exact adjacency, the default) is implemented; other values are rejected
+  with a clear message (`SLOP_NOT_SUPPORTED_ERROR`) — sloppy matching remains phase-2.
+- Pipeline (as designed): `Operator.PHRASE` is **not** token-split in `Operation.analyzeGroup`; one `Expression`
+  with `Op.PHRASE` carries the ordered query-analyzed tokens plus their positions (increments preserved, so
+  stopword-style filters leave gaps that phrase matching respects — Lucene `match_phrase` parity, pinned by
+  `PhraseQueryTest#testStopwordPositionGaps`). SSTable execution: `PhrasePostingList` leapfrog-intersects the
+  distinct terms' posting lists driven exclusively by `nextPosting()` so each term's sequential
+  `PositionsReader.TermPositions` cursor is consumed exactly once per posting in posting order, and verifies
+  adjacency (`PhraseQueries.adjacencyExists`) at every common rowId. Memtable: per-token exact-match
+  intersection (`KeyRangeIntersectionIterator`) + row post-filter.
+- Post-filtering / replica-filtering-protection: position-aware (token lists alone can't respect stopword
+  gaps), via the new `Index.Analyzer#phraseMatches` entry point (routed from `RowFilter.Expression#isSatisfiedBy`)
+  and `Expression#isSatisfiedBy` (`FilterTree`), both re-analyzing the stored value with the index analyzer and
+  evaluating the same `PhraseQueries` adjacency predicate as the index path.
+- Position-less segments (memtable flushes of a positions-enabled index, pre-GA versions, option-off builds) do
+  **not** fail the query: each segment gracefully falls back to the plain token intersection, corrected by the
+  row post-filter (decided in favour of the fallback over the `FeatureNeedsIndexRebuildException` BM25
+  precedent because the fallback is exact thanks to the post-filter and keeps freshly-flushed data queryable).
 - POSITIONS format header reserves an offsets flag (future intervals/spans, match_phrase_prefix).
 
-**Planner**: `Op.PHRASE` costed as intersection of token scans × a position-verification per-row constant in
-`Plan.CostCoefficients`. **Guardrails**: max phrase length (tokens); positions only for
-`isLiteral && isAnalyzed && !collection`; positions list length must not be tied to the freq cap (255 in
+**Planner**: `Op.PHRASE` estimated as the smallest per-token exact-match cardinality (upper bound of the
+intersection) in `SegmentMetadata#estimateNumRowsMatching` / `TrieMemoryIndex#estimateMatchingRowsCount`; a
+dedicated position-verification cost coefficient remains future work. **Guardrails**: max phrase tokens
+(`cassandra.sai.max_phrase_tokens`, default 64) and empty-phrase rejection, enforced at the coordinator
+(`PhraseRestriction#addToRowFilter`) and again at `Expression#phrase`; positions only for
+`isLiteral && isAnalyzed && !collection`; positions list length not tied to the freq cap (255 in
 `PostingsWriter.java:101`).
 
-**Tests**: format round-trip beside existing postings tests; `PhraseQueryTest` in `sai/cql/` incl. multi-sstable,
-memtable, upgrade-from-`FA` rejection; RFP distributed test. **Size: L**
+**Tests**: `PhraseQueryTest` in `sai/cql/` (adjacency matrix, randomized equivalence vs a client-side checker
+over the memtable/flushed(position-less)/compacted(positions)/mixed matrix, stopword gaps, unicode, validation,
+AND/OR); format round-trip in `PositionsTest`/`PositionsComponentTest` (W3-T7). Pre-GA indexes serve phrase via
+the fallback rather than rejecting (no upgrade-from-`FA` rejection). RFP distributed test remains open. **Size: L**
 
 ## Area 3 — Wildcard / regexp / fuzzy
 

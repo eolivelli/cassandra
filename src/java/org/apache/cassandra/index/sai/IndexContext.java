@@ -861,6 +861,11 @@ public class IndexContext
         // query analyzer splits the value into tokens, only the tokens are combined by union instead of
         // intersection, so it has the same index requirements.
         if (op == Operator.MATCH_ANY) return isAnalyzed;
+        // PHRASE (col : phrase('...'), opensearch-catchup W3-phrase) intersects the per-token postings and
+        // verifies token adjacency, so it requires an analyzed index that stores token positions (the
+        // 'index_positions' option). Collections are excluded: phrase positions are per-value, and the option
+        // itself is rejected on collection indexes.
+        if (op == Operator.PHRASE) return isAnalyzed && !isCollection() && positionsEnabled();
         // BM25 frequency calculations only work on non-collection columns because it assumes a 1:1 mapping from PrK
         // to frequency, but collections have mulitple documents.
         // BM25 also requires stored term frequencies, which the 'enable_term_frequencies': 'false' option disables.

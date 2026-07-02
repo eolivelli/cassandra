@@ -24,6 +24,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -171,6 +172,35 @@ public class TermsReader implements Closeable
     }
 
     /**
+     * An exact term match that also carries the term's postings summary offset (the trie payload), which
+     * identifies the term to {@link PositionsReader#positionsForTerm} (opensearch-catchup W3-phrase).
+     */
+    public static final class TermMatch
+    {
+        public final PostingList postings;
+        public final long postingsOffset;
+
+        private TermMatch(PostingList postings, long postingsOffset)
+        {
+            this.postings = postings;
+            this.postingsOffset = postingsOffset;
+        }
+    }
+
+    /**
+     * Same as {@link #exactMatch}, additionally exposing the matched term's postings summary offset.
+     *
+     * @return the match, or {@code null} if the term is not present in this segment
+     */
+    public @Nullable TermMatch exactMatchWithOffset(ByteComparable term, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context)
+    {
+        perQueryEventListener.onSegmentHit();
+        TermQuery query = new TermQuery(term, perQueryEventListener, context);
+        PostingList postings = query.execute();
+        return postings == null ? null : new TermMatch(postings, query.postingsOffset());
+    }
+
+    /**
      * Range query that uses the lower and upper bounds to retrieve the search results within the range. When
      * the expression is not null, it post-filters results using the expression.
      */
@@ -239,6 +269,13 @@ public class TermsReader implements Closeable
 
         private ByteComparable term;
 
+        /**
+         * The postings summary offset (the trie payload) of the term after {@link #execute()}, or
+         * {@link PostingList#OFFSET_NOT_FOUND} if the term is absent. Needed by the phrase-verify step to look
+         * up the term's positions ({@link PositionsReader#positionsForTerm}, opensearch-catchup W3-phrase).
+         */
+        private long postingsOffset = PostingList.OFFSET_NOT_FOUND;
+
         TermQuery(ByteComparable term, QueryEventListener.TrieIndexEventListener listener, QueryContext context)
         {
             this.listener = listener;
@@ -249,11 +286,17 @@ public class TermsReader implements Closeable
             this.context = context;
         }
 
+        public long postingsOffset()
+        {
+            return postingsOffset;
+        }
+
         public PostingList execute()
         {
             try
             {
                 long postingOffset = lookupTermDictionary(term);
+                this.postingsOffset = postingOffset;
                 if (postingOffset == PostingList.OFFSET_NOT_FOUND)
                 {
                     FileUtils.closeQuietly(postingsInput);

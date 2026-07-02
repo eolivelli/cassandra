@@ -316,10 +316,11 @@ public class AnyAllMatchTest extends SAITester
         createAnalyzedTableWithCorpus();
 
         // unknown pseudo-function names are rejected with the list of supported functions...
-        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : phrase('quick brown')"))
+        // (phrase used to be the unknown-name example here until it became a real pseudo-function, W3-phrase)
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : near('quick brown')"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining("Unknown analyzer matching function 'phrase'")
-            .hasMessageContaining("any, all");
+            .hasMessageContaining("Unknown analyzer matching function 'near'")
+            .hasMessageContaining("any, all, phrase");
 
         // ... including unreserved-keyword names
         assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : filtering('quick brown')"))
@@ -462,8 +463,8 @@ public class AnyAllMatchTest extends SAITester
     {
         // if this fails, a new pseudo-function has been registered: extend the pseudo-function test suites
         // accordingly (this suite covers any/all; wildcard/regexp/fuzzy are covered by AutomatonQueryTest,
-        // opensearch-catchup W3-T8)
-        assertEquals(new TreeSet<>(Arrays.asList("all", "any", "fuzzy", "regexp", "wildcard")),
+        // opensearch-catchup W3-T8; phrase is covered by PhraseQueryTest, W3-phrase)
+        assertEquals(new TreeSet<>(Arrays.asList("all", "any", "fuzzy", "phrase", "regexp", "wildcard")),
                      new TreeSet<>(AnalyzerFunctionRelation.SUPPORTED_FUNCTIONS));
     }
 

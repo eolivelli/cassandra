@@ -988,6 +988,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         {
             case EQ:
             case MATCH:
+            case PHRASE:
             case CONTAINS_KEY:
             case CONTAINS_VALUE:
             case NOT_EQ:
