@@ -369,14 +369,14 @@ public class TrieMemoryIndexTest
         options.put("target", REG_COL);
 
         IndexMetadata indexMetadata = IndexMetadata.fromSchemaMetadata("col_index", IndexMetadata.Kind.CUSTOM, options);
-        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(table, indexMetadata);
+        TargetParser.ParsedTarget target = TargetParser.parse(table, indexMetadata);
         return new IndexContext(table.keyspace,
                                 table.name,
                                 table.id,
                                 table.partitionKeyType,
                                 table.comparator,
-                                target.left,
-                                target.right,
+                                target.column,
+                                target.type,
                                 indexMetadata,
                                 MockSchema.newCFS(table));
     }

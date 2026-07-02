@@ -1397,8 +1397,8 @@ public class IndexHintsTest extends CQLTester
         public GroupedIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
         {
             super(baseCfs, metadata);
-            Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(baseCfs.metadata(), metadata);
-            indexedColumn = target.left;
+            TargetParser.ParsedTarget target = TargetParser.parse(baseCfs.metadata(), metadata);
+            indexedColumn = target.column;
         }
 
         @Override

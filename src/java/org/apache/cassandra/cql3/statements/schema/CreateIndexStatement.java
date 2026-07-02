@@ -37,6 +37,7 @@ import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.Permission;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.statements.RawKeyspaceAwareStatement;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget.Type;
@@ -48,6 +49,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.internal.CassandraIndex;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -93,6 +95,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     public static final String NON_COLLECTION_SIMPLE_INDEX = "Cannot create %s() index on %s. Non-collection columns only support simple indexes";
     public static final String CREATE_WITH_NON_MAP_TYPE = "Cannot create index on %s of column %s with non-map type";
     public static final String CREATE_ON_NON_FROZEN_UDT = "Cannot create index on non-frozen UDT column %s";
+    public static final String FIELD_PATH_REQUIRES_SAI = "Index on UDT field path '%s' is only supported by StorageAttachedIndex (SAI) custom indexes";
+    public static final String FIELD_PATH_UNSUPPORTED_TERMINAL_TYPE = "Cannot create index on UDT field path '%s': type %s is not supported by SAI for field path indexes";
     public static final String INDEX_ALREADY_EXISTS = "Index '%s' already exists";
     public static final String INDEX_DUPLICATE_OF_EXISTING = "Index %s is a duplicate of existing index %s";
     public static final String KEYSPACE_DOES_NOT_MATCH_TABLE = "Keyspace name '%s' doesn't match table name '%s'";
@@ -351,17 +355,64 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         if (!(baseType instanceof MapType && baseType.isMultiCell()) && (target.type == Type.KEYS || target.type == Type.KEYS_AND_VALUES))
             throw ire(CREATE_WITH_NON_MAP_TYPE, target.type, column);
 
-        if (column.type.isUDT() && column.type.isMultiCell())
+        if (target.hasPath())
+            validateFieldPathTarget(kind, target, column);
+
+        // An index on a non-frozen UDT column is only supported for SAI indexes on a field path (in which case
+        // validateFieldPathTarget above has already vetted the target); whole-column indexes remain rejected.
+        if (column.type.isUDT() && column.type.isMultiCell() && !target.hasPath())
             throw ire(CREATE_ON_NON_FROZEN_UDT, column);
+    }
+
+    /**
+     * Validates an index target addressing a field nested inside a UDT column, e.g. {@code address.city}.
+     * The structural validity of the path (every non-terminal segment resolves to a UDT field) has already been
+     * checked by {@link IndexTarget.Raw#prepare}; here we enforce that only SAI custom indexes may use field paths
+     * and that the terminal field is of a type SAI can index.
+     */
+    private void validateFieldPathTarget(IndexMetadata.Kind kind, IndexTarget target, ColumnMetadata column)
+    {
+        if (kind != IndexMetadata.Kind.CUSTOM || !isStorageAttachedIndex())
+            throw ire(FIELD_PATH_REQUIRES_SAI, target.asCqlString());
+
+        AbstractType<?> terminalType = IndexTarget.resolvePathType(column.type, target.path, column.name).unwrap();
+
+        // Terminal types must be directly supported by SAI. This intentionally excludes counters (which cannot
+        // appear in UDTs anyway), durations (already rejected above via referencesDuration), vectors (deferred),
+        // and nested collections/UDTs as terminals for this first stage of nested-data support.
+        if (!StorageAttachedIndex.SUPPORTED_TYPES.contains(terminalType.asCQL3Type()))
+            throw ire(FIELD_PATH_UNSUPPORTED_TERMINAL_TYPE, target.asCqlString(), terminalType.asCQL3Type());
+    }
+
+    private boolean isStorageAttachedIndex()
+    {
+        return attrs.customClass != null
+               && StorageAttachedIndex.class.getCanonicalName().equals(IndexMetadata.expandAliases(attrs.customClass));
     }
 
     private String generateIndexName(KeyspaceMetadata keyspace, List<IndexTarget> targets)
     {
         assert keyspace.name.equals(keyspaceName);
         String baseName = targets.size() == 1
-                          ? IndexMetadata.generateDefaultIndexName(tableName, targets.get(0).column)
+                          ? IndexMetadata.generateDefaultIndexName(tableName, columnIdentifierForIndexName(targets.get(0)))
                           : IndexMetadata.generateDefaultIndexName(tableName, null);
         return keyspace.findAvailableIndexName(baseName);
+    }
+
+    /**
+     * Returns the identifier used to build the default index name for the given target. For targets addressing a
+     * UDT field path the path segments are included, e.g. an index on {@code tab(address.city)} is named
+     * {@code tab_address_city_idx}.
+     */
+    private static ColumnIdentifier columnIdentifierForIndexName(IndexTarget target)
+    {
+        if (!target.hasPath())
+            return target.column;
+
+        StringBuilder sb = new StringBuilder(target.column.toString());
+        for (FieldIdentifier field : target.path)
+            sb.append('_').append(field);
+        return new ColumnIdentifier(sb.toString(), true);
     }
 
     SchemaChange schemaChangeEvent(KeyspacesDiff diff)

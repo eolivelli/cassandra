@@ -1,0 +1,295 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.sai.cql;
+
+import org.junit.Test;
+
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * DDL-level tests for SAI index targets addressing a field nested inside a UDT column, e.g.
+ * {@code CREATE CUSTOM INDEX ON tab(address.city) USING 'StorageAttachedIndex'}.
+ *
+ * Part of the nested-data workstream (opensearch-catchup W2-T1). Note that at this stage only the schema/DDL
+ * layer understands field paths; SAI does not yet extract per-field values (that lands in a follow-up task),
+ * and the relation grammar ({@code WHERE address.city = ...}) is also a later task.
+ */
+public class UdtPathIndexDdlTest extends SAITester
+{
+    private String createAddressType()
+    {
+        String geoType = createType("CREATE TYPE %s (lat double, lon double)");
+        return createType("CREATE TYPE %s (city text, zip text, geo frozen<" + geoType + ">)");
+    }
+
+    @Test
+    public void testCreateIndexOnFrozenUdtPath()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        String index = createIndex("CREATE CUSTOM INDEX idx_city ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        IndexMetadata metadata = indexMetadata(index);
+        assertEquals("address.city", metadata.options.get(IndexTarget.TARGET_OPTION_NAME));
+
+        // the index builds without errors on insert/flush/compact even though per-field extraction isn't wired yet
+        execute("INSERT INTO %s (k, address) VALUES (1, {city: 'Paris', zip: '75001', geo: {lat: 48.85, lon: 2.35}})");
+        execute("INSERT INTO %s (k, address) VALUES (2, {city: 'London', zip: 'SW1A'})");
+        flush();
+        compact();
+
+        // DROP INDEX works
+        dropIndex("DROP INDEX %s." + index);
+        assertFalse(currentTableMetadata().indexes.has(index));
+    }
+
+    @Test
+    public void testCreateIndexOnNestedFrozenUdtPath()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        String index = createIndex("CREATE CUSTOM INDEX idx_lat ON %s(address.geo.lat) USING 'StorageAttachedIndex'");
+        assertEquals("address.geo.lat", indexMetadata(index).options.get(IndexTarget.TARGET_OPTION_NAME));
+
+        execute("INSERT INTO %s (k, address) VALUES (1, {city: 'Paris', zip: '75001', geo: {lat: 48.85, lon: 2.35}})");
+        flush();
+    }
+
+    @Test
+    public void testNonFrozenUdtPathRejectedForNow()
+    {
+        // The schema/DDL layer accepts field paths on non-frozen UDT columns (the historical
+        // "Cannot create index on non-frozen UDT column" rejection is relaxed for SAI paths), but SAI itself
+        // rejects them until per-field value extraction is implemented, because the current write path can't
+        // handle complex (multi-cell) UDT columns.
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address " + type + ')');
+
+        assertInvalidThrowMessage("not yet supported",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        // whole-column indexes on non-frozen UDTs remain rejected with the historical message
+        assertInvalidThrowMessage("Cannot create index on non-frozen UDT column",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testUnknownFieldRejected()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        assertInvalidThrowMessage("Unknown field 'country'",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.country) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testNonUdtIntermediateRejected()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        // 'city' is text, so 'city.x' cannot resolve
+        assertInvalidThrowMessage("only UDT fields support field paths",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.city.x) USING 'StorageAttachedIndex'");
+
+        // a field path on a non-UDT column doesn't resolve either
+        assertInvalidThrowMessage("only UDT fields support field paths",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(k.city) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testPathThroughCollectionRejected()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, tags list<frozen<" + type + ">>, attrs map<text, frozen<" + type + ">>)");
+
+        // implicit VALUES on a collection column
+        assertInvalidThrowMessage("field paths through collections are not supported",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(tags.city) USING 'StorageAttachedIndex'");
+
+        // explicit values()/keys()/entries() with a path (stage N2, not yet supported)
+        assertInvalidThrowMessage("field paths through collections are not supported",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(values(tags).city) USING 'StorageAttachedIndex'");
+
+        assertInvalidThrowMessage("field paths through collections are not supported",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(keys(attrs).city) USING 'StorageAttachedIndex'");
+
+        assertInvalidThrowMessage("field paths through collections are not supported",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(entries(attrs).city) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testDurationInUdtRejected()
+    {
+        String type = createType("CREATE TYPE %s (city text, elapsed duration)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        // the existing whole-UDT duration rule applies to path targets too
+        assertInvalidThrowMessage("Secondary indexes are not supported on UDTs containing durations",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.elapsed) USING 'StorageAttachedIndex'");
+
+        assertInvalidThrowMessage("Secondary indexes are not supported on UDTs containing durations",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.city) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testUnsupportedTerminalTypeRejected()
+    {
+        String inner = createType("CREATE TYPE %s (lat double, lon double)");
+        String type = createType("CREATE TYPE %s (city text, geo frozen<" + inner + ">, points frozen<list<int>>)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        // terminal must be a type directly supported by SAI: a nested UDT terminal is rejected...
+        assertInvalidThrowMessage("is not supported by SAI for field path indexes",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.geo) USING 'StorageAttachedIndex'");
+
+        // ... and so is a frozen collection terminal
+        assertInvalidThrowMessage("is not supported by SAI for field path indexes",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.points) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testCountersNotIndexable()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, c counter)");
+        assertInvalidThrowMessage("Secondary indexes on counter tables aren't supported",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(c.field) USING 'StorageAttachedIndex'");
+    }
+
+    @Test
+    public void testLegacyIndexRejectsPath()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        // explicit legacy 2i
+        assertInvalidThrowMessage("only supported by StorageAttachedIndex",
+                                  InvalidRequestException.class,
+                                  "CREATE INDEX ON %s(address.city) USING 'legacy_local_table'");
+
+        // default 2i (no USING clause; the configured default is the legacy implementation)
+        assertInvalidThrowMessage("only supported by StorageAttachedIndex",
+                                  InvalidRequestException.class,
+                                  "CREATE INDEX ON %s(address.city)");
+    }
+
+    @Test
+    public void testDuplicateAndDistinctPaths()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        createIndex("CREATE CUSTOM INDEX idx_city ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        // same path twice is a duplicate...
+        assertInvalidThrowMessage("is a duplicate of existing index",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX idx_city2 ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        // ... but different paths on the same column are distinct, and a whole-column index is also distinct
+        createIndex("CREATE CUSTOM INDEX idx_zip ON %s(address.zip) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX idx_addr ON %s(address) USING 'StorageAttachedIndex'");
+
+        TableMetadata table = currentTableMetadata();
+        assertTrue(table.indexes.has("idx_city"));
+        assertTrue(table.indexes.has("idx_zip"));
+        assertTrue(table.indexes.has("idx_addr"));
+    }
+
+    @Test
+    public void testGeneratedIndexNameIncludesPath()
+    {
+        String type = createAddressType();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        // don't use createIndex() here: CQLTester's index-name prediction doesn't know about paths
+        schemaChange(formatQuery("CREATE CUSTOM INDEX ON %s(address.city) USING 'StorageAttachedIndex'"));
+        String expected = table + "_address_city_idx";
+        assertTrue("expected generated index name " + expected + " but indexes are " + currentTableMetadata().indexes,
+                   currentTableMetadata().indexes.has(expected));
+
+        schemaChange(formatQuery("CREATE CUSTOM INDEX ON %s(address.geo.lat) USING 'StorageAttachedIndex'"));
+        expected = table + "_address_geo_lat_idx";
+        assertTrue("expected generated index name " + expected + " but indexes are " + currentTableMetadata().indexes,
+                   currentTableMetadata().indexes.has(expected));
+    }
+
+    @Test
+    public void testQuotedIdentifiers()
+    {
+        String type = createType("CREATE TYPE %s (\"Ci.ty\" text, zip text)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, \"Add.ress\" frozen<" + type + ">)");
+
+        String index = createIndex("CREATE CUSTOM INDEX idx_quoted ON %s(\"Add.ress\".\"Ci.ty\") USING 'StorageAttachedIndex'");
+        assertEquals("\"Add.ress\".\"Ci.ty\"", indexMetadata(index).options.get(IndexTarget.TARGET_OPTION_NAME));
+
+        execute("INSERT INTO %s (k, \"Add.ress\") VALUES (1, {\"Ci.ty\": 'Paris', zip: '75001'})");
+        flush();
+    }
+
+    @Test
+    public void testDescribeRoundTrip()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        String index = createIndex("CREATE CUSTOM INDEX idx_rt ON %s(address.geo.lat) USING 'StorageAttachedIndex'");
+        TableMetadata table = currentTableMetadata();
+        // this is exactly what DESCRIBE INDEX returns for the schema element
+        String describeOutput = indexMetadata(index).toCqlString(table, false);
+        assertTrue(describeOutput, describeOutput.contains("(address.geo.lat)"));
+
+        // the DESCRIBE output re-parses and re-creates an equivalent index
+        dropIndex("DROP INDEX %s." + index);
+        schemaChange(describeOutput);
+        assertEquals("address.geo.lat", indexMetadata(index).options.get(IndexTarget.TARGET_OPTION_NAME));
+    }
+
+    private IndexMetadata indexMetadata(String indexName)
+    {
+        return currentTableMetadata().indexes
+                                     .get(indexName)
+                                     .orElseThrow(() -> new AssertionError("Index " + indexName + " not found"));
+    }
+}

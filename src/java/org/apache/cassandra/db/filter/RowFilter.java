@@ -20,6 +20,7 @@ package org.apache.cassandra.db.filter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -62,6 +63,7 @@ import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
@@ -1013,7 +1015,7 @@ public class RowFilter
         // VECTOR
         protected enum Kind
         {
-            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100);
+            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), FIELD_PATH(5), VECTOR_RADIUS(100);
             private final int val;
             Kind(int v) { val = v; }
             public int getVal() { return val; }
@@ -1026,6 +1028,7 @@ public class RowFilter
                     case 2: return UNUSED1;
                     case 3: return CUSTOM;
                     case 4: return USER;
+                    case 5: return FIELD_PATH;
                     case 100: return VECTOR_RADIUS;
                     default: throw new IllegalArgumentException("Unknown index expression kind: " + val);
                 }
@@ -1287,6 +1290,18 @@ public class RowFilter
                         ByteBufferUtil.writeWithShortLength(gexpr.distance, out);
                         ByteBufferUtil.writeWithShortLength(gexpr.value, out);
                         break;
+                    case FIELD_PATH:
+                        // TODO (opensearch-catchup, W2-T2): this is a local-only POC and serializes the field path
+                        // unconditionally. Before this can ship in production, serialization must be gated on the
+                        // messaging version: peers that don't understand Kind.FIELD_PATH would fail deserialization,
+                        // so StatementRestrictions must reject such queries in mixed clusters (see the disjunction
+                        // serialization assertion in FilterElement.Serializer.serialize for the pattern).
+                        FieldPathExpression fpexpr = (FieldPathExpression) expression;
+                        out.writeUnsignedVInt32(fpexpr.path.length);
+                        for (int position : fpexpr.path)
+                            out.writeUnsignedVInt32(position);
+                        ByteBufferUtil.writeWithShortLength(fpexpr.value, out);
+                        break;
                 }
             }
 
@@ -1331,6 +1346,13 @@ public class RowFilter
                         ByteBuffer distance = ByteBufferUtil.readWithShortLength(in);
                         ByteBuffer searchVector = ByteBufferUtil.readWithShortLength(in);
                         return new GeoDistanceExpression(column, searchVector, boundaryOperator, distance);
+                    case FIELD_PATH:
+                        int pathLength = in.readUnsignedVInt32();
+                        int[] path = new int[pathLength];
+                        for (int i = 0; i < pathLength; i++)
+                            path[i] = in.readUnsignedVInt32();
+                        ByteBuffer pathValue = ByteBufferUtil.readWithShortLength(in);
+                        return new FieldPathExpression(column, path, operator, pathValue);
                 }
                 throw new AssertionError();
             }
@@ -1369,6 +1391,13 @@ public class RowFilter
                         size += ByteBufferUtil.serializedSizeWithShortLength(geoDistanceRelation.distance)
                                 + ByteBufferUtil.serializedSizeWithShortLength(geoDistanceRelation.value)
                                 + geoDistanceRelation.distanceOperator.serializedSize();
+                        break;
+                    case FIELD_PATH:
+                        FieldPathExpression fpexpr = (FieldPathExpression) expression;
+                        size += TypeSizes.sizeofUnsignedVInt(fpexpr.path.length);
+                        for (int position : fpexpr.path)
+                            size += TypeSizes.sizeofUnsignedVInt(position);
+                        size += ByteBufferUtil.serializedSizeWithShortLength(fpexpr.value);
                         break;
                 }
                 return size;
@@ -1793,6 +1822,164 @@ public class RowFilter
                 default:
                     throw new AssertionError("Unsupported operator: " + operator);
             }
+        }
+    }
+
+    /**
+     * An expression addressing a field nested inside a UDT column, of the form
+     * {@code column.field[.field]* OPERATOR value}, e.g. {@code address.city = 'Paris'} or
+     * {@code address.geo.lat >= 48.0}. The path is carried as UDT field positions (not names) so that it stays
+     * valid across {@code ALTER TYPE ... RENAME} operations, mirroring how UDT cell paths are stored.
+     * <p>
+     * Part of the SAI nested-data work (opensearch-catchup W2-T2): this expression is the post-filtering
+     * evaluation point for UDT field-path predicates. Nothing creates it from CQL yet (relation grammar and
+     * restrictions land in a later task).
+     */
+    public static class FieldPathExpression extends Expression
+    {
+        /** Positions of the addressed fields inside their enclosing UDT, from the column's type down to the terminal field. */
+        private final int[] path;
+
+        /** The type of the terminal field, used to compare values. */
+        private final AbstractType<?> terminalType;
+
+        public FieldPathExpression(ColumnMetadata column, int[] path, Operator operator, ByteBuffer value)
+        {
+            super(column, operator, value);
+            assert path.length > 0 : "Field path must have at least one segment";
+            assert operator == Operator.EQ || operator == Operator.NEQ || operator.isSlice()
+                : "Unsupported operator for field path expression: " + operator;
+            this.path = path;
+            this.terminalType = resolveTerminalType(column, path);
+        }
+
+        private static AbstractType<?> resolveTerminalType(ColumnMetadata column, int[] path)
+        {
+            AbstractType<?> current = column.type.unwrap();
+            for (int position : path)
+            {
+                if (!(current instanceof UserType))
+                    throw new IllegalArgumentException(String.format("Invalid field path %s for column %s: %s is not a UDT",
+                                                                     Arrays.toString(path), column.name, current.asCQL3Type()));
+                UserType userType = (UserType) current;
+                if (position < 0 || position >= userType.size())
+                    throw new IllegalArgumentException(String.format("Invalid field position %d for UDT %s in field path %s of column %s",
+                                                                     position, userType.getCqlTypeName(), Arrays.toString(path), column.name));
+                current = userType.fieldType(position).unwrap();
+            }
+            return current;
+        }
+
+        public int[] path()
+        {
+            return path;
+        }
+
+        public AbstractType<?> terminalType()
+        {
+            return terminalType;
+        }
+
+        @Override
+        public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            // We support null conditions for LWT (in ColumnCondition) but not for RowFilter.
+            assert value != null;
+
+            if (row.isStatic() != column.isStatic())
+                return true;
+
+            ByteBuffer foundValue = extractFieldValue(metadata, partitionKey, row, nowInSec);
+
+            // Keep the null semantics simple: a missing column/cell/field never satisfies the expression,
+            // whatever the operator (including NEQ).
+            if (foundValue == null)
+                return false;
+
+            return operator.isSatisfiedBy(terminalType, foundValue, value);
+        }
+
+        /**
+         * Extracts the value of the addressed field from the given row, or {@code null} if the column, the cell
+         * or any field along the path is missing/null.
+         */
+        private ByteBuffer extractFieldValue(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            AbstractType<?> current = column.type.unwrap();
+            ByteBuffer buffer;
+            int firstSplitHop = 0;
+
+            if (column.isComplex())
+            {
+                // non-frozen UDT column: the first hop addresses a field cell directly by its cell path
+                Cell<?> cell = row.getCell(column, CellPath.create(ByteBufferUtil.bytes((short) path[0])));
+                if (cell == null || cell.isTombstone() || !cell.isLive(nowInSec))
+                    return null;
+                buffer = cell.buffer();
+                current = ((UserType) current).fieldType(path[0]).unwrap();
+                firstSplitHop = 1;
+            }
+            else
+            {
+                // frozen UDT column (or a UDT-typed primary key column): fetch the whole serialized value
+                buffer = getValue(metadata, partitionKey, row, nowInSec);
+                if (buffer == null)
+                    return null;
+            }
+
+            for (int i = firstSplitHop; i < path.length; i++)
+            {
+                UserType userType = (UserType) current;
+                ByteBuffer[] components = userType.split(ByteBufferAccessor.instance, buffer);
+                if (path[i] >= components.length || components[path[i]] == null)
+                    return null;
+                buffer = components[path[i]];
+                current = userType.fieldType(path[i]).unwrap();
+            }
+            return buffer;
+        }
+
+        @Override
+        public String toCQLString(boolean redact)
+        {
+            StringBuilder sb = new StringBuilder(column.name.toCQLString());
+            AbstractType<?> current = column.type.unwrap();
+            for (int position : path)
+            {
+                UserType userType = (UserType) current;
+                sb.append('.').append(ColumnIdentifier.maybeQuote(userType.fieldName(position).toString()));
+                current = userType.fieldType(position).unwrap();
+            }
+            return String.format("%s %s %s", sb, operator, terminalType.toCQLString(value, redact));
+        }
+
+        @Override
+        public boolean equals(Object o)
+        {
+            if (this == o)
+                return true;
+
+            if (!(o instanceof FieldPathExpression))
+                return false;
+
+            FieldPathExpression that = (FieldPathExpression) o;
+
+            return Objects.equal(this.column.name, that.column.name)
+                && this.operator == that.operator
+                && Arrays.equals(this.path, that.path)
+                && Objects.equal(this.value, that.value);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return Objects.hashCode(column.name, operator, Arrays.hashCode(path), value);
+        }
+
+        @Override
+        protected Kind kind()
+        {
+            return Kind.FIELD_PATH;
         }
     }
 
