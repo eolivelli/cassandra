@@ -24,6 +24,9 @@ import org.apache.cassandra.cql3.selection.Selector;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.ColumnData;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.transport.ProtocolVersion;
 
@@ -78,6 +81,19 @@ public abstract class GroupMaker
     }
 
     /**
+     * Creates a {@code GroupMaker} that detects group boundaries by comparing the value of the given
+     * (SAI indexed) non-primary-key column between consecutive rows. It requires the rows to be provided
+     * in grouped column value order (the index-ordered execution path guarantees this).
+     *
+     * @param column the grouped column
+     * @return a new {@code GroupMaker} instance grouping by the value of the given column
+     */
+    public static GroupMaker newIndexedColumnGroupMaker(ColumnMetadata column)
+    {
+        return new IndexedColumnGroupMaker(column);
+    }
+
+    /**
      * Checks if a given row belongs to the same group that the previous row or not.
      *
      * @param partitionKey the partition key.
@@ -86,6 +102,23 @@ public abstract class GroupMaker
      * otherwise.
      */
     public abstract boolean isNewGroup(DecoratedKey partitionKey, Clustering<?> clustering);
+
+    /**
+     * Checks if a given row belongs to the same group that the previous row or not, giving access to the row
+     * content for the group makers that need to inspect regular column values (see
+     * {@link #newIndexedColumnGroupMaker(ColumnMetadata)}). By default this simply delegates to
+     * {@link #isNewGroup(DecoratedKey, Clustering)}.
+     *
+     * @param partitionKey the partition key.
+     * @param clustering the row clustering key
+     * @param row the row content, or {@code null} if it is not available to the caller
+     * @return <code>true</code> if the row belongs to the same group that the previous one, <code>false</code>
+     * otherwise.
+     */
+    public boolean isNewGroup(DecoratedKey partitionKey, Clustering<?> clustering, Row row)
+    {
+        return isNewGroup(partitionKey, clustering);
+    }
 
     /**
      * Specify if at least one row must be returned. If the selection is performing some aggregations on all the rows,
@@ -147,6 +180,71 @@ public abstract class GroupMaker
             lastPartitionKey = key;
             lastClustering =  Clustering.STATIC_CLUSTERING == clustering ? null : clustering;
             return isNew;
+        }
+    }
+
+    /**
+     * A {@code GroupMaker} that groups rows by the value of a regular (SAI indexed) column. It relies on the rows
+     * being provided in grouped column value order: a new group starts whenever the value of the grouped column
+     * changes between two consecutive rows (compared with the column type comparator). Rows without a value for
+     * the grouped column (should they ever reach the group maker) are treated as their own {@code null} group.
+     */
+    private static class IndexedColumnGroupMaker extends GroupMaker
+    {
+        /**
+         * The column used to build the groups.
+         */
+        private final ColumnMetadata column;
+
+        /**
+         * Whether we have seen any row yet.
+         */
+        private boolean noRowSeen = true;
+
+        /**
+         * The value of the grouped column for the last row that has been processed.
+         */
+        private ByteBuffer lastValue;
+
+        private IndexedColumnGroupMaker(ColumnMetadata column)
+        {
+            this.column = column;
+        }
+
+        @Override
+        public boolean isNewGroup(DecoratedKey partitionKey, Clustering<?> clustering)
+        {
+            // Without access to the row content we cannot compare the grouped column value. This code path is only
+            // exercised by the replica/coordinator DataLimits counters, which for this aggregation kind are always
+            // built with unbounded limits, so the returned value has no effect on the query results.
+            return true;
+        }
+
+        @Override
+        public boolean isNewGroup(DecoratedKey partitionKey, Clustering<?> clustering, Row row)
+        {
+            ByteBuffer value = valueOf(row);
+            boolean isNew = noRowSeen || compare(lastValue, value) != 0;
+            noRowSeen = false;
+            lastValue = value;
+            return isNew;
+        }
+
+        private ByteBuffer valueOf(Row row)
+        {
+            if (row == null)
+                return null;
+            ColumnData data = row.getColumnData(column);
+            return data instanceof Cell ? ((Cell<?>) data).buffer() : null;
+        }
+
+        private int compare(ByteBuffer left, ByteBuffer right)
+        {
+            if (left == null)
+                return right == null ? 0 : -1;
+            if (right == null)
+                return 1;
+            return column.type.compare(left, right);
         }
     }
 

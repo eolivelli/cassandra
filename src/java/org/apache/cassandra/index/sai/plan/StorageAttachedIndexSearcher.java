@@ -599,6 +599,11 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
         private final int softLimit;
         private int returnedRowCount = 0;
 
+        // Bounds the sizing hints and the bulk-fetch batches so that unbounded queries (e.g. index-ordered GROUP BY
+        // aggregations, which have no top-k limit and stream all the matching rows) don't preallocate or bulk-load
+        // Integer.MAX_VALUE elements.
+        private static final int MAX_BULK_FETCH_BATCH_SIZE = 1 << 12;
+
         private ScoreOrderedResultRetriever(CloseableIterator<PrimaryKeyWithSortKey> scoredPrimaryKeyIterator,
                                             FilterTree filterTree,
                                             QueryController controller,
@@ -620,8 +625,8 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
             this.nowInSec = nowInSec;
             this.fetchedRowsCounter = new CountFetchedTransformation(queryContext, nowInSec);
 
-            this.processedKeys = new HashSet<>(limit);
-            this.pendingRows = new ArrayDeque<>(limit);
+            this.processedKeys = new HashSet<>(Math.min(limit, MAX_BULK_FETCH_BATCH_SIZE));
+            this.pendingRows = new ArrayDeque<>(Math.min(limit, MAX_BULK_FETCH_BATCH_SIZE));
             this.softLimit = limit;
 
             // When +score is added on the coordinator side, it's represented as a PrecomputedColumnFilter
@@ -650,8 +655,9 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
         {
             // Group PKs by source sstable/memtable
             var groupedKeys = new HashMap<PrimaryKey, List<PrimaryKeyWithSortKey>>();
-            // We always want to get at least 1.
-            int rowsToRetrieve = Math.max(1, softLimit - returnedRowCount);
+            // We always want to get at least 1, and we cap the bulk fetching batches so that unbounded queries
+            // stream in batches instead of loading everything at once.
+            int rowsToRetrieve = Math.max(1, Math.min(softLimit - returnedRowCount, MAX_BULK_FETCH_BATCH_SIZE));
             // We want to get the first unique `rowsToRetrieve` keys to materialize
             // Don't pass the priority queue here because it is more efficient to add keys in bulk
             fillKeys(groupedKeys, rowsToRetrieve, null);

@@ -57,6 +57,7 @@ import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
+import org.apache.cassandra.db.aggregation.AggregationSpecification;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.compaction.TableOperation;
@@ -816,8 +817,14 @@ public class StorageAttachedIndex implements Index
         if (indexQueryPlan == null || !indexQueryPlan.isTopK())
             return;
 
+        // Index-ordered GROUP BY aggregations reuse the ORDER BY machinery but stream all the matching rows
+        // instead of selecting the top-k ones, so they are exempted from the top-k LIMIT requirement.
+        AggregationSpecification aggregationSpec = command.limits().aggregationSpecification();
+        boolean isIndexOrderedGroupBy = aggregationSpec != null
+                                        && aggregationSpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN;
+
         // to avoid overflow HNSW internal data structure and avoid OOM when filtering top-k
-        if (command.limits().isUnlimited() || command.limits().count() > MAX_TOP_K)
+        if (!isIndexOrderedGroupBy && (command.limits().isUnlimited() || command.limits().count() > MAX_TOP_K))
             throw new InvalidRequestException(String.format("SAI based ORDER BY clause requires a LIMIT that is not greater than %s. LIMIT was %s",
                                                             MAX_TOP_K, command.limits().isUnlimited() ? "NO LIMIT" : command.limits().count()));
 

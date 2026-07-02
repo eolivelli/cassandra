@@ -18,6 +18,7 @@
 package org.apache.cassandra.db.aggregation;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
 
@@ -26,10 +27,12 @@ import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.selection.Selector;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.TypeSizes;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 /**
  * Defines how rows should be grouped for creating aggregates.
@@ -65,7 +68,7 @@ public abstract class AggregationSpecification
      */
     public enum Kind
     {
-        AGGREGATE_EVERYTHING, AGGREGATE_BY_PK_PREFIX, AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR
+        AGGREGATE_EVERYTHING, AGGREGATE_BY_PK_PREFIX, AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR, AGGREGATE_BY_INDEXED_COLUMN
     }
 
     /**
@@ -141,6 +144,21 @@ public abstract class AggregationSpecification
         };
     }
     
+    /**
+     * Creates a new {@code Factory} instance to create {@code AggregationSpecification} that will build aggregates
+     * grouped by the value of a (SAI indexed) non-primary-key column. Rows are expected to reach the coordinator
+     * fold ordered by the value of the grouped column (the index provides that order), so groups can be detected
+     * with the same streaming boundary model used for primary key prefixes.
+     *
+     * @param column the grouped column
+     * @return a new {@code Factory} instance to create {@code AggregationSpecification} that will build aggregates
+     * based on the value of the given indexed column.
+     */
+    public static AggregationSpecification.Factory aggregateByIndexedColumnFactory(final ColumnMetadata column)
+    {
+        return options -> new AggregateByIndexedColumn(column);
+    }
+
     /**
      * Factory for {@code AggregationSpecification}.
      *
@@ -226,6 +244,30 @@ public abstract class AggregationSpecification
         }
     }
 
+    /**
+     * <code>AggregationSpecification</code> that build aggregates based on the value of a SAI indexed
+     * non-primary-key column. It expects the rows to be provided in grouped column value order.
+     */
+    private static final class AggregateByIndexedColumn extends AggregationSpecification
+    {
+        /**
+         * The grouped column.
+         */
+        private final ColumnMetadata column;
+
+        public AggregateByIndexedColumn(ColumnMetadata column)
+        {
+            super(Kind.AGGREGATE_BY_INDEXED_COLUMN);
+            this.column = column;
+        }
+
+        @Override
+        public GroupMaker newGroupMaker(GroupingState state)
+        {
+            return GroupMaker.newIndexedColumnGroupMaker(column);
+        }
+    }
+
     public static class Serializer
     {
         public void serialize(AggregationSpecification aggregationSpec, DataOutputPlus out, int version) throws IOException
@@ -245,6 +287,12 @@ public abstract class AggregationSpecification
                     // Ideally we should serialize the columns but that will break backward compatibility.
                     // So for the moment we can rebuild the list from the prefix size as we know that there will be
                     // only one column and that its indice will be: clusteringPrefixSize - 1.
+                    break;
+                case AGGREGATE_BY_INDEXED_COLUMN:
+                    // Note: this new kind is serialized unconditionally (there is no messaging-version gate here);
+                    // replicas that predate this kind cannot deserialize it. See the "GROUP BY on indexed column"
+                    // feature notes: mixed-mode clusters are not supported for this query kind yet.
+                    ByteBufferUtil.writeWithShortLength(((AggregateByIndexedColumn) aggregationSpec).column.name.bytes, out);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());
@@ -268,6 +316,13 @@ public abstract class AggregationSpecification
                                                                clusteringPrefixSize,
                                                                selector,
                                                                Collections.singletonList(functionArgument));
+                case AGGREGATE_BY_INDEXED_COLUMN:
+                    ByteBuffer name = ByteBufferUtil.readWithShortLength(in);
+                    ColumnMetadata column = metadata.getColumn(name);
+                    if (column == null)
+                        throw new IOException(String.format("Unknown column %s in GROUP BY aggregation specification for table %s",
+                                                            UTF8Type.instance.getString(name), metadata));
+                    return new AggregateByIndexedColumn(column);
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + kind);
             }
@@ -287,6 +342,9 @@ public abstract class AggregationSpecification
                     AggregateByPkPrefixWithSelector spec = (AggregateByPkPrefixWithSelector) aggregationSpec;
                     size += TypeSizes.sizeofUnsignedVInt(spec.clusteringPrefixSize);
                     size += Selector.serializer.serializedSize(spec.selector, version);
+                    break;
+                case AGGREGATE_BY_INDEXED_COLUMN:
+                    size += ByteBufferUtil.serializedSizeWithShortLength(((AggregateByIndexedColumn) aggregationSpec).column.name.bytes);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());
