@@ -226,6 +226,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         "aggregation_options mode 'index' is not supported with SELECT JSON; use mode 'rows'";
     public static final String AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR =
         "aggregation_options mode 'index' query exceeded the maximum number of distinct groups (max_groups = %d)";
+    public static final String AGGREGATION_PUSHDOWN_MAX_CONFLICT_ROWS_EXCEEDED_ERROR =
+        "aggregation_options mode 'index' with staleness 'exact' had to verify more than max_conflict_rows = %d " +
+        "possibly-stale rows; use aggregation_options mode 'rows' for this query, or raise max_conflict_rows";
     public static final String AGGREGATION_PUSHDOWN_CL_ERROR =
         "aggregation_options mode 'index' can only be used at consistency level ONE/LOCAL_ONE/NODE_LOCAL " +
         "(partial aggregates computed from the index cannot be reconciled across replicas). Consistency level %s " +
@@ -1534,6 +1537,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if ((riskBits & GroupScanExecutor.MARKER_MAX_GROUPS_EXCEEDED) != 0)
             throw invalidRequest(AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR, plan.maxGroups());
 
+        if ((riskBits & GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED) != 0)
+            throw invalidRequest(AGGREGATION_PUSHDOWN_MAX_CONFLICT_ROWS_EXCEEDED_ERROR, plan.maxConflictRows());
+
         String tripwireWarning = GroupScanExecutor.tripwireWarning(riskBits);
         if (tripwireWarning != null)
             ClientWarn.instance.warn(tripwireWarning);
@@ -2218,7 +2224,11 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 outputs.add(output);
             }
 
-            return new AggregationPushdownPlan(groupedColumn, outputs, aggregationOptions.maxGroups);
+            return new AggregationPushdownPlan(groupedColumn,
+                                               outputs,
+                                               aggregationOptions.maxGroups,
+                                               aggregationOptions.staleness == AggregationOptions.Staleness.EXACT,
+                                               aggregationOptions.maxConflictRows);
         }
 
         /**
@@ -2280,7 +2290,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             if (aggregationPushdown != null)
                 return AggregationSpecification.aggregateByIndexedColumnPushdownFactory(indexedGroupByColumn,
-                                                                                        aggregationPushdown.maxGroups());
+                                                                                        aggregationPushdown.maxGroups(),
+                                                                                        aggregationPushdown.exactStaleness(),
+                                                                                        aggregationPushdown.maxConflictRows());
             if (indexedGroupByColumn != null)
                 return AggregationSpecification.aggregateByIndexedColumnFactory(indexedGroupByColumn);
 

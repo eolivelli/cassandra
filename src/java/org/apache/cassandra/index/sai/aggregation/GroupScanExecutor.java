@@ -28,8 +28,13 @@ import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.LongAdder;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
@@ -37,17 +42,21 @@ import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -65,7 +74,6 @@ import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.index.sai.plan.QueryView;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
-import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -97,15 +105,28 @@ import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
  * columns, whose trie terms are the raw value bytes in every index version, so unsigned byte order is both the trie
  * order and the column type order) and the per-term counts of all sources are summed.
  * <p>
- * <b>Assume-clean semantics</b>: summing per-source counts is exact only for append-only data. SAI postings are
+ * <b>Staleness semantics</b>: summing per-source counts is exact only for append-only data. SAI postings are
  * per-sstable and immutable: if a row was updated ({@code 'a'} → {@code 'b'}) or deleted, older sstables still list
  * the row under the old term, and there is no per-segment liveness structure to detect it without materializing the
- * row. This is why mode 'index' requires the explicit {@code staleness:'assume_immutable'} assertion, and why this
- * executor raises a "tripwire" when the view contains sstables with tombstones or more than one source with
- * overlapping key ranges (both of which are compatible with append-only workloads, but are the only situations in
- * which a violated assertion can actually produce over-counts). The tripwire is shipped to the coordinator as a
- * marker row within the response (client warnings emitted on the replica read thread would not reliably reach the
- * client) and surfaced there as a client warning.
+ * row. The {@code staleness} option picks how this is handled:
+ * <ul>
+ *   <li>{@code staleness:'exact'} (the default): the {@link StalenessDetector} analyzes the view. If it is
+ *   provably clean (pairwise disjoint source key ranges, no tombstone signals, no in-place memtable index
+ *   mutations) the scan is pure index math, exactly as fast as {@code assume_immutable}. Otherwise every posting
+ *   primary key that is possibly stale (its source has tombstones, or another source may contain its partition,
+ *   per bloom filter / key range) is diverted into a conflict set; the conflicted rows are materialized once each
+ *   through the regular reconciling read path ({@link QueryController#getPartition}) and aggregated from their
+ *   reconciled, live state, while the provably-unique postings are aggregated from the index. The number of
+ *   verified rows is bounded by {@code max_conflict_rows} (exceeding it fails the query with a clear message
+ *   suggesting mode {@code 'rows'}).</li>
+ *   <li>{@code staleness:'assume_immutable'}: the user asserts the data is append-only, no verification happens,
+ *   and this executor raises a "tripwire" when the view contains sources with tombstones (sstable
+ *   {@code StatsMetadata} or memtable deletion-time signals) or more than one source with overlapping key ranges
+ *   (both compatible with append-only workloads, but the only situations in which a violated assertion can
+ *   actually produce over-counts). The tripwire is shipped to the coordinator as a marker row within the response
+ *   (client warnings emitted on the replica read thread would not reliably reach the client) and surfaced there as
+ *   a client warning.</li>
+ * </ul>
  * <p>
  * The partials are shipped as synthetic rows: one synthetic partition per group (with a fabricated, per-scan-unique
  * partition key whose value is never surfaced to the client), whose single row carries the grouped column value in
@@ -135,6 +156,37 @@ public class GroupScanExecutor
      * failure through the distributed read path).
      */
     public static final long MARKER_MAX_GROUPS_EXCEEDED = 4;
+    /**
+     * Marker bit: the exact-staleness scan found more possibly-stale rows to verify than allowed by
+     * {@code max_conflict_rows} and stopped. The coordinator fails the query with a clear error suggesting
+     * mode 'rows'.
+     */
+    public static final long MARKER_MAX_CONFLICT_ROWS_EXCEEDED = 8;
+
+    /** Number of exact-staleness scans that were proven clean and used pure index math (no row was read). */
+    private static final LongAdder exactCleanScans = new LongAdder();
+    /** Number of exact-staleness scans that needed conflict analysis. */
+    private static final LongAdder exactConflictScans = new LongAdder();
+    /** Number of possibly-stale rows materialized by exact-staleness scans for verification. */
+    private static final LongAdder conflictRowsResolved = new LongAdder();
+
+    @VisibleForTesting
+    public static long exactCleanScans()
+    {
+        return exactCleanScans.sum();
+    }
+
+    @VisibleForTesting
+    public static long exactConflictScans()
+    {
+        return exactConflictScans.sum();
+    }
+
+    @VisibleForTesting
+    public static long conflictRowsResolved()
+    {
+        return conflictRowsResolved.sum();
+    }
 
     /**
      * Renders the client warning for the given tripwire risk bits (see {@link #RISK_TOMBSTONES} and
@@ -163,9 +215,14 @@ public class GroupScanExecutor
      * by the controller itself when the query finishes or aborts)
      * @param command the read command carrying a pushdown {@link AggregationSpecification} in its limits
      * @param queryContext the query context, checked for timeouts while scanning
+     * @param executionController the execution controller of the command, used by exact-staleness scans to
+     * materialize possibly-stale rows through the reconciling read path
      * @return one synthetic partition per group, in partition key order
      */
-    public static UnfilteredPartitionIterator search(QueryController controller, ReadCommand command, QueryContext queryContext)
+    public static UnfilteredPartitionIterator search(QueryController controller,
+                                                     ReadCommand command,
+                                                     QueryContext queryContext,
+                                                     ReadExecutionController executionController)
     {
         AggregationSpecification spec = command.limits().aggregationSpecification();
         assert spec != null && spec.isPushdown() : "GroupScanExecutor invoked without a pushdown aggregation specification";
@@ -186,7 +243,31 @@ public class GroupScanExecutor
         int maxGroups = spec.maxGroups() > 0 ? spec.maxGroups() : AggregationOptions.DEFAULT_MAX_GROUPS;
 
         QueryView view = controller.getQueryView(context);
-        long riskBits = computeRiskBits(view);
+        StalenessDetector.Analysis analysis = StalenessDetector.analyze(view);
+
+        long riskBits = 0;
+        ConflictSink conflicts = null;
+        if (spec.exactStaleness())
+        {
+            // Exact mode: when the view is provably clean, pure index math is exact and nothing else is needed.
+            // Otherwise divert every possibly-stale posting into the conflict set for row-level verification.
+            if (analysis.provablyClean())
+            {
+                exactCleanScans.increment();
+            }
+            else
+            {
+                exactConflictScans.increment();
+                int maxConflictRows = spec.maxConflictRows() > 0 ? spec.maxConflictRows()
+                                                                 : AggregationOptions.DEFAULT_MAX_CONFLICT_ROWS;
+                conflicts = new ConflictSink(maxConflictRows);
+            }
+        }
+        else
+        {
+            // assume_immutable: no verification, only the tripwire warning
+            riskBits = analysis.riskBits();
+        }
 
         List<CloseableIterator<TermCount>> sources = new ArrayList<>();
         List<TermCount> groups;
@@ -195,7 +276,8 @@ public class GroupScanExecutor
             for (MemtableIndex memtableIndex : view.memtableIndexes)
             {
                 if (!memtableIndex.isEmpty())
-                    sources.add(new MemtableTermCountIterator(memtableIndex, keyRange, unrestricted, queryContext));
+                    sources.add(new MemtableTermCountIterator(memtableIndex, keyRange, unrestricted, queryContext,
+                                                              analysis, conflicts));
             }
 
             for (SSTableIndex sstableIndex : view.sstableIndexes)
@@ -203,7 +285,8 @@ public class GroupScanExecutor
                 for (Segment segment : sstableIndex.getSegments())
                 {
                     if (segment.intersects(keyRange))
-                        sources.add(new SegmentTermCountIterator(segment, keyRange, unrestricted, queryContext));
+                        sources.add(new SegmentTermCountIterator(sstableIndex, segment, keyRange, unrestricted,
+                                                                 queryContext, analysis, conflicts));
                 }
             }
 
@@ -214,15 +297,135 @@ public class GroupScanExecutor
             FileUtils.closeQuietly(sources);
         }
 
-        // The scan stopped early on too many groups: ship the overflow marker so the coordinator can fail the
-        // query with a clear error
         if (groups.size() > maxGroups)
         {
+            // The scan stopped early on too many groups: ship the overflow marker so the coordinator can fail the
+            // query with a clear error
             groups = Collections.emptyList();
             riskBits |= MARKER_MAX_GROUPS_EXCEEDED;
         }
+        else if (conflicts != null && conflicts.overflowed)
+        {
+            // Too many possibly-stale rows to verify: ship the overflow marker so the coordinator can fail the
+            // query with a clear error suggesting mode 'rows'
+            groups = Collections.emptyList();
+            riskBits |= MARKER_MAX_CONFLICT_ROWS_EXCEEDED;
+        }
+        else if (conflicts != null && !conflicts.keys.isEmpty())
+        {
+            groups = resolveConflicts(controller, command, queryContext, executionController, context,
+                                      conflicts.keys, groups);
+            if (groups.size() > maxGroups)
+            {
+                groups = Collections.emptyList();
+                riskBits |= MARKER_MAX_GROUPS_EXCEEDED;
+            }
+        }
 
         return buildPartitions(command, context, groups, riskBits);
+    }
+
+    /**
+     * Materializes the conflicted (possibly-stale) primary keys through the regular reconciling read path, exactly
+     * once each, and merges their live contributions with the per-term counts of the non-conflicted postings.
+     *
+     * @param conflictedKeys the deduplicated conflicted primary keys, in primary key order
+     * @param indexGroups the per-term counts of the non-conflicted postings
+     * @return the merged per-term counts, in ascending raw term byte order
+     */
+    private static List<TermCount> resolveConflicts(QueryController controller,
+                                                    ReadCommand command,
+                                                    QueryContext queryContext,
+                                                    ReadExecutionController executionController,
+                                                    IndexContext context,
+                                                    NavigableSet<PrimaryKey> conflictedKeys,
+                                                    List<TermCount> indexGroups)
+    {
+        TreeMap<ByteBuffer, long[]> groups = new TreeMap<>(ByteBufferUtil::compareUnsigned);
+        for (TermCount group : indexGroups)
+            groups.put(group.term, new long[]{ group.count });
+
+        ColumnMetadata groupedColumn = context.getDefinition();
+        List<PrimaryKey> batch = new ArrayList<>();
+        DecoratedKey currentPartition = null;
+        for (PrimaryKey key : conflictedKeys)
+        {
+            if (currentPartition != null && !currentPartition.equals(key.partitionKey()))
+            {
+                aggregateReconciledRows(controller, queryContext, executionController, groupedColumn,
+                                        command.nowInSec(), batch, groups);
+                batch.clear();
+            }
+            currentPartition = key.partitionKey();
+            batch.add(key);
+        }
+        if (!batch.isEmpty())
+            aggregateReconciledRows(controller, queryContext, executionController, groupedColumn,
+                                    command.nowInSec(), batch, groups);
+
+        conflictRowsResolved.add(conflictedKeys.size());
+
+        List<TermCount> merged = new ArrayList<>(groups.size());
+        for (Map.Entry<ByteBuffer, long[]> group : groups.entrySet())
+        {
+            if (group.getValue()[0] > 0)
+                merged.add(new TermCount(group.getKey(), group.getValue()[0]));
+        }
+        return merged;
+    }
+
+    /**
+     * Reads the given primary keys (all of the same partition) through the reconciling read path and adds one count
+     * per row that is live at the command's {@code nowInSec} and has a value in the grouped column, under that
+     * (current) value.
+     */
+    private static void aggregateReconciledRows(QueryController controller,
+                                                QueryContext queryContext,
+                                                ReadExecutionController executionController,
+                                                ColumnMetadata groupedColumn,
+                                                long nowInSec,
+                                                List<PrimaryKey> keys,
+                                                TreeMap<ByteBuffer, long[]> groups)
+    {
+        queryContext.checkpoint();
+        try (UnfilteredRowIterator partition = controller.getPartition(keys, executionController);
+             RowIterator rows = UnfilteredRowIterators.filter(partition, nowInSec))
+        {
+            while (rows.hasNext())
+            {
+                Row row = rows.next();
+                Cell<?> cell = row.getCell(groupedColumn);
+                if (cell == null)
+                    continue;
+                // Copy the value: the returned buffer may reference memtable/sstable-backed memory
+                ByteBuffer value = ByteBufferUtil.clone(cell.buffer());
+                groups.computeIfAbsent(value, k -> new long[1])[0]++;
+            }
+        }
+    }
+
+    /**
+     * Collects the conflicted (possibly-stale) posting primary keys of an exact-staleness scan, deduplicated
+     * (a key conflicted in several sources is verified exactly once) and bounded by {@code max_conflict_rows}.
+     */
+    private static final class ConflictSink
+    {
+        final TreeSet<PrimaryKey> keys = new TreeSet<>();
+        final int limit;
+        boolean overflowed;
+
+        ConflictSink(int limit)
+        {
+            this.limit = limit;
+        }
+
+        void add(PrimaryKey key)
+        {
+            if (overflowed)
+                return;
+            if (keys.add(key) && keys.size() > limit)
+                overflowed = true;
+        }
     }
 
     /**
@@ -271,54 +474,6 @@ public class GroupScanExecutor
                 break;
         }
         return groups;
-    }
-
-    /**
-     * Computes the tripwire risk bits: sources for which a violated 'assume_immutable' assertion could actually
-     * produce over-counts, i.e. sstables containing tombstones, or more than one source with overlapping primary
-     * key ranges (a newer source can then shadow the postings of an older one). Note that in-memtable updates and
-     * deletes are applied in place by the memtable index, so a single-source view can't over-count.
-     * <p>
-     * The risk bits are shipped to the coordinator as a marker row within the response (a synthetic row carrying a
-     * count but no group value), where they are turned into a client warning: warnings emitted directly on the
-     * replica read thread would not reliably reach the client.
-     */
-    private static long computeRiskBits(QueryView view)
-    {
-        // Note: this deliberately looks at ALL the sstables of the queried view, not just the ones with an index on
-        // the grouped column: a tombstone-only sstable has no index content, but its tombstones can still shadow
-        // indexed rows of the other sources.
-        boolean tombstones = false;
-        List<SSTableReader> sstables = new ArrayList<>(view.viewFragment.sstables.size());
-        for (SSTableReader sstable : view.viewFragment.sstables)
-        {
-            sstables.add(sstable);
-            tombstones |= sstable.mayHaveTombstones();
-        }
-
-        int nonEmptyMemtables = 0;
-        for (MemtableIndex index : view.memtableIndexes)
-        {
-            if (!index.isEmpty())
-                nonEmptyMemtables++;
-        }
-
-        // Memtables can contain data for any key range, so any non-empty memtable overlaps any other source.
-        boolean overlapping = nonEmptyMemtables > 1 || (nonEmptyMemtables == 1 && !sstables.isEmpty());
-        if (!overlapping && sstables.size() > 1)
-        {
-            sstables.sort(Comparator.comparing(s -> s.first));
-            for (int i = 1; i < sstables.size(); i++)
-            {
-                if (sstables.get(i - 1).last.compareTo(sstables.get(i).first) >= 0)
-                {
-                    overlapping = true;
-                    break;
-                }
-            }
-        }
-
-        return (tombstones ? RISK_TOMBSTONES : 0) | (overlapping ? RISK_OVERLAPPING_SOURCES : 0);
     }
 
     /**
@@ -411,34 +566,53 @@ public class GroupScanExecutor
     }
 
     /**
-     * Streams the {@code (term, count)} partials of a single sstable index segment, in ascending term order.
+     * Streams the {@code (term, count)} partials of a single sstable index segment, in ascending term order. In
+     * exact-staleness mode ({@code conflicts != null}), postings whose primary key is possibly stale are diverted
+     * into the conflict sink instead of being counted.
      */
     private static final class SegmentTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
     {
         private final AbstractBounds<PartitionPosition> keyRange;
-        private final boolean fullyContained;
+        private final boolean unrestricted;
+        private final boolean fastPath;
+        private final boolean perKeyConflictChecks;
+        private final Object sourceOwner;
+        private final StalenessDetector.Analysis analysis;
+        private final ConflictSink conflicts;
         private final long segmentRowIdOffset;
         private final TermsIterator terms;
         private final PrimaryKeyMap primaryKeyMap;
         private final QueryContext queryContext;
 
-        SegmentTermCountIterator(Segment segment,
+        SegmentTermCountIterator(SSTableIndex sstableIndex,
+                                 Segment segment,
                                  AbstractBounds<PartitionPosition> keyRange,
                                  boolean unrestricted,
-                                 QueryContext queryContext)
+                                 QueryContext queryContext,
+                                 StalenessDetector.Analysis analysis,
+                                 ConflictSink conflicts)
         {
             if (!(segment.getIndexSearcher() instanceof InvertedIndexSearcher))
                 throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
 
             this.keyRange = keyRange;
+            this.unrestricted = unrestricted;
             this.queryContext = queryContext;
             this.segmentRowIdOffset = segment.metadata.segmentRowIdOffset;
+            this.sourceOwner = sstableIndex.getSSTable();
+            this.analysis = analysis;
+            this.conflicts = conflicts;
             // A segment is fully contained in the queried range when both its min and max keys are; in that case the
             // per-term counts are just the postings sizes. Token-boundary cases conservatively use the slow path.
-            this.fullyContained = unrestricted
-                                  || (keyRange.contains(segment.metadata.minKey.token().minKeyBound())
-                                      && keyRange.contains(segment.metadata.maxKey.token().maxKeyBound()));
-            this.primaryKeyMap = fullyContained ? null : segment.sstableContext.primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
+            boolean fullyContained = unrestricted
+                                     || (keyRange.contains(segment.metadata.minKey.token().minKeyBound())
+                                         && keyRange.contains(segment.metadata.maxKey.token().maxKeyBound()));
+            // Exact staleness: postings of a source that may shadow (or be shadowed by) other data must be resolved
+            // to primary keys and classified one by one. Conflict analysis is per sstable, not per segment: a row
+            // exists in exactly one segment of its sstable.
+            this.perKeyConflictChecks = conflicts != null && analysis.needsPerKeyChecks(sourceOwner);
+            this.fastPath = fullyContained && !perKeyConflictChecks;
+            this.primaryKeyMap = fastPath ? null : segment.sstableContext.primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
             this.terms = ((InvertedIndexSearcher) segment.getIndexSearcher()).allTerms();
         }
 
@@ -454,7 +628,7 @@ public class GroupScanExecutor
                     long count = 0;
                     try (PostingList postings = terms.postings())
                     {
-                        if (fullyContained)
+                        if (fastPath)
                         {
                             // Per-segment, per-term posting lists of a non-analyzed index on a non-collection column
                             // never contain duplicate row ids, so the size is the exact row count.
@@ -466,7 +640,11 @@ public class GroupScanExecutor
                             while ((rowId = postings.nextPosting()) != PostingList.END_OF_STREAM)
                             {
                                 PrimaryKey primaryKey = primaryKeyMap.primaryKeyFromRowId(segmentRowIdOffset + rowId);
-                                if (keyRange.contains(primaryKey.partitionKey()))
+                                if (!unrestricted && !keyRange.contains(primaryKey.partitionKey()))
+                                    continue;
+                                if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, primaryKey.partitionKey()))
+                                    conflicts.add(primaryKey);
+                                else
                                     count++;
                             }
                         }
@@ -491,23 +669,35 @@ public class GroupScanExecutor
     }
 
     /**
-     * Streams the {@code (term, count)} partials of a single memtable index, in ascending term order.
+     * Streams the {@code (term, count)} partials of a single memtable index, in ascending term order. In
+     * exact-staleness mode ({@code conflicts != null}), postings whose primary key is possibly stale are diverted
+     * into the conflict sink instead of being counted.
      */
     private static final class MemtableTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
     {
         private final AbstractBounds<PartitionPosition> keyRange;
         private final boolean unrestricted;
+        private final boolean perKeyConflictChecks;
+        private final Object sourceOwner;
+        private final StalenessDetector.Analysis analysis;
+        private final ConflictSink conflicts;
         private final QueryContext queryContext;
         private final Iterator<Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>>> terms;
 
         MemtableTermCountIterator(MemtableIndex memtableIndex,
                                   AbstractBounds<PartitionPosition> keyRange,
                                   boolean unrestricted,
-                                  QueryContext queryContext)
+                                  QueryContext queryContext,
+                                  StalenessDetector.Analysis analysis,
+                                  ConflictSink conflicts)
         {
             this.keyRange = keyRange;
             this.unrestricted = unrestricted;
             this.queryContext = queryContext;
+            this.sourceOwner = memtableIndex.getMemtable();
+            this.analysis = analysis;
+            this.conflicts = conflicts;
+            this.perKeyConflictChecks = conflicts != null && analysis.needsPerKeyChecks(sourceOwner);
             this.terms = memtableIndex.iterator(null, null);
         }
 
@@ -519,17 +709,14 @@ public class GroupScanExecutor
                 queryContext.checkpoint();
                 Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>> entry = terms.next();
                 long count = 0;
-                if (unrestricted)
+                for (MemoryIndex.PkWithFrequency pk : entry.right)
                 {
-                    count = entry.right.size();
-                }
-                else
-                {
-                    for (MemoryIndex.PkWithFrequency pk : entry.right)
-                    {
-                        if (keyRange.contains(pk.pk.partitionKey()))
-                            count++;
-                    }
+                    if (!unrestricted && !keyRange.contains(pk.pk.partitionKey()))
+                        continue;
+                    if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, pk.pk.partitionKey()))
+                        conflicts.add(pk.pk);
+                    else
+                        count++;
                 }
                 if (count > 0)
                     return new TermCount(decodeTerm(entry.left), count);

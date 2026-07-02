@@ -1,0 +1,358 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.sai.cql;
+
+import java.util.Collections;
+import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
+
+import org.junit.Test;
+
+import org.apache.cassandra.cql3.CQLStatement;
+import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
+import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.messages.ResultMessage;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Tests for the exact staleness mode of partial-aggregate pushdown ("Mode P"):
+ * {@code SELECT ... GROUP BY <indexed col> WITH aggregation_options = {'mode':'index', 'staleness':'exact'}}.
+ * <p>
+ * Unlike {@code assume_immutable} (see {@link AggregationPushdownTest}), exact mode must return results identical
+ * to mode {@code 'rows'} and to the client-side ground truth under ANY workload: updates that move rows between
+ * groups, row deletions, partition deletions, expired data, and any mix of memtables and sstables. The
+ * {@code StalenessDetector} proves clean views (single append-only sources, disjoint key ranges) and keeps them on
+ * the pure-index-math path (asserted via {@link GroupScanExecutor#exactCleanScans()}), while dirty views divert
+ * possibly-stale postings into targeted reconciled row reads (asserted via
+ * {@link GroupScanExecutor#conflictRowsResolved()}).
+ */
+public class AggregationPushdownExactTest extends SAITester
+{
+    private static final String SELECTION = "SELECT category, count(*) FROM %s";
+    private static final String MODE_EXACT =
+        " WITH aggregation_options = {'mode':'index', 'staleness':'exact'}";
+    private static final String MODE_EXACT_DEFAULT = // 'exact' is the default staleness
+        " WITH aggregation_options = {'mode':'index'}";
+    private static final String MODE_ROWS =
+        " WITH aggregation_options = {'mode':'rows'}";
+    private static final String EXACT_QUERY = SELECTION + " GROUP BY category" + MODE_EXACT;
+    private static final String EXACT_DEFAULT_QUERY = SELECTION + " GROUP BY category" + MODE_EXACT_DEFAULT;
+    private static final String ROWS_QUERY = SELECTION + " GROUP BY category" + MODE_ROWS;
+
+    private void createTableAndIndex()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, category text, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+        disableCompaction();
+    }
+
+    /**
+     * Ground truth from a plain (index-less) full scan: one (category, count) row per distinct non-null category,
+     * in category order.
+     */
+    private Object[][] groundTruth()
+    {
+        TreeMap<String, Long> groups = new TreeMap<>();
+        for (UntypedResultSet.Row row : execute("SELECT category FROM %s"))
+        {
+            if (row.has("category"))
+                groups.merge(row.getString("category"), 1L, Long::sum);
+        }
+        Object[][] result = new Object[groups.size()][];
+        int i = 0;
+        for (Map.Entry<String, Long> e : groups.entrySet())
+            result[i++] = row(e.getKey(), e.getValue());
+        return result;
+    }
+
+    /** Asserts that exact pushdown, mode 'rows' and the ground truth full scan all agree. */
+    private void assertExactAgreesWithGroundTruth()
+    {
+        Object[][] expected = groundTruth();
+        assertRows(execute(EXACT_QUERY), expected);
+        assertRows(execute(ROWS_QUERY), expected);
+    }
+
+    /**
+     * THE core test: randomized interleavings of inserts, overwrites that move rows between groups, row deletes,
+     * partition deletes, cell tombstones (category = null), flushes and compactions, continuously comparing
+     * {@code staleness:'exact'} against mode {@code 'rows'} and the client-side ground truth.
+     */
+    @Test
+    public void testFuzzInterleavedMutations()
+    {
+        long[] seeds = { 1L, 42L, 20260702L, 987654321L };
+        for (long seed : seeds)
+        {
+            createTableAndIndex();
+            Random random = new Random(seed);
+            int verified = 0;
+            for (int op = 0; op < 140; op++)
+            {
+                int pk = random.nextInt(24);
+                int ck = random.nextInt(3);
+                int kind = random.nextInt(100);
+                if (kind < 55)
+                {
+                    // insert or overwrite (rows freely move between groups)
+                    execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", pk, ck, "cat" + random.nextInt(6));
+                }
+                else if (kind < 67)
+                {
+                    execute("DELETE FROM %s WHERE pk = ? AND ck = ?", pk, ck);
+                }
+                else if (kind < 73)
+                {
+                    execute("DELETE FROM %s WHERE pk = ?", pk);
+                }
+                else if (kind < 78)
+                {
+                    // cell tombstone: the row (if any) leaves its group but stays alive
+                    execute("UPDATE %s SET category = null WHERE pk = ? AND ck = ?", pk, ck);
+                }
+                else if (kind < 88)
+                {
+                    flush();
+                }
+                else if (kind < 92)
+                {
+                    compact();
+                }
+                else
+                {
+                    // no-op slot reserved for keeping ratios stable across seeds
+                }
+
+                if (op % 12 == 11)
+                {
+                    assertExactAgreesWithGroundTruth();
+                    verified++;
+                }
+            }
+            assertExactAgreesWithGroundTruth();
+            assertThat(verified).isGreaterThan(5);
+        }
+    }
+
+    @Test
+    public void testProveCleanFastPathAppendOnly()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 20; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 4));
+
+        // Append-only, memtable-only: a single clean source, no conflict resolution
+        long cleanBefore = GroupScanExecutor.exactCleanScans();
+        long conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        long conflictRowsBefore = GroupScanExecutor.conflictRowsResolved();
+        assertExactAgreesWithGroundTruth();
+        assertRows(execute(EXACT_DEFAULT_QUERY), groundTruth());
+        assertThat(GroupScanExecutor.exactCleanScans()).isGreaterThan(cleanBefore);
+        assertThat(GroupScanExecutor.exactConflictScans()).isEqualTo(conflictScansBefore);
+        assertThat(GroupScanExecutor.conflictRowsResolved()).isEqualTo(conflictRowsBefore);
+
+        // Append-only, single flushed sstable: still provably clean
+        flush();
+        cleanBefore = GroupScanExecutor.exactCleanScans();
+        conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        conflictRowsBefore = GroupScanExecutor.conflictRowsResolved();
+        assertExactAgreesWithGroundTruth();
+        assertThat(GroupScanExecutor.exactCleanScans()).isGreaterThan(cleanBefore);
+        assertThat(GroupScanExecutor.exactConflictScans()).isEqualTo(conflictScansBefore);
+        assertThat(GroupScanExecutor.conflictRowsResolved()).isEqualTo(conflictRowsBefore);
+    }
+
+    @Test
+    public void testExactWithHeavyOverwrites()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 30; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+        flush();
+
+        // Move half of the rows to different groups, spread over another sstable and the memtable
+        for (int i = 0; i < 15; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + ((i % 3) + 3));
+        flush();
+        for (int i = 15; i < 22; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "moved");
+
+        long conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        long conflictRowsBefore = GroupScanExecutor.conflictRowsResolved();
+        assertExactAgreesWithGroundTruth();
+        assertThat(GroupScanExecutor.exactConflictScans()).isGreaterThan(conflictScansBefore);
+        assertThat(GroupScanExecutor.conflictRowsResolved()).isGreaterThan(conflictRowsBefore);
+
+        // ... and compaction reconciles everything back into a provably clean single source
+        flush();
+        compact();
+        long cleanBefore = GroupScanExecutor.exactCleanScans();
+        assertExactAgreesWithGroundTruth();
+        assertThat(GroupScanExecutor.exactCleanScans()).isGreaterThan(cleanBefore);
+    }
+
+    @Test
+    public void testMemtableResidentUpdatesAndDeletes()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 12; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+        flush();
+
+        // All of the following mutations stay in the memtable: updates moving rows between groups, row deletes,
+        // partition deletes and cell tombstones. assume_immutable cannot even see some of these (partition
+        // deletions never reach the memtable index); exact mode must stay correct.
+        execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", 0, 0, "moved");
+        execute("UPDATE %s SET category = ? WHERE pk = ? AND ck = ?", "moved", 1, 0);
+        execute("DELETE FROM %s WHERE pk = ? AND ck = ?", 2, 0);
+        execute("DELETE FROM %s WHERE pk = ?", 3);
+        execute("UPDATE %s SET category = null WHERE pk = ? AND ck = ?", 4, 0);
+        // ... plus a fresh memtable-only row and a memtable-only row that is deleted again
+        execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", 100, 0, "fresh");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", 101, 0, "fresh");
+        execute("DELETE FROM %s WHERE pk = ? AND ck = ?", 101, 0);
+
+        long conflictRowsBefore = GroupScanExecutor.conflictRowsResolved();
+        assertExactAgreesWithGroundTruth();
+        assertThat(GroupScanExecutor.conflictRowsResolved()).isGreaterThan(conflictRowsBefore);
+
+        // The same result once everything including the tombstones is flushed
+        flush();
+        assertExactAgreesWithGroundTruth();
+    }
+
+    @Test
+    public void testPartitionDeleteOnlyInMemtable()
+    {
+        createTableAndIndex();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 1, 'apple')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 2, 'apple')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (2, 1, 'banana')");
+        flush();
+
+        // The partition deletion never reaches the memtable index (there is nothing to remove from it), so its
+        // detection relies entirely on the memtable deletion-time statistics
+        execute("DELETE FROM %s WHERE pk = 1");
+        assertRows(execute(EXACT_QUERY), row("banana", 1L));
+        assertRows(execute(ROWS_QUERY), row("banana", 1L));
+    }
+
+    @Test
+    public void testTokenRangeRestrictionExact()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 40; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 4));
+        flush();
+        // Overwrites and deletes over the flushed data, partially in the memtable
+        for (int i = 0; i < 20; i += 2)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 5));
+        for (int i = 20; i < 30; i += 3)
+            execute("DELETE FROM %s WHERE pk = ?", i);
+
+        TreeMap<String, Long> expected = new TreeMap<>();
+        for (UntypedResultSet.Row row : execute("SELECT category FROM %s WHERE token(pk) > token(17)"))
+        {
+            if (row.has("category"))
+                expected.merge(row.getString("category"), 1L, Long::sum);
+        }
+        Object[][] expectedRows = expected.entrySet()
+                                          .stream()
+                                          .map(e -> row(e.getKey(), e.getValue()))
+                                          .toArray(Object[][]::new);
+
+        assertRows(execute(SELECTION + " WHERE token(pk) > token(17) GROUP BY category" + MODE_EXACT), expectedRows);
+        assertRows(execute(SELECTION + " WHERE token(pk) > token(17) GROUP BY category" + MODE_ROWS), expectedRows);
+    }
+
+    @Test
+    public void testMaxConflictRowsExceeded()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 10; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 2));
+        flush();
+        // Overwrite everything: every posting of both sources is possibly stale
+        for (int i = 0; i < 10; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+
+        // Not enough allowed conflict rows: clear failure pointing at mode 'rows'
+        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category" +
+                                         " WITH aggregation_options = {'mode':'index', 'staleness':'exact', 'max_conflict_rows':'3'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("max_conflict_rows = 3")
+            .hasMessageContaining("mode 'rows'");
+
+        // Enough allowed conflict rows: exact results
+        Object[][] expected = groundTruth();
+        assertRows(execute(SELECTION + " GROUP BY category" +
+                           " WITH aggregation_options = {'mode':'index', 'staleness':'exact', 'max_conflict_rows':'1000'}"),
+                   expected);
+    }
+
+    @Test
+    public void testDistributedReadPathExact()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 10; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+        flush();
+        // Overwrites and deletes so the replica-side exact scan actually verifies rows
+        execute("INSERT INTO %s (pk, ck, category) VALUES (0, 0, 'moved')");
+        execute("DELETE FROM %s WHERE pk = 1");
+
+        // The distributed (StorageProxy) path serializes the exact-staleness pushdown specification to the replica
+        // scan and reduces the partials at the coordinator
+        ClientState state = ClientState.forInternalCalls();
+        QueryState queryState = new QueryState(state);
+        CQLStatement statement = QueryProcessor.parseStatement(formatQuery(EXACT_QUERY), queryState.getClientState());
+        statement.validate(queryState.getClientState());
+        QueryOptions options = QueryOptions.forInternalCalls(Collections.emptyList());
+        options.updateConsistency(ConsistencyLevel.ONE);
+        ResultMessage.Rows rows = (ResultMessage.Rows) statement.execute(queryState, options, Dispatcher.RequestTime.forImmediateExecution());
+        assertRows(UntypedResultSet.create(rows.result), groundTruth());
+    }
+
+    @Test
+    public void testExpiredTtlDataIsExact() throws Throwable
+    {
+        createTableAndIndex();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 1, 'apple')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (2, 1, 'apple') USING TTL 1");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (3, 1, 'banana')");
+        flush();
+
+        Thread.sleep(1500); // let the TTL expire
+
+        // The sstable postings still list the expired row; exact mode must not count it
+        assertExactAgreesWithGroundTruth();
+        assertRows(execute(EXACT_QUERY), row("apple", 1L), row("banana", 1L));
+    }
+}

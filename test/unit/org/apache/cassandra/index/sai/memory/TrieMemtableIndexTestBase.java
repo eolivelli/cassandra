@@ -167,6 +167,59 @@ public abstract class TrieMemtableIndexTestBase extends SAITester
     }
 
     @Test
+    public void mutationCountersTest()
+    {
+        memtableIndex = new TrieMemtableIndex(indexContext, memtable);
+        assertEquals(0, memtableIndex.insertionCount());
+        assertEquals(0, memtableIndex.updateCount());
+        assertEquals(0, memtableIndex.removalCount());
+
+        // Fresh indexed values count as insertions
+        addRow(1, 10);
+        addRow(2, 20);
+        assertEquals(2, memtableIndex.insertionCount());
+        assertEquals(0, memtableIndex.updateCount());
+        assertEquals(0, memtableIndex.removalCount());
+
+        // Null values are not indexed and not counted
+        memtableIndex.index(makeKey(cfs.metadata(), 3), Clustering.EMPTY, null, cfs.getCurrentMemtable(), new OpOrder().start());
+        assertEquals(2, memtableIndex.insertionCount());
+
+        // Replacing a value in place counts as an update
+        updateRow(1, 10, 11);
+        assertEquals(2, memtableIndex.insertionCount());
+        assertEquals(1, memtableIndex.updateCount());
+        assertEquals(0, memtableIndex.removalCount());
+
+        // A no-op update (same value) is not counted
+        updateRow(1, 11, 11);
+        assertEquals(1, memtableIndex.updateCount());
+
+        // Removing a value without replacement (row deletion / column unset) counts as a removal
+        updateRow(1, 11, null);
+        assertEquals(2, memtableIndex.insertionCount());
+        assertEquals(1, memtableIndex.updateCount());
+        assertEquals(1, memtableIndex.removalCount());
+
+        // A value appearing on a row that previously had none counts as an insertion
+        updateRow(1, null, 12);
+        assertEquals(3, memtableIndex.insertionCount());
+        assertEquals(1, memtableIndex.updateCount());
+        assertEquals(1, memtableIndex.removalCount());
+    }
+
+    private void updateRow(int pk, Integer oldValue, Integer newValue)
+    {
+        DecoratedKey key = makeKey(cfs.metadata(), pk);
+        memtableIndex.update(key,
+                             Clustering.EMPTY,
+                             oldValue == null ? null : Int32Type.instance.decompose(oldValue),
+                             newValue == null ? null : Int32Type.instance.decompose(newValue),
+                             cfs.getCurrentMemtable(),
+                             new OpOrder().start());
+    }
+
+    @Test
     public void randomQueryTest() throws Exception
     {
         memtableIndex = new TrieMemtableIndex(indexContext, memtable);

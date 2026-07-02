@@ -156,7 +156,7 @@ public abstract class AggregationSpecification
      */
     public static AggregationSpecification.Factory aggregateByIndexedColumnFactory(final ColumnMetadata column)
     {
-        return options -> new AggregateByIndexedColumn(column, false, 0);
+        return options -> new AggregateByIndexedColumn(column, false, 0, false, 0);
     }
 
     /**
@@ -168,11 +168,17 @@ public abstract class AggregationSpecification
      *
      * @param column the grouped column
      * @param maxGroups the maximum number of distinct groups allowed for the query
+     * @param exactStaleness whether the replicas must verify possibly-stale postings by materializing the affected
+     * rows ({@code staleness:'exact'}), as opposed to trusting the {@code assume_immutable} assertion
+     * @param maxConflictRows the maximum number of possibly-stale rows an exact-staleness scan may verify
      * @return a new {@code Factory} instance to create pushdown {@code AggregationSpecification}s
      */
-    public static AggregationSpecification.Factory aggregateByIndexedColumnPushdownFactory(final ColumnMetadata column, final int maxGroups)
+    public static AggregationSpecification.Factory aggregateByIndexedColumnPushdownFactory(final ColumnMetadata column,
+                                                                                           final int maxGroups,
+                                                                                           final boolean exactStaleness,
+                                                                                           final int maxConflictRows)
     {
-        return options -> new AggregateByIndexedColumn(column, true, maxGroups);
+        return options -> new AggregateByIndexedColumn(column, true, maxGroups, exactStaleness, maxConflictRows);
     }
 
     /**
@@ -189,6 +195,23 @@ public abstract class AggregationSpecification
      * @return the maximum number of distinct groups allowed for a pushdown aggregation, 0 otherwise.
      */
     public int maxGroups()
+    {
+        return 0;
+    }
+
+    /**
+     * @return whether a pushdown aggregation must verify possibly-stale postings by materializing the affected rows
+     * ({@code staleness:'exact'}); false for {@code assume_immutable} pushdowns and non-pushdown specifications.
+     */
+    public boolean exactStaleness()
+    {
+        return false;
+    }
+
+    /**
+     * @return the maximum number of possibly-stale rows an exact-staleness pushdown scan may verify, 0 otherwise.
+     */
+    public int maxConflictRows()
     {
         return 0;
     }
@@ -308,12 +331,30 @@ public abstract class AggregationSpecification
          */
         private final int maxGroups;
 
-        public AggregateByIndexedColumn(ColumnMetadata column, boolean pushdown, int maxGroups)
+        /**
+         * Whether possibly-stale postings must be verified by materializing the affected rows
+         * ({@code staleness:'exact'}), as opposed to trusting the {@code assume_immutable} assertion
+         * (pushdown only).
+         */
+        private final boolean exactStaleness;
+
+        /**
+         * The maximum number of possibly-stale rows an exact-staleness scan may verify (exact pushdown only).
+         */
+        private final int maxConflictRows;
+
+        public AggregateByIndexedColumn(ColumnMetadata column,
+                                        boolean pushdown,
+                                        int maxGroups,
+                                        boolean exactStaleness,
+                                        int maxConflictRows)
         {
             super(Kind.AGGREGATE_BY_INDEXED_COLUMN);
             this.column = column;
             this.pushdown = pushdown;
             this.maxGroups = maxGroups;
+            this.exactStaleness = exactStaleness;
+            this.maxConflictRows = maxConflictRows;
         }
 
         @Override
@@ -326,6 +367,18 @@ public abstract class AggregationSpecification
         public int maxGroups()
         {
             return maxGroups;
+        }
+
+        @Override
+        public boolean exactStaleness()
+        {
+            return exactStaleness;
+        }
+
+        @Override
+        public int maxConflictRows()
+        {
+            return maxConflictRows;
         }
 
         @Override
@@ -367,9 +420,12 @@ public abstract class AggregationSpecification
                     // feature notes: mixed-mode clusters are not supported for this query kind yet.
                     AggregateByIndexedColumn indexedSpec = (AggregateByIndexedColumn) aggregationSpec;
                     ByteBufferUtil.writeWithShortLength(indexedSpec.column.name.bytes, out);
-                    out.writeByte(indexedSpec.pushdown ? 1 : 0);
+                    // flags: bit 0 = pushdown, bit 1 = exact staleness (verify possibly-stale postings)
+                    out.writeByte((indexedSpec.pushdown ? 1 : 0) | (indexedSpec.exactStaleness ? 2 : 0));
                     if (indexedSpec.pushdown)
                         out.writeUnsignedVInt32(indexedSpec.maxGroups);
+                    if (indexedSpec.exactStaleness)
+                        out.writeUnsignedVInt32(indexedSpec.maxConflictRows);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());
@@ -399,9 +455,12 @@ public abstract class AggregationSpecification
                     if (column == null)
                         throw new IOException(String.format("Unknown column %s in GROUP BY aggregation specification for table %s",
                                                             UTF8Type.instance.getString(name), metadata));
-                    boolean pushdown = in.readUnsignedByte() != 0;
+                    int flags = in.readUnsignedByte();
+                    boolean pushdown = (flags & 1) != 0;
+                    boolean exactStaleness = (flags & 2) != 0;
                     int maxGroups = pushdown ? in.readUnsignedVInt32() : 0;
-                    return new AggregateByIndexedColumn(column, pushdown, maxGroups);
+                    int maxConflictRows = exactStaleness ? in.readUnsignedVInt32() : 0;
+                    return new AggregateByIndexedColumn(column, pushdown, maxGroups, exactStaleness, maxConflictRows);
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + kind);
             }
@@ -428,6 +487,8 @@ public abstract class AggregationSpecification
                     size += TypeSizes.sizeof((byte) 0);
                     if (indexedSpec.pushdown)
                         size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxGroups);
+                    if (indexedSpec.exactStaleness)
+                        size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxConflictRows);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());

@@ -45,12 +45,20 @@ public class AggregationPushdownPlan
     private final ColumnMetadata groupedColumn;
     private final ImmutableList<Output> outputs;
     private final int maxGroups;
+    private final boolean exactStaleness;
+    private final int maxConflictRows;
 
-    public AggregationPushdownPlan(ColumnMetadata groupedColumn, List<Output> outputs, int maxGroups)
+    public AggregationPushdownPlan(ColumnMetadata groupedColumn,
+                                   List<Output> outputs,
+                                   int maxGroups,
+                                   boolean exactStaleness,
+                                   int maxConflictRows)
     {
         this.groupedColumn = groupedColumn;
         this.outputs = ImmutableList.copyOf(outputs);
         this.maxGroups = maxGroups;
+        this.exactStaleness = exactStaleness;
+        this.maxConflictRows = maxConflictRows;
     }
 
     public ColumnMetadata groupedColumn()
@@ -66,5 +74,22 @@ public class AggregationPushdownPlan
     public int maxGroups()
     {
         return maxGroups;
+    }
+
+    /**
+     * @return whether the replicas must verify possibly-stale postings by materializing the affected rows
+     * ({@code staleness:'exact'}), as opposed to trusting the {@code assume_immutable} assertion.
+     */
+    public boolean exactStaleness()
+    {
+        return exactStaleness;
+    }
+
+    /**
+     * @return the maximum number of possibly-stale rows an exact-staleness scan may verify.
+     */
+    public int maxConflictRows()
+    {
+        return maxConflictRows;
     }
 }

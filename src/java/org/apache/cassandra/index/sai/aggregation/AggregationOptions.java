@@ -38,12 +38,17 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
  *   the index streams the matching rows in grouped-column order and the coordinator folds them into groups; exact
  *   under any workload), or {@code 'index'} ("Mode P": the replicas compute per-group partial counts directly from
  *   the index term dictionaries and postings, without materializing rows).</li>
- *   <li>{@code staleness}: {@code 'exact'} (default) or {@code 'assume_immutable'}. Mode {@code 'index'} currently
- *   <b>requires</b> {@code 'assume_immutable'}: the user asserts the indexed data is append-only (no updates,
- *   deletes or TTL). If the assertion is violated, per-group counts may over-count, because per-sstable index
- *   postings are immutable and are not invalidated by newer versions of a row.</li>
+ *   <li>{@code staleness} (mode {@code 'index'}): {@code 'exact'} (default) or {@code 'assume_immutable'}. With
+ *   {@code 'exact'} the replicas verify possibly-stale postings (rows that may have been updated, deleted or
+ *   expired since the posting was written) by materializing the affected rows, so results are always exact; with
+ *   {@code 'assume_immutable'} the user asserts the indexed data is append-only (no updates, deletes or TTL) and
+ *   no verification happens. If the assertion is violated, per-group counts may over-count, because per-sstable
+ *   index postings are immutable and are not invalidated by newer versions of a row.</li>
  *   <li>{@code max_groups}: maximum number of distinct groups the query may produce (default
  *   {@value #DEFAULT_MAX_GROUPS}); the query fails when exceeded.</li>
+ *   <li>{@code max_conflict_rows} (staleness {@code 'exact'} only): maximum number of possibly-stale rows the
+ *   replicas may verify (default {@value #DEFAULT_MAX_CONFLICT_ROWS}); the query fails when exceeded, suggesting
+ *   mode {@code 'rows'}.</li>
  * </ul>
  */
 public class AggregationOptions
@@ -51,18 +56,18 @@ public class AggregationOptions
     public static final String MODE_OPTION = "mode";
     public static final String STALENESS_OPTION = "staleness";
     public static final String MAX_GROUPS_OPTION = "max_groups";
+    public static final String MAX_CONFLICT_ROWS_OPTION = "max_conflict_rows";
 
     public static final int DEFAULT_MAX_GROUPS = 65536;
+    public static final int DEFAULT_MAX_CONFLICT_ROWS = 65536;
 
-    public static final String UNKNOWN_OPTION_ERROR = "Unknown aggregation_options key '%s'; supported keys are: mode, staleness, max_groups";
+    public static final String UNKNOWN_OPTION_ERROR = "Unknown aggregation_options key '%s'; supported keys are: mode, staleness, max_groups, max_conflict_rows";
     public static final String INVALID_MODE_ERROR = "Invalid aggregation_options mode '%s'; supported values are: auto, rows, index";
     public static final String INVALID_STALENESS_ERROR = "Invalid aggregation_options staleness '%s'; supported values are: exact, assume_immutable";
     public static final String INVALID_MAX_GROUPS_ERROR = "Invalid aggregation_options max_groups '%s'; must be a positive integer";
-    public static final String PUSHDOWN_REQUIRES_ASSUME_IMMUTABLE_ERROR =
-        "aggregation_options mode 'index' requires staleness 'assume_immutable': index-computed aggregates may " +
-        "over-count when rows have been updated or deleted, so you must explicitly assert that the indexed data " +
-        "is append-only. Use aggregation_options = {'mode':'index', 'staleness':'assume_immutable'} or fall back " +
-        "to mode 'rows' for exact results.";
+    public static final String INVALID_MAX_CONFLICT_ROWS_ERROR = "Invalid aggregation_options max_conflict_rows '%s'; must be a positive integer";
+    public static final String MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR =
+        "aggregation_options max_conflict_rows only applies to mode 'index' with staleness 'exact'";
 
     public enum Mode
     {
@@ -77,12 +82,14 @@ public class AggregationOptions
     public final Mode mode;
     public final Staleness staleness;
     public final int maxGroups;
+    public final int maxConflictRows;
 
-    private AggregationOptions(Mode mode, Staleness staleness, int maxGroups)
+    private AggregationOptions(Mode mode, Staleness staleness, int maxGroups, int maxConflictRows)
     {
         this.mode = mode;
         this.staleness = staleness;
         this.maxGroups = maxGroups;
+        this.maxConflictRows = maxConflictRows;
     }
 
     /**
@@ -97,6 +104,7 @@ public class AggregationOptions
         Mode mode = Mode.AUTO;
         Staleness staleness = Staleness.EXACT;
         int maxGroups = DEFAULT_MAX_GROUPS;
+        Integer maxConflictRows = null;
 
         for (Map.Entry<String, String> entry : map.entrySet())
         {
@@ -111,17 +119,21 @@ public class AggregationOptions
                     staleness = parseEnum(Staleness.class, value, INVALID_STALENESS_ERROR);
                     break;
                 case MAX_GROUPS_OPTION:
-                    maxGroups = parseMaxGroups(value);
+                    maxGroups = parsePositiveInt(value, INVALID_MAX_GROUPS_ERROR);
+                    break;
+                case MAX_CONFLICT_ROWS_OPTION:
+                    maxConflictRows = parsePositiveInt(value, INVALID_MAX_CONFLICT_ROWS_ERROR);
                     break;
                 default:
                     throw new InvalidRequestException(String.format(UNKNOWN_OPTION_ERROR, entry.getKey()));
             }
         }
 
-        if (mode == Mode.INDEX && staleness != Staleness.ASSUME_IMMUTABLE)
-            throw new InvalidRequestException(PUSHDOWN_REQUIRES_ASSUME_IMMUTABLE_ERROR);
+        if (maxConflictRows != null && (mode != Mode.INDEX || staleness != Staleness.EXACT))
+            throw new InvalidRequestException(MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
 
-        return new AggregationOptions(mode, staleness, maxGroups);
+        return new AggregationOptions(mode, staleness, maxGroups,
+                                      maxConflictRows == null ? DEFAULT_MAX_CONFLICT_ROWS : maxConflictRows);
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> clazz, String value, String error)
@@ -136,18 +148,18 @@ public class AggregationOptions
         }
     }
 
-    private static int parseMaxGroups(String value)
+    private static int parsePositiveInt(String value, String error)
     {
         try
         {
             int parsed = Integer.parseInt(value);
             if (parsed <= 0)
-                throw new InvalidRequestException(String.format(INVALID_MAX_GROUPS_ERROR, value));
+                throw new InvalidRequestException(String.format(error, value));
             return parsed;
         }
         catch (NumberFormatException e)
         {
-            throw new InvalidRequestException(String.format(INVALID_MAX_GROUPS_ERROR, value));
+            throw new InvalidRequestException(String.format(error, value));
         }
     }
 }
