@@ -1084,9 +1084,25 @@ public class RowFilter
             Index.Analyzer analyzer = analyzer();
 
             // Note that CQL expression are always of the form 'x < 4', i.e. the tested value is on the left.
-            return analyzer == null
-                   ? operator.isSatisfiedBy(type, foundValue, value)
-                   : operator.isSatisfiedByAnalyzed(type, analyzer.indexedTokens(foundValue), analyzer.queriedTokens());
+            if (analyzer == null)
+                return operator.isSatisfiedBy(type, foundValue, value);
+
+            // Slice and prefix operators are only supported by indexes with non-tokenizing analyzers (e.g. case
+            // or accent normalization), and their semantics apply to the normalized terms: each analyzed queried
+            // token must be satisfied by one of the analyzed value tokens. Operator#isSatisfiedByAnalyzed doesn't
+            // implement them, so they are handled here.
+            if (operator.isSlice() || operator == Operator.LIKE_PREFIX)
+            {
+                List<ByteBuffer> indexedTokens = analyzer.indexedTokens(foundValue);
+                for (ByteBuffer queriedToken : analyzer.queriedTokens())
+                {
+                    if (indexedTokens.stream().noneMatch(indexedToken -> operator.isSatisfiedBy(type, indexedToken, queriedToken)))
+                        return false;
+                }
+                return true;
+            }
+
+            return operator.isSatisfiedByAnalyzed(type, analyzer.indexedTokens(foundValue), analyzer.queriedTokens());
         }
 
         @Nullable

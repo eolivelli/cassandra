@@ -356,6 +356,14 @@ public class SegmentMetadata implements Comparable<SegmentMetadata>
                 boolean upperInclusive = predicate.upper != null && predicate.upper.inclusive;
                 return termsDistribution.estimateNumRowsInRange(lower, lowerInclusive, upper, upperInclusive);
             }
+            case PREFIX:
+            {
+                // Conservative estimate: interpolate over the term range [enc(prefix), nextOf(enc(prefix)))
+                // covered by the prefix.
+                var lower = asByteComparable(predicate.lower.value.encoded, predicate.validator);
+                var upper = predicate.getPrefixUpperBoundByteComparable(version);
+                return termsDistribution.estimateNumRowsInRange(lower, true, upper, false);
+            }
             default:
                 throw new IllegalArgumentException("Unsupported expression: " + predicate);
         }

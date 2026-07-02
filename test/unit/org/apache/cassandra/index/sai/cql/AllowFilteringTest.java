@@ -370,22 +370,34 @@ public class AllowFilteringTest extends SAITester
         execute("INSERT INTO %s (a, b, c, d) VALUES ('Test2', 'Test2', 'Test2', 'Test2')");
         execute("INSERT INTO %s (a, b, c, d) VALUES ('Test3', 'Test3', 'Test3', 'Test3')");
 
+        // Range restrictions over non-analyzed literal indexes are now served by the index, so the following
+        // queries don't require ALLOW FILTERING anymore.
+
         // Single restriction
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'b'), "SELECT * FROM %s WHERE b > 'Test'");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'c'), "SELECT * FROM %s WHERE c > 'Test'");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'd'), "SELECT * FROM %s WHERE d > 'Test'");
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE b > 'Test'"), row("Test1", "Test1", "Test1", "Test1"),
+                                                                              row("Test2", "Test2", "Test2", "Test2"),
+                                                                              row("Test3", "Test3", "Test3", "Test3"));
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE c > 'Test'"), row("Test1", "Test1", "Test1", "Test1"),
+                                                                              row("Test2", "Test2", "Test2", "Test2"),
+                                                                              row("Test3", "Test3", "Test3", "Test3"));
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE d > 'Test'"), row("Test1", "Test1", "Test1", "Test1"),
+                                                                              row("Test2", "Test2", "Test2", "Test2"),
+                                                                              row("Test3", "Test3", "Test3", "Test3"));
 
-        // Supported and unsupported restriction
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'b'), "SELECT * FROM %s WHERE b > 'Test' AND c = 'Test1'");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'c'), "SELECT * FROM %s WHERE c > 'Test' AND d = 'Test1'");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'd'), "SELECT * FROM %s WHERE d > 'Test' AND b = 'Test1'");
+        // Multiple restrictions
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE b > 'Test' AND c = 'Test1'"), row("Test1", "Test1", "Test1", "Test1"));
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE c > 'Test' AND d = 'Test1'"), row("Test1", "Test1", "Test1", "Test1"));
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE d > 'Test' AND b = 'Test1'"), row("Test1", "Test1", "Test1", "Test1"));
 
-        // Two unsupported restrictions
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_SINGLE, 'b'), "SELECT * FROM %s WHERE b > 'Test' AND b < 'Test3'");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_MULTI, "[b, c]"), "SELECT * FROM %s WHERE c > 'Test' AND b < 'Test3'");
-        assertInvalidMessage(String.format(StatementRestrictions.HAS_UNSUPPORTED_INDEX_RESTRICTION_MESSAGE_MULTI, "[b, d]"), "SELECT * FROM %s WHERE d > 'Test' AND b < 'Test3'");
+        // Two range restrictions
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE b > 'Test' AND b < 'Test3'"), row("Test1", "Test1", "Test1", "Test1"),
+                                                                                              row("Test2", "Test2", "Test2", "Test2"));
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE c > 'Test' AND b < 'Test3'"), row("Test1", "Test1", "Test1", "Test1"),
+                                                                                              row("Test2", "Test2", "Test2", "Test2"));
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE d > 'Test' AND b < 'Test3'"), row("Test1", "Test1", "Test1", "Test1"),
+                                                                                              row("Test2", "Test2", "Test2", "Test2"));
 
-        // The same queries with ALLOW FILTERING should work
+        // The same queries with ALLOW FILTERING should also work
 
         // Single restriction
         assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE b > 'Test' ALLOW FILTERING"), row("Test1", "Test1", "Test1", "Test1"),
@@ -420,10 +432,15 @@ public class AllowFilteringTest extends SAITester
         createIndex(String.format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'", StorageAttachedIndex.class.getName()));
         createIndex(String.format("CREATE CUSTOM INDEX ON %%s(d) USING '%s'", StorageAttachedIndex.class.getName()));
 
-        // LIKE restriction
-        assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE, 'b'), "SELECT * FROM %s WHERE b LIKE 'Test'");
-        assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE, 'c'), "SELECT * FROM %s WHERE c LIKE 'Test'");
-        assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE, 'd'), "SELECT * FROM %s WHERE d LIKE 'Test'");
+        // Non-prefix LIKE restrictions are rejected with a message explaining what is supported
+        assertInvalidMessage(String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'b'), "SELECT * FROM %s WHERE b LIKE 'Test'");
+        assertInvalidMessage(String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'c'), "SELECT * FROM %s WHERE c LIKE 'Test'");
+        assertInvalidMessage(String.format(SingleColumnRestriction.LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, 'd'), "SELECT * FROM %s WHERE d LIKE 'Test'");
+
+        // ... while prefix LIKE restrictions are supported by the index and don't require ALLOW FILTERING
+        assertNotNull(execute("SELECT * FROM %s WHERE b LIKE 'Test%%'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE c LIKE 'Test%%'"));
+        assertNotNull(execute("SELECT * FROM %s WHERE d LIKE 'Test%%'"));
     }
 
     @Test

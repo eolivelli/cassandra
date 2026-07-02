@@ -63,6 +63,7 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithScore;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.RowIdWithByteComparable;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
+import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -158,9 +159,53 @@ public class InvertedIndexSearcher extends IndexSearcher
             QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
             var lower = exp.getEncodedLowerBoundByteComparable(version);
             var upper = exp.getEncodedUpperBoundByteComparable(version);
-            return reader.rangeMatch(filterRangeResults ? exp : null, lower, upper, listener, context);
+            // The trie range scan admits an exact match of the start bound and its end bound is always
+            // inclusive. Non-composite literal types store raw term bytes in the trie without terminators,
+            // so bound exclusivity cannot be encoded into the scan bounds and exclusive bounds require
+            // post-filtering of the matched terms.
+            boolean filterResults = filterRangeResults || literalRangeRequiresFiltering(exp);
+            if (indexContext.isLiteral() && !TypeUtil.isComposite(indexContext.getValidator()))
+            {
+                // Empty bounds need special handling because they cannot be expressed as trie scan bounds:
+                if (exp.upper != null && !exp.upper.value.encoded.hasRemaining())
+                {
+                    // nothing sorts strictly before the empty term
+                    if (!exp.upper.inclusive)
+                        return PostingList.EMPTY;
+                    // only the empty term sorts at or before an inclusive empty upper bound
+                    if (exp.lower != null && exp.lower.value.encoded.hasRemaining())
+                        return PostingList.EMPTY;
+                }
+                // An empty lower bound is equivalent to an unbounded lower bound: every term sorts at or after
+                // it. If the bound is exclusive, the empty term is dropped by the post-filter enabled above.
+                if (exp.lower != null && !exp.lower.value.encoded.hasRemaining())
+                    lower = null;
+            }
+            return reader.rangeMatch(filterResults ? exp : null, lower, upper, listener, context);
+        }
+        else if (exp.getOp() == Expression.Op.PREFIX)
+        {
+            QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
+            // A prefix query is a bounded scan over the trie: [enc(prefix), nextOf(enc(prefix))), computed on the
+            // unterminated byte-comparable. Because the end bound of the trie scan is inclusive, a term exactly
+            // equal to nextOf(enc(prefix)) would be wrongly included, so results are always post-filtered by the
+            // expression, which also covers pre-DB segments.
+            var lower = version.onDiskFormat().encodeForTrie(exp.lower.value.encoded, indexContext.getValidator());
+            var upper = exp.getPrefixUpperBoundByteComparable(version);
+            return reader.rangeMatch(exp, lower, upper, listener, context);
         }
         throw new IllegalArgumentException(indexContext.logMessage("Unsupported expression: " + exp));
+    }
+
+    /**
+     * @return true if the given range expression on a non-composite literal index has at least one exclusive
+     * bound, in which case the terms matched by the trie scan must be post-filtered by the expression.
+     */
+    private boolean literalRangeRequiresFiltering(Expression exp)
+    {
+        return indexContext.isLiteral()
+               && !TypeUtil.isComposite(indexContext.getValidator())
+               && (exp.lower != null && !exp.lower.inclusive || exp.upper != null && !exp.upper.inclusive);
     }
 
     private Cell<?> readColumn(SSTableReader sstable, PrimaryKey primaryKey)

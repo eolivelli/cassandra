@@ -26,6 +26,7 @@ package org.apache.cassandra.index.sai.plan;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
@@ -380,6 +381,34 @@ public class Expression
         // prefix of some other key. This ensures reverse iteration works correctly too.
         var terminator = upper.inclusive ? ByteSource.GT_NEXT_COMPONENT : ByteSource.LT_NEXT_COMPONENT;
         return getBoundByteComparable(bound, version, terminator);
+    }
+
+    /**
+     * For a {@link Op#PREFIX} expression, returns the smallest {@link ByteComparable} that sorts after every term
+     * starting with the prefix, encoded for the trie of the given version, or {@code null} if no such bound exists
+     * (i.e. the prefix is empty or consists solely of {@code 0xFF} bytes). Together with the prefix itself as an
+     * inclusive lower bound, {@code [prefix, nextOf(prefix))} delimits exactly the terms starting with the prefix.
+     * <p>
+     * This is only valid for non-composite literal types, for which
+     * {@link org.apache.cassandra.index.sai.disk.format.OnDiskFormat#encodeForTrie} preserves the raw byte order
+     * of the terms.
+     *
+     * @param version the version of the index
+     * @return the exclusive upper bound of the prefix range, or {@code null} if it is unbounded
+     */
+    public ByteComparable getPrefixUpperBoundByteComparable(Version version)
+    {
+        assert operation == Op.PREFIX : "Prefix upper bound requested for operation " + operation;
+        ByteBuffer prefix = lower.value.encoded;
+        byte[] bytes = ByteBufferUtil.getArray(prefix);
+        int last = bytes.length - 1;
+        while (last >= 0 && bytes[last] == (byte) 0xFF)
+            last--;
+        if (last < 0)
+            return null;
+        byte[] upperBytes = Arrays.copyOf(bytes, last + 1);
+        upperBytes[last]++;
+        return version.onDiskFormat().encodeForTrie(ByteBuffer.wrap(upperBytes), validator);
     }
 
     // This call encodes the byte buffer into a ByteComparable object based on the version of the index, the validator,

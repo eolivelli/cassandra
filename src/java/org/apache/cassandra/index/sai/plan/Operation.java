@@ -196,11 +196,20 @@ public class Operation
                     }
                     else
                     {
+                        // Non-tokenizing indexes (IndexContext#supports rejects range operators for tokenizing
+                        // ones) produce at most a single, possibly normalized, term here, so this builds a RANGE
+                        // expression combining both bounds exactly as the non-literal path above does.
+                        boolean added = false;
                         while (analyzer.hasNext())
                         {
                             ByteBuffer term = analyzer.next();
                             range.add(e.operator(), term.duplicate());
+                            added = true;
                         }
+                        // If the analyzer didn't produce any tokens (e.g. an empty string), fall back to the raw
+                        // value so that the expression has an operation and a bound.
+                        if (!added)
+                            range.add(e.operator(), e.getIndexValue().duplicate());
                     }
                 }
             }

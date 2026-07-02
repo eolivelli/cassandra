@@ -64,6 +64,7 @@ import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
+import org.apache.cassandra.index.sai.analyzer.LuceneAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
@@ -730,7 +731,13 @@ public class IndexContext
 
     public boolean supports(Operator op)
     {
-        if (op.isLike() || op == Operator.LIKE) return false;
+        // LIKE restrictions are parsed as the generic LIKE operator and are only refined to
+        // LIKE_PREFIX/LIKE_SUFFIX/LIKE_CONTAINS/LIKE_MATCHES once the queried value is bound and its wildcards
+        // are examined. Non-tokenizing indexes over string types serve prefix queries (LIKE '<term>%') as a
+        // bounded scan over the sorted terms dictionary; the other LIKE variants are not supported yet (see
+        // SingleColumnRestriction.LikeRestriction#addToRowFilter for the resulting error message).
+        if (op == Operator.LIKE || op.isLike())
+            return (op == Operator.LIKE || op == Operator.LIKE_PREFIX) && supportsRangeAndPrefixQueries();
         // Analyzed columns store the indexed result, so we are unable to compute raw equality.
         // The only supported operators are ANALYZER_MATCHES and BM25.
         if (op == Operator.ANALYZER_MATCHES) return isAnalyzed;
@@ -777,9 +784,41 @@ public class IndexContext
         AbstractType<?> validator = getValidator();
         if (operator == Expression.Op.IN)
             return true;
+        // Non-tokenizing indexes over string types serve range queries as a bounded scan over the sorted
+        // terms dictionary, just like numeric indexes do.
+        if (operator == Expression.Op.RANGE && supportsRangeAndPrefixQueries())
+            return true;
         if (operator != Expression.Op.EQ && EQ_ONLY_TYPES.contains(validator)) return false;
         // RANGE only applicable to non-literal indexes
         return (operator != null) && !(TypeUtil.isLiteral(validator) && operator == Expression.Op.RANGE);
+    }
+
+    /**
+     * Returns whether this index supports range ({@code <}, {@code <=}, {@code >}, {@code >=}) and prefix
+     * ({@code LIKE '<term>%'}) restrictions.
+     * <p>
+     * These are supported for plain string types when the index is not tokenized: the terms dictionary then
+     * contains whole (though possibly normalized, e.g. lowercased) terms in sorted order, so ranges and prefixes
+     * map to contiguous scans of it. Tokenizing (Lucene) analyzers break the 1:1 mapping between column values
+     * and indexed terms, making range/prefix semantics over the indexed terms undefined.
+     */
+    public boolean supportsRangeAndPrefixQueries()
+    {
+        return TypeUtil.isUTF8OrAscii(validator)
+               && !isNonFrozenCollection()
+               && indexType != IndexTarget.Type.FULL
+               && !hasCustomAnalyzer();
+    }
+
+    /**
+     * @return whether this index uses a custom (Lucene) index or query analyzer, i.e. one that may tokenize
+     * a value into multiple terms. Indexes with only the non-tokenizing options (case_sensitive, normalize,
+     * ascii) are not considered custom-analyzed.
+     */
+    private boolean hasCustomAnalyzer()
+    {
+        return config != null && (config.options.containsKey(LuceneAnalyzer.INDEX_ANALYZER)
+                                  || config.options.containsKey(LuceneAnalyzer.QUERY_ANALYZER));
     }
 
     public ByteBuffer getValueOf(DecoratedKey key, Row row, long nowInSecs)

@@ -972,6 +972,10 @@ public abstract class SingleColumnRestriction implements SingleRestriction
 
     public static final class LikeRestriction extends SingleColumnRestriction
     {
+        public static final String INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE =
+        "Index on column %s only supports prefix LIKE restrictions, e.g. LIKE '<term>%%'. Suffix (LIKE '%%<term>'), " +
+        "contains (LIKE '%%<term>%%') and generic pattern (LIKE '<term>%%<term>') restrictions are not supported.";
+
         private static final ByteBuffer LIKE_WILDCARD = ByteBufferUtil.bytes("%");
         private final Operator operator;
         private final Term value;
@@ -1019,8 +1023,14 @@ public abstract class SingleColumnRestriction implements SingleRestriction
             // there must be a suitable INDEX for LIKE_XXX expressions
             RowFilter.SimpleExpression expression = filter.add(columnDef, operation.left, operation.right);
             indexRegistry.getBestIndexFor(expression, indexHints)
-                         .orElseThrow(() -> invalidRequest("%s is only supported on properly indexed columns",
-                                                           expression));
+                         .orElseThrow(() -> {
+                             // If the column has an index that only supports prefix LIKE restrictions (e.g. SAI),
+                             // give a more specific error message for the unsupported LIKE variants.
+                             if (operation.left != Operator.LIKE_PREFIX
+                                 && indexRegistry.getBestIndexFor(columnDef, Operator.LIKE_PREFIX, indexHints).isPresent())
+                                 return invalidRequest(INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, columnDef.name);
+                             return invalidRequest("%s is only supported on properly indexed columns", expression);
+                         });
         }
 
         @Override

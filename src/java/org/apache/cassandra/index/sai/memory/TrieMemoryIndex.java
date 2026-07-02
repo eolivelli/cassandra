@@ -53,16 +53,16 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.memtable.TrieMemtable;
-import org.apache.cassandra.db.tries.InMemoryTrie;
 import org.apache.cassandra.db.tries.Direction;
+import org.apache.cassandra.db.tries.InMemoryTrie;
 import org.apache.cassandra.db.tries.Trie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.Version;
-import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.disk.v6.TermsDistribution;
+import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.plan.Orderer;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
@@ -258,7 +258,7 @@ public class TrieMemoryIndex extends MemoryIndex
 
                 tokenCount++;
 
-                // Note that this term is already encoded once by the TypeUtil.encode call above.
+                // Note that this term is already encoded once by the TypeUtil.asIndexBytes call above.
                 setMinMaxTerm(term.duplicate());
 
                 final ByteComparable encodedTerm = asByteComparable(term.duplicate());
@@ -306,26 +306,6 @@ public class TrieMemoryIndex extends MemoryIndex
     }
 
     @Override
-    public KeyRangeIterator search(Expression expression, AbstractBounds<PartitionPosition> keyRange)
-    {
-        if (logger.isTraceEnabled())
-            logger.trace("Searching memtable index on expression '{}'...", expression);
-
-        switch (expression.getOp())
-        {
-            case MATCH:
-            case EQ:
-            case CONTAINS_KEY:
-            case CONTAINS_VALUE:
-                return exactMatch(expression, keyRange);
-            case RANGE:
-                return rangeMatch(expression, keyRange);
-            default:
-                throw new IllegalArgumentException("Unsupported expression: " + expression);
-        }
-    }
-
-    @Override
     public Iterator<Pair<ByteComparable.Preencoded, List<PkWithFrequency>>> iterator()
     {
         Iterator<Map.Entry<ByteComparable.Preencoded, PrimaryKeys>> iterator = data.entrySet().iterator();
@@ -363,13 +343,32 @@ public class TrieMemoryIndex extends MemoryIndex
             return CloseableIterator.emptyIterator();
 
         Trie<PrimaryKeys> subtrie = getSubtrie(slice);
+        if (subtrie == null)
+            return CloseableIterator.emptyIterator();
         var iter = subtrie.entrySet(orderer.isAscending() ? Direction.FORWARD : Direction.REVERSE).iterator();
         return new AllTermsIterator(iter);
     }
 
-    private ByteComparable asByteComparable(ByteBuffer input)
+    @Override
+    public KeyRangeIterator search(Expression expression, AbstractBounds<PartitionPosition> keyRange)
     {
-        return version.onDiskFormat().encodeForTrie(input, indexContext.getValidator());
+        if (logger.isTraceEnabled())
+            logger.trace("Searching memtable index on expression '{}'...", expression);
+
+        switch (expression.getOp())
+        {
+            case MATCH:
+            case EQ:
+            case CONTAINS_KEY:
+            case CONTAINS_VALUE:
+                return exactMatch(expression, keyRange);
+            case RANGE:
+                return rangeMatch(expression, keyRange);
+            case PREFIX:
+                return prefixMatch(expression, keyRange);
+            default:
+                throw new IllegalArgumentException("Unsupported expression: " + expression);
+        }
     }
 
     public KeyRangeIterator exactMatch(Expression expression, AbstractBounds<PartitionPosition> keyRange)
@@ -381,6 +380,234 @@ public class TrieMemoryIndex extends MemoryIndex
             return KeyRangeIterator.empty();
         }
         return new FilteringKeyRangeIterator(new SortedSetKeyRangeIterator(primaryKeys.keys()), keyRange);
+    }
+
+    private KeyRangeIterator rangeMatch(Expression expression, AbstractBounds<PartitionPosition> keyRange)
+    {
+        return iterateSubtrie(getSubtrie(expression), expression, keyRange);
+    }
+
+    private KeyRangeIterator prefixMatch(Expression expression, AbstractBounds<PartitionPosition> keyRange)
+    {
+        // The terms starting with the prefix are exactly those in [enc(prefix), nextOf(enc(prefix))), computed
+        // on the unterminated byte-comparable. This is only valid for non-composite literal types, for which
+        // encodeForTrie preserves the raw byte order of the terms.
+        ByteComparable lowerBound = asByteComparable(expression.lower.value.encoded);
+        ByteComparable upperBound = expression.getPrefixUpperBoundByteComparable(version);
+        Trie<PrimaryKeys> subtrie = data.subtrie(lowerBound, true, upperBound, false);
+        return iterateSubtrie(subtrie, expression, keyRange);
+    }
+
+    private KeyRangeIterator iterateSubtrie(@Nullable Trie<PrimaryKeys> subtrie, Expression expression, AbstractBounds<PartitionPosition> keyRange)
+    {
+        if (subtrie == null)
+            return KeyRangeIterator.empty();
+
+        var capacity = Math.max(MINIMUM_QUEUE_SIZE, lastQueueSize.get());
+        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
+        lastQueueSize.set(mergingIteratorBuilder.size());
+
+        if (!version.onOrAfter(Version.DB) && TypeUtil.isComposite(expression.validator))
+            subtrie.entrySet().forEach(entry -> {
+                // Before version DB, we encoded composite types using a non order-preserving function. In order to
+                // perform a range query on a map, we use the bounds to get all entries for a given map key and then
+                // only keep the map entries that satisfy the expression.
+                assert entry.getKey().encodingVersion() == TypeUtil.BYTE_COMPARABLE_VERSION || version == Version.AA;
+                byte[] key = ByteSourceInverse.readBytes(entry.getKey().getPreencodedBytes());
+                if (expression.isSatisfiedBy(ByteBuffer.wrap(key)))
+                    mergingIteratorBuilder.add(entry.getValue());
+            });
+        else
+            subtrie.values().forEach(mergingIteratorBuilder::add);
+
+        return mergingIteratorBuilder.isEmpty()
+               ? KeyRangeIterator.empty()
+               : new FilteringKeyRangeIterator(mergingIteratorBuilder.build(), keyRange);
+    }
+
+    @Override
+    public long estimateMatchingRowsCount(Expression expression)
+    {
+        switch (expression.getOp())
+        {
+            case MATCH:
+            case EQ:
+            case CONTAINS_KEY:
+            case CONTAINS_VALUE:
+                return estimateNumRowsMatchingExact(expression);
+            case NOT_EQ:
+            case NOT_CONTAINS_KEY:
+            case NOT_CONTAINS_VALUE:
+                if (TypeUtil.supportsRounding(expression.validator))
+                    return Memtable.estimateRowCount(memtable);
+                else
+                    // need to clamp at 0, because row count is imprecise
+                    return Math.max(0, Memtable.estimateRowCount(memtable) - estimateNumRowsMatchingExact(expression));
+            case RANGE:
+                return estimateNumRowsMatchingRange(expression);
+            case PREFIX:
+                return estimateNumRowsMatchingPrefix(expression);
+            default:
+                throw new IllegalArgumentException("Unsupported expression: " + expression);
+        }
+    }
+
+
+    private int estimateNumRowsMatchingExact(Expression expression)
+    {
+        final ByteComparable prefix = expression.lower == null ? ByteComparable.EMPTY : asByteComparable(expression.lower.value.encoded);
+        final PrimaryKeys primaryKeys = data.get(prefix);
+        return primaryKeys == null ? 0 : primaryKeys.size();
+    }
+
+    private long estimateNumRowsMatchingRange(Expression expression)
+    {
+        ByteComparable queryLower = expression.lower != null ? expression.getEncodedLowerBoundByteComparable(version) : null;
+        ByteComparable queryUpper = expression.upper != null ? expression.getEncodedUpperBoundByteComparable(version) : null;
+        boolean lowerExclusive = expression.lower != null && !expression.lower.inclusive;
+        boolean upperExclusive = expression.upper != null && !expression.upper.inclusive;
+        return estimateNumRowsInTermRange(queryLower, lowerExclusive, queryUpper, upperExclusive);
+    }
+
+    /**
+     * Conservatively estimates the number of rows matching a prefix expression by interpolating over the
+     * term range {@code [enc(prefix), nextOf(enc(prefix)))} covered by the prefix.
+     */
+    private long estimateNumRowsMatchingPrefix(Expression expression)
+    {
+        ByteComparable queryLower = asByteComparable(expression.lower.value.encoded);
+        ByteComparable queryUpper = expression.getPrefixUpperBoundByteComparable(version);
+        return estimateNumRowsInTermRange(queryLower, false, queryUpper, true);
+    }
+
+    private long estimateNumRowsInTermRange(ByteComparable queryLower, boolean lowerExclusive,
+                                            ByteComparable queryUpper, boolean upperExclusive)
+    {
+        if (minTerm == null || maxTerm == null)
+            return 0;
+
+        AbstractType<?> termType = indexContext.getValidator();
+        ByteComparable minTermComparable = version.onDiskFormat().encodeForTrie(minTerm, termType);
+        ByteComparable maxTermComparable = version.onDiskFormat().encodeForTrie(maxTerm, termType);
+        BigDecimal indexLowerBound = toBigDecimal(minTermComparable);
+        BigDecimal indexUpperBound = toBigDecimal(maxTermComparable);
+
+        BigDecimal queryLowerBound = queryLower != null ? toBigDecimal(queryLower) : indexLowerBound;
+        BigDecimal queryUpperBound = queryUpper != null ? toBigDecimal(queryUpper) : indexUpperBound;
+
+        if (queryLowerBound.compareTo(indexUpperBound) > 0 || queryUpperBound.compareTo(indexLowerBound) < 0)
+            return 0;
+        if (queryLowerBound.compareTo(indexUpperBound) == 0 && lowerExclusive)
+            return 0;
+        if (queryUpperBound.compareTo(indexLowerBound) == 0 && upperExclusive)
+            return 0;
+        if (queryLowerBound.compareTo(indexLowerBound) <= 0 && queryUpperBound.compareTo(indexUpperBound) >= 0)
+            return indexedRows;
+
+        queryUpperBound = queryUpperBound.min(indexUpperBound).max(indexLowerBound);
+        queryLowerBound = queryLowerBound.max(indexLowerBound).min(indexUpperBound);
+        assert queryLowerBound.compareTo(queryUpperBound) <= 0
+            : "query lower bound (" + queryLowerBound + ") should be less than or equal to query upper bound (" + queryUpperBound + ')';
+
+        double indexRangeSize = indexUpperBound.subtract(indexLowerBound).doubleValue() + Double.MIN_NORMAL;
+        double queryRangeSize = queryUpperBound.subtract(queryLowerBound).doubleValue() + Double.MIN_NORMAL;
+        double selectivity = queryRangeSize / indexRangeSize;
+        assert selectivity >= 0.0 && selectivity <= 1.0 : "selectivity (" + selectivity + ") should be between 0.0 and 1.0";
+        return Math.round(selectivity * indexedRows);
+    }
+
+    /**
+     * Converts the term to a BigDecimal in a way that it keeps the sort order
+     * (so terms comparing larger yield larger numbers).
+     * @see TermsDistribution#toBigDecimal(ByteComparable, AbstractType, Version, ByteComparable.Version)
+     */
+    private BigDecimal toBigDecimal(ByteComparable term)
+    {
+        AbstractType<?> type = indexContext.getValidator();
+        return TermsDistribution.toBigDecimal(term, type, version, TypeUtil.BYTE_COMPARABLE_VERSION);
+    }
+
+    /**
+     * Returns the subtrie of terms delimited by the bounds of the given expression, or {@code null} if the
+     * expression provably matches no term.
+     */
+    @Nullable
+    private Trie<PrimaryKeys> getSubtrie(@Nullable Expression expression)
+    {
+        if (expression == null)
+            return data;
+
+        // Plain literal terms are stored in the trie as their raw unterminated bytes, which requires special
+        // handling of empty bounds, since they cannot always be expressed as trie scan bounds.
+        boolean isPlainLiteral = TypeUtil.isLiteral(expression.validator) && !TypeUtil.isComposite(expression.validator);
+        if (isPlainLiteral && expression.upper != null && !expression.upper.value.encoded.hasRemaining())
+        {
+            // Nothing sorts strictly before the empty term, so an exclusive empty upper bound matches nothing.
+            if (!expression.upper.inclusive)
+                return null;
+            // Only the empty term sorts at or before an inclusive empty upper bound.
+            if (expression.lower != null && expression.lower.value.encoded.hasRemaining())
+                return null;
+        }
+
+        ByteComparable lowerBound, upperBound;
+        boolean lowerInclusive, upperInclusive;
+        if (expression.lower != null)
+        {
+            lowerBound = expression.getEncodedLowerBoundByteComparable(version);
+            lowerInclusive = expression.lower.inclusive;
+        }
+        else if (isPlainLiteral)
+        {
+            // Unlike the empty exclusive bound below, a null bound does not exclude an indexed empty term.
+            lowerBound = null;
+            lowerInclusive = false;
+        }
+        else
+        {
+            lowerBound = ByteComparable.EMPTY;
+            lowerInclusive = false;
+        }
+
+        if (expression.upper != null)
+        {
+            upperBound = expression.getEncodedUpperBoundByteComparable(version);
+            upperInclusive = expression.upper.inclusive;
+        }
+        else
+        {
+            upperBound = null;
+            upperInclusive = false;
+        }
+
+        return data.subtrie(lowerBound, lowerInclusive, upperBound, upperInclusive);
+    }
+
+    public ByteBuffer getMinTerm()
+    {
+        return minTerm;
+    }
+
+    public ByteBuffer getMaxTerm()
+    {
+        return maxTerm;
+    }
+
+    private void setMinMaxTerm(ByteBuffer term)
+    {
+        assert term != null;
+
+        // Note that an update to a term could make these inaccurate, but they err in the correct direction.
+        // An alternative solution could use the trie to find the min/max term, but the trie has ByteComparable
+        // objects, not the ByteBuffer, and we would need to implement a custom decoder to undo the encodeForTrie
+        // mapping.
+        minTerm = TypeUtil.min(term, minTerm, indexContext.getValidator(), version);
+        maxTerm = TypeUtil.max(term, maxTerm, indexContext.getValidator(), version);
+    }
+
+    private ByteComparable asByteComparable(ByteBuffer input)
+    {
+        return version.onDiskFormat().encodeForTrie(input, indexContext.getValidator());
     }
 
     /**
@@ -689,171 +916,6 @@ public class TrieMemoryIndex extends MemoryIndex
         public void close() throws IOException
         {
         }
-    }
-
-    private KeyRangeIterator rangeMatch(Expression expression, AbstractBounds<PartitionPosition> keyRange)
-    {
-        Trie<PrimaryKeys> subtrie = getSubtrie(expression);
-
-        var capacity = Math.max(MINIMUM_QUEUE_SIZE, lastQueueSize.get());
-        var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
-        lastQueueSize.set(mergingIteratorBuilder.size());
-
-        if (!version.onOrAfter(Version.DB) && TypeUtil.isComposite(expression.validator))
-            subtrie.entrySet().forEach(entry -> {
-                // Before version DB, we encoded composite types using a non order-preserving function. In order to
-                // perform a range query on a map, we use the bounds to get all entries for a given map key and then
-                // only keep the map entries that satisfy the expression.
-                assert entry.getKey().encodingVersion() == TypeUtil.BYTE_COMPARABLE_VERSION || version == Version.AA;
-                byte[] key = ByteSourceInverse.readBytes(entry.getKey().getPreencodedBytes());
-                if (expression.isSatisfiedBy(ByteBuffer.wrap(key)))
-                    mergingIteratorBuilder.add(entry.getValue());
-            });
-        else
-            subtrie.values().forEach(mergingIteratorBuilder::add);
-
-        return mergingIteratorBuilder.isEmpty()
-               ? KeyRangeIterator.empty()
-               : new FilteringKeyRangeIterator(mergingIteratorBuilder.build(), keyRange);
-    }
-
-    @Override
-    public long estimateMatchingRowsCount(Expression expression)
-    {
-        switch (expression.getOp())
-        {
-            case MATCH:
-            case EQ:
-            case CONTAINS_KEY:
-            case CONTAINS_VALUE:
-                return estimateNumRowsMatchingExact(expression);
-            case NOT_EQ:
-            case NOT_CONTAINS_KEY:
-            case NOT_CONTAINS_VALUE:
-                if (TypeUtil.supportsRounding(expression.validator))
-                    return Memtable.estimateRowCount(memtable);
-                else
-                    // need to clamp at 0, because row count is imprecise
-                    return Math.max(0, Memtable.estimateRowCount(memtable) - estimateNumRowsMatchingExact(expression));
-            case RANGE:
-                return estimateNumRowsMatchingRange(expression);
-            default:
-                throw new IllegalArgumentException("Unsupported expression: " + expression);
-        }
-    }
-
-
-    private int estimateNumRowsMatchingExact(Expression expression)
-    {
-        final ByteComparable prefix = expression.lower == null ? ByteComparable.EMPTY : asByteComparable(expression.lower.value.encoded);
-        final PrimaryKeys primaryKeys = data.get(prefix);
-        return primaryKeys == null ? 0 : primaryKeys.size();
-    }
-
-    private long estimateNumRowsMatchingRange(Expression expression)
-    {
-        if (minTerm == null || maxTerm == null)
-            return 0;
-
-        AbstractType<?> termType = indexContext.getValidator();
-        ByteComparable minTermComparable = version.onDiskFormat().encodeForTrie(minTerm, termType);
-        ByteComparable maxTermComparable = version.onDiskFormat().encodeForTrie(maxTerm, termType);
-        BigDecimal indexLowerBound = toBigDecimal(minTermComparable);
-        BigDecimal indexUpperBound = toBigDecimal(maxTermComparable);
-
-        BigDecimal queryLowerBound = expression.lower != null
-                                     ? toBigDecimal(expression.getEncodedLowerBoundByteComparable(version))
-                                     : indexLowerBound;
-        BigDecimal queryUpperBound = expression.upper != null
-                                     ? toBigDecimal(expression.getEncodedUpperBoundByteComparable(version))
-                                     : indexUpperBound;
-
-        if (queryLowerBound.compareTo(indexUpperBound) > 0 || queryUpperBound.compareTo(indexLowerBound) < 0)
-            return 0;
-        if (queryLowerBound.compareTo(indexUpperBound) == 0 && expression.lower != null && !expression.lower.inclusive)
-            return 0;
-        if (queryUpperBound.compareTo(indexLowerBound) == 0 && expression.upper != null && !expression.upper.inclusive)
-            return 0;
-        if (queryLowerBound.compareTo(indexLowerBound) <= 0 && queryUpperBound.compareTo(indexUpperBound) >= 0)
-            return indexedRows;
-
-        queryUpperBound = queryUpperBound.min(indexUpperBound).max(indexLowerBound);
-        queryLowerBound = queryLowerBound.max(indexLowerBound).min(indexUpperBound);
-        assert queryLowerBound.compareTo(queryUpperBound) <= 0
-            : "query lower bound (" + queryLowerBound + ") should be less than or equal to query upper bound (" + queryUpperBound + ')';
-
-        double indexRangeSize = indexUpperBound.subtract(indexLowerBound).doubleValue() + Double.MIN_NORMAL;
-        double queryRangeSize = queryUpperBound.subtract(queryLowerBound).doubleValue() + Double.MIN_NORMAL;
-        double selectivity = queryRangeSize / indexRangeSize;
-        assert selectivity >= 0.0 && selectivity <= 1.0 : "selectivity (" + selectivity + ") should be between 0.0 and 1.0";
-        return Math.round(selectivity * indexedRows);
-    }
-
-    /**
-     * Converts the term to a BigDecimal in a way that it keeps the sort order
-     * (so terms comparing larger yield larger numbers).
-     * @see TermsDistribution#toBigDecimal(ByteComparable, AbstractType, Version, ByteComparable.Version)
-     */
-    private BigDecimal toBigDecimal(ByteComparable term)
-    {
-        AbstractType<?> type = indexContext.getValidator();
-        return TermsDistribution.toBigDecimal(term, type, version, TypeUtil.BYTE_COMPARABLE_VERSION);
-    }
-
-    private Trie<PrimaryKeys> getSubtrie(@Nullable Expression expression)
-    {
-        if (expression == null)
-            return data;
-
-        ByteComparable lowerBound, upperBound;
-        boolean lowerInclusive, upperInclusive;
-        if (expression.lower != null)
-        {
-            lowerBound = expression.getEncodedLowerBoundByteComparable(version);
-            lowerInclusive = expression.lower.inclusive;
-        }
-        else
-        {
-            lowerBound = ByteComparable.EMPTY;
-            lowerInclusive = false;
-        }
-
-        if (expression.upper != null)
-        {
-            upperBound = expression.getEncodedUpperBoundByteComparable(version);
-            upperInclusive = expression.upper.inclusive;
-        }
-        else
-        {
-            upperBound = null;
-            upperInclusive = false;
-        }
-
-        return data.subtrie(lowerBound, lowerInclusive, upperBound, upperInclusive);
-    }
-
-    @Override
-    public ByteBuffer getMinTerm()
-    {
-        return minTerm;
-    }
-
-    @Override
-    public ByteBuffer getMaxTerm()
-    {
-        return maxTerm;
-    }
-
-    private void setMinMaxTerm(ByteBuffer term)
-    {
-        assert term != null;
-
-        // Note that an update to a term could make these inaccurate, but they err in the correct direction.
-        // An alternative solution could use the trie to find the min/max term, but the trie has ByteComparable
-        // objects, not the ByteBuffer, and we would need to implement a custom decoder to undo the encodeForTrie
-        // mapping.
-        minTerm = TypeUtil.min(term, minTerm, indexContext.getValidator(), version);
-        maxTerm = TypeUtil.max(term, maxTerm, indexContext.getValidator(), version);
     }
 
     /**
