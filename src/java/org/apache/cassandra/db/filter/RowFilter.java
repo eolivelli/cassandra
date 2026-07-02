@@ -1534,6 +1534,7 @@ public class RowFilter
                 case LIKE_CONTAINS:
                 case LIKE_MATCHES:
                 case ANALYZER_MATCHES:
+                case MATCH_ANY:
                 case ANN:
                 case BM25:
                     {

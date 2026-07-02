@@ -838,8 +838,12 @@ public class IndexContext
         if (op == Operator.LIKE || op.isLike())
             return (op == Operator.LIKE || op == Operator.LIKE_PREFIX) && supportsRangeAndPrefixQueries();
         // Analyzed columns store the indexed result, so we are unable to compute raw equality.
-        // The only supported operators are ANALYZER_MATCHES and BM25.
+        // The only supported operators are ANALYZER_MATCHES, MATCH_ANY and BM25.
         if (op == Operator.ANALYZER_MATCHES) return isAnalyzed;
+        // MATCH_ANY (col : any('...'), opensearch-catchup W3-T5) is served exactly like ANALYZER_MATCHES: the
+        // query analyzer splits the value into tokens, only the tokens are combined by union instead of
+        // intersection, so it has the same index requirements.
+        if (op == Operator.MATCH_ANY) return isAnalyzed;
         // BM25 frequency calculations only work on non-collection columns because it assumes a 1:1 mapping from PrK
         // to frequency, but collections have mulitple documents.
         // BM25 also requires stored term frequencies, which the 'enable_term_frequencies': 'false' option disables.

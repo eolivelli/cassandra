@@ -1554,6 +1554,11 @@ public abstract class SingleColumnRestriction implements SingleRestriction
             if (!otherRestriction.isAnalyzerMatches())
                 throw invalidRequest(CANNOT_BE_MERGED_ERROR, columnDef.name);
 
+            // MATCH_ANY (': any()') has OR-of-tokens semantics, so folding its value into the AND-of-tokens value
+            // list of this restriction would silently change its meaning (opensearch-catchup W3-T5).
+            if (otherRestriction instanceof MatchAnyRestriction)
+                throw invalidRequest(MatchAnyRestriction.CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
+
             List<Term> otherValues = otherRestriction instanceof AnalyzerMatchesRestriction
                                    ? ((AnalyzerMatchesRestriction) otherRestriction).getValues()
                                    : List.of(((EQRestriction) otherRestriction).term);
@@ -1567,6 +1572,116 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         protected boolean isSupportedBy(Index index)
         {
             return index.supportsExpression(columnDef, Operator.ANALYZER_MATCHES);
+        }
+    }
+
+    /**
+     * A restriction produced by the {@code col : any('...')} pseudo-function relation
+     * ({@link org.apache.cassandra.cql3.AnalyzerFunctionRelation}, opensearch-catchup W3-T5): the OR-of-tokens
+     * counterpart of {@link AnalyzerMatchesRestriction}. Each value becomes an independent
+     * {@link Operator#MATCH_ANY} row filter expression whose analyzed tokens are unioned by the index.
+     */
+    public static final class MatchAnyRestriction extends SingleColumnRestriction
+    {
+        public static final String CANNOT_BE_MERGED_ERROR =
+        "%s cannot be restricted by both ': any()' and other operators";
+        public static final String CANNOT_BE_MERGED_WITH_MATCHES_ERROR =
+        "%s cannot be restricted by both analyzer match (: / all()) and ': any()' in the same conjunction; " +
+        "combine them with OR, or use separate columns";
+
+        private final List<Term> values;
+
+        public MatchAnyRestriction(ColumnMetadata columnDef, Term value)
+        {
+            this(columnDef, Collections.singletonList(value));
+        }
+
+        public MatchAnyRestriction(ColumnMetadata columnDef, List<Term> values)
+        {
+            super(columnDef);
+            // Same reasoning as AnalyzerMatchesRestriction: fail early with a helpful message.
+            if (columnDef.isClusteringColumn())
+                throw invalidRequest(AnalyzerMatchesRestriction.CANNOT_BE_RESTRICTED_BY_CLUSTERING_ERROR, columnDef.name);
+            this.values = values;
+        }
+
+        @Override
+        public boolean isAnalyzerMatches()
+        {
+            // MATCH_ANY belongs to the analyzer-match family: it is only computable through an analyzed index,
+            // and BM25 ordering may coexist with it just like with ':'. AND-merging with ':'/all() is rejected
+            // explicitly in the doMergeWith implementations.
+            return true;
+        }
+
+        List<Term> getValues()
+        {
+            return values;
+        }
+
+        @Override
+        public void addFunctionsTo(List<Function> functions)
+        {
+            for (Term value : values)
+                value.addFunctionsTo(functions);
+        }
+
+        @Override
+        MultiColumnRestriction toMultiColumnRestriction()
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void addToRowFilter(RowFilter.Builder filter,
+                                   IndexRegistry indexRegistry,
+                                   QueryOptions options,
+                                   ANNOptions annOptions,
+                                   IndexHints indexHints)
+        {
+            for (Term value : values)
+                filter.add(columnDef, Operator.MATCH_ANY, value.bindAndGet(options));
+        }
+
+        @Override
+        public MultiClusteringBuilder appendTo(MultiClusteringBuilder builder, QueryOptions options)
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString()
+        {
+            return String.format("MATCH_ANY(%s)", values);
+        }
+
+        /**
+         * Merges this restriction with another restriction. Only called for conjunctive restrictions.
+         */
+        @Override
+        public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+        {
+            // Two any() restrictions on the same column keep their independent OR-of-tokens semantics: each value
+            // stays a separate MATCH_ANY row filter expression and the expressions are intersected (ANDed).
+            if (otherRestriction instanceof MatchAnyRestriction)
+            {
+                List<Term> otherValues = ((MatchAnyRestriction) otherRestriction).getValues();
+                List<Term> newValues = new ArrayList<>(values.size() + otherValues.size());
+                newValues.addAll(values);
+                newValues.addAll(otherValues);
+                return new MatchAnyRestriction(columnDef, newValues);
+            }
+
+            if (otherRestriction.isAnalyzerMatches())
+                throw invalidRequest(CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
+
+            throw invalidRequest(CANNOT_BE_MERGED_ERROR, columnDef.name);
+        }
+
+        @Override
+        protected boolean isSupportedBy(Index index)
+        {
+            return index.supportsExpression(columnDef, Operator.MATCH_ANY);
         }
     }
 

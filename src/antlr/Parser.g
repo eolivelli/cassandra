@@ -1824,7 +1824,19 @@ relationType returns [Operator op]
 relation[WhereClause.Builder clauses]
     @init { List<FieldIdentifier> udtPath = new ArrayList<>();
             List<ContainsElementRelation.RawSubPredicate> elementPredicates = new ArrayList<>(); }
-    : name=cident type=relationType t=term { $clauses.add(new SingleColumnRelation(name, type, t)); }
+    : name=cident
+        /* Pseudo-function relation over the ':' operator (opensearch-catchup W3-T5, text-queries Area 7):
+         * col : any('quick brown'), col : all('quick brown'), and later functions (phrase, fuzzy, regexp,
+         * wildcard, ...) which plug in as new names WITHOUT further grammar changes: the function name is
+         * parsed as a generic identifier and validated in AnalyzerFunctionRelation. The syntactic predicate
+         * disambiguates from a plain term RHS ('col : <term>', where a term may itself be a function call);
+         * note that keyspace-qualified ('ks.fn(...)') and quoted ('"fn"(...)') function calls do not match the
+         * predicate, so they keep their existing meaning of a function-call term. */
+        ( (':' analyzerFunctionName '(') =>
+            ':' fn=analyzerFunctionName '(' (fnArgs=functionArgs)? ')'
+            { $clauses.add(new AnalyzerFunctionRelation(name, fn, fnArgs)); }
+        | type=relationType t=term { $clauses.add(new SingleColumnRelation(name, type, t)); }
+        )
     | name=cident K_LIKE t=term { $clauses.add(new SingleColumnRelation(name, Operator.LIKE, t)); }
     | name=cident ('.' f=fident { udtPath.add(f); })+
         ( type=relationType t=term { $clauses.add(new SingleColumnRelation(name, udtPath, type, t)); }
@@ -1890,6 +1902,15 @@ relation[WhereClause.Builder clauses]
 containsOperator returns [Operator o]
     : K_CONTAINS { o = Operator.CONTAINS; } (K_KEY { o = Operator.CONTAINS_KEY; })?
     | K_NOT K_CONTAINS { o = Operator.NOT_CONTAINS; } (K_KEY { o = Operator.NOT_CONTAINS_KEY; })?
+    ;
+
+/* The name of a pseudo-function on the RHS of a ':' relation (col : any('...'), opensearch-catchup W3-T5).
+ * Parsed generically (any plain or unreserved-keyword identifier) so future pseudo-functions (phrase, fuzzy,
+ * regexp, wildcard, ...) only need to register their name in AnalyzerFunctionRelation, which validates it and
+ * rejects unknown names with the list of supported functions. */
+analyzerFunctionName returns [String name]
+    : t=IDENT                       { $name = $t.text; }
+    | u=unreserved_function_keyword { $name = u; }
     ;
 
 /* A single 'field OP value' predicate inside a CONTAINS ELEMENT (...) group; the field path is relative to the

@@ -108,10 +108,24 @@ public class OperatorTest
                   .isInstanceOf(UnsupportedOperationException.class)
                   .hasMessageContaining(": operation can only be computed by an indexed column with a configured analyzer");
 
+        // MATCH_ANY (col : any('...'), opensearch-catchup W3-T5) is satisfied iff at least one queried token
+        // matches; with the single-token analyzers used in this test that's the same as ANALYZER_MATCHES if
+        // there's at most one queried token, and any-of otherwise.
+        boolean anySatisfied = queriedTokens.stream()
+                                            .anyMatch(queried -> indexedTokens.stream()
+                                                                              .anyMatch(indexed -> type.compareForCQL(indexed, queried) == 0));
+        Assertions.assertThat(Operator.MATCH_ANY.isSatisfiedByAnalyzed(type, indexedTokens, queriedTokens))
+                  .isEqualTo(anySatisfied);
+
+        // ... and like ANALYZER_MATCHES, it cannot be computed without an analyzer
+        Assertions.assertThatThrownBy(() -> Operator.MATCH_ANY.isSatisfiedBy(type, leftOperand, rightOperand))
+                  .isInstanceOf(UnsupportedOperationException.class)
+                  .hasMessageContaining(": any() operation can only be computed by an indexed column with a configured analyzer");
+
         // test that all other operators don't support the analyzer
         for (Operator operator : Operator.values())
         {
-            if (operator == Operator.EQ || operator == Operator.ANALYZER_MATCHES)
+            if (operator == Operator.EQ || operator == Operator.ANALYZER_MATCHES || operator == Operator.MATCH_ANY)
                 continue;
 
             try

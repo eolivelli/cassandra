@@ -97,6 +97,10 @@ public class Expression
 
                 case LIKE_MATCHES:
                 case ANALYZER_MATCHES:
+                // MATCH_ANY tokens are individually served as exact term matches, just like ANALYZER_MATCHES
+                // tokens; only the way the per-token expressions are combined differs (union instead of
+                // intersection, see Operation#buildExpression; opensearch-catchup W3-T5).
+                case MATCH_ANY:
                     return MATCH;
 
                 case IN:
@@ -184,6 +188,7 @@ public class Expression
             case LIKE_PREFIX:
             case LIKE_MATCHES:
             case ANALYZER_MATCHES:
+            case MATCH_ANY:
             case EQ:
             case CONTAINS:
             case CONTAINS_KEY:

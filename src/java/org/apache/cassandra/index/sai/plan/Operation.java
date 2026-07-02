@@ -187,6 +187,10 @@ public class Operation
                     case LIKE_PREFIX:
                     case LIKE_MATCHES:
                     case ANALYZER_MATCHES:
+                    // MATCH_ANY (col : any('...'), opensearch-catchup W3-T5) splits into one expression per
+                    // analyzed token exactly like ANALYZER_MATCHES; the OR-of-tokens semantics comes from the
+                    // OrNode this expression is guaranteed to live under (see buildExpression).
+                    case MATCH_ANY:
                         isMultiExpression = true;
                         break;
                     case NEQ:
@@ -413,6 +417,17 @@ public class Operation
                 // expression into multiple expressions and intersect them.
                 // The additional node in case of no tokenization will be taken care of in Plan.Factory#intersection()
                 OperatorNode node = new AndNode();
+                node.add(new ExpressionNode(expression));
+                return node;
+            }
+            else if (!isDisjunction && expression.operator() == Operator.MATCH_ANY)
+            {
+                // The dual of the ANALYZER_MATCHES-in-OR case above (opensearch-catchup W3-T5): MATCH_ANY
+                // (col : any('...')) splits into one expression per analyzed token, and the tokens must be
+                // unioned, so in an AND context the expression gets its own OrNode. In an OR context the parent
+                // OrNode already unions the split tokens, so no wrapping is needed there.
+                // The additional node in case of a single token is collapsed by Plan.Factory#union().
+                OperatorNode node = new OrNode();
                 node.add(new ExpressionNode(expression));
                 return node;
             }

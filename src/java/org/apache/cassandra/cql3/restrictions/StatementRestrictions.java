@@ -110,6 +110,9 @@ public class StatementRestrictions
 
     public static final String INDEX_DOES_NOT_SUPPORT_ANALYZER_MATCHES_MESSAGE = "Index on column %s does not support ':' restrictions.";
 
+    public static final String INDEX_DOES_NOT_SUPPORT_MATCH_ANY_MESSAGE =
+    "Index on column %s does not support ': any()' restrictions. any() requires an analyzed index.";
+
     public static final String INDEX_DOES_NOT_SUPPORT_DISJUNCTION =
     "An index involved in this query does not support disjunctive queries using the OR operator";
 
@@ -475,7 +478,7 @@ public class StatementRestrictions
                             throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_LIKE_MESSAGE, restriction.getFirstColumn());
                         }
                     }
-                    if (relation.operator() == Operator.ANALYZER_MATCHES)
+                    if (relation.operator() == Operator.ANALYZER_MATCHES || relation.operator() == Operator.MATCH_ANY)
                     {
                         if (!type.allowUseOfSecondaryIndices())
                         {
@@ -486,6 +489,10 @@ public class StatementRestrictions
                             if (getColumnsWithUnsupportedIndexRestrictions(table, indexHints, ImmutableList.of(restriction)).isEmpty())
                             {
                                 throw invalidRequest(RESTRICTION_REQUIRES_INDEX_MESSAGE, relation.operator(), relation.toString());
+                            }
+                            else if (relation.operator() == Operator.MATCH_ANY)
+                            {
+                                throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_MATCH_ANY_MESSAGE, restriction.getFirstColumn());
                             }
                             else
                             {
