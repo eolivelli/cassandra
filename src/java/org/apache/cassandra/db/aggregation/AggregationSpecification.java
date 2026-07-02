@@ -156,7 +156,49 @@ public abstract class AggregationSpecification
      */
     public static AggregationSpecification.Factory aggregateByIndexedColumnFactory(final ColumnMetadata column)
     {
-        return options -> new AggregateByIndexedColumn(column);
+        return options -> new AggregateByIndexedColumn(column, false, 0);
+    }
+
+    /**
+     * Creates a new {@code Factory} instance to create {@code AggregationSpecification} that will build aggregates
+     * grouped by the value of a (SAI indexed) non-primary-key column, computed replica-side directly from the index
+     * structures ("Mode P" partial-aggregate pushdown, {@code aggregation_options = {'mode':'index'}}). The replicas
+     * emit one synthetic row per group carrying the group value and a partial count, and the coordinator reduces the
+     * partials by group value.
+     *
+     * @param column the grouped column
+     * @param maxGroups the maximum number of distinct groups allowed for the query
+     * @return a new {@code Factory} instance to create pushdown {@code AggregationSpecification}s
+     */
+    public static AggregationSpecification.Factory aggregateByIndexedColumnPushdownFactory(final ColumnMetadata column, final int maxGroups)
+    {
+        return options -> new AggregateByIndexedColumn(column, true, maxGroups);
+    }
+
+    /**
+     * @return whether this specification uses partial-aggregate pushdown (the replicas compute per-group partial
+     * aggregates directly from the index structures instead of streaming the matching rows). Only meaningful for
+     * {@link Kind#AGGREGATE_BY_INDEXED_COLUMN}.
+     */
+    public boolean isPushdown()
+    {
+        return false;
+    }
+
+    /**
+     * @return the maximum number of distinct groups allowed for a pushdown aggregation, 0 otherwise.
+     */
+    public int maxGroups()
+    {
+        return 0;
+    }
+
+    /**
+     * @return the grouped column for {@link Kind#AGGREGATE_BY_INDEXED_COLUMN} specifications, {@code null} otherwise.
+     */
+    public ColumnMetadata groupedColumn()
+    {
+        return null;
     }
 
     /**
@@ -255,10 +297,41 @@ public abstract class AggregationSpecification
          */
         private final ColumnMetadata column;
 
-        public AggregateByIndexedColumn(ColumnMetadata column)
+        /**
+         * Whether the per-group aggregates are computed replica-side from the index structures (partial-aggregate
+         * pushdown) instead of streaming the matching rows to the coordinator.
+         */
+        private final boolean pushdown;
+
+        /**
+         * The maximum number of distinct groups allowed for the query (pushdown only).
+         */
+        private final int maxGroups;
+
+        public AggregateByIndexedColumn(ColumnMetadata column, boolean pushdown, int maxGroups)
         {
             super(Kind.AGGREGATE_BY_INDEXED_COLUMN);
             this.column = column;
+            this.pushdown = pushdown;
+            this.maxGroups = maxGroups;
+        }
+
+        @Override
+        public boolean isPushdown()
+        {
+            return pushdown;
+        }
+
+        @Override
+        public int maxGroups()
+        {
+            return maxGroups;
+        }
+
+        @Override
+        public ColumnMetadata groupedColumn()
+        {
+            return column;
         }
 
         @Override
@@ -292,7 +365,11 @@ public abstract class AggregationSpecification
                     // Note: this new kind is serialized unconditionally (there is no messaging-version gate here);
                     // replicas that predate this kind cannot deserialize it. See the "GROUP BY on indexed column"
                     // feature notes: mixed-mode clusters are not supported for this query kind yet.
-                    ByteBufferUtil.writeWithShortLength(((AggregateByIndexedColumn) aggregationSpec).column.name.bytes, out);
+                    AggregateByIndexedColumn indexedSpec = (AggregateByIndexedColumn) aggregationSpec;
+                    ByteBufferUtil.writeWithShortLength(indexedSpec.column.name.bytes, out);
+                    out.writeByte(indexedSpec.pushdown ? 1 : 0);
+                    if (indexedSpec.pushdown)
+                        out.writeUnsignedVInt32(indexedSpec.maxGroups);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());
@@ -322,7 +399,9 @@ public abstract class AggregationSpecification
                     if (column == null)
                         throw new IOException(String.format("Unknown column %s in GROUP BY aggregation specification for table %s",
                                                             UTF8Type.instance.getString(name), metadata));
-                    return new AggregateByIndexedColumn(column);
+                    boolean pushdown = in.readUnsignedByte() != 0;
+                    int maxGroups = pushdown ? in.readUnsignedVInt32() : 0;
+                    return new AggregateByIndexedColumn(column, pushdown, maxGroups);
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + kind);
             }
@@ -344,7 +423,11 @@ public abstract class AggregationSpecification
                     size += Selector.serializer.serializedSize(spec.selector, version);
                     break;
                 case AGGREGATE_BY_INDEXED_COLUMN:
-                    size += ByteBufferUtil.serializedSizeWithShortLength(((AggregateByIndexedColumn) aggregationSpec).column.name.bytes);
+                    AggregateByIndexedColumn indexedSpec = (AggregateByIndexedColumn) aggregationSpec;
+                    size += ByteBufferUtil.serializedSizeWithShortLength(indexedSpec.column.name.bytes);
+                    size += TypeSizes.sizeof((byte) 0);
+                    if (indexedSpec.pushdown)
+                        size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxGroups);
                     break;
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + aggregationSpec.kind());

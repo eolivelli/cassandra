@@ -28,7 +28,9 @@ import org.apache.cassandra.db.EmptyIterators;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.aggregation.AggregationSpecification;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -53,6 +55,10 @@ import org.apache.cassandra.utils.CloseableIterator;
  */
 public class ScanAllRangesCommandIterator extends RangeCommandIterator
 {
+    public static final String AGGREGATION_PUSHDOWN_MULTIPLE_REPLICAS_ERROR =
+        "aggregation_options mode 'index' requires all the queried data to be readable from a single replica, but " +
+        "%d replicas would be contacted; use aggregation_options mode 'rows' instead";
+
     private final Keyspace keyspace;
 
     ScanAllRangesCommandIterator(Keyspace keyspace, CloseableIterator<ReplicaPlan.ForRangeRead> replicaPlans,
@@ -85,6 +91,14 @@ public class ScanAllRangesCommandIterator extends RangeCommandIterator
 
         if (replicasToQuery == null || replicasToQuery.isEmpty())
             return EmptyIterators.partition();
+
+        // Partial-aggregate pushdown (GROUP BY ... WITH aggregation_options = {'mode':'index'}): this iterator
+        // queries each selected replica for the *full* data range, so if more than one replica is contacted, rows
+        // present on several replicas would be counted several times (per-group partials, unlike rows, cannot be
+        // reconciled). Until per-replica range subsetting is implemented for this query kind, reject such topologies.
+        AggregationSpecification aggregationSpec = command.limits().aggregationSpecification();
+        if (aggregationSpec != null && aggregationSpec.isPushdown() && replicasToQuery.size() > 1)
+            throw new InvalidRequestException(String.format(AGGREGATION_PUSHDOWN_MULTIPLE_REPLICAS_ERROR, replicasToQuery.size()));
 
         ReplicaPlan.ForRangeRead plan = ReplicaPlans.forFullRangeRead(keyspace, consistencyLevel, command.dataRange().keyRange(), replicasToQuery, totalRangeCount);
         ReplicaPlan.SharedForRangeRead sharedReplicaPlan = ReplicaPlan.shared(plan);

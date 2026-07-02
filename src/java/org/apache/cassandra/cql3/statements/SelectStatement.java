@@ -82,7 +82,10 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
+import org.apache.cassandra.cql3.Relation;
+import org.apache.cassandra.cql3.functions.AggregateFcts;
 import org.apache.cassandra.cql3.functions.Function;
+import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.cql3.selection.RawSelector;
 import org.apache.cassandra.cql3.selection.ResultSetBuilder;
 import org.apache.cassandra.cql3.selection.Selectable;
@@ -114,11 +117,14 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.guardrails.Guardrails;
+import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.view.View;
@@ -131,6 +137,10 @@ import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
+import org.apache.cassandra.index.sai.aggregation.AggregationPushdownPlan;
+import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
+import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
@@ -200,6 +210,27 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public static final String GROUP_BY_NON_PK_COLUMN_INDEX_MISSING_ERROR =
         "Group by on a non-primary-key column requires a SAI index on that column (has the index been dropped?)";
 
+    public static final String AGGREGATION_OPTIONS_WITHOUT_INDEXED_GROUP_BY_ERROR =
+        "aggregation_options can only be used with GROUP BY on a single SAI-indexed non-primary-key column";
+    public static final String AGGREGATION_PUSHDOWN_NON_LITERAL_ERROR =
+        "aggregation_options mode 'index' is only supported when the grouped column %s is of a literal type " +
+        "(e.g. text or ascii); use mode 'rows' for other types";
+    public static final String AGGREGATION_PUSHDOWN_UNSUPPORTED_SELECTION_ERROR =
+        "aggregation_options mode 'index' only supports selecting the grouped column, count(*), count(<grouped " +
+        "column>), min(<grouped column>) and max(<grouped column>); '%s' is not supported. Use mode 'rows' for " +
+        "other aggregates";
+    public static final String AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR =
+        "aggregation_options mode 'index' does not support WHERE restrictions other than token range restrictions " +
+        "on the partition key; use mode 'rows' for restricted queries";
+    public static final String AGGREGATION_PUSHDOWN_JSON_ERROR =
+        "aggregation_options mode 'index' is not supported with SELECT JSON; use mode 'rows'";
+    public static final String AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR =
+        "aggregation_options mode 'index' query exceeded the maximum number of distinct groups (max_groups = %d)";
+    public static final String AGGREGATION_PUSHDOWN_CL_ERROR =
+        "aggregation_options mode 'index' can only be used at consistency level ONE/LOCAL_ONE/NODE_LOCAL " +
+        "(partial aggregates computed from the index cannot be reconciled across replicas). Consistency level %s " +
+        "was requested; either lower the consistency level or use aggregation_options mode 'rows'.";
+
     private static final int NO_OFFSET = -1; // sentinel value meaning no offset has been explicitly requested
 
     private final String rawCQLStatement;
@@ -220,6 +251,13 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      * The {@code Factory} used to create the {@code AggregationSpecification}.
      */
     private final AggregationSpecification.Factory aggregationSpecFactory;
+
+    /**
+     * When this statement is a GROUP BY on a SAI-indexed non-PK column executed with partial-aggregate pushdown
+     * ({@code aggregation_options = {'mode':'index'}}), describes how the selection is rendered from the per-group
+     * partials returned by the replicas. {@code null} otherwise.
+     */
+    private final AggregationPushdownPlan aggregationPushdown;
 
     /**
      * The comparator used to orders results when multiple keys are selected (using IN).
@@ -247,6 +285,25 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                            Term offset,
                            SelectOptions selectOptions)
     {
+        this(queryString, table, bindVariables, parameters, selection, restrictions, isReversed,
+             aggregationSpecFactory, null, orderingComparator, limit, perPartitionLimit, offset, selectOptions);
+    }
+
+    public SelectStatement(String queryString,
+                           TableMetadata table,
+                           VariableSpecifications bindVariables,
+                           Parameters parameters,
+                           Selection selection,
+                           StatementRestrictions restrictions,
+                           boolean isReversed,
+                           AggregationSpecification.Factory aggregationSpecFactory,
+                           AggregationPushdownPlan aggregationPushdown,
+                           ColumnComparator<List<ByteBuffer>> orderingComparator,
+                           Term limit,
+                           Term perPartitionLimit,
+                           Term offset,
+                           SelectOptions selectOptions)
+    {
         this.rawCQLStatement = queryString;
         this.table = table;
         this.bindVariables = bindVariables;
@@ -254,6 +311,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         this.restrictions = restrictions;
         this.isReversed = isReversed;
         this.aggregationSpecFactory = aggregationSpecFactory;
+        this.aggregationPushdown = aggregationPushdown;
         this.orderingComparator = orderingComparator;
         this.parameters = parameters;
         this.limit = limit;
@@ -393,6 +451,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                    restrictions.addIndexRestrictions(indexRestrictions),
                                    isReversed,
                                    aggregationSpecFactory,
+                                   aggregationPushdown,
                                    orderingComparator,
                                    limit,
                                    perPartitionLimit,
@@ -416,6 +475,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                    restrictions.addExternalRestrictions(indexRestrictions),
                                    isReversed,
                                    aggregationSpecFactory,
+                                   aggregationPushdown,
                                    orderingComparator,
                                    limit,
                                    perPartitionLimit,
@@ -594,6 +654,28 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         return aggregationSpec != null && aggregationSpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN;
     }
 
+    /**
+     * Checks whether the given aggregation specification is a GROUP BY on an indexed non-PK column executed with
+     * partial-aggregate pushdown ("Mode P"): the replicas compute per-group partial counts directly from the index
+     * structures and ship them as synthetic rows, which the coordinator reduces by group value (see
+     * {@link #processPushdownAggregation}).
+     */
+    private static boolean isAggregationPushdown(AggregationSpecification aggregationSpec)
+    {
+        return isAggregationByIndexedColumn(aggregationSpec) && aggregationSpec.isPushdown();
+    }
+
+    /**
+     * Returns a copy of the given column filter that also selects the synthetic column used by partial-aggregate
+     * pushdown to ship the per-group partial counts from the replicas to the coordinator.
+     */
+    private static ColumnFilter addSyntheticGroupCountColumn(ColumnFilter columnFilter, ColumnMetadata groupedColumn)
+    {
+        ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(groupedColumn, LongType.instance);
+        RegularAndStaticColumns queried = columnFilter.queriedColumns().mergeTo(RegularAndStaticColumns.of(countColumn));
+        return ColumnFilter.selection(queried);
+    }
+
     public ReadQuery getQuery(QueryOptions options, long nowInSec) throws RequestValidationException
     {
         Selectors selectors = selection.newSelectors(options);
@@ -616,6 +698,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                               int userOffset,
                               AggregationSpecification aggregationSpec)
     {
+        // For partial-aggregate pushdown, the replicas ship the per-group partial counts in a synthetic column of
+        // the response rows, which must therefore be part of the column filter of the command (the same way the
+        // synthetic +score column of ANN queries is).
+        if (isAggregationPushdown(aggregationSpec))
+            columnFilter = addSyntheticGroupCountColumn(columnFilter, aggregationSpec.groupedColumn());
+
         IndexRegistry indexRegistry = IndexRegistry.obtain(table);
         RowFilter rowFilter = getRowFilter(options, state, indexRegistry);
         DataLimits dataLimits = getDataLimits(state, userLimit, perPartitionLimit, userOffset, aggregationSpec);
@@ -634,6 +722,17 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             checkFalse(options.getConsistency() == ConsistencyLevel.LOCAL_SERIAL ||
                        options.getConsistency() == ConsistencyLevel.SERIAL,
                        String.format(TOPK_CONSISTENCY_LEVEL_ERROR, options.getConsistency()));
+
+            // Partial-aggregate pushdown merges per-replica partial counts that cannot be reconciled across
+            // replicas the way rows can, so it is only sound when each token range is read from a single replica.
+            // Unlike other top-k queries (which silently downgrade below), we reject higher consistency levels
+            // instead of downgrading, since the user explicitly forced mode 'index'.
+            if (isAggregationPushdown(aggregationSpec))
+                checkFalse(options.getConsistency() != null &&
+                           options.getConsistency() != ConsistencyLevel.ONE &&
+                           options.getConsistency() != ConsistencyLevel.LOCAL_ONE &&
+                           options.getConsistency() != ConsistencyLevel.NODE_LOCAL,
+                           String.format(AGGREGATION_PUSHDOWN_CL_ERROR, options.getConsistency()));
 
             // Consistency levels with more than one replica are downgraded to ONE/LOCAL_ONE.
             if (options.getConsistency() != ConsistencyLevel.ONE &&
@@ -1361,6 +1460,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                               boolean unmask,
                               ClientState state) throws InvalidRequestException
     {
+        if (isAggregationPushdown(aggregationSpec))
+            return processPushdownAggregation(partitions, userLimit);
+
         GroupMaker groupMaker = aggregationSpec == null ? null : aggregationSpec.newGroupMaker();
         SortedRowsBuilder rows = sortedRowsBuilder(userLimit, userOffset == NO_OFFSET ? 0 : userOffset);
         ResultSetBuilder result = new ResultSetBuilder(getResultMetadata(), selectors, unmask, groupMaker, rows);
@@ -1378,6 +1480,79 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         maybeWarn(result, options);
 
         return cqlRows;
+    }
+
+    /**
+     * Coordinator-side reduction for partial-aggregate pushdown ("Mode P"). Each replica response row is a synthetic
+     * per-group partial carrying the group value (in the grouped column) and a partial row count (in the synthetic
+     * {@link ColumnMetadata#SYNTHETIC_GROUP_COUNT_ID} column). Partials from different ranges/sstables of the same
+     * group are summed by group value, and the selection is rendered directly from the reduced
+     * {@code (group value, count)} pairs, in group value order, honoring the user limit (a number of groups).
+     */
+    private ResultSet processPushdownAggregation(PartitionIterator partitions, int userLimit)
+    {
+        AggregationPushdownPlan plan = aggregationPushdown;
+        if (plan == null)
+            throw new IllegalStateException("Pushdown aggregation specification without a pushdown plan");
+
+        ColumnMetadata groupedColumn = plan.groupedColumn();
+        ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(groupedColumn, LongType.instance);
+
+        TreeMap<ByteBuffer, long[]> groups = new TreeMap<>(groupedColumn.type);
+        long riskBits = 0;
+        while (partitions.hasNext())
+        {
+            try (RowIterator partition = partitions.next())
+            {
+                while (partition.hasNext())
+                {
+                    Row row = partition.next();
+                    Cell<?> valueCell = row.getCell(groupedColumn);
+                    Cell<?> countCell = row.getCell(countColumn);
+                    if (countCell == null)
+                        throw new IllegalStateException("Unexpected row without a group partial count in a pushdown " +
+                                                        "aggregation response");
+
+                    long count = LongType.instance.compose(countCell.buffer());
+
+                    // A row without a group value is a staleness tripwire marker: the count carries the risk bits
+                    // detected by the replica group scan (see GroupScanExecutor#computeRiskBits)
+                    if (valueCell == null)
+                    {
+                        riskBits |= count;
+                        continue;
+                    }
+
+                    groups.computeIfAbsent(valueCell.buffer(), k -> new long[1])[0] += count;
+
+                    if (groups.size() > plan.maxGroups())
+                        throw invalidRequest(AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR, plan.maxGroups());
+                }
+            }
+        }
+
+        if ((riskBits & GroupScanExecutor.MARKER_MAX_GROUPS_EXCEEDED) != 0)
+            throw invalidRequest(AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR, plan.maxGroups());
+
+        String tripwireWarning = GroupScanExecutor.tripwireWarning(riskBits);
+        if (tripwireWarning != null)
+            ClientWarn.instance.warn(tripwireWarning);
+
+        List<List<ByteBuffer>> rows = new ArrayList<>(Math.min(groups.size(), Math.max(0, userLimit)));
+        for (Map.Entry<ByteBuffer, long[]> group : groups.entrySet())
+        {
+            if (rows.size() >= userLimit)
+                break;
+
+            List<ByteBuffer> row = new ArrayList<>(plan.outputs().size());
+            for (AggregationPushdownPlan.Output output : plan.outputs())
+                row.add(output == AggregationPushdownPlan.Output.GROUP_VALUE
+                        ? group.getKey()
+                        : LongType.instance.decompose(group.getValue()[0]));
+            rows.add(row);
+        }
+
+        return new ResultSet(getResultMetadata(), rows);
     }
 
     public static ByteBuffer[] getComponents(TableMetadata metadata, DecoratedKey dk)
@@ -1638,11 +1813,22 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             // we internally rewrite the query to be ordered by the grouped column, so that the rows reach the
             // coordinator fold ordered by grouped column value and groups can be detected on value boundaries.
             ColumnMetadata indexedGroupByColumn = findIndexedGroupByColumn(table, indexRegistry, indexHints);
+            AggregationOptions aggregationOptions = options.parseAggregationOptions();
+            checkFalse(aggregationOptions != null && indexedGroupByColumn == null,
+                       AGGREGATION_OPTIONS_WITHOUT_INDEXED_GROUP_BY_ERROR);
+            AggregationPushdownPlan aggregationPushdown = null;
             if (indexedGroupByColumn != null)
             {
                 checkTrue(orderings.isEmpty(), GROUP_BY_NON_PK_COLUMN_WITH_ORDER_BY_ERROR);
                 checkFalse(parameters.isDistinct, GROUP_BY_NON_PK_COLUMN_WITH_DISTINCT_ERROR);
                 checkNull(perPartitionLimit, GROUP_BY_NON_PK_COLUMN_WITH_PER_PARTITION_LIMIT_ERROR);
+
+                // aggregation_options mode 'index' selects "Mode P" partial-aggregate pushdown: the replicas compute
+                // per-group partial counts directly from the index structures (term dictionaries and postings)
+                // instead of streaming the matching rows. Mode 'rows'/'auto' keeps the row-fed "Mode R" execution.
+                if (aggregationOptions != null && aggregationOptions.mode == AggregationOptions.Mode.INDEX)
+                    aggregationPushdown = prepareAggregationPushdown(indexedGroupByColumn, selectables, aggregationOptions);
+
                 orderings = Collections.singletonList(
                     new Ordering(new Ordering.SingleColumn(indexedGroupByColumn, Ordering.Direction.ASC),
                                  Ordering.Direction.ASC));
@@ -1679,7 +1865,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                                                                 selection,
                                                                                                 restrictions,
                                                                                                 parameters.isDistinct,
-                                                                                                indexedGroupByColumn);
+                                                                                                indexedGroupByColumn,
+                                                                                                aggregationPushdown);
 
             checkFalse(aggregationSpecFactory == AggregationSpecification.AGGREGATE_EVERYTHING_FACTORY
                        && perPartitionLimit != null,
@@ -1710,6 +1897,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                        restrictions,
                                        isReversed,
                                        aggregationSpecFactory,
+                                       aggregationPushdown,
                                        orderingComparator,
                                        prepareLimit(bindVariables, limit, ks, limitReceiver()),
                                        prepareLimit(bindVariables, perPartitionLimit, ks, perPartitionLimitReceiver()),
@@ -1992,6 +2180,84 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
 
         /**
+         * Validates that this statement can be executed with partial-aggregate pushdown ("Mode P",
+         * {@code aggregation_options = {'mode':'index'}}) and builds the corresponding rendering plan.
+         * <p>
+         * Pushdown is deliberately narrow in this first version:
+         * <ul>
+         *   <li>the grouped column must be of a non-composite literal type (e.g. {@code text}/{@code ascii}), since
+         *   the partials are computed from the ordered on-disk term dictionary of the literal (trie) index; numeric
+         *   (kd-tree) indexes do not offer ordered term enumeration;</li>
+         *   <li>the selection may only contain the grouped column, {@code count(*)}, {@code count(<grouped column>)},
+         *   {@code min(<grouped column>)} and {@code max(<grouped column>)} (which are all derivable from the term
+         *   dictionary alone); other aggregates require reading other columns and must use mode {@code 'rows'};</li>
+         *   <li>no WHERE restrictions besides token range restrictions on the partition key (intersecting arbitrary
+         *   filters with the index postings is future work);</li>
+         *   <li>no {@code SELECT JSON}.</li>
+         * </ul>
+         */
+        private AggregationPushdownPlan prepareAggregationPushdown(ColumnMetadata groupedColumn,
+                                                                   List<Selectable> selectables,
+                                                                   AggregationOptions aggregationOptions)
+        {
+            checkFalse(parameters.isJson, AGGREGATION_PUSHDOWN_JSON_ERROR);
+
+            checkTrue(TypeUtil.isLiteral(groupedColumn.type) && !TypeUtil.isComposite(groupedColumn.type),
+                      AGGREGATION_PUSHDOWN_NON_LITERAL_ERROR, groupedColumn.name.toCQLString());
+
+            checkFalse(whereClause.containsCustomExpressions(), AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
+            for (Relation relation : whereClause.root().relations())
+                checkTrue(relation.onToken(), AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
+
+            List<AggregationPushdownPlan.Output> outputs = new ArrayList<>(selectables.size());
+            for (Selectable selectable : selectables)
+            {
+                AggregationPushdownPlan.Output output = pushdownOutput(groupedColumn, selectable);
+                if (output == null)
+                    throw invalidRequest(AGGREGATION_PUSHDOWN_UNSUPPORTED_SELECTION_ERROR, selectable);
+                outputs.add(output);
+            }
+
+            return new AggregationPushdownPlan(groupedColumn, outputs, aggregationOptions.maxGroups);
+        }
+
+        /**
+         * Returns how the given selectable is rendered from a per-group {@code (group value, count)} partial, or
+         * {@code null} if it is not supported by partial-aggregate pushdown.
+         */
+        private static AggregationPushdownPlan.Output pushdownOutput(ColumnMetadata groupedColumn, Selectable selectable)
+        {
+            if (selectable instanceof ColumnMetadata)
+                return groupedColumn.equals(selectable) ? AggregationPushdownPlan.Output.GROUP_VALUE : null;
+
+            if (!(selectable instanceof WithFunction))
+                return null;
+
+            WithFunction withFunction = (WithFunction) selectable;
+            FunctionName name = withFunction.function.name();
+
+            // count(*) / count(1)
+            if (name.equals(AggregateFcts.countRowsFunction.name()) && withFunction.args.isEmpty())
+                return AggregationPushdownPlan.Output.COUNT;
+
+            if (withFunction.args.size() != 1 || !groupedColumn.equals(withFunction.args.get(0)))
+                return null;
+
+            // count(<grouped column>): rows without a value in the grouped column have no index entry and do not
+            // participate in any group, so the non-null count is the group row count.
+            if (name.equalsNativeFunction(FunctionName.nativeFunction("count")))
+                return AggregationPushdownPlan.Output.COUNT;
+
+            // min/max(<grouped column>): all the rows of a group have the same grouped column value, so the min and
+            // max are the group value itself.
+            if (name.equalsNativeFunction(FunctionName.nativeFunction("min"))
+                || name.equalsNativeFunction(FunctionName.nativeFunction("max")))
+                return AggregationPushdownPlan.Output.GROUP_VALUE;
+
+            return null;
+        }
+
+        /**
          * Creates the {@code AggregationSpecification.Factory} used to make the aggregates.
          *
          * @param metadata the table metadata
@@ -2000,6 +2266,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
          * @param isDistinct <code>true</code> if the query is a DISTINCT one.
          * @param indexedGroupByColumn the non-PK column with an index-ordered GROUP BY, if any (see
          * {@link #findIndexedGroupByColumn})
+         * @param aggregationPushdown the partial-aggregate pushdown plan, if the query uses
+         * {@code aggregation_options = {'mode':'index'}} (see {@link #prepareAggregationPushdown})
          * @return the {@code AggregationSpecification.Factory} used to make the aggregates
          */
         private AggregationSpecification.Factory getAggregationSpecFactory(TableMetadata metadata,
@@ -2007,8 +2275,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                                            Selection selection,
                                                                            StatementRestrictions restrictions,
                                                                            boolean isDistinct,
-                                                                           ColumnMetadata indexedGroupByColumn)
+                                                                           ColumnMetadata indexedGroupByColumn,
+                                                                           AggregationPushdownPlan aggregationPushdown)
         {
+            if (aggregationPushdown != null)
+                return AggregationSpecification.aggregateByIndexedColumnPushdownFactory(indexedGroupByColumn,
+                                                                                        aggregationPushdown.maxGroups());
             if (indexedGroupByColumn != null)
                 return AggregationSpecification.aggregateByIndexedColumnFactory(indexedGroupByColumn);
 

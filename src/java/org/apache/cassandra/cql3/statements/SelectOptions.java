@@ -30,6 +30,7 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 
@@ -40,10 +41,11 @@ public class SelectOptions extends PropertyDefinitions
 {
     public static final SelectOptions EMPTY = new SelectOptions();
     public static final String ANN_OPTIONS = "ann_options";
+    public static final String AGGREGATION_OPTIONS = "aggregation_options";
     public static final String INCLUDED_INDEXES = "included_indexes";
     public static final String EXCLUDED_INDEXES = "excluded_indexes";
 
-    private static final Set<String> keywords = ImmutableSet.of(ANN_OPTIONS, INCLUDED_INDEXES, EXCLUDED_INDEXES);
+    private static final Set<String> keywords = ImmutableSet.of(ANN_OPTIONS, AGGREGATION_OPTIONS, INCLUDED_INDEXES, EXCLUDED_INDEXES);
 
     /**
      * Validates all the {@code SELECT} options.
@@ -62,6 +64,7 @@ public class SelectOptions extends PropertyDefinitions
     {
         validate(keywords, Collections.emptySet());
         parseANNOptions().validate(state, table.keyspace, limit);
+        parseAggregationOptions();
         parseIndexHints(table, indexRegistry).validate(indexQueryPlan);
     }
 
@@ -86,6 +89,28 @@ public class SelectOptions extends PropertyDefinitions
     public boolean hasANNOptions()
     {
         return properties.containsKey(ANN_OPTIONS);
+    }
+
+    /**
+     * Parses the aggregation options controlling how a {@code GROUP BY} on a SAI-indexed non-primary-key column is
+     * executed. Statement-dependent validation (whether the query actually is such a {@code GROUP BY}, whether the
+     * selection is supported by the requested mode, etc.) is done by {@code SelectStatement} at preparation time.
+     *
+     * @return the aggregation options within these options, or {@code null} if no options are present
+     * @throws InvalidRequestException if the aggregation options are invalid
+     */
+    public AggregationOptions parseAggregationOptions() throws RequestValidationException
+    {
+        Map<String, String> options = getMap(AGGREGATION_OPTIONS);
+        return options == null ? null : AggregationOptions.fromMap(options);
+    }
+
+    /**
+     * @return {@code true} if these options contain aggregation options, {@code false} otherwise
+     */
+    public boolean hasAggregationOptions()
+    {
+        return properties.containsKey(AGGREGATION_OPTIONS);
     }
 
     /**
