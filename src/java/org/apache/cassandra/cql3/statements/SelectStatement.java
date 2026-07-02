@@ -66,9 +66,12 @@ import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.ResultSet;
 import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
+import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.WhereClause;
 import org.apache.cassandra.cql3.restrictions.ExternalRestriction;
 import org.apache.cassandra.cql3.restrictions.Restrictions;
+import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
+import org.apache.cassandra.cql3.restrictions.SingleRestriction;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.db.guardrails.GuardrailsConfigProvider;
 import org.apache.cassandra.cql3.selection.SortedRowsBuilder;
@@ -127,6 +130,7 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
@@ -181,6 +185,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                                 "/ LOCAL_ONE / NODE_LOCAL. Consistency level %s was requested. " +
                                                                 "Downgrading the consistency level to %s.";
     public static final String TOPK_OFFSET_ERROR = "Top-K queries cannot be run with an offset. Offset was set to %d.";
+
+    public static final String GROUP_BY_MULTIPLE_NON_PK_COLUMNS_ERROR =
+        "Group by on a non-primary-key column is only supported for a single column";
+    public static final String GROUP_BY_UNSUPPORTED_INDEX_ERROR =
+        "Group by on column %s is not supported: its index does not support grouping. Grouping on a non-primary-key " +
+        "column requires a non-analyzed SAI index on a regular, non-collection column of a type supporting index ordering";
+    public static final String GROUP_BY_NON_PK_COLUMN_WITH_ORDER_BY_ERROR =
+        "Group by on a non-primary-key column cannot be combined with ORDER BY";
+    public static final String GROUP_BY_NON_PK_COLUMN_WITH_DISTINCT_ERROR =
+        "Group by on a non-primary-key column is not supported with SELECT DISTINCT";
+    public static final String GROUP_BY_NON_PK_COLUMN_WITH_PER_PARTITION_LIMIT_ERROR =
+        "PER PARTITION LIMIT is not allowed with group by on a non-primary-key column";
+    public static final String GROUP_BY_NON_PK_COLUMN_INDEX_MISSING_ERROR =
+        "Group by on a non-primary-key column requires a SAI index on that column (has the index been dropped?)";
 
     private static final int NO_OFFSET = -1; // sentinel value meaning no offset has been explicitly requested
 
@@ -482,9 +500,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (query.limits().isGroupByLimit() && pageSize != null && pageSize.isDefined() && pageSize.getUnit() == PageSize.PageUnit.BYTES)
             throw new InvalidRequestException("Paging in bytes cannot be specified for aggregation queries");
 
-        if (aggregationSpec == null && canSkipPaging(query.limits(), pageSize, query.isTopK()))
+        // GROUP BY on an indexed non-PK column is always executed without paging, like other top-k queries: the
+        // whole result set is computed in one go and the group limits are applied at the coordinator fold.
+        if ((aggregationSpec == null || isAggregationByIndexedColumn(aggregationSpec))
+            && canSkipPaging(query.limits(), pageSize, query.isTopK()))
         {
-            rows = execute(query, options, state.getClientState(), selectors, nowInSec, userLimit, userOffset, null, requestTime, unmask);
+            rows = execute(query, options, state.getClientState(), selectors, nowInSec, userLimit, userOffset, aggregationSpec, requestTime, unmask);
         }
         else
         {
@@ -563,6 +584,16 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         return aggregationSpecFactory == null ? null : aggregationSpecFactory.newInstance(options);
     }
 
+    /**
+     * Checks whether the given aggregation specification groups rows by the value of an indexed non-PK column.
+     * Such queries are executed like index-ordered (top-k) queries, but stream all the matching rows in grouped
+     * column order and fold them into groups at the coordinator, in a single page.
+     */
+    private static boolean isAggregationByIndexedColumn(AggregationSpecification aggregationSpec)
+    {
+        return aggregationSpec != null && aggregationSpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN;
+    }
+
     public ReadQuery getQuery(QueryOptions options, long nowInSec) throws RequestValidationException
     {
         Selectors selectors = selection.newSelectors(options);
@@ -618,8 +649,17 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             // We don't support offset for top-k queries.
             checkFalse(userOffset != NO_OFFSET, String.format(TOPK_OFFSET_ERROR, userOffset));
 
-            // We don't support aggregation for top-k queries because we don't support paging.
-            checkFalse(aggregationSpec != null, TOPK_AGGREGATION_ERROR);
+            // We don't support aggregation for top-k queries because we don't support paging. The only exception is
+            // GROUP BY on an indexed non-PK column, which reuses the index ordering machinery to stream all the
+            // matching rows in grouped column order and folds them into groups at the coordinator in a single page.
+            checkFalse(aggregationSpec != null && !isAggregationByIndexedColumn(aggregationSpec), TOPK_AGGREGATION_ERROR);
+        }
+        else
+        {
+            // GROUP BY on an indexed non-PK column requires the index ordering machinery. If we end up here without
+            // a top-k query plan (and the query isn't trivially empty), the index must have been dropped since the
+            // statement was prepared.
+            checkFalse(isAggregationByIndexedColumn(aggregationSpec) && !query.isEmpty(), GROUP_BY_NON_PK_COLUMN_INDEX_MISSING_ERROR);
         }
 
         query.validateSelectOptions(selectOptions, state);
@@ -848,11 +888,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         try (ReadExecutionController executionController = query.executionController())
         {
-            if (aggregationSpec == null && canSkipPaging(query.limits(), pageSize, query.isTopK()))
+            if ((aggregationSpec == null || isAggregationByIndexedColumn(aggregationSpec))
+                && canSkipPaging(query.limits(), pageSize, query.isTopK()))
             {
                 try (PartitionIterator data = query.executeInternal(executionController))
                 {
-                    return processResults(data, options, selectors, nowInSec, userLimit, userOffset, null, unmask, state.getClientState());
+                    return processResults(data, options, selectors, nowInSec, userLimit, userOffset, aggregationSpec, unmask, state.getClientState());
                 }
             }
 
@@ -1161,6 +1202,16 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             if (parameters.isDistinct)
                 limits = DataLimits.distinctLimits(cqlRowLimit);
+            else if (isAggregationByIndexedColumn(aggregationSpec))
+                // For GROUP BY on an indexed non-PK column, the index scan must stream ALL matching rows in grouped
+                // column order: groups are global, so no replica can stop early based on a locally counted number of
+                // groups. The user LIMIT (a number of groups) is applied at the coordinator fold instead
+                // (see SelectStatement#sortedRowsBuilder).
+                limits = DataLimits.groupByLimits(NO_LIMIT,
+                                                  NO_LIMIT,
+                                                  NO_LIMIT,
+                                                  NO_LIMIT,
+                                                  aggregationSpec);
             else
                 limits = DataLimits.groupByLimits(cqlRowLimit,
                                                   cqlPerPartitionLimit,
@@ -1436,7 +1487,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             if (!staticRow.isEmpty() && restrictions.returnStaticContentOnPartitionWithNoRows())
             {
-                result.newRow(protocolVersion, partition.partitionKey(), staticRow.clustering(), selection.getColumns());
+                result.newRow(protocolVersion, partition.partitionKey(), staticRow.clustering(), selection.getColumns(), staticRow);
                 maybeFail(result, options);
                 for (ColumnMetadata def : selection.getColumns())
                 {
@@ -1459,7 +1510,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         while (partition.hasNext())
         {
             Row row = partition.next();
-            result.newRow(protocolVersion, partition.partitionKey(), row.clustering(), selection.getColumns());
+            result.newRow(protocolVersion, partition.partitionKey(), row.clustering(), selection.getColumns(), row);
 
             // reads aren't failed as soon the size exceeds the failure threshold, they're failed once the failure
             // threshold has been exceeded and we start adding more data. We're slightly more permissive to avoid
@@ -1572,7 +1623,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             // Besides actual restrictions (where clauses), prepareRestrictions will include the user-provided index hints,
             // which are needed to determine what indexes to use for the query and to validate whether filtering is needed.
-            IndexHints indexHints = options.parseIndexHints(table, IndexRegistry.obtain(table));
+            IndexRegistry indexRegistry = IndexRegistry.obtain(table);
+            IndexHints indexHints = options.parseIndexHints(table, indexRegistry);
 
             List<Selectable> selectables = RawSelector.toSelectables(selectClause, table);
             boolean containsOnlyStaticColumns = selectOnlyStaticColumns(table, selectables);
@@ -1581,6 +1633,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             // on indexed columns to allow pushing ORDER BY into the index; see StatementRestrictions::addOrderingRestrictions.
             // Therefore, we don't want to convert an ANN Ordering column into a +score column until after that.
             List<Ordering> orderings = getOrderings(table);
+
+            // GROUP BY on a SAI-indexed non-PK column is executed by reusing the index ordering (top-k) machinery:
+            // we internally rewrite the query to be ordered by the grouped column, so that the rows reach the
+            // coordinator fold ordered by grouped column value and groups can be detected on value boundaries.
+            ColumnMetadata indexedGroupByColumn = findIndexedGroupByColumn(table, indexRegistry, indexHints);
+            if (indexedGroupByColumn != null)
+            {
+                checkTrue(orderings.isEmpty(), GROUP_BY_NON_PK_COLUMN_WITH_ORDER_BY_ERROR);
+                checkFalse(parameters.isDistinct, GROUP_BY_NON_PK_COLUMN_WITH_DISTINCT_ERROR);
+                checkNull(perPartitionLimit, GROUP_BY_NON_PK_COLUMN_WITH_PER_PARTITION_LIMIT_ERROR);
+                orderings = Collections.singletonList(
+                    new Ordering(new Ordering.SingleColumn(indexedGroupByColumn, Ordering.Direction.ASC),
+                                 Ordering.Direction.ASC));
+            }
 
             StatementRestrictions restrictions = prepareRestrictions(
                     state, table, bindVariables, orderings, indexHints, containsOnlyStaticColumns, forView);
@@ -1612,7 +1678,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                                                                 bindVariables,
                                                                                                 selection,
                                                                                                 restrictions,
-                                                                                                parameters.isDistinct);
+                                                                                                parameters.isDistinct,
+                                                                                                indexedGroupByColumn);
 
             checkFalse(aggregationSpecFactory == AggregationSpecification.AGGREGATE_EVERYTHING_FACTORY
                        && perPartitionLimit != null,
@@ -1843,20 +1910,108 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
 
         /**
+         * Looks for a GROUP BY on a single non-primary-key column that can be executed with the help of a SAI index
+         * providing rows ordered by the value of that column.
+         * <p>
+         * If the GROUP BY targets non-PK columns but cannot be supported (multiple columns, or no SAI index on the
+         * column supporting ordered scans), a clear {@link InvalidRequestException} is thrown here. GROUP BY on
+         * primary key columns is not affected by this method (it returns {@code null} for those, keeping the
+         * pre-existing validation and behavior).
+         *
+         * @param table the table metadata
+         * @param indexRegistry the index registry for the queried table
+         * @param indexHints the user-provided index hints
+         * @return the grouped non-PK column if this query is a GROUP BY on an indexed non-PK column, {@code null}
+         * otherwise
+         */
+        private ColumnMetadata findIndexedGroupByColumn(TableMetadata table, IndexRegistry indexRegistry, IndexHints indexHints)
+        {
+            if (parameters.groups.isEmpty())
+                return null;
+
+            List<ColumnMetadata> nonPrimaryKeyColumns = null;
+            for (Selectable.Raw raw : parameters.groups)
+            {
+                Selectable selectable = raw.prepare(table);
+                if (selectable instanceof ColumnMetadata)
+                {
+                    ColumnMetadata def = (ColumnMetadata) selectable;
+                    if (!def.isPartitionKey() && !def.isClusteringColumn())
+                    {
+                        if (nonPrimaryKeyColumns == null)
+                            nonPrimaryKeyColumns = new ArrayList<>();
+                        nonPrimaryKeyColumns.add(def);
+                    }
+                }
+            }
+
+            // No non-PK column in the GROUP BY clause: regular PK prefix grouping, handled as before.
+            if (nonPrimaryKeyColumns == null)
+                return null;
+
+            if (parameters.groups.size() == 1)
+            {
+                ColumnMetadata column = nonPrimaryKeyColumns.get(0);
+
+                // The column must have a SAI index able to produce rows ordered by the column value. This is
+                // validated the same way as an ORDER BY on the column would be
+                // (see StatementRestrictions#addOrderingRestrictions).
+                if (hasIndexSupportingOrderedScans(column, indexRegistry, indexHints))
+                    return column;
+
+                // If the column has some SAI index which just can't provide ordered scans (analyzed index,
+                // collection or static column, unsupported type...), give a specific error message. Otherwise
+                // return null to keep the legacy "GROUP BY is PK only" validation and error messages untouched.
+                if (hasSAIIndex(column, indexRegistry, indexHints))
+                    throw invalidRequest(GROUP_BY_UNSUPPORTED_INDEX_ERROR, column.name.toCQLString());
+                return null;
+            }
+
+            // Multiple GROUP BY elements including non-PK columns: this is an (unsupported, for now) attempt to use
+            // indexed grouping only if one of the non-PK columns is actually indexed for ordered scans. Otherwise
+            // keep the legacy validation errors.
+            for (ColumnMetadata column : nonPrimaryKeyColumns)
+            {
+                if (hasIndexSupportingOrderedScans(column, indexRegistry, indexHints))
+                    throw invalidRequest(GROUP_BY_MULTIPLE_NON_PK_COLUMNS_ERROR);
+            }
+            return null;
+        }
+
+        private static boolean hasIndexSupportingOrderedScans(ColumnMetadata column, IndexRegistry indexRegistry, IndexHints indexHints)
+        {
+            SingleRestriction orderingRestriction = new SingleColumnRestriction.OrderRestriction(column, Operator.ORDER_BY_ASC);
+            return orderingRestriction.hasSupportingIndex(indexRegistry, indexHints);
+        }
+
+        private static boolean hasSAIIndex(ColumnMetadata column, IndexRegistry indexRegistry, IndexHints indexHints)
+        {
+            return indexRegistry.listNotExcludedIndexes(indexHints)
+                                .stream()
+                                .anyMatch(index -> index instanceof StorageAttachedIndex && index.dependsOn(column));
+        }
+
+        /**
          * Creates the {@code AggregationSpecification.Factory} used to make the aggregates.
          *
          * @param metadata the table metadata
          * @param selection the selection
          * @param restrictions the restrictions
          * @param isDistinct <code>true</code> if the query is a DISTINCT one.
+         * @param indexedGroupByColumn the non-PK column with an index-ordered GROUP BY, if any (see
+         * {@link #findIndexedGroupByColumn})
          * @return the {@code AggregationSpecification.Factory} used to make the aggregates
          */
         private AggregationSpecification.Factory getAggregationSpecFactory(TableMetadata metadata,
                                                                            VariableSpecifications boundNames,
                                                                            Selection selection,
                                                                            StatementRestrictions restrictions,
-                                                                           boolean isDistinct)
+                                                                           boolean isDistinct,
+                                                                           ColumnMetadata indexedGroupByColumn)
         {
+            if (indexedGroupByColumn != null)
+                return AggregationSpecification.aggregateByIndexedColumnFactory(indexedGroupByColumn);
+
             if (parameters.groups.isEmpty())
                 return selection.isAggregate() ? AggregationSpecification.AGGREGATE_EVERYTHING_FACTORY
                                                : null;

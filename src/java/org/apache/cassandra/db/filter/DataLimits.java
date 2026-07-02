@@ -209,6 +209,16 @@ public abstract class DataLimits
     }
 
     /**
+     * Returns the {@code AggregationSpecification} of GROUP BY limits, if any.
+     *
+     * @return the aggregation specification for {@link Kind#CQL_GROUP_BY_LIMIT} limits, {@code null} otherwise
+     */
+    public AggregationSpecification aggregationSpecification()
+    {
+        return null;
+    }
+
+    /**
      * Returns true if the count limit is not reached.
      *
      * Note: currently this method's only usage is for paging, where it is checked after processing a page as a quick
@@ -901,6 +911,12 @@ public abstract class DataLimits
         public boolean isGroupByLimit()
         {
             return true;
+        }
+
+        @Override
+        public AggregationSpecification aggregationSpecification()
+        {
+            return groupBySpec;
         }
 
         public boolean isUnlimited()

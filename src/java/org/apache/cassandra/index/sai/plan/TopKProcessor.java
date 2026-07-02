@@ -41,6 +41,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.FloatType;
@@ -131,7 +132,12 @@ public class TopKProcessor
                    .thenComparing(Triple::getLeft, Comparator.comparing(pi -> pi.key))
                    .thenComparing(Triple::getMiddle, command.metadata().comparator);
 
-            TopKSelector<Triple<PartitionInfo, Row, ?>> topK = new TopKSelector<>(comparator, limit);
+            // When the query does not have a top-k limit (index-ordered GROUP BY aggregations, which stream all the
+            // matching rows in grouped column order), we cannot use a bounded heap: we sort all the collected rows
+            // instead.
+            boolean unlimited = limit == DataLimits.NO_LIMIT;
+            TopKSelector<Triple<PartitionInfo, Row, ?>> topK = unlimited ? null : new TopKSelector<>(comparator, limit);
+            List<Triple<PartitionInfo, Row, ?>> allRows = unlimited ? new ArrayList<>() : null;
             while (partitions.hasNext())
             {
                 try (BaseRowIterator<?> partitionRowIterator = partitions.next())
@@ -139,23 +145,44 @@ public class TopKProcessor
                     if (expression.operator() == Operator.ANN || expression.operator() == Operator.BM25)
                     {
                         PartitionResults pr = processScoredPartition(partitionRowIterator);
-                        topK.addAll(pr.rows);
+                        if (unlimited)
+                            allRows.addAll(pr.rows);
+                        else
+                            topK.addAll(pr.rows);
                     }
                     else
                     {
                         while (partitionRowIterator.hasNext())
                         {
                             Row row = (Row) partitionRowIterator.next();
-                            ByteBuffer value = row.getCell(expression.column()).buffer();
-                            topK.add(Triple.of(PartitionInfo.create(partitionRowIterator), row, value));
+                            Cell<?> cell = row.getCell(expression.column());
+                            ByteBuffer value = cell == null ? null : cell.buffer();
+                            Triple<PartitionInfo, Row, ?> triple = Triple.of(PartitionInfo.create(partitionRowIterator), row, value);
+                            if (unlimited)
+                                allRows.add(triple);
+                            else
+                                topK.add(triple);
                         }
                     }
                 }
             }
 
-            // Convert the topK results to a PartitionIterator
-            List<Pair<PartitionInfo, Row>> sortedRows = new ArrayList<>(topK.size());
-            for (Triple<PartitionInfo, Row, ?> triple : topK.getShared())
+            // Convert the sorted results to a PartitionIterator
+            Iterable<Triple<PartitionInfo, Row, ?>> sortedTriples;
+            int size;
+            if (unlimited)
+            {
+                allRows.sort(comparator);
+                sortedTriples = allRows;
+                size = allRows.size();
+            }
+            else
+            {
+                sortedTriples = topK.getShared();
+                size = topK.size();
+            }
+            List<Pair<PartitionInfo, Row>> sortedRows = new ArrayList<>(size);
+            for (Triple<PartitionInfo, Row, ?> triple : sortedTriples)
                 sortedRows.add(Pair.create(triple.getLeft(), triple.getMiddle()));
             return InMemoryPartitionIterator.create(command, sortedRows);
         }
@@ -211,7 +238,10 @@ public class TopKProcessor
             return Comparator.comparing((Triple<PartitionInfo, Row, ?> t) -> (Float) t.getRight()).reversed();
         }
 
-        Comparator<Triple<PartitionInfo, Row, ?>> comparator = Comparator.comparing(t -> (ByteBuffer) t.getRight(), indexContext.getValidator());
+        // Rows are not expected to lack a value for the ordered column (they come from the index), but be
+        // defensive about it and sort possible null values first.
+        Comparator<Triple<PartitionInfo, Row, ?>> comparator =
+            Comparator.comparing(t -> (ByteBuffer) t.getRight(), Comparator.nullsFirst(indexContext.getValidator()));
         if (expression.operator() == Operator.ORDER_BY_DESC)
             comparator = comparator.reversed();
         return comparator;

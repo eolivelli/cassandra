@@ -28,6 +28,7 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.aggregation.GroupMaker;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.ColumnData;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.transport.ProtocolVersion;
 
@@ -129,8 +130,20 @@ public final class ResultSetBuilder
      */
     public void newRow(ProtocolVersion protocolVersion, DecoratedKey partitionKey, Clustering<?> clustering, List<ColumnMetadata> columns)
     {
+        newRow(protocolVersion, partitionKey, clustering, columns, null);
+    }
+
+    /**
+     * Notifies this <code>Builder</code> that a new row is being processed.
+     *
+     * @param partitionKey the partition key of the new row
+     * @param clustering the clustering of the new row
+     * @param row the row content, if available, for group makers that group on regular column values
+     */
+    public void newRow(ProtocolVersion protocolVersion, DecoratedKey partitionKey, Clustering<?> clustering, List<ColumnMetadata> columns, Row row)
+    {
         // The groupMaker needs to be called for each row
-        boolean isNewAggregate = groupMaker == null || groupMaker.isNewGroup(partitionKey, clustering);
+        boolean isNewAggregate = groupMaker == null || groupMaker.isNewGroup(partitionKey, clustering, row);
         if (inputRow != null)
         {
             selectors.addInputRow(inputRow);
