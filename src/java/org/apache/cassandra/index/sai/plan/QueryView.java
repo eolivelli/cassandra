@@ -45,7 +45,7 @@ import org.apache.cassandra.tracing.Tracing;
 public class QueryView implements AutoCloseable
 {
     final View saiView;
-    final ColumnFamilyStore.ViewFragment viewFragment;
+    public final ColumnFamilyStore.ViewFragment viewFragment;
     public final Set<SSTableIndex> sstableIndexes;
     public final Set<MemtableIndex> memtableIndexes;
 

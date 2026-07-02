@@ -101,6 +101,13 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static final ColumnIdentifier SYNTHETIC_SCORE_ID = ColumnIdentifier.getInterned("+:!score", true);
 
     /**
+     * Identifier of the synthetic column used by SAI partial-aggregate pushdown (GROUP BY on an indexed column with
+     * {@code aggregation_options = {'mode':'index'}}) to ship the per-group partial row count ({@code bigint}) from
+     * the replicas to the coordinator.
+     */
+    public static final ColumnIdentifier SYNTHETIC_GROUP_COUNT_ID = ColumnIdentifier.getInterned("+:!group_count", true);
+
+    /**
      * Whether this is a dropped column.
      */
     private final boolean isDropped;
@@ -200,6 +207,17 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static ColumnMetadata syntheticScoreColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
     {
         return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_SCORE_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
+    }
+
+    /**
+     * Creates the synthetic column carrying the per-group partial row count for SAI partial-aggregate pushdown.
+     *
+     * @param sourceColumn the grouped column the counts are derived from
+     * @param type the type of the count values (a {@code bigint}-compatible type)
+     */
+    public static ColumnMetadata syntheticGroupCountColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
+    {
+        return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_GROUP_COUNT_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
     }
 
     /**

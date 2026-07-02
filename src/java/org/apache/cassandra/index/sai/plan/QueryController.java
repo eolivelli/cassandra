@@ -493,7 +493,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * Invocations are memorized - multiple calls for the same context return the same view.
      * The views are kept for the lifetime of this {@code QueryController}.
      */
-    QueryView getQueryView(IndexContext context) throws QueryView.Builder.MissingIndexException
+    public QueryView getQueryView(IndexContext context)
     {
         return queryViews.computeIfAbsent(context,
                                           c -> new QueryView.Builder(c, mergeRange).build());

@@ -166,6 +166,17 @@ public class InvertedIndexSearcher extends IndexSearcher
         return toPrimaryKeyIterator(postingList, context);
     }
 
+    /**
+     * Returns an iterator over all the terms of this segment in ascending term order, giving access to the postings
+     * of each term. Used by the partial-aggregate pushdown group scan (see
+     * {@code org.apache.cassandra.index.sai.aggregation.GroupScanExecutor}) to enumerate the per-term row counts of
+     * the segment without materializing any row. The caller is responsible for closing the returned iterator.
+     */
+    public TermsIterator allTerms()
+    {
+        return reader.allTerms(true);
+    }
+
     private PostingList searchPosting(Expression exp, QueryContext context)
     {
         if (logger.isTraceEnabled())
