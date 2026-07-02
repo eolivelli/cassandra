@@ -67,6 +67,7 @@ K_AND:         A N D;
 K_KEY:         K E Y;
 K_KEYS:        K E Y S;
 K_ENTRIES:     E N T R I E S;
+K_ELEMENT:     E L E M E N T;
 K_FULL:        F U L L;
 K_INSERT:      I N S E R T;
 K_UPDATE:      U P D A T E;

@@ -378,6 +378,12 @@ public class Operation
 
         static Node buildExpression(QueryController controller, RowFilter.Expression expression, boolean isDisjunction)
         {
+            // A nested element group (col CONTAINS ELEMENT (...), opensearch-catchup W2-T7) gets its own node:
+            // index-side it contributes the row-level AND of the sub-predicates served by values(col).path
+            // indexes; filter-side it contributes a single per-element evaluation of the whole group.
+            if (expression instanceof RowFilter.NestedExpression)
+                return new NestedNode((RowFilter.NestedExpression) expression);
+
             if (expression.operator() == Operator.IN)
             {
                 OperatorNode node = new OrNode();
@@ -579,6 +585,102 @@ public class Operation
         public String toString()
         {
             return "ExpressionNode{expression=" + expression + '}';
+        }
+    }
+
+    /**
+     * A node for a nested element group (a {@link RowFilter.NestedExpression},
+     * {@code col CONTAINS ELEMENT (field OP value AND ...)}, opensearch-catchup W2-T7/T8, stage N3a).
+     * <p>
+     * Filter-side the node contributes a single {@link FilterTree} evaluation of the whole group against the
+     * merged row: one element must satisfy ALL sub-predicates (see {@link RowFilter.NestedExpression#isSatisfiedBy}).
+     * That evaluation alone guarantees correctness.
+     * <p>
+     * Index-side the node contributes the row-level AND of those sub-predicates that are served by a
+     * {@code values(col).path} index: EQ sub-predicates run as CONTAINS-style matches over the per-element field
+     * values, slice sub-predicates on numeric fields as range scans (both bounds of the same field merge into a
+     * single range expression). The resulting intersection is a superset of the true per-element matches
+     * (cross-element combinations are candidates too) which the filter-side evaluation then rejects. Sub-predicates
+     * without an index contribute nothing index-side; if none is indexed the node contributes a full scan
+     * (such queries then require ALLOW FILTERING or must ride other indexed predicates).
+     */
+    public static class NestedNode extends Node
+    {
+        private final RowFilter.NestedExpression expression;
+        private List<Expression> indexExpressions = Collections.emptyList();
+
+        NestedNode(RowFilter.NestedExpression expression)
+        {
+            this.expression = expression;
+        }
+
+        @Override
+        boolean canFilter()
+        {
+            return true;
+        }
+
+        @Override
+        public RowFilter.Expression expression()
+        {
+            return expression;
+        }
+
+        @Override
+        void analyze(QueryController controller)
+        {
+            List<Expression> analyzed = new ArrayList<>();
+            Map<ExpressionKey, Expression> rangesByPath = new HashMap<>();
+
+            for (RowFilter.NestedExpression.SubPredicate subPredicate : expression.subPredicates())
+            {
+                // Route each sub-predicate to its own values(col).path index via a single-sub-predicate probe;
+                // an unindexed sub-predicate yields a "fake" context and contributes nothing index-side.
+                IndexContext context = controller.getContext(expression.probe(subPredicate));
+                if (!context.isIndexed() || !context.matchesFieldPath(subPredicate.path()))
+                    continue;
+
+                if (subPredicate.operator() == Operator.EQ)
+                {
+                    // EQ over a multi-valued (per-element) target behaves exactly like CONTAINS
+                    analyzed.add(new Expression(context).add(Operator.CONTAINS, subPredicate.value().duplicate()));
+                }
+                else if (subPredicate.operator().isSlice())
+                {
+                    // merge both bounds on the same field into a single range expression
+                    ExpressionKey key = new ExpressionKey(expression.column(), subPredicate.path());
+                    Expression range = rangesByPath.computeIfAbsent(key, k -> {
+                        Expression e = new Expression(context);
+                        analyzed.add(e);
+                        return e;
+                    });
+                    range.add(subPredicate.operator(), subPredicate.value().duplicate());
+                }
+            }
+            indexExpressions = analyzed;
+        }
+
+        @Override
+        FilterTree filterTree()
+        {
+            return new FilterTree(OperationType.AND, ArrayListMultimap.create(), Collections.singletonList(expression));
+        }
+
+        @Override
+        Plan.KeysIteration plan(QueryController controller)
+        {
+            if (indexExpressions.isEmpty())
+                return controller.planFactory.everything;
+
+            Plan.Builder builder = controller.planFactory.intersectionBuilder();
+            controller.buildPlanForExpressions(builder, indexExpressions);
+            return builder.build();
+        }
+
+        @Override
+        public String toString()
+        {
+            return "NestedNode{expression=" + expression + ", indexedSubPredicates=" + indexExpressions.size() + '}';
         }
     }
 

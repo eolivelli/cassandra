@@ -662,6 +662,15 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         }
 
         @Override
+        public boolean shouldMerge(SingleRestriction other)
+        {
+            // A CONTAINS ELEMENT group on the same column is an independent conjunct (each group may be satisfied
+            // by a different element and never merges, see NestedElementRestriction#shouldMerge); everything else
+            // keeps the historical merging behaviour.
+            return !(other instanceof NestedElementRestriction);
+        }
+
+        @Override
         public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
         {
             checkTrue(otherRestriction.isContains(),
@@ -1885,6 +1894,162 @@ public abstract class SingleColumnRestriction implements SingleRestriction
             {
                 return String.format("%s(%s)", operator, pathAsString());
             }
+        }
+    }
+
+    /**
+     * A same-element restriction on a collection of (frozen) UDT elements:
+     * {@code column CONTAINS ELEMENT (field OP value [AND field OP value]*)}
+     * (opensearch-catchup W2-T7, nested-data stage N3a).
+     * <p>
+     * The restriction produces a single {@link RowFilter.NestedExpression} carrying all the sub-predicates of the
+     * group; per-element evaluation of the merged row happens there. It is index-supported iff some SAI index on
+     * a {@code values(column).path} target can serve at least one sub-predicate (the index intersection is then a
+     * row-level AND, a superset of the per-element matches, corrected by post-filtering); otherwise it requires
+     * {@code ALLOW FILTERING}. Multiple {@code CONTAINS ELEMENT} groups on the same column never merge: each group
+     * is an independent conjunct that may be satisfied by a different element.
+     */
+    public static final class NestedElementRestriction extends SingleColumnRestriction
+    {
+        /** A prepared 'field OP value' sub-predicate of the group. */
+        public static final class SubPredicate
+        {
+            /** The field names, only used for error messages and {@code toString}. */
+            private final List<FieldIdentifier> path;
+
+            /** The positions of the addressed fields inside the element UDT, from the element type down. */
+            private final int[] fieldPositions;
+
+            private final Operator operator;
+            private final Term term;
+
+            /** The type of the terminal field. */
+            private final AbstractType<?> terminalType;
+
+            public SubPredicate(List<FieldIdentifier> path, int[] fieldPositions, Operator operator, Term term, AbstractType<?> terminalType)
+            {
+                assert operator == Operator.EQ || operator.isSlice() : "Unsupported CONTAINS ELEMENT operator " + operator;
+                this.path = path;
+                this.fieldPositions = fieldPositions;
+                this.operator = operator;
+                this.term = term;
+                this.terminalType = terminalType;
+            }
+
+            @Override
+            public String toString()
+            {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < path.size(); i++)
+                {
+                    if (i > 0)
+                        sb.append('.');
+                    sb.append(ColumnIdentifier.maybeQuote(path.get(i).toString()));
+                }
+                return sb.append(' ').append(operator).append(" <value>").toString();
+            }
+        }
+
+        private final List<SubPredicate> subPredicates;
+        private final AbstractType<?> elementType;
+
+        public NestedElementRestriction(ColumnMetadata columnDef, List<SubPredicate> subPredicates)
+        {
+            super(columnDef);
+            assert !subPredicates.isEmpty();
+            this.subPredicates = subPredicates;
+            this.elementType = RowFilter.NestedExpression.elementType(columnDef);
+        }
+
+        @Override
+        public boolean shouldMerge(SingleRestriction other)
+        {
+            // Each CONTAINS ELEMENT group is an independent conjunct, both with respect to other groups on the
+            // same column (each may be satisfied by a different element) and to whole-column restrictions
+            // (e.g. a plain CONTAINS).
+            return false;
+        }
+
+        @Override
+        boolean canBeConvertedToMultiColumnRestriction()
+        {
+            return false;
+        }
+
+        @Override
+        MultiColumnRestriction toMultiColumnRestriction()
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public MultiClusteringBuilder appendTo(MultiClusteringBuilder builder, QueryOptions options)
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void addFunctionsTo(List<Function> functions)
+        {
+            for (SubPredicate subPredicate : subPredicates)
+                subPredicate.term.addFunctionsTo(functions);
+        }
+
+        @Override
+        public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+        {
+            // unreachable: shouldMerge is always false
+            throw invalidRequest("%s cannot be merged with other restrictions on column %s", this, columnDef.name);
+        }
+
+        @Override
+        public void addToRowFilter(RowFilter.Builder filter,
+                                   IndexRegistry indexRegistry,
+                                   QueryOptions options,
+                                   ANNOptions annOptions,
+                                   IndexHints indexHints)
+        {
+            List<RowFilter.NestedExpression.SubPredicate> subs = new ArrayList<>(subPredicates.size());
+            for (SubPredicate subPredicate : subPredicates)
+            {
+                ByteBuffer value = subPredicate.term.bindAndGet(options);
+                if (value == null)
+                    throw invalidRequest("Unsupported null value in CONTAINS ELEMENT predicate on %s", columnDef.name);
+                checkBindValueSet(value, "Unsupported unset value in CONTAINS ELEMENT predicate on %s", columnDef.name);
+                subs.add(new RowFilter.NestedExpression.SubPredicate(elementType,
+                                                                     subPredicate.fieldPositions,
+                                                                     subPredicate.operator,
+                                                                     value));
+            }
+            filter.add(new RowFilter.NestedExpression(columnDef, subs));
+        }
+
+        /**
+         * @return a value-less {@link RowFilter.NestedExpression} carrying all sub-predicates, used only to probe
+         * {@link Index#supportsExpression(RowFilter.Expression)}: an index supporting any sub-predicate of the
+         * group can serve candidates for the whole group (row-level AND, corrected by post-filtering).
+         */
+        private RowFilter.NestedExpression probe()
+        {
+            List<RowFilter.NestedExpression.SubPredicate> subs = new ArrayList<>(subPredicates.size());
+            for (SubPredicate subPredicate : subPredicates)
+                subs.add(new RowFilter.NestedExpression.SubPredicate(elementType,
+                                                                     subPredicate.fieldPositions,
+                                                                     subPredicate.operator,
+                                                                     ByteBufferUtil.EMPTY_BYTE_BUFFER));
+            return new RowFilter.NestedExpression(columnDef, subs);
+        }
+
+        @Override
+        protected boolean isSupportedBy(Index index)
+        {
+            return index.supportsExpression(probe());
+        }
+
+        @Override
+        public String toString()
+        {
+            return String.format("CONTAINS ELEMENT(%s, %s)", columnDef.name, subPredicates);
         }
     }
 }

@@ -476,10 +476,11 @@ public interface Index
      */
     default boolean supportsExpression(RowFilter.Expression expression)
     {
-        // A UDT field-path expression (e.g. address.city = 'Paris') can only be answered by an index that
-        // explicitly supports it by overriding this method (SAI indexes on the same column + field path);
-        // an index on the whole column cannot serve a field predicate.
-        if (expression instanceof RowFilter.FieldPathExpression)
+        // A UDT field-path expression (e.g. address.city = 'Paris') and a nested element expression
+        // (e.g. people CONTAINS ELEMENT (city = 'Paris' AND zip = '75001')) can only be answered by an index
+        // that explicitly supports them by overriding this method (SAI indexes on the same column + field path);
+        // an index on the whole column cannot serve per-field predicates.
+        if (expression instanceof RowFilter.FieldPathExpression || expression instanceof RowFilter.NestedExpression)
             return false;
 
         return supportsExpression(expression.column(), expression.operator());

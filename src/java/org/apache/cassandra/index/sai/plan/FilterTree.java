@@ -19,6 +19,7 @@ package org.apache.cassandra.index.sai.plan;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -28,6 +29,7 @@ import java.util.Set;
 import com.google.common.collect.ListMultimap;
 
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.index.sai.SSTableIndex;
@@ -50,13 +52,29 @@ public class FilterTree
 {
     protected final OperationType op;
     protected final ListMultimap<Operation.ExpressionKey, Expression> expressions;
+
+    /**
+     * Nested element groups ({@code col CONTAINS ELEMENT (...)}, opensearch-catchup W2-T7) evaluated directly
+     * against the merged row: the whole group must be satisfied by a single element, so it cannot be decomposed
+     * into per-column {@link Expression} filters (a row-level AND would wrongly accept cross-element matches).
+     */
+    protected final List<RowFilter.NestedExpression> nestedExpressions;
+
     protected final List<FilterTree> children = new ArrayList<>();
 
     FilterTree(OperationType operation,
                ListMultimap<Operation.ExpressionKey, Expression> expressions)
     {
+        this(operation, expressions, Collections.emptyList());
+    }
+
+    FilterTree(OperationType operation,
+               ListMultimap<Operation.ExpressionKey, Expression> expressions,
+               List<RowFilter.NestedExpression> nestedExpressions)
+    {
         this.op = operation;
         this.expressions = expressions;
+        this.nestedExpressions = nestedExpressions;
     }
 
     void addChild(FilterTree child)
@@ -127,6 +145,18 @@ public class FilterTree
                     return result;
             }
         }
+
+        // Nested element groups are evaluated against the whole merged row (same-element semantics); one element
+        // must satisfy all sub-predicates of a group. See RowFilter.NestedExpression#isSatisfiedBy.
+        for (RowFilter.NestedExpression nested : nestedExpressions)
+        {
+            Row row = nested.column().kind == Kind.STATIC ? staticRow : (Row) currentCluster;
+            result = op.apply(result, nested.isSatisfiedBy(row, now));
+
+            if (shouldReturnNow(result))
+                return result;
+        }
+
         return result;
     }
 

@@ -37,7 +37,10 @@ import org.apache.cassandra.schema.TableMetadata;
 
 public class TargetParser
 {
-    private static final Pattern TARGET_REGEX = Pattern.compile("^(keys|entries|values|full)\\((.+)\\)$");
+    // The optional third group captures a UDT field path suffix on collection targets, e.g. values(people).city
+    // (opensearch-catchup W2-T7, nested-data stage N2). The greedy second group backtracks so that the closing
+    // parenthesis matched is the last one in the string, keeping quoted column names containing ')' working.
+    private static final Pattern TARGET_REGEX = Pattern.compile("^(keys|entries|values|full)\\((.+)\\)((?:\\..+)?)$");
     private static final Pattern TWO_QUOTES = Pattern.compile("\"\"");
     private static final String QUOTE = "\"";
 
@@ -109,6 +112,22 @@ public class TargetParser
         {
             targetType = IndexTarget.Type.fromString(matcher.group(1));
             columnName = matcher.group(2);
+
+            // A field path suffix on a collection target, e.g. values(people).city: the parentheses delimit the
+            // column name exactly, and the remaining quote-aware '.'-separated segments form the field path into
+            // the collection's element type (opensearch-catchup W2-T7, nested-data stage N2). If this
+            // interpretation doesn't resolve, fall through to the historical whole-string column lookup below,
+            // for backwards compatibility with quoted column names containing arbitrary characters.
+            String pathSuffix = matcher.group(3);
+            if (!pathSuffix.isEmpty())
+            {
+                ParsedTarget pathTarget = parseCollectionPathTarget(metadata, columnName, targetType, pathSuffix);
+                if (pathTarget != null)
+                    return pathTarget;
+
+                columnName = target;
+                targetType = IndexTarget.Type.VALUES;
+            }
         }
         else
         {
@@ -153,6 +172,42 @@ public class TargetParser
         }
 
         return null;
+    }
+
+    /**
+     * Attempts to interpret a {@code type(column)} target followed by a {@code .}-prefixed suffix as a field path
+     * into the collection column's element type ({@code values(people).city}, stage N2 of nested-data support),
+     * returning {@code null} if the column doesn't exist or the path doesn't resolve.
+     */
+    private static ParsedTarget parseCollectionPathTarget(TableMetadata metadata,
+                                                          String columnName,
+                                                          IndexTarget.Type targetType,
+                                                          String pathSuffix)
+    {
+        ColumnMetadata column = findColumn(metadata, columnName);
+        if (column == null)
+            return null;
+
+        List<String> segments = splitQuoteAware(pathSuffix.substring(1));
+        if (segments == null || segments.isEmpty())
+            return null;
+
+        List<FieldIdentifier> path = new ArrayList<>(segments.size());
+        for (String segment : segments)
+            path.add(FieldIdentifier.forQuoted(unquote(segment)));
+
+        try
+        {
+            // validate that the path resolves against the target's path root (the element type for
+            // values() targets on collections)
+            IndexTarget.resolvePathType(IndexTarget.pathRootType(column.type, targetType), path, column.name);
+        }
+        catch (InvalidRequestException e)
+        {
+            return null;
+        }
+
+        return new ParsedTarget(column, targetType, Collections.unmodifiableList(path));
     }
 
     /**

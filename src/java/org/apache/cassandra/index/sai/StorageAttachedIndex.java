@@ -254,9 +254,12 @@ public class StorageAttachedIndex implements Index
         TableMetadata tableMetadata = baseCfs.metadata();
         TargetParser.ParsedTarget target = TargetParser.parse(tableMetadata, config);
         // For UDT field-path targets (target.hasPath()) the IndexContext extracts and indexes the values of the
-        // addressed field, using the terminal field type as its validator (opensearch-catchup W2-T4).
+        // addressed field, using the terminal field type as its validator (opensearch-catchup W2-T4). For
+        // values() targets on collections of frozen UDTs (e.g. values(people).city, stage N2) the path resolves
+        // against the collection's element type and the field is extracted from each element.
         int[] fieldPath = target.hasPath()
-                          ? IndexTarget.resolvePathPositions(target.column.type, target.path, target.column.name)
+                          ? IndexTarget.resolvePathPositions(IndexTarget.pathRootType(target.column.type, target.type),
+                                                             target.path, target.column.name)
                           : null;
         this.indexContext = new IndexContext(tableMetadata.keyspace,
                                              tableMetadata.name,
@@ -344,10 +347,18 @@ public class StorageAttachedIndex implements Index
         }
 
         // For field-path targets the type checks below (analyzers, index writer config, supported types) run
-        // against the path-resolved terminal type, since that is what actually gets indexed.
+        // against the path-resolved terminal type, since that is what actually gets indexed. For values() targets
+        // on collections the path resolves against the collection's element type (stage N2).
         AbstractType<?> type = target.hasPath()
-                               ? IndexTarget.resolvePathType(target.column.type, target.path, target.column.name)
+                               ? IndexTarget.resolvePathType(IndexTarget.pathRootType(target.column.type, target.type),
+                                                             target.path, target.column.name)
                                : TypeUtil.cellValueType(target.column, target.type);
+
+        // Analyzers on collection field-path targets are not supported yet: keep the per-element extraction
+        // simple until the analyzer-on-collection-path work lands.
+        if (target.hasPath() && target.column.type.unwrap().isCollection() && isAnalyzed)
+            throw new InvalidRequestException(String.format("Analyzed indexes are not supported on collection " +
+                                                            "field path targets (%s)", targetColumn));
 
         // Validate analyzers by building them
         try (AbstractAnalyzer.AnalyzerFactory analyzerFactory = AbstractAnalyzer.fromOptions(targetColumn, type, options))
@@ -767,7 +778,39 @@ public class StorageAttachedIndex implements Index
                    && indexContext.supports(expression.operator());
         }
 
+        if (expression instanceof RowFilter.NestedExpression)
+        {
+            // A nested element group (col CONTAINS ELEMENT (...)) is supported by an index on a values(col).path
+            // target when the index can serve at least one of the sub-predicates of the group; the index
+            // intersection then provides a row-level AND of candidates (a superset of the per-element matches)
+            // and the per-element post-filter rejects cross-element false positives (opensearch-catchup W2-T7).
+            RowFilter.NestedExpression nested = (RowFilter.NestedExpression) expression;
+            if (!dependsOn(nested.column()) || !indexContext.hasFieldPath() || !indexContext.isCollection())
+                return false;
+
+            for (RowFilter.NestedExpression.SubPredicate subPredicate : nested.subPredicates())
+                if (indexContext.matchesFieldPath(subPredicate.path()) && supportsNestedPredicate(subPredicate.operator()))
+                    return true;
+
+            return false;
+        }
+
         return supportsExpression(expression.column(), expression.operator());
+    }
+
+    /**
+     * Returns whether this (collection field-path) index can serve one sub-predicate of a nested element group.
+     * EQ sub-predicates behave exactly like CONTAINS over the per-element field values. Slice sub-predicates are
+     * served index-side only for numeric (BKD) validators, where multi-valued range matches are natively
+     * candidate-generating; literal (trie) slices are left to the per-element post-filter.
+     */
+    private boolean supportsNestedPredicate(Operator operator)
+    {
+        if (operator == Operator.EQ)
+            return indexContext.supports(Operator.CONTAINS);
+        if (operator.isSlice())
+            return !indexContext.isLiteral() && !indexContext.isAnalyzed() && !indexContext.isVector();
+        return false;
     }
 
     @Override

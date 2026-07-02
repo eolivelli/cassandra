@@ -1822,7 +1822,8 @@ relationType returns [Operator op]
     ;
 
 relation[WhereClause.Builder clauses]
-    @init { List<FieldIdentifier> udtPath = new ArrayList<>(); }
+    @init { List<FieldIdentifier> udtPath = new ArrayList<>();
+            List<ContainsElementRelation.RawSubPredicate> elementPredicates = new ArrayList<>(); }
     : name=cident type=relationType t=term { $clauses.add(new SingleColumnRelation(name, type, t)); }
     | name=cident K_LIKE t=term { $clauses.add(new SingleColumnRelation(name, Operator.LIKE, t)); }
     | name=cident ('.' f=fident { udtPath.add(f); })+
@@ -1842,6 +1843,16 @@ relation[WhereClause.Builder clauses]
         { $clauses.add(SingleColumnRelation.createInRelation($name.id, inValues)); }
     | name=cident K_NOT K_IN inValues=singleColumnInValues
             { $clauses.add(SingleColumnRelation.createNotInRelation($name.id, inValues)); }
+      /* Nested element predicate group over a collection of (frozen) UDT elements, with same-element semantics
+       * (opensearch-catchup W2-T7, nested-data stage N3a): col CONTAINS ELEMENT (city = 'Paris' AND age >= 30).
+       * The syntactic predicate disambiguates from 'col CONTAINS <term>' where the term is a call to a function
+       * named "element" (ELEMENT is an unreserved keyword): only the nested form has 'fident relationType' after
+       * the opening parenthesis (function arguments are terms, and a bare identifier is not a valid term). */
+    | (cident K_CONTAINS K_ELEMENT '(' fident ('.' fident)* relationType) =>
+        name=cident K_CONTAINS K_ELEMENT
+        '(' p1=containsElementPredicate { elementPredicates.add(p1); }
+        (K_AND pn=containsElementPredicate { elementPredicates.add(pn); })* ')'
+        { $clauses.add(new ContainsElementRelation(name, elementPredicates)); }
     | name=cident rt=containsOperator t=term { $clauses.add(new SingleColumnRelation(name, rt, t)); }
     | name=cident '[' key=term ']' type=relationType t=term { $clauses.add(new SingleColumnRelation(name, key, type, t)); }
     | ids=tupleOfIdentifiers
@@ -1879,6 +1890,14 @@ relation[WhereClause.Builder clauses]
 containsOperator returns [Operator o]
     : K_CONTAINS { o = Operator.CONTAINS; } (K_KEY { o = Operator.CONTAINS_KEY; })?
     | K_NOT K_CONTAINS { o = Operator.NOT_CONTAINS; } (K_KEY { o = Operator.NOT_CONTAINS_KEY; })?
+    ;
+
+/* A single 'field OP value' predicate inside a CONTAINS ELEMENT (...) group; the field path is relative to the
+ * collection's element UDT and may address nested (frozen) UDT fields (opensearch-catchup W2-T7, stage N3a). */
+containsElementPredicate returns [ContainsElementRelation.RawSubPredicate pred]
+    @init { List<FieldIdentifier> path = new ArrayList<>(); }
+    : f1=fident { path.add(f1); } ('.' fn=fident { path.add(fn); })* op=relationType t=term
+      { $pred = new ContainsElementRelation.RawSubPredicate(path, op, t); }
     ;
 
 inMarker returns [AbstractMarker.INRaw marker]
@@ -2036,6 +2055,7 @@ unreserved_function_keyword returns [String str]
 
 basic_unreserved_keyword returns [String str]
     : k=( K_KEYS
+        | K_ELEMENT
         | K_AS
         | K_CLUSTER
         | K_CLUSTERING
