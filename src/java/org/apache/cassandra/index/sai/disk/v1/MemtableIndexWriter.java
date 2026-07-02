@@ -163,6 +163,10 @@ public class MemtableIndexWriter implements PerIndexWriter
         {
             // DOC_LENGTHS (like frequencies) is only useful for BM25, so it is skipped when term frequencies are
             // disabled for this index ('enable_term_frequencies': 'false').
+            // Note that token positions ('index_positions': 'true', the POSITIONS component) are NOT written on
+            // this path: the memtable index does not retain per-(term, key) positions and the values are not
+            // re-analyzed at flush time, so a positions-enabled index gets an empty POSITIONS region marked
+            // HAS_POSITIONS=false here (see PositionsWriter); compaction/rebuild produces the real positions.
             try (InvertedIndexWriter writer = new InvertedIndexWriter(perIndexComponents, writeFrequencies(), indexContext().termFrequenciesEnabled()))
             {
                 // Convert PrimaryKey->length map to rowId->length using RowMapping

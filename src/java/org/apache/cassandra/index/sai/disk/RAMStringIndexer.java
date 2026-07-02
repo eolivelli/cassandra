@@ -20,10 +20,13 @@ package org.apache.cassandra.index.sai.disk;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.NoSuchElementException;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 
 import org.agrona.collections.Int2IntHashMap;
+import org.agrona.collections.Int2ObjectHashMap;
+import org.agrona.collections.IntArrayList;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.lucene.util.ArrayUtil;
 import org.apache.lucene.util.ByteBlockPool;
@@ -57,18 +60,31 @@ public class RAMStringIndexer
     private int[] lastSegmentRowID = new int[RAMPostingSlices.DEFAULT_TERM_DICT_SIZE];
 
     private final boolean writeFrequencies;
+    private final boolean writePositions;
     private final int maxDocSize;
     private final Int2IntHashMap docLengths = new Int2IntHashMap(Integer.MIN_VALUE);
 
     public RAMStringIndexer(boolean writeFrequencies)
     {
-        this(writeFrequencies, MAX_DOCS_SIZE);
+        this(writeFrequencies, false, MAX_DOCS_SIZE);
+    }
+
+    public RAMStringIndexer(boolean writeFrequencies, boolean writePositions)
+    {
+        this(writeFrequencies, writePositions, MAX_DOCS_SIZE);
     }
 
     @VisibleForTesting
     RAMStringIndexer(boolean writeFrequencies, int maxDocSize)
     {
+        this(writeFrequencies, false, maxDocSize);
+    }
+
+    @VisibleForTesting
+    RAMStringIndexer(boolean writeFrequencies, boolean writePositions, int maxDocSize)
+    {
         this.writeFrequencies = writeFrequencies;
+        this.writePositions = writePositions;
         this.maxDocSize = maxDocSize;
         termsBytesUsed = Counter.newCounter();
         slicesBytesUsed = Counter.newCounter();
@@ -77,7 +93,7 @@ public class RAMStringIndexer
 
         termsHash = new BytesRefHash(termsPool);
 
-        slices = new RAMPostingSlices(slicesBytesUsed, writeFrequencies);
+        slices = new RAMPostingSlices(slicesBytesUsed, writeFrequencies, writePositions);
     }
 
     public long estimatedBytesUsed()
@@ -178,12 +194,31 @@ public class RAMStringIndexer
      */
     public long addAll(List<BytesRef> terms, int segmentRowId)
     {
+        return addAll(terms, null, segmentRowId);
+    }
+
+    /**
+     * Adds all the (already analyzed and encoded) terms of a row, optionally with their token positions.
+     *
+     * @param terms the row's analyzed terms, in token order
+     * @param positions the token position of each term within the row's analyzed value (parallel to {@code terms});
+     *                  must be non-null when this indexer writes positions, ignored otherwise
+     * @return bytes allocated.  may be zero if the (term, row) pair is a duplicate
+     */
+    public long addAll(List<BytesRef> terms, @Nullable int[] positions, int segmentRowId)
+    {
+        assert !writePositions || (positions != null && positions.length == terms.size())
+               : "positions must be provided for every term when position writing is enabled";
+
         long startBytes = estimatedBytesUsed();
         Int2IntHashMap frequencies = new Int2IntHashMap(Integer.MIN_VALUE);
         Int2IntHashMap deltas = new Int2IntHashMap(Integer.MIN_VALUE);
+        // per-term ordered token positions of this row; only allocated when positions are written
+        Int2ObjectHashMap<IntArrayList> termPositions = writePositions ? new Int2ObjectHashMap<>() : null;
 
-        for (BytesRef term : terms)
+        for (int i = 0; i < terms.size(); i++)
         {
+            BytesRef term = terms.get(i);
             int termID = termsHash.add(term);
             boolean firstOccurrence = termID >= 0;
 
@@ -196,6 +231,8 @@ public class RAMStringIndexer
                     lastSegmentRowID = ArrayUtil.grow(lastSegmentRowID, termID + 1);
                 if (writeFrequencies)
                     frequencies.put(termID, 1);
+                if (writePositions)
+                    addPosition(termPositions, termID, positions[i]);
             }
             else
             {
@@ -205,6 +242,8 @@ public class RAMStringIndexer
                 // increment frequency
                 if (writeFrequencies)
                     frequencies.put(termID, frequencies.getOrDefault(termID, 0) + 1);
+                if (writePositions)
+                    addPosition(termPositions, termID, positions[i]);
                 // Skip computing a delta if we've already seen this term in this row
                 if (segmentRowId == lastSegmentRowID[termID])
                     continue;
@@ -218,13 +257,24 @@ public class RAMStringIndexer
             lastSegmentRowID[termID] = segmentRowId;
         }
 
-        // add the postings now that we know the frequencies
+        // add the postings now that we know the frequencies (and the positions)
         deltas.forEachInt((termID, delta) -> {
-            slices.writePosting(termID, delta, frequencies.get(termID));
+            slices.writePosting(termID, delta, frequencies.get(termID), termPositions == null ? null : termPositions.get(termID));
         });
 
         docLengths.put(segmentRowId, terms.size());
 
         return estimatedBytesUsed() - startBytes;
+    }
+
+    private static void addPosition(Int2ObjectHashMap<IntArrayList> termPositions, int termID, int position)
+    {
+        IntArrayList list = termPositions.get(termID);
+        if (list == null)
+        {
+            list = new IntArrayList();
+            termPositions.put(termID, list);
+        }
+        list.add(position);
     }
 }

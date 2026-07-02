@@ -32,11 +32,17 @@ import org.apache.cassandra.index.sai.utils.TypeUtil;
  * index-assisted aggregations ({@code IndexComponentType.COLUMN_VALUES}), phrase queries
  * ({@code IndexComponentType.POSITIONS}) and nested data.
  * <p>
- * Compared to {@link V8OnDiskFormat}, it adds the per-index {@link IndexComponentType#COLUMN_VALUES} forward index
- * (rowId -> numeric value, a "doc values" analog) for numeric, non-collection indexes; see
- * {@link org.apache.cassandra.index.sai.disk.v1.ColumnValuesWriter} for the format. Other feature components
- * (e.g. {@code POSITIONS}) are not written yet; the corresponding feature tasks add them on top of this format so
- * that all workstreams share a single version bump.
+ * Compared to {@link V8OnDiskFormat}, it adds:
+ * <ul>
+ *     <li>the per-index {@link IndexComponentType#COLUMN_VALUES} forward index (rowId -> numeric value, a
+ *         "doc values" analog) for numeric, non-collection indexes; see
+ *         {@link org.apache.cassandra.index.sai.disk.v1.ColumnValuesWriter} for the format;</li>
+ *     <li>the per-index {@link IndexComponentType#POSITIONS} component (per-(term, rowId) token positions) for
+ *         analyzed, non-collection literal indexes that opt in with {@code 'index_positions': 'true'}; see
+ *         {@link org.apache.cassandra.index.sai.disk.v1.PositionsWriter} for the format.</li>
+ * </ul>
+ * Other feature components are not written yet; the corresponding feature tasks add them on top of this format
+ * so that all workstreams share a single version bump.
  */
 public class V9OnDiskFormat extends V8OnDiskFormat
 {
@@ -49,6 +55,21 @@ public class V9OnDiskFormat extends V8OnDiskFormat
                        IndexComponentType.KD_TREE_POSTING_LISTS,
                        IndexComponentType.COLUMN_VALUES);
 
+    private static final Set<IndexComponentType> LITERAL_COMPONENTS_WITH_POSITIONS =
+            EnumSet.of(IndexComponentType.COLUMN_COMPLETION_MARKER,
+                       IndexComponentType.META,
+                       IndexComponentType.TERMS_DATA,
+                       IndexComponentType.POSTING_LISTS,
+                       IndexComponentType.DOC_LENGTHS,
+                       IndexComponentType.POSITIONS);
+
+    private static final Set<IndexComponentType> LITERAL_COMPONENTS_WITHOUT_DOC_LENGTHS_WITH_POSITIONS =
+            EnumSet.of(IndexComponentType.COLUMN_COMPLETION_MARKER,
+                       IndexComponentType.META,
+                       IndexComponentType.TERMS_DATA,
+                       IndexComponentType.POSTING_LISTS,
+                       IndexComponentType.POSITIONS);
+
     @Override
     public Set<IndexComponentType> perIndexComponentTypes(IndexContext indexContext)
     {
@@ -57,7 +78,32 @@ public class V9OnDiskFormat extends V8OnDiskFormat
         // supports single-valued rows, so eligibility needs the context, not just the validator.
         if (supportsColumnValues(indexContext))
             return NUMERIC_COMPONENTS_WITH_COLUMN_VALUES;
+        // POSITIONS is declared for opted-in ('index_positions': 'true') analyzed literal indexes. Whether DOC_LENGTHS
+        // is also part of the build follows the same rule as V7 (skipped when term frequencies are disabled).
+        if (supportsPositions(indexContext))
+            return indexContext.termFrequenciesEnabled()
+                   ? LITERAL_COMPONENTS_WITH_POSITIONS
+                   : LITERAL_COMPONENTS_WITHOUT_DOC_LENGTHS_WITH_POSITIONS;
         return super.perIndexComponentTypes(indexContext);
+    }
+
+    /**
+     * Whether the given index gets the {@link IndexComponentType#POSITIONS} component on this format: analyzed,
+     * non-collection literal indexes that enabled the {@code 'index_positions'} option. Unlike
+     * {@code COLUMN_VALUES}, this is opt-in: positions cost extra space per posting, so they are only stored
+     * when a positions consumer (phrase matching) is wanted.
+     */
+    public static boolean supportsPositions(IndexContext context)
+    {
+        if (context == null)
+            return false;
+
+        AbstractType<?> validator = context.getValidator();
+        return context.isAnalyzed()
+               && context.positionsEnabled()
+               && !context.isCollection()
+               && !validator.isVector()
+               && TypeUtil.isLiteral(validator);
     }
 
     /**

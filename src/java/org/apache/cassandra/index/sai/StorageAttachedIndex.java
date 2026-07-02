@@ -218,6 +218,7 @@ public class StorageAttachedIndex implements Index
                                                                      IndexWriterConfig.MAX_TERM_SIZE,
                                                                      IndexWriterConfig.BM25_K1,
                                                                      IndexWriterConfig.BM25_B,
+                                                                     IndexWriterConfig.INDEX_POSITIONS,
                                                                      LuceneAnalyzer.INDEX_ANALYZER,
                                                                      LuceneAnalyzer.QUERY_ANALYZER,
                                                                      AnalyzerEqOperatorSupport.OPTION);
@@ -370,6 +371,12 @@ public class StorageAttachedIndex implements Index
         }
 
         var config = IndexWriterConfig.fromOptions(null, type, options);
+
+        // Token positions require exactly one analyzed value per row: collections (multiple values per row,
+        // each restarting positions at 0) are not supported.
+        if (config.isIndexPositionsEnabled() && target.column.type.isCollection())
+            throw new InvalidRequestException(String.format("The option '%s' is not supported on collection column %s",
+                                                            IndexWriterConfig.INDEX_POSITIONS, target.column.name));
 
         // If we are indexing map entries we need to validate the sub-types
         if (TypeUtil.isComposite(type))

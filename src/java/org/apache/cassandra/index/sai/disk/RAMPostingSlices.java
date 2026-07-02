@@ -18,7 +18,9 @@
 package org.apache.cassandra.index.sai.disk;
 
 import java.io.IOException;
+import javax.annotation.Nullable;
 
+import org.agrona.collections.IntArrayList;
 import org.apache.lucene.util.ArrayUtil;
 import org.apache.lucene.util.ByteBlockPool;
 import org.apache.lucene.util.Counter;
@@ -26,6 +28,11 @@ import org.apache.lucene.util.mutable.MutableValueInt;
 
 /**
  * Encodes postings as variable integers into "slices" of byte blocks for efficient memory usage.
+ * <p>
+ * Each posting is stored as {@code [rowIdDelta]}, optionally followed by {@code [frequency]} (analyzed indexes
+ * on BM25-capable versions) and, when token positions are tracked (the {@code 'index_positions'} option),
+ * {@code [positionCount][positionDelta]*}. The position count is stored independently of the frequency so that
+ * positions may be enabled with frequencies disabled and always reflect the true (uncapped) token count.
  */
 class RAMPostingSlices
 {
@@ -35,6 +42,8 @@ class RAMPostingSlices
     private final ByteBlockPool postingsPool;
     /** true if we're also writing term frequencies for an analyzed index */
     private final boolean includeFrequencies;
+    /** true if we're also writing per-posting token positions for an analyzed index */
+    private final boolean includePositions;
 
     /** The starting positions of postings for each term.  Term id = index in array. */
     private int[] postingStarts = new int[DEFAULT_TERM_DICT_SIZE];
@@ -45,8 +54,14 @@ class RAMPostingSlices
 
     RAMPostingSlices(Counter memoryUsage, boolean includeFrequencies)
     {
+        this(memoryUsage, includeFrequencies, false);
+    }
+
+    RAMPostingSlices(Counter memoryUsage, boolean includeFrequencies, boolean includePositions)
+    {
         postingsPool = new ByteBlockPool(new ByteBlockPool.DirectTrackingAllocator(memoryUsage));
         this.includeFrequencies = includeFrequencies;
+        this.includePositions = includePositions;
     }
 
     long arrayMemoryUsage()
@@ -55,7 +70,9 @@ class RAMPostingSlices
     }
 
     /**
-     * Creates and returns a PostingList for the given term ID.
+     * Creates and returns a PostingList for the given term ID. The returned list implements
+     * {@link PostingListWithPositions}; {@link PostingListWithPositions#positions()} returns non-null values
+     * only when this instance tracks positions.
      */
     PostingList postingList(int termID, final ByteSliceReader reader, long maxSegmentRowID)
     {
@@ -63,9 +80,10 @@ class RAMPostingSlices
 
         final MutableValueInt lastSegmentRowId = new MutableValueInt();
 
-        return new PostingList()
+        return new PostingListWithPositions()
         {
             int frequency = Integer.MIN_VALUE;
+            int[] positions = null;
 
             @Override
             public int nextPosting() throws IOException
@@ -73,6 +91,7 @@ class RAMPostingSlices
                 if (reader.eof())
                 {
                     frequency = Integer.MIN_VALUE;
+                    positions = null;
                     return PostingList.END_OF_STREAM;
                 }
                 else
@@ -80,6 +99,17 @@ class RAMPostingSlices
                     lastSegmentRowId.value += reader.readVInt();
                     if (includeFrequencies)
                         frequency = reader.readVInt();
+                    if (includePositions)
+                    {
+                        int count = reader.readVInt();
+                        positions = new int[count];
+                        int previous = 0;
+                        for (int i = 0; i < count; i++)
+                        {
+                            previous += reader.readVInt();
+                            positions[i] = previous;
+                        }
+                    }
                     return lastSegmentRowId.value;
                 }
             }
@@ -92,6 +122,12 @@ class RAMPostingSlices
                 if (frequency <= 0)
                     throw new IllegalStateException("frequency() called before nextPosting()");
                 return frequency;
+            }
+
+            @Override
+            public int[] positions()
+            {
+                return positions;
             }
 
             @Override
@@ -144,6 +180,17 @@ class RAMPostingSlices
 
     void writePosting(int termID, int deltaRowId, int frequency)
     {
+        writePosting(termID, deltaRowId, frequency, null);
+    }
+
+    /**
+     * Writes a posting (row id delta, optional frequency, optional token positions) for the given term ID.
+     *
+     * @param positions the ordered token positions of the term within the row's analyzed value; must be non-null
+     *                  when this instance tracks positions, ignored otherwise
+     */
+    void writePosting(int termID, int deltaRowId, int frequency, @Nullable IntArrayList positions)
+    {
         assert termID >= 0 : termID;
         assert deltaRowId >= 0 : deltaRowId;
         writeVInt(termID, deltaRowId);
@@ -152,6 +199,20 @@ class RAMPostingSlices
         {
             assert frequency > 0 : frequency;
             writeVInt(termID, frequency);
+        }
+
+        if (includePositions)
+        {
+            assert positions != null : "positions must be provided when they are tracked";
+            writeVInt(termID, positions.size());
+            int previous = 0;
+            for (int i = 0; i < positions.size(); i++)
+            {
+                int position = positions.getInt(i);
+                assert position >= previous : "positions must be ascending: " + position + " after " + previous;
+                writeVInt(termID, position - previous);
+                previous = position;
+            }
         }
 
         sizes[termID]++;

@@ -60,6 +60,18 @@ public abstract class AbstractAnalyzer implements Iterator<ByteBuffer>
     public abstract boolean transformValue();
 
     /**
+     * @return the position increment of the token currently buffered by this iterator (the one most recently
+     * vended by {@link #hasNext()}/{@link #next()}), following Lucene's
+     * {@code PositionIncrementAttribute} semantics: the token position within the analyzed value advances by
+     * this amount for each token (e.g. filters that remove stopwords leave gaps by reporting increments > 1).
+     * Analyzers that don't track positions report the default of 1, yielding consecutive positions.
+     */
+    public int getPositionIncrement()
+    {
+        return 1;
+    }
+
+    /**
      * Call when tokenization is finished.  Used by the LuceneAnalyzer.
      */
     public void end()
