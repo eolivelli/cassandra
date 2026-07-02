@@ -59,8 +59,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 'staleness':'assume_immutable'}}. The replicas compute per-group partial counts directly from the index term
  * dictionaries and postings (without materializing rows) and the coordinator reduces the partials by group value.
  * <p>
- * The pushdown assumes append-only data ({@code staleness:'assume_immutable'} is mandatory): stale index postings
- * of updated/deleted rows are counted, which is asserted explicitly by the over-count tests below.
+ * These tests exercise the {@code staleness:'assume_immutable'} variant, which assumes append-only data: stale
+ * index postings of updated/deleted rows are counted, which is asserted explicitly by the over-count tests below.
+ * The exact variant ({@code staleness:'exact'}, the default) is covered by {@code AggregationPushdownExactTest}.
  */
 public class AggregationPushdownTest extends SAITester
 {
@@ -450,13 +451,23 @@ public class AggregationPushdownTest extends SAITester
         createTableAndIndexes();
         execute("INSERT INTO %s (pk, ck, category, price) VALUES (1, 1, 'a', 1)");
 
-        // mode 'index' requires the explicit assume_immutable staleness assertion
-        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index'}"))
+        // mode 'index' defaults to staleness 'exact' (verified, always exact results), and both stalenesses are
+        // valid explicitly
+        assertRows(execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index'}"),
+                   row("a", 1L, 1L, "a", "a"));
+        assertRows(execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'exact'}"),
+                   row("a", 1L, 1L, "a", "a"));
+
+        // max_conflict_rows only applies to mode 'index' with staleness 'exact'
+        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'rows', 'max_conflict_rows':'10'}"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining(AggregationOptions.PUSHDOWN_REQUIRES_ASSUME_IMMUTABLE_ERROR);
-        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'exact'}"))
+            .hasMessageContaining(AggregationOptions.MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
+        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'assume_immutable', 'max_conflict_rows':'10'}"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining(AggregationOptions.PUSHDOWN_REQUIRES_ASSUME_IMMUTABLE_ERROR);
+            .hasMessageContaining(AggregationOptions.MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
+        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'max_conflict_rows':'0'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("max_conflict_rows");
 
         // Unknown/invalid option values
         assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'turbo'}"))
@@ -538,10 +549,11 @@ public class AggregationPushdownTest extends SAITester
         TableMetadata metadata = getCurrentColumnFamilyStore().metadata();
         ColumnMetadata column = metadata.getColumn(ColumnIdentifier.getInterned("category", false));
         AggregationSpecification spec =
-            AggregationSpecification.aggregateByIndexedColumnPushdownFactory(column, 1234).newInstance(QueryOptions.DEFAULT);
+            AggregationSpecification.aggregateByIndexedColumnPushdownFactory(column, 1234, false, 0).newInstance(QueryOptions.DEFAULT);
         assertThat(spec.kind()).isEqualTo(AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN);
         assertThat(spec.isPushdown()).isTrue();
         assertThat(spec.maxGroups()).isEqualTo(1234);
+        assertThat(spec.exactStaleness()).isFalse();
         assertThat(spec.groupedColumn()).isEqualTo(column);
 
         int version = MessagingService.current_version;
@@ -556,7 +568,29 @@ public class AggregationPushdownTest extends SAITester
                 assertThat(deserialized.kind()).isEqualTo(AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN);
                 assertThat(deserialized.isPushdown()).isTrue();
                 assertThat(deserialized.maxGroups()).isEqualTo(1234);
+                assertThat(deserialized.exactStaleness()).isFalse();
+                assertThat(deserialized.maxConflictRows()).isEqualTo(0);
                 assertThat(deserialized.groupedColumn()).isEqualTo(column);
+            }
+        }
+
+        // Exact-staleness pushdown specs also round-trip the staleness flag and the conflict rows guardrail
+        AggregationSpecification exactSpec =
+            AggregationSpecification.aggregateByIndexedColumnPushdownFactory(column, 42, true, 777).newInstance(QueryOptions.DEFAULT);
+        assertThat(exactSpec.exactStaleness()).isTrue();
+        assertThat(exactSpec.maxConflictRows()).isEqualTo(777);
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            AggregationSpecification.serializer.serialize(exactSpec, out, version);
+            assertThat(out.getLength()).isEqualTo(AggregationSpecification.serializer.serializedSize(exactSpec, version));
+
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            {
+                AggregationSpecification deserialized = AggregationSpecification.serializer.deserialize(in, version, metadata);
+                assertThat(deserialized.isPushdown()).isTrue();
+                assertThat(deserialized.maxGroups()).isEqualTo(42);
+                assertThat(deserialized.exactStaleness()).isTrue();
+                assertThat(deserialized.maxConflictRows()).isEqualTo(777);
             }
         }
 

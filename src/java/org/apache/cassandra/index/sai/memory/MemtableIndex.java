@@ -44,6 +44,37 @@ public interface MemtableIndex extends MemtableOrdering
 
     long writeCount();
 
+    /**
+     * Number of write-path insertions of an indexed value for a primary key that had no previous indexed value
+     * (new rows, or rows whose indexed column was previously unset), or -1 if the implementation does not track it.
+     * Used by the aggregation-pushdown staleness analysis: an index whose update and removal counts are zero has
+     * only ever appended postings.
+     */
+    default long insertionCount()
+    {
+        return -1;
+    }
+
+    /**
+     * Number of write-path updates that replaced (or added to) an existing indexed value with a different one
+     * (postings were moved between terms in place), or -1 if the implementation does not track it.
+     */
+    default long updateCount()
+    {
+        return -1;
+    }
+
+    /**
+     * Number of write-path updates that removed an indexed value without a replacement (row deletions or the
+     * indexed column being unset, applied in place), or -1 if the implementation does not track it. Note that
+     * partition deletions and range tombstones never reach the memtable index at all and are NOT counted here;
+     * they must be detected from the memtable's own deletion-time statistics.
+     */
+    default long removalCount()
+    {
+        return -1;
+    }
+
     long estimatedOnHeapMemoryUsed();
 
     long estimatedOffHeapMemoryUsed();

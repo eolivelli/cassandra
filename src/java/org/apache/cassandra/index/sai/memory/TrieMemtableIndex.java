@@ -80,6 +80,13 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
     private final LongAdder writeCount = new LongAdder();
     private final LongAdder estimatedOnHeapMemoryUsed = new LongAdder();
     private final LongAdder estimatedOffHeapMemoryUsed = new LongAdder();
+    // Write-path mutation counters used by the aggregation-pushdown staleness analysis (see
+    // org.apache.cassandra.index.sai.aggregation.StalenessDetector): how many operations appended a new indexed
+    // value (insertions), replaced one in place (updates) or removed one in place (removals). Note that partition
+    // deletions and range tombstones never reach the memtable index and are not observable here.
+    private final LongAdder insertionCount = new LongAdder();
+    private final LongAdder updateCount = new LongAdder();
+    private final LongAdder removalCount = new LongAdder();
 
     private final Context sensorContext;
     private final RequestTracker requestTracker;
@@ -148,6 +155,24 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
     public long writeCount()
     {
         return writeCount.sum();
+    }
+
+    @Override
+    public long insertionCount()
+    {
+        return insertionCount.sum();
+    }
+
+    @Override
+    public long updateCount()
+    {
+        return updateCount.sum();
+    }
+
+    @Override
+    public long removalCount()
+    {
+        return removalCount.sum();
     }
 
     @Override
@@ -227,6 +252,7 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                                                                  sensors.incrementSensor(sensorContext, Type.INDEX_WRITE_BYTES, allocatedBytes);
                                                          });
         writeCount.increment();
+        insertionCount.increment();
         onIndexUpdated();
     }
 
@@ -240,6 +266,15 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
 
         if (oldRemaining == newRemaining && validator.compare(oldValue, newValue) == 0)
             return;
+
+        // Classify the mutation for the staleness counters: a removed value (no replacement), a value appearing on
+        // a row that had none, or an in-place replacement.
+        if (newRemaining == 0)
+            removalCount.increment();
+        else if (oldRemaining == 0)
+            insertionCount.increment();
+        else
+            updateCount.increment();
 
         // The terms inserted into the index could still be the same in the case of certain analyzer configs.
         // We don't know yet though, and instead of eagerly determining it, we leave it to the index to handle it.
@@ -278,6 +313,9 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
                                                                 estimatedOffHeapMemoryUsed.add(allocatedBytes);
                                                             });
         writeCount.increment();
+        // Multi-value (collection) updates are not classified more precisely: collections are not eligible for
+        // aggregation pushdown, so a coarse "some in-place update happened" signal is enough.
+        updateCount.increment();
     }
 
     public KeyRangeIterator search(QueryContext queryContext, Expression expression, AbstractBounds<PartitionPosition> keyRange)

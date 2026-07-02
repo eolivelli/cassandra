@@ -163,7 +163,7 @@ public class StorageAttachedIndexSearcher implements Index.Searcher
                 AggregationSpecification aggregationSpec = command.limits().aggregationSpecification();
                 if (aggregationSpec != null && aggregationSpec.isPushdown())
                 {
-                    UnfilteredPartitionIterator partials = GroupScanExecutor.search(controller, command, queryContext);
+                    UnfilteredPartitionIterator partials = GroupScanExecutor.search(controller, command, queryContext, executionController);
                     return CountReturnedTransformation.apply(partials, queryContext, controller::finish);
                 }
 
