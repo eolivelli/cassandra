@@ -31,6 +31,7 @@ import org.apache.cassandra.index.sai.disk.TermsIterator;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.PositionsWriter;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
 import org.apache.cassandra.index.sai.disk.v1.postings.PostingsWriter;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
@@ -54,6 +55,7 @@ public class InvertedIndexWriter implements Closeable
     private final TrieTermsDictionaryWriter termsDictionaryWriter;
     private final PostingsWriter postingsWriter;
     private final DocLengthsWriter docLengthsWriter;
+    private final PositionsWriter positionsWriter;
     private final boolean writeFrequencies;
     private long postingsAdded;
 
@@ -69,12 +71,29 @@ public class InvertedIndexWriter implements Closeable
 
     public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths) throws IOException
     {
+        this(components, writeFrequencies, writeDocLengths, false);
+    }
+
+    /**
+     * @param writePositions whether the posting lists given to {@link #writeAll} carry per-posting token
+     *        positions (they must implement {@link org.apache.cassandra.index.sai.disk.PostingListWithPositions})
+     *        to be persisted in the {@code POSITIONS} component. This is the case for the compaction/full-build
+     *        path of a positions-enabled index ({@code 'index_positions': 'true'} at Version GA+). When the
+     *        {@code POSITIONS} component is part of the expected build but positions are not available (the
+     *        memtable flush path), an empty {@code POSITIONS} region is appended and the segment is marked
+     *        {@code HAS_POSITIONS=false}, so discovery/validation still see a complete build.
+     */
+    public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions) throws IOException
+    {
         this.termsDictionaryWriter = new TrieTermsDictionaryWriter(components);
         this.writeFrequencies = writeFrequencies;
         this.postingsWriter = new PostingsWriter(components, writeFrequencies);
         this.docLengthsWriter = writeDocLengths && components.version().onOrAfter(Version.BM25_EARLIEST)
                                 ? new DocLengthsWriter(components)
                                 : null;
+        this.positionsWriter = writePositions || components.expectedComponentsForVersion().contains(IndexComponentType.POSITIONS)
+                               ? new PositionsWriter(components, writePositions)
+                               : null;
     }
 
     /**
@@ -91,14 +110,27 @@ public class InvertedIndexWriter implements Closeable
         long termsOffset = termsDictionaryWriter.getStartOffset();
         long postingsOffset = postingsWriter.getStartOffset();
 
+        boolean interceptPositions = positionsWriter != null && positionsWriter.writesPositions();
         while (terms.hasNext())
         {
             ByteComparable term = terms.next();
             try (PostingList postings = terms.postings())
             {
-                final long offset = postingsWriter.write(postings);
+                PostingList toWrite = postings;
+                if (interceptPositions)
+                {
+                    // Positions are written to the POSITIONS file while the postings are consumed; the
+                    // POSTING_LISTS layout is unchanged.
+                    positionsWriter.startTerm();
+                    toWrite = positionsWriter.intercept(postings);
+                }
+                final long offset = postingsWriter.write(toWrite);
                 if (offset >= 0)
+                {
                     termsDictionaryWriter.add(term, offset);
+                    if (interceptPositions)
+                        positionsWriter.finishTerm(offset);
+                }
             }
         }
         postingsAdded = postingsWriter.getTotalPostings();
@@ -130,6 +162,11 @@ public class InvertedIndexWriter implements Closeable
             components.put(IndexComponentType.DOC_LENGTHS, -1, docLengthsOffset, docLengthsLength);
         }
 
+        // Write the positions term index (or an empty region with HAS_POSITIONS=false on the flush path, where
+        // positions are not available; see PositionsWriter).
+        if (positionsWriter != null)
+            positionsWriter.complete(components);
+
         return components;
     }
 
@@ -140,6 +177,8 @@ public class InvertedIndexWriter implements Closeable
         termsDictionaryWriter.close();
         if (docLengthsWriter != null)
             docLengthsWriter.close();
+        if (positionsWriter != null)
+            positionsWriter.close();
     }
 
     /**

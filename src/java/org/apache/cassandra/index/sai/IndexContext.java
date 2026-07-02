@@ -772,6 +772,16 @@ public class IndexContext
     }
 
     /**
+     * @return whether per-(term, row) token positions are stored for this index (the {@code POSITIONS}
+     * component). Defaults to false; enabled via the {@code 'index_positions': 'true'} index option, and only
+     * effective for analyzed, non-collection indexes on phrase-capable format versions (Version GA+).
+     */
+    public boolean positionsEnabled()
+    {
+        return indexWriterConfig.isIndexPositionsEnabled();
+    }
+
+    /**
      * @return the maximum indexable term size for this index, in bytes. Larger terms are skipped (with a warning)
      * rather than truncated: the row simply isn't indexed for that term. This is either the per-index
      * {@code 'max_term_size'} option or the global per-type default.

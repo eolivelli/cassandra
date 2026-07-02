@@ -198,12 +198,18 @@ public abstract class SegmentBuilder
     {
         final RAMStringIndexer ramIndexer;
         private final ByteComparable.Version byteComparableVersion;
+        /**
+         * Token positions of the terms of the row currently being added, parallel to the terms list passed to
+         * {@link #addInternal}; only set (by {@link #analyzeAndAdd}) while {@link #writePositions()} is enabled.
+         */
+        @Nullable
+        private int[] pendingPositions;
 
         RAMStringSegmentBuilder(IndexComponents.ForWrite components, long rowIdOffset, NamedMemoryLimiter limiter)
         {
             super(components, rowIdOffset, limiter);
             this.byteComparableVersion = components.byteComparableVersionFor(IndexComponentType.TERMS_DATA);
-            ramIndexer = new RAMStringIndexer(writeFrequencies());
+            ramIndexer = new RAMStringIndexer(writeFrequencies(), writePositions());
             totalBytesAllocated = ramIndexer.estimatedBytesUsed();
             totalBytesAllocatedConcurrent.add(totalBytesAllocated);
         }
@@ -217,9 +223,48 @@ public abstract class SegmentBuilder
                    && components.context().termFrequenciesEnabled();
         }
 
+        private boolean writePositions()
+        {
+            // Token positions (the POSITIONS component) are only written for analyzed indexes on phrase-capable
+            // format versions, when explicitly enabled with the 'index_positions': 'true' index option.
+            return !(analyzer instanceof NoOpAnalyzer)
+                   && components.version().onOrAfter(Version.PHRASE_EARLIEST)
+                   && components.context().positionsEnabled();
+        }
+
         public boolean isEmpty()
         {
             return ramIndexer.isEmpty();
+        }
+
+        @Override
+        public long analyzeAndAdd(ByteBuffer rawTerm,
+                                  AbstractType<?> type,
+                                  PrimaryKey key,
+                                  long sstableRowId,
+                                  @Nullable IndexMetrics indexMetrics)
+        {
+            if (!writePositions() || !TypeUtil.isLiteral(type))
+                return super.analyzeAndAdd(rawTerm, type, key, sstableRowId, indexMetrics);
+
+            // Materialize the token positions alongside the tokens, so that addInternal can hand them to the
+            // RAMStringIndexer. This is the only place where the analyzer runs over the actual value on this
+            // path, so it is where positions must be captured.
+            var tokens = ByteLimitedMaterializer.materializeTokensWithPositions(analyzer, rawTerm, components.context(), key);
+            pendingPositions = tokens.positions;
+            try
+            {
+                // The cast makes the private outer-class method visible from this static nested class
+                long totalSize = ((SegmentBuilder) this).add(tokens.tokens, key, sstableRowId);
+                totalTermCount += tokens.tokens.size();
+                if (indexMetrics != null)
+                    indexMetrics.compactionTermsProcessedCount.inc(tokens.tokens.size());
+                return totalSize;
+            }
+            finally
+            {
+                pendingPositions = null;
+            }
         }
 
         @Override
@@ -231,7 +276,7 @@ public abstract class SegmentBuilder
                                  .map(BytesRef::new)
                                  .collect(Collectors.toList());
             // ramIndexer is responsible for merging duplicate (term, row) pairs
-            return ramIndexer.addAll(bytesRefs, segmentRowId);
+            return ramIndexer.addAll(bytesRefs, pendingPositions, segmentRowId);
         }
 
         @Override
@@ -239,7 +284,10 @@ public abstract class SegmentBuilder
         {
             // DOC_LENGTHS (like frequencies) is only useful for BM25, so it is skipped when term frequencies are
             // disabled for this index.
-            try (InvertedIndexWriter writer = new InvertedIndexWriter(components, writeFrequencies(), components.context().termFrequenciesEnabled()))
+            try (InvertedIndexWriter writer = new InvertedIndexWriter(components,
+                                                                      writeFrequencies(),
+                                                                      components.context().termFrequenciesEnabled(),
+                                                                      writePositions()))
             {
                 TermsIterator termsWithPostings = ramIndexer.getTermsWithPostings(minTerm, maxTerm, byteComparableVersion);
                 var docLengths = ramIndexer.getDocLengths();

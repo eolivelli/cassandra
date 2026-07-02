@@ -72,8 +72,14 @@ public class IndexWriterConfig
     public static final String BM25_K1 = "bm25_k1";
     /** BM25 document-length normalization parameter (0 <= b <= 1). Query-time only. */
     public static final String BM25_B = "bm25_b";
+    /** When 'true', per-(term, row) token positions are stored in the {@code POSITIONS} component (Version GA+),
+     *  enabling future phrase matching. Only valid on analyzed, non-collection indexes; defaults to false to
+     *  avoid a universal space regression. Independent of {@link #ENABLE_TERM_FREQUENCIES}: position lists carry
+     *  their own (uncapped) counts, so positions may be stored even when frequencies are disabled. */
+    public static final String INDEX_POSITIONS = "index_positions";
 
     public static final boolean DEFAULT_ENABLE_TERM_FREQUENCIES = true;
+    public static final boolean DEFAULT_INDEX_POSITIONS = false;
     public static final float DEFAULT_BM25_K1 = 1.2f;
     public static final float DEFAULT_BM25_B = 0.75f;
     /** Sane upper bound for {@link #MAX_TERM_SIZE}: terms are trie dictionary keys, so allowing arbitrarily large
@@ -125,6 +131,8 @@ public class IndexWriterConfig
 
     /** Whether per-posting term frequencies (and DOC_LENGTHS) should be written for analyzed text indexes. */
     private final boolean termFrequenciesEnabled;
+    /** Whether per-posting token positions (the POSITIONS component) should be written for analyzed text indexes. */
+    private final boolean indexPositions;
     /** Per-index max term size in bytes, or -1 if unset (global per-type defaults apply). */
     private final int maxTermSize;
     private final float bm25K1;
@@ -169,7 +177,7 @@ public class IndexWriterConfig
     {
         this(indexName, bkdPostingsSkip, bkdPostingsMinLeaves, maximumNodeConnections, constructionBeamWidth,
              similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy,
-             DEFAULT_ENABLE_TERM_FREQUENCIES, -1, DEFAULT_BM25_K1, DEFAULT_BM25_B);
+             DEFAULT_ENABLE_TERM_FREQUENCIES, -1, DEFAULT_BM25_K1, DEFAULT_BM25_B, DEFAULT_INDEX_POSITIONS);
     }
 
     public IndexWriterConfig(String indexName,
@@ -187,6 +195,27 @@ public class IndexWriterConfig
                              float bm25K1,
                              float bm25B)
     {
+        this(indexName, bkdPostingsSkip, bkdPostingsMinLeaves, maximumNodeConnections, constructionBeamWidth,
+             similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy,
+             termFrequenciesEnabled, maxTermSize, bm25K1, bm25B, DEFAULT_INDEX_POSITIONS);
+    }
+
+    public IndexWriterConfig(String indexName,
+                             int bkdPostingsSkip,
+                             int bkdPostingsMinLeaves,
+                             int maximumNodeConnections,
+                             int constructionBeamWidth,
+                             VectorSimilarityFunction similarityFunction,
+                             VectorSourceModel sourceModel,
+                             Float neighborhoodOverflow,
+                             Float alpha,
+                             boolean enableHierarchy,
+                             boolean termFrequenciesEnabled,
+                             int maxTermSize,
+                             float bm25K1,
+                             float bm25B,
+                             boolean indexPositions)
+    {
         this.indexName = indexName;
         this.bkdPostingsSkip = bkdPostingsSkip;
         this.bkdPostingsMinLeaves = bkdPostingsMinLeaves;
@@ -198,6 +227,7 @@ public class IndexWriterConfig
         this.alpha = alpha;
         this.enableHierarchy = enableHierarchy;
         this.termFrequenciesEnabled = termFrequenciesEnabled;
+        this.indexPositions = indexPositions;
         this.maxTermSize = maxTermSize;
         this.bm25K1 = bm25K1;
         this.bm25B = bm25B;
@@ -274,6 +304,16 @@ public class IndexWriterConfig
     }
 
     /**
+     * @return whether per-(term, row) token positions should be written (the {@code POSITIONS} component) for
+     * this index. Only meaningful for analyzed, non-collection text indexes on phrase-capable format versions
+     * (Version GA+); defaults to false ({@code 'index_positions'} option).
+     */
+    public boolean isIndexPositionsEnabled()
+    {
+        return indexPositions;
+    }
+
+    /**
      * @return the per-index maximum indexable term size in bytes, or -1 if the option was not set (in which case
      * the global per-type defaults from {@link org.apache.cassandra.index.sai.IndexContext} apply).
      */
@@ -299,6 +339,7 @@ public class IndexWriterConfig
         int maximumNodeConnections = DEFAULT_MAXIMUM_NODE_CONNECTIONS;
         int queueSize = DEFAULT_CONSTRUCTION_BEAM_WIDTH;
         boolean termFrequenciesEnabled = DEFAULT_ENABLE_TERM_FREQUENCIES;
+        boolean indexPositions = DEFAULT_INDEX_POSITIONS;
         int maxTermSize = -1;
         float bm25K1 = DEFAULT_BM25_K1;
         float bm25B = DEFAULT_BM25_B;
@@ -477,6 +518,20 @@ public class IndexWriterConfig
             termFrequenciesEnabled = Boolean.parseBoolean(value);
         }
 
+        if (options.containsKey(INDEX_POSITIONS))
+        {
+            if (!AbstractAnalyzer.isAnalyzed(options))
+                throw new InvalidRequestException(String.format("The option '%s' is only valid on analyzed indexes " +
+                                                                "(indexes with an analyzer that transforms values); it has no meaning on index %s",
+                                                                INDEX_POSITIONS, indexName));
+
+            String value = options.get(INDEX_POSITIONS).toLowerCase();
+            if (!value.equals("true") && !value.equals("false"))
+                throw new InvalidRequestException(String.format("The option '%s' must be 'true' or 'false' for index %s, was '%s'",
+                                                                INDEX_POSITIONS, indexName, value));
+            indexPositions = Boolean.parseBoolean(value);
+        }
+
         if (options.containsKey(MAX_TERM_SIZE))
         {
             if (type.isVector())
@@ -523,7 +578,7 @@ public class IndexWriterConfig
 
         return new IndexWriterConfig(indexName, skip, minLeaves, maximumNodeConnections, queueSize, similarityFunction,
                                      sourceModel, neighborhoodOverflow, alpha, enableHierarchy,
-                                     termFrequenciesEnabled, maxTermSize, bm25K1, bm25B);
+                                     termFrequenciesEnabled, maxTermSize, bm25K1, bm25B, indexPositions);
     }
 
     /**
@@ -593,7 +648,7 @@ public class IndexWriterConfig
     @Override
     public String toString()
     {
-        return String.format("IndexWriterConfig{%s=%d, %s=%d, %s=%d, %s=%d, %s=%s, %s=%s, %s=%f, %s=%f, %s=%b, %s=%b, %s=%d, %s=%f, %s=%f}",
+        return String.format("IndexWriterConfig{%s=%d, %s=%d, %s=%d, %s=%d, %s=%s, %s=%s, %s=%f, %s=%f, %s=%b, %s=%b, %s=%d, %s=%f, %s=%f, %s=%b}",
                              POSTING_LIST_LVL_SKIP_OPTION, bkdPostingsSkip,
                              POSTING_LIST_LVL_MIN_LEAVES, bkdPostingsMinLeaves,
                              MAXIMUM_NODE_CONNECTIONS, maximumNodeConnections,
@@ -606,6 +661,7 @@ public class IndexWriterConfig
                              ENABLE_TERM_FREQUENCIES, termFrequenciesEnabled,
                              MAX_TERM_SIZE, maxTermSize,
                              BM25_K1, bm25K1,
-                             BM25_B, bm25B);
+                             BM25_B, bm25B,
+                             INDEX_POSITIONS, indexPositions);
     }
 }

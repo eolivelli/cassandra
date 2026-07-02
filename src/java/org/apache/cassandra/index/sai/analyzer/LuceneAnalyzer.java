@@ -31,6 +31,7 @@ import org.apache.cassandra.index.sai.disk.io.BytesRefUtil;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
+import org.apache.lucene.analysis.tokenattributes.PositionIncrementAttribute;
 import org.apache.lucene.analysis.tokenattributes.TermToBytesRefAttribute;
 import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.BytesRefBuilder;
@@ -48,6 +49,7 @@ public class LuceneAnalyzer extends AbstractAnalyzer
     private TokenStream tokenStream;
     private final CharsRefBuilder charsBuilder = new CharsRefBuilder();
     private TermToBytesRefAttribute termAttr;
+    private PositionIncrementAttribute posIncAttr;
     private final BytesRefBuilder bytesBuilder = new BytesRefBuilder();
     private final Map<String, String> options;
 
@@ -124,6 +126,12 @@ public class LuceneAnalyzer extends AbstractAnalyzer
     }
 
     @Override
+    public int getPositionIncrement()
+    {
+        return posIncAttr == null ? 1 : posIncAttr.getPositionIncrement();
+    }
+
+    @Override
     protected void resetInternal(ByteBuffer input)
     {
         try
@@ -139,6 +147,9 @@ public class LuceneAnalyzer extends AbstractAnalyzer
             tokenStream = analyzer.tokenStream("field", new CharArrayReader(charsRef.chars, charsRef.offset, charsRef.length));
             tokenStream.reset();
             termAttr = tokenStream.getAttribute(TermToBytesRefAttribute.class);
+            // addAttribute rather than getAttribute: every standard token stream has it, but it is not
+            // guaranteed to be present, and adding it is the canonical way to consume it.
+            posIncAttr = tokenStream.addAttribute(PositionIncrementAttribute.class);
 
             this.hasNext = true;
         }
