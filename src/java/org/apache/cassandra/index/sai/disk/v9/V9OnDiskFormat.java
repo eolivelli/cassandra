@@ -16,18 +16,67 @@
 
 package org.apache.cassandra.index.sai.disk.v9;
 
+import java.util.EnumSet;
+import java.util.Set;
+
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.v8.V8OnDiskFormat;
+import org.apache.cassandra.index.sai.utils.TypeUtil;
 
 /**
  * On-disk format for {@code Version.GA}.
  * <p>
  * This is the shared format bump for the SAI-vs-OpenSearch parity workstreams (see {@code docs/sai-parity/}):
  * index-assisted aggregations ({@code IndexComponentType.COLUMN_VALUES}), phrase queries
- * ({@code IndexComponentType.POSITIONS}) and nested data. It intentionally adds NO new per-index components by
- * default: the feature tasks will add conditional (per-index-config) writing of the new components on top of this
- * scaffolding, so that all three workstreams share a single version bump.
+ * ({@code IndexComponentType.POSITIONS}) and nested data.
+ * <p>
+ * Compared to {@link V8OnDiskFormat}, it adds the per-index {@link IndexComponentType#COLUMN_VALUES} forward index
+ * (rowId -> numeric value, a "doc values" analog) for numeric, non-collection indexes; see
+ * {@link org.apache.cassandra.index.sai.disk.v1.ColumnValuesWriter} for the format. Other feature components
+ * (e.g. {@code POSITIONS}) are not written yet; the corresponding feature tasks add them on top of this format so
+ * that all workstreams share a single version bump.
  */
 public class V9OnDiskFormat extends V8OnDiskFormat
 {
     public static final V9OnDiskFormat instance = new V9OnDiskFormat();
+
+    private static final Set<IndexComponentType> NUMERIC_COMPONENTS_WITH_COLUMN_VALUES =
+            EnumSet.of(IndexComponentType.COLUMN_COMPLETION_MARKER,
+                       IndexComponentType.META,
+                       IndexComponentType.KD_TREE,
+                       IndexComponentType.KD_TREE_POSTING_LISTS,
+                       IndexComponentType.COLUMN_VALUES);
+
+    @Override
+    public Set<IndexComponentType> perIndexComponentTypes(IndexContext indexContext)
+    {
+        // Note that this intentionally overrides the IndexContext variant and not the AbstractType one: for
+        // collection indexes the validator is the (possibly numeric) element type, but the forward index only
+        // supports single-valued rows, so eligibility needs the context, not just the validator.
+        if (supportsColumnValues(indexContext))
+            return NUMERIC_COMPONENTS_WITH_COLUMN_VALUES;
+        return super.perIndexComponentTypes(indexContext);
+    }
+
+    /**
+     * Whether the given index gets the {@link IndexComponentType#COLUMN_VALUES} forward index on this format:
+     * numeric (kd-tree indexed), non-collection indexes whose fixed-width index encoding fits in a long. Types with
+     * larger (or truncated, hence lossy) encodings - uuid, inet, varint, decimal - are excluded, as are collections
+     * (multiple values per row) and vectors.
+     * <p>
+     * There is deliberately no index-option gating: numeric + version-gated is the rule.
+     */
+    public static boolean supportsColumnValues(IndexContext context)
+    {
+        if (context == null)
+            return false;
+
+        AbstractType<?> validator = context.getValidator();
+        return !context.isCollection()
+               && !validator.isVector()
+               && !TypeUtil.isLiteral(validator)
+               && TypeUtil.fixedSizeOf(validator) <= Long.BYTES;
+    }
 }

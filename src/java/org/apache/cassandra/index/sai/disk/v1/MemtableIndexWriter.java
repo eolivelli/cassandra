@@ -37,6 +37,7 @@ import org.apache.cassandra.index.sai.disk.PerIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.kdtree.ImmutableOneDimPointValues;
+import org.apache.cassandra.index.sai.disk.v1.kdtree.MutableOneDimPointValues;
 import org.apache.cassandra.index.sai.disk.v1.kdtree.NumericIndexWriter;
 import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
@@ -187,10 +188,15 @@ public class MemtableIndexWriter implements PerIndexWriter
                                                                     maxSegmentRowId,
                                                                     // The number of postings is unknown. Also, there are stale entries in IndexMemtable.
                                                                     Integer.MAX_VALUE,
-                                                                    indexContext().getIndexWriterConfig()))
+                                                                    indexContext().getIndexWriterConfig());
+                 ColumnValuesWriter columnValuesWriter = ColumnValuesWriter.createIfExpected(perIndexComponents))
             {
-                ImmutableOneDimPointValues values = ImmutableOneDimPointValues.fromTermEnum(terms, termComparator);
-                indexMetas = writer.writeAll(metadataBuilder.intercept(values));
+                MutableOneDimPointValues values = metadataBuilder.intercept(ImmutableOneDimPointValues.fromTermEnum(terms, termComparator));
+                if (columnValuesWriter != null)
+                    values = columnValuesWriter.intercept(values);
+                indexMetas = writer.writeAll(values);
+                if (columnValuesWriter != null)
+                    columnValuesWriter.complete(indexMetas);
                 numPostings = writer.getPointCount();
                 numRows = numPostings;
                 totalTermCount = numPostings;

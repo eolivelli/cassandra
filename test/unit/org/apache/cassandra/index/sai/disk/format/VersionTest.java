@@ -115,8 +115,9 @@ public class VersionTest
     public void testGaOnDiskFormat()
     {
         assertThat(Version.GA.onDiskFormat()).isSameAs(V9OnDiskFormat.instance);
-        // V9 is scaffolding: it adds no new components by default, so it must behave exactly like V8 for both
-        // literal and numeric per-index component sets.
+        // V9 only differs from V8 by conditionally adding the COLUMN_VALUES forward index for eligible numeric,
+        // non-collection indexes, which is decided at the IndexContext level (see V9OnDiskFormat.supportsColumnValues
+        // and ColumnValuesTest). The context-free, AbstractType-level component sets must stay V8-identical.
         assertEquals(V8OnDiskFormat.instance.perIndexComponentTypes(UTF8Type.instance),
                      V9OnDiskFormat.instance.perIndexComponentTypes(UTF8Type.instance));
         assertEquals(V8OnDiskFormat.instance.perIndexComponentTypes(Int32Type.instance),
