@@ -88,7 +88,10 @@ public class View implements Iterable<SSTableIndex>
     {
         if (expression.getOp() == Expression.Op.ORDER_BY)
             throw new IllegalArgumentException("ORDER BY expression is not supported");
-        if (expression.getOp() == Expression.Op.BOUNDED_ANN || expression.getOp().isNonEquality())
+        // PHRASE expressions carry the raw (multi-token) phrase in their bounds, not an indexable term, so the
+        // term-range interval tree cannot prune sstables for them; each segment search cheaply resolves the
+        // per-token terms itself (opensearch-catchup W3-phrase).
+        if (expression.getOp() == Expression.Op.BOUNDED_ANN || expression.getOp() == Expression.Op.PHRASE || expression.getOp().isNonEquality())
             return new HashSet<>(getIndexes());
         return termTree.search(expression);
     }

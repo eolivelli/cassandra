@@ -337,6 +337,19 @@ public class SegmentMetadata implements Comparable<SegmentMetadata>
                 var value = asByteComparable(predicate.lower.value.encoded, predicate.validator);
                 return termsDistribution.estimateNumRowsMatchingExact(value);
             }
+            case PHRASE:
+            {
+                // Estimate for phrase expressions (opensearch-catchup W3-phrase): the smallest per-token exact
+                // match is an upper bound of the token intersection, which itself over-approximates the
+                // adjacency-verified matches.
+                long min = Long.MAX_VALUE;
+                for (Expression.Value token : predicate.getPhraseTokens())
+                {
+                    var value = asByteComparable(token.encoded, predicate.validator);
+                    min = Math.min(min, termsDistribution.estimateNumRowsMatchingExact(value));
+                }
+                return min == Long.MAX_VALUE ? 0 : min;
+            }
             case NOT_EQ:
             case NOT_CONTAINS_KEY:
             case NOT_CONTAINS_VALUE:

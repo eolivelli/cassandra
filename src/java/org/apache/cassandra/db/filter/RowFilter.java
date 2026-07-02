@@ -1093,6 +1093,14 @@ public class RowFilter
             if (analyzer == null)
                 return operator.isSatisfiedBy(type, foundValue, value);
 
+            // Phrase matching (opensearch-catchup W3-phrase) is position-aware: it must respect the position
+            // increments of both analyses (e.g. stopword gaps), which the plain token lists passed to
+            // Operator#isSatisfiedByAnalyzed don't carry, so it has its own analyzer entry point. This keeps the
+            // post-filter (including replica filtering protection) in exact agreement with the index-side
+            // positions verification.
+            if (operator == Operator.PHRASE)
+                return analyzer.phraseMatches(foundValue);
+
             // Slice and LIKE operators are only supported by indexes with non-tokenizing analyzers (e.g. case
             // or accent normalization), and their semantics apply to the normalized terms: each analyzed queried
             // token must be satisfied by one of the analyzed value tokens. Operator#isSatisfiedByAnalyzed doesn't
@@ -1536,6 +1544,7 @@ public class RowFilter
                 case LIKE_MATCHES:
                 case ANALYZER_MATCHES:
                 case MATCH_ANY:
+                case PHRASE:
                 case FUZZY:
                 case REGEXP:
                 case WILDCARD:

@@ -64,6 +64,7 @@ import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v6.TermsDistribution;
+import org.apache.cassandra.index.sai.iterators.KeyRangeIntersectionIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.plan.Orderer;
@@ -366,6 +367,8 @@ public class TrieMemoryIndex extends MemoryIndex
             case CONTAINS_KEY:
             case CONTAINS_VALUE:
                 return exactMatch(expression, keyRange);
+            case PHRASE:
+                return phraseMatch(expression, keyRange);
             case RANGE:
                 return rangeMatch(expression, keyRange);
             case PREFIX:
@@ -401,6 +404,32 @@ public class TrieMemoryIndex extends MemoryIndex
             return KeyRangeIterator.empty();
         }
         return new FilteringKeyRangeIterator(new SortedSetKeyRangeIterator(primaryKeys.keys()), keyRange);
+    }
+
+    /**
+     * Serves an {@link Expression.Op#PHRASE} expression (opensearch-catchup W3-phrase) as the intersection of
+     * the exact matches of the distinct phrase tokens. The memtable index does not store token positions, so
+     * the adjacency verification is left to the row post-filter ({@code Expression#isSatisfiedBy} re-analyzes
+     * the actual stored value with positions in the {@code FilterTree}), which makes this over-matching
+     * intersection safe; memtable rows are cheap to re-read.
+     */
+    private KeyRangeIterator phraseMatch(Expression expression, AbstractBounds<PartitionPosition> keyRange)
+    {
+        KeyRangeIntersectionIterator.Builder builder = KeyRangeIntersectionIterator.builder(expression.getPhraseTokens().size());
+        Set<ByteBuffer> distinctTokens = new HashSet<>();
+        for (Expression.Value token : expression.getPhraseTokens())
+        {
+            if (!distinctTokens.add(token.encoded))
+                continue;
+            PrimaryKeys primaryKeys = data.get(asByteComparable(token.encoded));
+            // a missing token makes the intersection empty; the builder detects the empty range and
+            // short-circuits to an empty iterator
+            builder.add(primaryKeys == null || primaryKeys.keys().isEmpty()
+                        ? KeyRangeIterator.empty()
+                        : new SortedSetKeyRangeIterator(primaryKeys.keys()));
+        }
+        KeyRangeIterator intersection = builder.build();
+        return intersection.getMaxKeys() == 0 ? KeyRangeIterator.empty() : new FilteringKeyRangeIterator(intersection, keyRange);
     }
 
     private KeyRangeIterator rangeMatch(Expression expression, AbstractBounds<PartitionPosition> keyRange)
@@ -544,6 +573,8 @@ public class TrieMemoryIndex extends MemoryIndex
             case CONTAINS_KEY:
             case CONTAINS_VALUE:
                 return estimateNumRowsMatchingExact(expression);
+            case PHRASE:
+                return estimateNumRowsMatchingPhrase(expression);
             case NOT_EQ:
             case NOT_CONTAINS_KEY:
             case NOT_CONTAINS_VALUE:
@@ -569,6 +600,22 @@ public class TrieMemoryIndex extends MemoryIndex
         final ByteComparable prefix = expression.lower == null ? ByteComparable.EMPTY : asByteComparable(expression.lower.value.encoded);
         final PrimaryKeys primaryKeys = data.get(prefix);
         return primaryKeys == null ? 0 : primaryKeys.size();
+    }
+
+    /**
+     * Estimates the number of rows matching a phrase expression (opensearch-catchup W3-phrase) as the size of
+     * the smallest per-token exact match, an upper bound of their intersection (which itself over-approximates
+     * the adjacency-verified matches).
+     */
+    private long estimateNumRowsMatchingPhrase(Expression expression)
+    {
+        long min = Long.MAX_VALUE;
+        for (Expression.Value token : expression.getPhraseTokens())
+        {
+            PrimaryKeys primaryKeys = data.get(asByteComparable(token.encoded));
+            min = Math.min(min, primaryKeys == null ? 0 : primaryKeys.size());
+        }
+        return min == Long.MAX_VALUE ? 0 : min;
     }
 
     private long estimateNumRowsMatchingRange(Expression expression)

@@ -113,6 +113,10 @@ public class StatementRestrictions
     public static final String INDEX_DOES_NOT_SUPPORT_MATCH_ANY_MESSAGE =
     "Index on column %s does not support ': any()' restrictions. any() requires an analyzed index.";
 
+    public static final String INDEX_DOES_NOT_SUPPORT_PHRASE_MESSAGE =
+    "Index on column %s does not support ': phrase()' restrictions. phrase() requires an analyzed index with " +
+    "'index_positions': 'true' on a non-collection column.";
+
     public static final String INDEX_DOES_NOT_SUPPORT_PATTERN_FUNCTION_MESSAGE =
     "Index on column %s does not support '%s' restrictions. fuzzy(), regexp() and wildcard() require a " +
     "non-analyzed index on a non-collection string column.";
@@ -483,7 +487,7 @@ public class StatementRestrictions
                         }
                     }
                     if (relation.operator() == Operator.ANALYZER_MATCHES || relation.operator() == Operator.MATCH_ANY
-                        || relation.operator().isPatternPseudoFunction())
+                        || relation.operator() == Operator.PHRASE || relation.operator().isPatternPseudoFunction())
                     {
                         if (!type.allowUseOfSecondaryIndices())
                         {
@@ -498,6 +502,10 @@ public class StatementRestrictions
                             else if (relation.operator() == Operator.MATCH_ANY)
                             {
                                 throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_MATCH_ANY_MESSAGE, restriction.getFirstColumn());
+                            }
+                            else if (relation.operator() == Operator.PHRASE)
+                            {
+                                throw invalidRequest(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_PHRASE_MESSAGE, restriction.getFirstColumn());
                             }
                             else if (relation.operator().isPatternPseudoFunction())
                             {

@@ -214,6 +214,8 @@ public abstract class Relation
                 return newAnalyzerMatchesRestriction(table, boundNames);
             case MATCH_ANY:
                 return newMatchAnyRestriction(table, boundNames);
+            case PHRASE:
+                return newPhraseRestriction(table, boundNames);
             case FUZZY:
             case REGEXP:
             case WILDCARD:
@@ -329,6 +331,16 @@ public abstract class Relation
     protected Restriction newMatchAnyRestriction(TableMetadata table, VariableSpecifications boundNames)
     {
         throw invalidRequest("Unsupported ': any()' relation: %s", this);
+    }
+
+    /**
+     * Creates a new {@link Operator#PHRASE} (exact-adjacency phrase match, {@code col : phrase('...')})
+     * restriction instance. Only produced by {@link AnalyzerFunctionRelation}, hence the throwing default
+     * (opensearch-catchup W3-phrase).
+     */
+    protected Restriction newPhraseRestriction(TableMetadata table, VariableSpecifications boundNames)
+    {
+        throw invalidRequest("Unsupported ': phrase()' relation: %s", this);
     }
 
     /**

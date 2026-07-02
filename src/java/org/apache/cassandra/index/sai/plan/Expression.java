@@ -48,6 +48,7 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.GeoUtil;
+import org.apache.cassandra.index.sai.utils.PhraseQueries;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -64,7 +65,7 @@ public class Expression
         EQ, MATCH, PREFIX, NOT_EQ, RANGE,
         CONTAINS_KEY, CONTAINS_VALUE,
         NOT_CONTAINS_VALUE, NOT_CONTAINS_KEY,
-        IN, ORDER_BY, BOUNDED_ANN, AUTOMATON;
+        IN, ORDER_BY, BOUNDED_ANN, AUTOMATON, PHRASE;
 
         public static Op valueOf(Operator operator)
         {
@@ -115,6 +116,11 @@ public class Expression
                 // intersection, see Operation#buildExpression; opensearch-catchup W3-T5).
                 case MATCH_ANY:
                     return MATCH;
+
+                // PHRASE is NOT token-split: a single expression carries the whole ordered analyzed phrase
+                // (tokens + positions, see Expression#phrase; opensearch-catchup W3-phrase).
+                case PHRASE:
+                    return PHRASE;
 
                 case IN:
                     return IN;
@@ -183,6 +189,18 @@ public class Expression
      * lost race only costs a recompile.
      */
     private volatile CompiledAutomaton automaton;
+
+    /**
+     * For {@link Op#PHRASE} expressions (opensearch-catchup W3-phrase): the analysis of the queried phrase with
+     * the index's query analyzer. {@link #phraseTokens} holds one {@link Value} (raw + encoded) per query token
+     * in phrase order, {@link #phraseOffsets} the normalized position offset of each token within the phrase
+     * ({@code phraseOffsets[0] == 0}; position increments, e.g. stopword gaps, are preserved) and
+     * {@link #queryPhrase} the same analysis as a {@link PhraseQueries.Tokens} for the row post-filter.
+     * {@code null} for all other operations.
+     */
+    private List<Value> phraseTokens;
+    private int[] phraseOffsets;
+    private PhraseQueries.Tokens queryPhrase;
 
     private float boundedAnnEuclideanDistanceThreshold = 0;
     private float searchRadiusMeters = 0;
@@ -315,6 +333,54 @@ public class Expression
         return this;
     }
 
+    /**
+     * Turns this expression into an {@link Op#PHRASE} expression (opensearch-catchup W3-phrase, text-queries
+     * Area 2), carrying the whole ordered query-analyzed phrase in a single expression (phrase is deliberately
+     * NOT token-split in {@code Operation#analyzeGroup}).
+     *
+     * @param rawPhrase the raw (un-analyzed) phrase text, as carried by the {@code RowFilter} expression
+     * @param tokens the phrase tokens produced by the query analyzer, in phrase order
+     * @param positions the token position of each token (accumulated position increments), parallel to
+     *                  {@code tokens}
+     * @throws org.apache.cassandra.exceptions.InvalidRequestException if the phrase is empty or exceeds
+     *         {@link PhraseQueries#MAX_PHRASE_TOKENS}
+     */
+    public Expression phrase(ByteBuffer rawPhrase, List<ByteBuffer> tokens, int[] positions)
+    {
+        queryPhrase = new PhraseQueries.Tokens(tokens, positions);
+        PhraseQueries.validateQueryPhrase(queryPhrase, context.getColumnName());
+
+        operation = Op.PHRASE;
+        lower = new Bound(rawPhrase, validator, true);
+        upper = lower;
+        phraseTokens = new ArrayList<>(tokens.size());
+        for (ByteBuffer token : tokens)
+            phraseTokens.add(new Value(token, validator));
+        phraseOffsets = new int[positions.length];
+        for (int i = 0; i < positions.length; i++)
+            phraseOffsets[i] = positions[i] - positions[0];
+        return this;
+    }
+
+    /**
+     * For {@link Op#PHRASE} expressions, the query-analyzed phrase tokens (raw + encoded), in phrase order.
+     */
+    public List<Value> getPhraseTokens()
+    {
+        assert operation == Op.PHRASE : "Phrase tokens requested for operation " + operation;
+        return phraseTokens;
+    }
+
+    /**
+     * For {@link Op#PHRASE} expressions, the normalized position offset of each query token within the phrase,
+     * parallel to {@link #getPhraseTokens()} ({@code [0] == 0}; position increments preserved).
+     */
+    public int[] getPhraseOffsets()
+    {
+        assert operation == Op.PHRASE : "Phrase offsets requested for operation " + operation;
+        return phraseOffsets;
+    }
+
     // VSTODO seems like we could optimize for CompositeType here since we know we have a key match
     public boolean isSatisfiedBy(ByteBuffer columnValue)
     {
@@ -330,6 +396,13 @@ public class Expression
             logger.error(context.logMessage("Value is not valid for indexed column {} with {}"), context.getColumnName(), validator);
             return false;
         }
+
+        // Phrase post-filter (the FilterTree correctness backstop, opensearch-catchup W3-phrase): re-analyze the
+        // stored value with the INDEX analyzer (tracking positions) and check position-respecting adjacency
+        // against the query-analyzed phrase carried by this expression. This makes the index-side
+        // approximations (e.g. the plain token intersection used for position-less segments and memtables) safe.
+        if (operation == Op.PHRASE)
+            return PhraseQueries.matches(PhraseQueries.analyze(analyzerFactory, columnValue), queryPhrase);
 
         Value value = new Value(columnValue, validator);
 

@@ -89,6 +89,7 @@ import org.apache.cassandra.index.sai.disk.StorageAttachedIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
+import org.apache.cassandra.index.sai.utils.PhraseQueries;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.index.sai.view.View;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -848,6 +849,12 @@ public class StorageAttachedIndex implements Index
         List<ByteBuffer> queriedTokens = analyze(indexContext.getQueryAnalyzerFactory(), queriedValue);
 
         return Optional.of(new Analyzer() {
+            /**
+             * Memoized position-aware analysis of the queried value as a phrase (only computed if
+             * {@link #phraseMatches} is actually used, i.e. for {@link Operator#PHRASE} expressions).
+             */
+            private volatile PhraseQueries.Tokens queriedPhrase;
+
             @Override
             public List<ByteBuffer> indexedTokens(ByteBuffer value)
             {
@@ -858,6 +865,18 @@ public class StorageAttachedIndex implements Index
             public List<ByteBuffer> queriedTokens()
             {
                 return queriedTokens;
+            }
+
+            @Override
+            public boolean phraseMatches(ByteBuffer indexedValue)
+            {
+                if (indexedValue == null)
+                    return false;
+                PhraseQueries.Tokens phrase = queriedPhrase;
+                if (phrase == null)
+                    queriedPhrase = phrase = PhraseQueries.analyze(indexContext.getQueryAnalyzerFactory(), queriedValue);
+                return PhraseQueries.matches(PhraseQueries.analyze(indexContext.getAnalyzerFactory(), indexedValue),
+                                             phrase);
             }
         });
     }

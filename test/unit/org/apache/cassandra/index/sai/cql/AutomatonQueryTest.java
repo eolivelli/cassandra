@@ -355,11 +355,15 @@ public class AutomatonQueryTest extends SAITester
                              "SELECT pk FROM %s WHERE v : any('quick')");
         assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_ANALYZER_MATCHES_MESSAGE, 'v'),
                              "SELECT pk FROM %s WHERE v : all('quick')");
+        // phrase (opensearch-catchup W3-phrase) also needs an analyzed index (with positions)
+        assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_PHRASE_MESSAGE, 'v'),
+                             "SELECT pk FROM %s WHERE v : phrase('quick fox')");
 
-        // unknown function names list the full supported set
+        // unknown function names list the full supported set (phrase used to be the unknown-name example here
+        // until it became a real pseudo-function, W3-phrase)
         assertInvalidMessage(String.format(AnalyzerFunctionRelation.UNKNOWN_FUNCTION_ERROR,
-                                           "phrase", 'v', "phrase", String.join(", ", AnalyzerFunctionRelation.SUPPORTED_FUNCTIONS)),
-                             "SELECT pk FROM %s WHERE v : phrase('quick')");
+                                           "near", 'v', "near", String.join(", ", AnalyzerFunctionRelation.SUPPORTED_FUNCTIONS)),
+                             "SELECT pk FROM %s WHERE v : near('quick')");
     }
 
     @Test

@@ -828,6 +828,13 @@ public enum CassandraRelevantProperties
      */
     SAI_MAX_AUTOMATON_EXPANSIONS("cassandra.sai.max_automaton_expansions", "8192"),
     SAI_MAX_FROZEN_TERM_SIZE("cassandra.sai.max_frozen_term_size_kb", "8"),
+
+    /**
+     * Maximum number of analyzed tokens a {@code col : phrase('...')} query may contain. Longer phrases are
+     * rejected with an {@link org.apache.cassandra.exceptions.InvalidRequestException}. Read at query time
+     * (opensearch-catchup W3-phrase, text-queries Area 2).
+     */
+    SAI_MAX_PHRASE_TOKENS("cassandra.sai.max_phrase_tokens", "64"),
     SAI_MAX_STRING_TERM_SIZE("cassandra.sai.max_string_term_size_kb", "8"),
     SAI_MAX_VECTOR_TERM_SIZE("cassandra.sai.max_vector_term_size_kb", "16"),
 

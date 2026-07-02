@@ -45,6 +45,7 @@ import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.cassandra.index.sai.utils.PhraseQueries;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.serializers.ListSerializer;
 import org.apache.cassandra.service.ClientWarn;
@@ -1560,6 +1561,11 @@ public abstract class SingleColumnRestriction implements SingleRestriction
             if (otherRestriction instanceof MatchAnyRestriction)
                 throw invalidRequest(MatchAnyRestriction.CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
 
+            // PHRASE (': phrase()') has positional adjacency semantics, so it cannot be folded into the
+            // AND-of-tokens value list either (opensearch-catchup W3-phrase).
+            if (otherRestriction instanceof PhraseRestriction)
+                throw invalidRequest(PhraseRestriction.CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
+
             List<Term> otherValues = otherRestriction instanceof AnalyzerMatchesRestriction
                                    ? ((AnalyzerMatchesRestriction) otherRestriction).getValues()
                                    : List.of(((EQRestriction) otherRestriction).term);
@@ -1673,6 +1679,9 @@ public abstract class SingleColumnRestriction implements SingleRestriction
                 return new MatchAnyRestriction(columnDef, newValues);
             }
 
+            if (otherRestriction instanceof PhraseRestriction)
+                throw invalidRequest(PhraseRestriction.CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
+
             if (otherRestriction.isAnalyzerMatches())
                 throw invalidRequest(CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
 
@@ -1683,6 +1692,132 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         protected boolean isSupportedBy(Index index)
         {
             return index.supportsExpression(columnDef, Operator.MATCH_ANY);
+        }
+    }
+
+    /**
+     * A restriction produced by the {@code col : phrase('...')} pseudo-function relation
+     * ({@link org.apache.cassandra.cql3.AnalyzerFunctionRelation}, opensearch-catchup W3-phrase, text-queries
+     * Area 2): Lucene {@code match_phrase}-style exact-adjacency matching over an analyzed index that stores
+     * token positions ({@code 'index_positions': 'true'}). Each phrase becomes an independent
+     * {@link Operator#PHRASE} row filter expression carrying the raw phrase text; analysis happens wherever the
+     * phrase is evaluated.
+     */
+    public static final class PhraseRestriction extends SingleColumnRestriction
+    {
+        public static final String CANNOT_BE_MERGED_ERROR =
+        "%s cannot be restricted by both ': phrase()' and other operators";
+        public static final String CANNOT_BE_MERGED_WITH_MATCHES_ERROR =
+        "%s cannot be restricted by both ': phrase()' and other analyzer matching operators (: / all() / any()) " +
+        "in the same conjunction; combine them with OR, or use separate columns";
+
+        private final List<Term> values;
+
+        public PhraseRestriction(ColumnMetadata columnDef, Term value)
+        {
+            this(columnDef, Collections.singletonList(value));
+        }
+
+        public PhraseRestriction(ColumnMetadata columnDef, List<Term> values)
+        {
+            super(columnDef);
+            // Same reasoning as AnalyzerMatchesRestriction: fail early with a helpful message.
+            if (columnDef.isClusteringColumn())
+                throw invalidRequest(AnalyzerMatchesRestriction.CANNOT_BE_RESTRICTED_BY_CLUSTERING_ERROR, columnDef.name);
+            this.values = values;
+        }
+
+        @Override
+        public boolean isAnalyzerMatches()
+        {
+            // PHRASE belongs to the analyzer-match family: it is only computable through an analyzed index.
+            // AND-merging with the other analyzer-match restrictions is rejected explicitly in the doMergeWith
+            // implementations.
+            return true;
+        }
+
+        List<Term> getValues()
+        {
+            return values;
+        }
+
+        @Override
+        public void addFunctionsTo(List<Function> functions)
+        {
+            for (Term value : values)
+                value.addFunctionsTo(functions);
+        }
+
+        @Override
+        MultiColumnRestriction toMultiColumnRestriction()
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void addToRowFilter(RowFilter.Builder filter,
+                                   IndexRegistry indexRegistry,
+                                   QueryOptions options,
+                                   ANNOptions annOptions,
+                                   IndexHints indexHints)
+        {
+            for (Term value : values)
+            {
+                RowFilter.SimpleExpression expression = filter.add(columnDef, Operator.PHRASE, value.bindAndGet(options));
+                // Analyze eagerly (the expression's analyzer memoizes the queried tokens anyway) so that empty
+                // and over-long phrases fail here, at the coordinator, with a clear InvalidRequestException.
+                Index.Analyzer analyzer = expression.analyzer();
+                if (analyzer != null)
+                {
+                    List<ByteBuffer> tokens = analyzer.queriedTokens();
+                    if (tokens == null || tokens.isEmpty())
+                        throw invalidRequest(PhraseQueries.EMPTY_PHRASE_ERROR, columnDef.name);
+                    if (tokens.size() > PhraseQueries.MAX_PHRASE_TOKENS)
+                        throw invalidRequest(PhraseQueries.TOO_MANY_PHRASE_TOKENS_ERROR,
+                                             columnDef.name, tokens.size(), PhraseQueries.MAX_PHRASE_TOKENS);
+                }
+            }
+        }
+
+        @Override
+        public MultiClusteringBuilder appendTo(MultiClusteringBuilder builder, QueryOptions options)
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString()
+        {
+            return String.format("PHRASE(%s)", values);
+        }
+
+        /**
+         * Merges this restriction with another restriction. Only called for conjunctive restrictions. Two phrase
+         * restrictions on the same column keep their independent semantics: each phrase stays a separate row
+         * filter expression and the expressions are intersected (ANDed).
+         */
+        @Override
+        public SingleRestriction doMergeWith(SingleRestriction otherRestriction)
+        {
+            if (otherRestriction instanceof PhraseRestriction)
+            {
+                List<Term> otherValues = ((PhraseRestriction) otherRestriction).getValues();
+                List<Term> newValues = new ArrayList<>(values.size() + otherValues.size());
+                newValues.addAll(values);
+                newValues.addAll(otherValues);
+                return new PhraseRestriction(columnDef, newValues);
+            }
+
+            if (otherRestriction.isAnalyzerMatches())
+                throw invalidRequest(CANNOT_BE_MERGED_WITH_MATCHES_ERROR, columnDef.name);
+
+            throw invalidRequest(CANNOT_BE_MERGED_ERROR, columnDef.name);
+        }
+
+        @Override
+        protected boolean isSupportedBy(Index index)
+        {
+            return index.supportsExpression(columnDef, Operator.PHRASE);
         }
     }
 

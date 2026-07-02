@@ -49,6 +49,10 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
  *   <li>{@code any(text)} — OR-of-tokens semantics ({@link Operator#MATCH_ANY});</li>
  *   <li>{@code any(text, n)} — reserved for minimum_should_match (N-of-M); only {@code n = 1} (equivalent to
  *       {@code any(text)}) is currently accepted, {@code n > 1} is rejected with a clear message;</li>
+ *   <li>{@code phrase(text[, slop])} — Lucene {@code match_phrase}-style exact-adjacency matching over an
+ *       analyzed index with stored token positions ({@code 'index_positions': 'true'},
+ *       {@link Operator#PHRASE}, opensearch-catchup W3-phrase); only {@code slop = 0} (the default) is
+ *       currently accepted, sloppy matching is rejected with a clear message;</li>
  *   <li>{@code wildcard(pattern)} — Lucene-style wildcard matching ({@code *}/{@code ?}/{@code \} escapes,
  *       {@link Operator#WILDCARD}); requires a non-analyzed index (opensearch-catchup W3-T8);</li>
  *   <li>{@code regexp(pattern)} — anchored Lucene {@code RegExp} matching ({@link Operator#REGEXP}); requires a
@@ -61,7 +65,7 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.invalidReq
 public final class AnalyzerFunctionRelation extends Relation
 {
     /** The pseudo-function names known today, in the order they should be listed in error messages. */
-    public static final List<String> SUPPORTED_FUNCTIONS = List.of("any", "all", "wildcard", "regexp", "fuzzy");
+    public static final List<String> SUPPORTED_FUNCTIONS = List.of("any", "all", "phrase", "wildcard", "regexp", "fuzzy");
 
     public static final String UNKNOWN_FUNCTION_ERROR =
         "Unknown analyzer matching function '%s' in '%s : %s(...)'. Supported functions are: %s. " +
@@ -79,6 +83,13 @@ public final class AnalyzerFunctionRelation extends Relation
         "The maxEdits argument of '%s : fuzzy(...)' must be an integer literal.";
     public static final String MAX_EDITS_INVALID_ERROR =
         "The maxEdits argument of '%s : fuzzy(...)' must be 1 or 2, but got %s.";
+    public static final String SLOP_NOT_A_CONSTANT_ERROR =
+        "The slop argument of '%s : phrase(...)' must be an integer literal.";
+    public static final String SLOP_INVALID_ERROR =
+        "The slop argument of '%s : phrase(...)' must be a non-negative integer, but got %s.";
+    public static final String SLOP_NOT_SUPPORTED_ERROR =
+        "Sloppy phrase matching is not supported yet for '%s : phrase(...)' (got slop %d). " +
+        "Only exact adjacency, i.e. phrase(<text>) and phrase(<text>, 0), is currently supported.";
 
     private final ColumnIdentifier entity;
     private final String functionName;
@@ -101,6 +112,7 @@ public final class AnalyzerFunctionRelation extends Relation
         switch (functionName)
         {
             case "any": return Operator.MATCH_ANY;
+            case "phrase": return Operator.PHRASE;
             case "wildcard": return Operator.WILDCARD;
             case "regexp": return Operator.REGEXP;
             case "fuzzy": return Operator.FUZZY;
@@ -143,11 +155,15 @@ public final class AnalyzerFunctionRelation extends Relation
             && args.size() != 1)
             throw invalidRequest(WRONG_ARGUMENT_COUNT_ERROR, functionName, entity, "exactly 1 argument", args.size());
 
-        if (("any".equals(functionName) || "fuzzy".equals(functionName)) && (args.isEmpty() || args.size() > 2))
+        if (("any".equals(functionName) || "fuzzy".equals(functionName) || "phrase".equals(functionName))
+            && (args.isEmpty() || args.size() > 2))
             throw invalidRequest(WRONG_ARGUMENT_COUNT_ERROR, functionName, entity, "1 or 2 arguments", args.size());
 
         if ("any".equals(functionName) && args.size() == 2)
             validateMinimumShouldMatch(args.get(1));
+
+        if ("phrase".equals(functionName) && args.size() == 2)
+            validateSlop(args.get(1));
 
         ColumnMetadata columnDef = table.getExistingColumn(entity);
 
@@ -184,6 +200,34 @@ public final class AnalyzerFunctionRelation extends Relation
 
         if (minimumShouldMatch > 1)
             throw invalidRequest(MIN_SHOULD_MATCH_NOT_SUPPORTED_ERROR, entity, minimumShouldMatch);
+    }
+
+    /**
+     * Validates the optional slop argument of {@code phrase(text, slop)}. The grammar and this relation are
+     * ready for sloppy (within-edit-distance) phrase matching, but the index-side verification only implements
+     * exact adjacency today, so any slop other than 0 is rejected with a clear message
+     * (opensearch-catchup W3-phrase; sloppy matching is a possible phase-2).
+     */
+    private void validateSlop(Term.Raw raw)
+    {
+        if (!(raw instanceof Constants.Literal))
+            throw invalidRequest(SLOP_NOT_A_CONSTANT_ERROR, entity);
+
+        int slop;
+        try
+        {
+            slop = Integer.parseInt(raw.getText());
+        }
+        catch (NumberFormatException e)
+        {
+            throw invalidRequest(SLOP_INVALID_ERROR, entity, raw.getText());
+        }
+
+        if (slop < 0)
+            throw invalidRequest(SLOP_INVALID_ERROR, entity, raw.getText());
+
+        if (slop > 0)
+            throw invalidRequest(SLOP_NOT_SUPPORTED_ERROR, entity, slop);
     }
 
     /**
@@ -238,6 +282,13 @@ public final class AnalyzerFunctionRelation extends Relation
         Term term = validate(table, boundNames);
         int maxEdits = operator == Operator.FUZZY ? validateMaxEdits() : 0;
         return new SingleColumnRestriction.PatternFunctionRestriction(table.getExistingColumn(entity), operator, term, maxEdits);
+    }
+
+    @Override
+    protected Restriction newPhraseRestriction(TableMetadata table, VariableSpecifications boundNames)
+    {
+        Term term = validate(table, boundNames);
+        return new SingleColumnRestriction.PhraseRestriction(table.getExistingColumn(entity), term);
     }
 
     @Override
