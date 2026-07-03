@@ -28,6 +28,7 @@ import org.junit.Test;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
@@ -39,6 +40,8 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -531,11 +534,12 @@ public class AggregationPushdownExactTest extends SAITester
     }
 
     /**
-     * {@code SkipListMemtable} (and {@code ShardedSkipListMemtable}) fold the raw
-     * {@code EncodingStats.minLocalDeletionTime} of every update into {@code getMinLocalDeletionTime()}, and an
-     * update without any deletion carries the "no deletion" 2015 serialization epoch rather than
-     * {@code Long.MAX_VALUE}: the staleness tombstone signal must normalize the epoch, or those memtables read as
-     * tombstone-bearing after their first insert and permanently defeat the prove-clean fast path.
+     * {@code SkipListMemtable} (and {@code ShardedSkipListMemtable}) fold the per-update
+     * {@code EncodingStats.minLocalDeletionTime} into {@code getMinLocalDeletionTime()} epoch-aware: an update
+     * without any deletion carries the "no deletion" 2015 serialization epoch rather than {@code Long.MAX_VALUE}
+     * and must not lower the minimum, or those memtables read as tombstone-bearing after their first insert and
+     * permanently defeat the prove-clean fast path (while a genuine deletion must still lower it — see
+     * {@link #testSkipListMemtablePartitionDeletionDetected}).
      */
     @Test
     public void testSkipListMemtableAppendOnlyProveClean()
@@ -559,6 +563,63 @@ public class AggregationPushdownExactTest extends SAITester
         conflictScansBefore = GroupScanExecutor.exactConflictScans();
         assertExactAgreesWithGroundTruth();
         assertThat(GroupScanExecutor.exactConflictScans()).isGreaterThan(conflictScansBefore);
+    }
+
+    /**
+     * A partition deletion is invisible to the memtable <em>index</em> (the write-path indexer only initializes
+     * the index for it, so neither {@code updateCount()} nor {@code removalCount()} moves): the only signal that
+     * can divert the shadowed postings is the memtable minimum local deletion time. The skiplist memtables fold
+     * per-update {@code EncodingStats} minima; a raw fold would let the first deletion-free insert pin the min at
+     * the "no deletion" 2015 epoch so that the later deletion's actual local deletion time never lowers it, and
+     * exact mode would count the deleted row. Covers both skiplist implementations where the storage compatibility
+     * mode allows declaring them in schema (sharded memtables are CC5-only; the shard fold itself is unit-tested
+     * for every mode by {@code MemtableMinLocalDeletionTimeTest}).
+     */
+    @Test
+    public void testSkipListMemtablePartitionDeletionDetected()
+    {
+        StorageCompatibilityMode compatibilityMode = DatabaseDescriptor.getStorageCompatibilityMode();
+        boolean skipSharded = compatibilityMode != null && compatibilityMode.isBefore(CassandraVersion.CASSANDRA_5_0.major);
+        String[] memtables = skipSharded ? new String[]{ "skiplist" } : new String[]{ "skiplist", "skiplist_sharded" };
+        for (String memtable : memtables)
+        {
+            createTable("CREATE TABLE %s (pk int, ck int, category text, PRIMARY KEY (pk, ck))" +
+                        " WITH memtable = '" + memtable + "'");
+            createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+            disableCompaction();
+            // The deletion-free inserts must NOT pin the memtable min local deletion time at the epoch...
+            execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'a')");
+            execute("INSERT INTO %s (pk, ck, category) VALUES (2, 0, 'b')");
+            // ... so that this partition deletion (no clustering: never reaches the memtable index counters)
+            // lowers it and trips the tombstone signal
+            execute("DELETE FROM %s WHERE pk = 1");
+
+            long conflictScansBefore = GroupScanExecutor.exactConflictScans();
+            assertRows(execute(EXACT_QUERY), row("b", 1L));
+            assertThat(GroupScanExecutor.exactConflictScans()).isGreaterThan(conflictScansBefore);
+            assertExactAgreesWithGroundTruth();
+        }
+    }
+
+    /** Same as {@link #testSkipListMemtablePartitionDeletionDetected} for a range tombstone. */
+    @Test
+    public void testSkipListMemtableRangeTombstoneDetected()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, category text, PRIMARY KEY (pk, ck))" +
+                    " WITH memtable = 'skiplist'");
+        createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+        disableCompaction();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'a')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 1, 'a')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (2, 0, 'b')");
+        // Range tombstone covering both rows of pk 1; like partition deletions, range tombstones never reach the
+        // memtable index counters
+        execute("DELETE FROM %s WHERE pk = 1 AND ck >= 0");
+
+        long conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        assertRows(execute(EXACT_QUERY), row("b", 1L));
+        assertThat(GroupScanExecutor.exactConflictScans()).isGreaterThan(conflictScansBefore);
+        assertExactAgreesWithGroundTruth();
     }
 
     /**

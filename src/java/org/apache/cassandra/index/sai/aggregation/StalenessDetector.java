@@ -51,12 +51,12 @@ import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
  *   {@link Memtable#getMinLocalDeletionTime()}, which is fed by the {@code EncodingStats} of every applied update
  *   and therefore reflects deletions and TTLs that never reach the memtable <em>index</em> (SAI memtable indexes
  *   never see partition deletions or range tombstones: the write-path indexer only initializes the index for
- *   them). Two values mean "no deletion": {@code Long.MAX_VALUE} (nothing applied / implementations that merge
- *   with {@link EncodingStats#mergeMinLocalDeletionTime}), and the {@link EncodingStats#NO_STATS} local deletion
- *   time (the 2015 serialization epoch): {@code SkipListMemtable}/{@code ShardedSkipListMemtable} fold the raw
- *   {@code EncodingStats#minLocalDeletionTime} of every update, and an update without any deletion or TTL carries
- *   the epoch value, so without this normalization those memtables would read as tombstone-bearing after their
- *   first insert and permanently defeat the prove-clean fast path.</li>
+ *   them). {@code Long.MAX_VALUE} means "no deletion or TTL was applied": {@code TrieMemtable} merges with
+ *   {@link EncodingStats#mergeMinLocalDeletionTime}, and {@code SkipListMemtable}/{@code ShardedSkipListMemtable}
+ *   fold each update's {@code EncodingStats#minLocalDeletionTime} epoch-aware (skipping the
+ *   {@link EncodingStats#NO_STATS} "no deletion" 2015 epoch carried by deletion-free updates, which would
+ *   otherwise pin the minimum below any genuine deletion's local deletion time). Any other value is treated as a
+ *   tombstone signal.</li>
  *   <li><b>in-place mutations</b> (memtables only): the {@link MemtableIndex#updateCount()}/
  *   {@link MemtableIndex#removalCount()} write-path counters. Row-level updates and deletes of memtable-resident
  *   rows are applied in place by the memtable index (the write path passes the old value), so the memtable index is
@@ -112,17 +112,16 @@ public class StalenessDetector
 
     /**
      * Whether the given memtable minimum local deletion time indicates that some deletion (cell, row, range or
-     * partition) or TTL was applied. {@code Long.MAX_VALUE} means nothing was applied (or every applied update was
-     * deletion-free, for implementations that merge with {@link EncodingStats#mergeMinLocalDeletionTime});
-     * the {@link EncodingStats#NO_STATS} local deletion time (the 2015 serialization epoch) is the raw "no
-     * deletion" default folded in by {@code SkipListMemtable}/{@code ShardedSkipListMemtable} for every update and
-     * must be normalized to "no deletion" as well (a genuine deletion always carries its actual, current local
-     * deletion time).
+     * partition) or TTL was applied. {@code Long.MAX_VALUE} means nothing was applied or every applied update was
+     * deletion-free: all memtable implementations fold per-update {@code EncodingStats} minima epoch-aware
+     * ({@code TrieMemtable} via {@link EncodingStats#mergeMinLocalDeletionTime}, the skiplist memtables by
+     * skipping the {@link EncodingStats#NO_STATS} "no deletion" default of deletion-free updates), so any other
+     * value — including the 2015 serialization epoch, should a genuine deletion actually carry it — is
+     * conservatively treated as a tombstone signal.
      */
     static boolean hasTombstoneSignal(long minLocalDeletionTime)
     {
-        return minLocalDeletionTime != Long.MAX_VALUE
-               && minLocalDeletionTime != EncodingStats.NO_STATS.minLocalDeletionTime;
+        return minLocalDeletionTime != Long.MAX_VALUE;
     }
 
     /**

@@ -47,6 +47,7 @@ import org.apache.cassandra.db.partitions.BTreePartitionUpdate;
 import org.apache.cassandra.db.partitions.BTreePartitionUpdater;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Bounds;
@@ -197,7 +198,13 @@ public class SkipListMemtable extends AbstractAllocatorMemtable
 
         BTreePartitionUpdater updater = previous.addAll(BTreePartitionUpdate.asBTreeUpdate(update), cloner, opGroup, indexer);
         updateMin(minTimestamp, update.stats().minTimestamp);
-        updateMin(minLocalDeletionTime, update.stats().minLocalDeletionTime);
+        // Epoch-aware fold (mirrors EncodingStats.mergeMinLocalDeletionTime): an update without any deletion or
+        // TTL carries the "no deletion" 2015 serialization epoch, which is smaller than any real local deletion
+        // time. Folding it raw would pin the memtable minimum at the epoch on the first deletion-free insert,
+        // hiding the actual deletion time of any later tombstone; skipping it keeps Long.MAX_VALUE genuinely
+        // meaning "no deletion or TTL was applied" (as TrieMemtable already guarantees).
+        if (update.stats().minLocalDeletionTime != EncodingStats.NO_STATS.minLocalDeletionTime)
+            updateMin(minLocalDeletionTime, update.stats().minLocalDeletionTime);
         liveDataSize.addAndGet(initialSize + updater.dataSize);
         columnsCollector.update(update.columns());
         statsCollector.update(update.stats());
