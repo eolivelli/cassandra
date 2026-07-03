@@ -460,6 +460,33 @@ public class NestedElementQueryTest extends SAITester
     }
 
     @Test
+    public void testRejectedOnPrimaryKeyColumns()
+    {
+        // CONTAINS ELEMENT groups are evaluated by the row filter and can never restrict the partition key or
+        // clustering: they must be rejected with a clean invalid-request error (never an UnsupportedOperationException
+        // from the key/clustering bounds machinery), with and without ALLOW FILTERING.
+
+        // frozen-collection partition key
+        String type = createPersonType();
+        createTable("CREATE TABLE %s (pk frozen<list<frozen<" + type + ">>> PRIMARY KEY, v int)");
+        assertInvalidThrowMessage("CONTAINS ELEMENT restrictions are only supported on regular and static columns, cannot restrict pk",
+                                  InvalidRequestException.class,
+                                  "SELECT v FROM %s WHERE pk CONTAINS ELEMENT (city = 'Paris')");
+        assertInvalidThrowMessage("CONTAINS ELEMENT restrictions are only supported on regular and static columns, cannot restrict pk",
+                                  InvalidRequestException.class,
+                                  "SELECT v FROM %s WHERE pk CONTAINS ELEMENT (city = 'Paris') ALLOW FILTERING");
+
+        // frozen-collection clustering column
+        createTable("CREATE TABLE %s (k int, ck frozen<list<frozen<" + type + ">>>, v int, PRIMARY KEY (k, ck))");
+        assertInvalidThrowMessage("CONTAINS ELEMENT restrictions are only supported on regular and static columns, cannot restrict ck",
+                                  InvalidRequestException.class,
+                                  "SELECT v FROM %s WHERE k = 0 AND ck CONTAINS ELEMENT (city = 'Paris')");
+        assertInvalidThrowMessage("CONTAINS ELEMENT restrictions are only supported on regular and static columns, cannot restrict ck",
+                                  InvalidRequestException.class,
+                                  "SELECT v FROM %s WHERE k = 0 AND ck CONTAINS ELEMENT (city = 'Paris') ALLOW FILTERING");
+    }
+
+    @Test
     public void testElementRemainsUsableAsIdentifier()
     {
         // ELEMENT is an unreserved keyword: columns (and UDT fields) named 'element' keep working

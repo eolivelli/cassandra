@@ -2366,6 +2366,12 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         {
             super(columnDef);
             assert !subPredicates.isEmpty();
+            // CONTAINS ELEMENT groups are evaluated by the row filter; they cannot be turned into partition key
+            // bounds or clusterings, so reject them on primary key columns with a clean error rather than
+            // letting the key/clustering restriction machinery hit appendTo (which throws) or silently drop them.
+            checkFalse(columnDef.isPrimaryKeyColumn(),
+                       "CONTAINS ELEMENT restrictions are only supported on regular and static columns, cannot restrict %s",
+                       columnDef.name);
             this.subPredicates = subPredicates;
             this.elementType = RowFilter.NestedExpression.elementType(columnDef);
         }
