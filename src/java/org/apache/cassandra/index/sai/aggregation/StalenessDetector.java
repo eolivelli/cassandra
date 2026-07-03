@@ -20,10 +20,12 @@ package org.apache.cassandra.index.sai.aggregation;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.plan.QueryView;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -42,14 +44,19 @@ import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
  * <ul>
  *   <li><b>primary key range</b>: sstable {@code first}/{@code last} keys; memtable
  *   {@link Memtable#minPartitionKey()}/{@link Memtable#maxPartitionKey()}. An unknown range is treated as covering
- *   the whole ring.</li>
+ *   the whole ring (except for memtables captured as provably empty, which cover nothing).</li>
  *   <li><b>tombstones</b>: {@link SSTableReader#mayHaveTombstones()} (from {@code StatsMetadata}: its
  *   {@code minLocalDeletionTime} is only set when some cell/row/range/partition deletion or TTL was written, so it
  *   also conservatively covers TTL data that may expire); for memtables,
  *   {@link Memtable#getMinLocalDeletionTime()}, which is fed by the {@code EncodingStats} of every applied update
  *   and therefore reflects deletions and TTLs that never reach the memtable <em>index</em> (SAI memtable indexes
  *   never see partition deletions or range tombstones: the write-path indexer only initializes the index for
- *   them).</li>
+ *   them). Two values mean "no deletion": {@code Long.MAX_VALUE} (nothing applied / implementations that merge
+ *   with {@link EncodingStats#mergeMinLocalDeletionTime}), and the {@link EncodingStats#NO_STATS} local deletion
+ *   time (the 2015 serialization epoch): {@code SkipListMemtable}/{@code ShardedSkipListMemtable} fold the raw
+ *   {@code EncodingStats#minLocalDeletionTime} of every update, and an update without any deletion or TTL carries
+ *   the epoch value, so without this normalization those memtables would read as tombstone-bearing after their
+ *   first insert and permanently defeat the prove-clean fast path.</li>
  *   <li><b>in-place mutations</b> (memtables only): the {@link MemtableIndex#updateCount()}/
  *   {@link MemtableIndex#removalCount()} write-path counters. Row-level updates and deletes of memtable-resident
  *   rows are applied in place by the memtable index (the write path passes the old value), so the memtable index is
@@ -62,6 +69,27 @@ import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
  * per-key by the sstable bloom filter (no false negatives) when available, by key range containment otherwise
  * (memtables). Non-conflicted postings are provably the only and newest version of their row and can be aggregated
  * straight from the index; conflicted ones must be verified by materializing the reconciled row.
+ * <p>
+ * <b>Concurrent writes (seqlock-style post-validation)</b>: sstables are immutable, but memtables keep taking
+ * writes while a scan runs, and the memtable trie iterators are live (weakly consistent), so a write racing the
+ * scan can surface rows the analysis never saw (e.g. an update {@code K: 'a' -> 'b'} whose old value sits in an
+ * sstable counted by the fast path would double-count {@code K}). To keep exactness, the analysis captures a
+ * per-memtable fingerprint at {@link #analyze} time ({@link Memtable#operationCount()}, the raw
+ * {@link Memtable#getMinLocalDeletionTime()}, min/max partition keys, the index insertion/update/removal counters
+ * and index emptiness); after the scan the caller re-reads and compares via {@link Analysis#memtablesChanged()},
+ * and on any delta reruns the scan with {@link Analysis#divertAll()} (every posting resolved through the
+ * reconciling read path, which is exact under any interleaving since diverted keys are deduplicated and each read
+ * once in its reconciled, current state). Memtables captured with an empty index are never iterated by the scan
+ * (the captured verdict is used, not a live re-check), which is exact by serialization: nothing of theirs is
+ * counted, so a write racing the scan is simply read as not-yet-applied.
+ * <p>
+ * <b>Residual window</b>: memtable implementations publish their operation/stats counters immediately <em>after</em>
+ * the trie content becomes visible to readers (e.g. {@code TrieMemtable.MemtableShard#put} merges
+ * {@code shard.stats} and bumps {@code currentOperations} in a finally block right after {@code data.apply}), so a
+ * writer descheduled between publishing content and publishing the counters for the whole duration of the scan
+ * could theoretically evade the post-validation. The window is a few instructions wide under a write lock and the
+ * validation runs after the entire merge phase; closing it fully would require restructuring the memtable write
+ * path (incrementing a sequence before and after the trie mutation).
  */
 public class StalenessDetector
 {
@@ -69,7 +97,8 @@ public class StalenessDetector
      * Analyzes all the sources of the given query view. Note that this deliberately includes ALL the sstables and
      * memtables of the view fragment, not just the ones with content indexed for the grouped column: a
      * tombstone-only sstable (or memtable) has no index content, but its tombstones can still shadow indexed rows
-     * of the other sources.
+     * of the other sources. Memtables are captured even when provably empty, so that the scan can reuse the
+     * captured verdict instead of racily re-checking emptiness.
      */
     public static Analysis analyze(QueryView view)
     {
@@ -77,12 +106,23 @@ public class StalenessDetector
         for (SSTableReader sstable : view.viewFragment.sstables)
             sources.add(Source.forSSTable(sstable));
         for (MemtableIndex index : view.memtableIndexes)
-        {
-            Source source = Source.forMemtable(index);
-            if (source != null)
-                sources.add(source);
-        }
+            sources.add(Source.forMemtable(index));
         return new Analysis(sources);
+    }
+
+    /**
+     * Whether the given memtable minimum local deletion time indicates that some deletion (cell, row, range or
+     * partition) or TTL was applied. {@code Long.MAX_VALUE} means nothing was applied (or every applied update was
+     * deletion-free, for implementations that merge with {@link EncodingStats#mergeMinLocalDeletionTime});
+     * the {@link EncodingStats#NO_STATS} local deletion time (the 2015 serialization epoch) is the raw "no
+     * deletion" default folded in by {@code SkipListMemtable}/{@code ShardedSkipListMemtable} for every update and
+     * must be normalized to "no deletion" as well (a genuine deletion always carries its actual, current local
+     * deletion time).
+     */
+    static boolean hasTombstoneSignal(long minLocalDeletionTime)
+    {
+        return minLocalDeletionTime != Long.MAX_VALUE
+               && minLocalDeletionTime != EncodingStats.NO_STATS.minLocalDeletionTime;
     }
 
     /**
@@ -108,12 +148,37 @@ public class StalenessDetector
         @Nullable
         final SSTableReaderWithFilter filtered;
 
+        /** The memtable index of a memtable source ({@code null} for sstables), used for post-scan validation. */
+        @Nullable
+        final MemtableIndex index;
+        /**
+         * Whether the memtable was provably empty at capture time (no partitions at all: not even tombstones).
+         * An empty capture covers nothing (it does not overlap or contain anything) and is never scanned.
+         */
+        final boolean capturedEmpty;
+        /** Whether the memtable index had no indexed content at capture time; such memtables are never scanned. */
+        final boolean capturedIndexEmpty;
+        // Captured memtable fingerprint for the seqlock-style post-scan validation (zero for sstables)
+        final long capturedOperationCount;
+        final long capturedMinLocalDeletionTime;
+        final long capturedInsertionCount;
+        final long capturedUpdateCount;
+        final long capturedRemovalCount;
+
         private Source(Object owner,
                        DecoratedKey minKey,
                        DecoratedKey maxKey,
                        boolean mayHaveTombstones,
                        boolean inPlaceMutations,
-                       SSTableReaderWithFilter filtered)
+                       SSTableReaderWithFilter filtered,
+                       MemtableIndex index,
+                       boolean capturedEmpty,
+                       boolean capturedIndexEmpty,
+                       long capturedOperationCount,
+                       long capturedMinLocalDeletionTime,
+                       long capturedInsertionCount,
+                       long capturedUpdateCount,
+                       long capturedRemovalCount)
         {
             this.owner = owner;
             this.minKey = minKey;
@@ -121,6 +186,14 @@ public class StalenessDetector
             this.mayHaveTombstones = mayHaveTombstones;
             this.inPlaceMutations = inPlaceMutations;
             this.filtered = filtered;
+            this.index = index;
+            this.capturedEmpty = capturedEmpty;
+            this.capturedIndexEmpty = capturedIndexEmpty;
+            this.capturedOperationCount = capturedOperationCount;
+            this.capturedMinLocalDeletionTime = capturedMinLocalDeletionTime;
+            this.capturedInsertionCount = capturedInsertionCount;
+            this.capturedUpdateCount = capturedUpdateCount;
+            this.capturedRemovalCount = capturedRemovalCount;
         }
 
         static Source forSSTable(SSTableReader sstable)
@@ -130,28 +203,38 @@ public class StalenessDetector
                               sstable.last,
                               sstable.mayHaveTombstones(),
                               false,
-                              sstable instanceof SSTableReaderWithFilter ? (SSTableReaderWithFilter) sstable : null);
+                              sstable instanceof SSTableReaderWithFilter ? (SSTableReaderWithFilter) sstable : null,
+                              null, false, false, 0, 0, 0, 0, 0);
         }
 
         /**
-         * Builds the source of a memtable index, or {@code null} if its memtable provably contains nothing (no
-         * partitions at all: not even tombstones).
+         * Builds the source of a memtable index, capturing the fingerprint used both for the staleness verdicts
+         * and for the post-scan validation ({@link #changedSinceCapture()}). Every signal is read exactly once
+         * here: the scan must reuse the captured verdicts (via {@link Analysis#shouldScanMemtable}) rather than
+         * re-reading the live memtable, so that a write landing between analysis and scan cannot make the scan see
+         * data the analysis never accounted for.
          */
-        @Nullable
         static Source forMemtable(MemtableIndex index)
         {
             Memtable memtable = index.getMemtable();
             DecoratedKey minKey = memtable.minPartitionKey();
             DecoratedKey maxKey = memtable.maxPartitionKey();
+            long operationCount = memtable.operationCount();
             // Any deletion (cell, row, range or partition) or TTL applied to the memtable lowers its min local
-            // deletion time below the "no deletion" default. This is the only reliable memtable tombstone signal:
+            // deletion time below the "no deletion" defaults. This is the only reliable memtable tombstone signal:
             // partition deletions and range tombstones are invisible to the memtable *index*.
-            boolean tombstones = memtable.getMinLocalDeletionTime() != Long.MAX_VALUE;
+            long minLocalDeletionTime = memtable.getMinLocalDeletionTime();
+            boolean tombstones = hasTombstoneSignal(minLocalDeletionTime);
+            long insertions = index.insertionCount();
+            long updates = index.updateCount();
+            long removals = index.removalCount();
             // Defensive: negative counters mean the index implementation does not track mutations.
-            boolean mutated = index.updateCount() != 0 || index.removalCount() != 0;
-            if (minKey == null && maxKey == null && !tombstones && index.isEmpty())
-                return null;
-            return new Source(memtable, minKey, maxKey, tombstones, mutated, null);
+            boolean mutated = updates != 0 || removals != 0;
+            boolean indexEmpty = index.isEmpty();
+            boolean empty = minKey == null && maxKey == null && !tombstones && indexEmpty;
+            return new Source(memtable, minKey, maxKey, tombstones && !empty, mutated && !empty, null,
+                              index, empty, indexEmpty,
+                              operationCount, minLocalDeletionTime, insertions, updates, removals);
         }
 
         /** Whether this source may shadow its own postings (its tombstones/mutations may hide indexed rows). */
@@ -163,6 +246,8 @@ public class StalenessDetector
         /** Whether this source may contain the given partition key (bloom-checked for sstables, never a false no). */
         boolean mayContain(DecoratedKey key)
         {
+            if (capturedEmpty)
+                return false;
             if (minKey != null && key.compareTo(minKey) < 0)
                 return false;
             if (maxKey != null && key.compareTo(maxKey) > 0)
@@ -175,10 +260,33 @@ public class StalenessDetector
         /** Whether the key ranges of the two sources overlap (unknown ranges overlap everything). */
         boolean overlaps(Source other)
         {
+            if (capturedEmpty || other.capturedEmpty)
+                return false;
             if ((minKey != null && other.maxKey != null && minKey.compareTo(other.maxKey) > 0)
                 || (other.minKey != null && maxKey != null && other.minKey.compareTo(maxKey) > 0))
                 return false;
             return true;
+        }
+
+        /**
+         * Whether the memtable of this source changed since {@link #forMemtable} captured its fingerprint. Only
+         * meaningful for memtable sources whose index content was actually scanned: skipped memtables (captured
+         * empty index) never contribute anything to the scan, so a concurrent write to them is simply read as
+         * not-yet-applied, and sstables are immutable.
+         */
+        boolean changedSinceCapture()
+        {
+            if (index == null || capturedIndexEmpty)
+                return false;
+            Memtable memtable = (Memtable) owner;
+            return memtable.operationCount() != capturedOperationCount
+                   || memtable.getMinLocalDeletionTime() != capturedMinLocalDeletionTime
+                   || index.insertionCount() != capturedInsertionCount
+                   || index.updateCount() != capturedUpdateCount
+                   || index.removalCount() != capturedRemovalCount
+                   || index.isEmpty() != capturedIndexEmpty
+                   || !Objects.equals(memtable.minPartitionKey(), minKey)
+                   || !Objects.equals(memtable.maxPartitionKey(), maxKey);
         }
     }
 
@@ -190,10 +298,18 @@ public class StalenessDetector
         private final List<Source> sources;
         private final boolean provablyClean;
         private final long riskBits;
+        /** When true, every posting of every source is treated as conflicted (see {@link #divertAll()}). */
+        private final boolean divertAll;
 
         private Analysis(List<Source> sources)
         {
+            this(sources, false);
+        }
+
+        private Analysis(List<Source> sources, boolean divertAll)
+        {
             this.sources = sources;
+            this.divertAll = divertAll;
 
             boolean clean = true;
             boolean anyTombstones = false;
@@ -212,7 +328,7 @@ public class StalenessDetector
                     }
                 }
             }
-            this.provablyClean = clean;
+            this.provablyClean = clean && !divertAll;
             this.riskBits = (anyTombstones ? GroupScanExecutor.RISK_TOMBSTONES : 0)
                             | (anyOverlap ? GroupScanExecutor.RISK_OVERLAPPING_SOURCES : 0);
         }
@@ -244,6 +360,8 @@ public class StalenessDetector
          */
         public boolean needsPerKeyChecks(Object owner)
         {
+            if (divertAll)
+                return true;
             Source source = sourceFor(owner);
             if (source == null)
                 return true; // unknown source: be conservative
@@ -263,6 +381,8 @@ public class StalenessDetector
          */
         public boolean isConflicted(Object owner, DecoratedKey key)
         {
+            if (divertAll)
+                return true;
             Source source = sourceFor(owner);
             if (source == null || source.selfRisk())
                 return true;
@@ -272,6 +392,60 @@ public class StalenessDetector
                     return true;
             }
             return false;
+        }
+
+        /**
+         * Whether the analysis captured the given memtable index as one of its sources. Always true for the view
+         * the analysis was built from; a scan encountering an unknown memtable must divert all its postings into
+         * the conflict sink (the analysis cannot vouch for any of them).
+         */
+        public boolean knowsMemtable(MemtableIndex index)
+        {
+            return sourceFor(index.getMemtable()) != null;
+        }
+
+        /**
+         * Whether the scan should iterate the given memtable index, using the emptiness captured at
+         * {@link #analyze} time. The captured verdict is deliberately used instead of a live
+         * {@link MemtableIndex#isEmpty()} re-check: a write landing between analysis and scan must not make the
+         * scan iterate (and count, without conflict checks) a memtable the analysis proved empty and excluded.
+         * Skipping is exact by serialization: nothing of the memtable is counted, so the racing write is read as
+         * not-yet-applied. Unknown memtables (never captured) are conservatively scanned; the caller must divert
+         * all their postings.
+         */
+        public boolean shouldScanMemtable(MemtableIndex index)
+        {
+            Source source = sourceFor(index.getMemtable());
+            if (source == null)
+                return true; // unknown source: scan it, but only ever with all postings diverted
+            return !source.capturedIndexEmpty;
+        }
+
+        /**
+         * Seqlock-style post-scan validation: whether any scanned memtable changed since the analysis captured its
+         * fingerprint. When true, the scan may have raced a write in a way that double-counts (the live trie
+         * iterators can surface rows the captured key ranges/counters never accounted for) and must be rerun with
+         * {@link #divertAll()}.
+         */
+        public boolean memtablesChanged()
+        {
+            for (Source source : sources)
+            {
+                if (source.changedSinceCapture())
+                    return true;
+            }
+            return false;
+        }
+
+        /**
+         * A view of this analysis that treats every posting of every source as conflicted, preserving the captured
+         * per-memtable scan verdicts. Used to rerun a scan whose post-validation detected a racing memtable write:
+         * with every posting diverted, the result is assembled exclusively from deduplicated reconciling row reads
+         * and is exact under any further concurrent writes.
+         */
+        public Analysis divertAll()
+        {
+            return new Analysis(sources, true);
         }
 
         @Nullable

@@ -236,6 +236,21 @@ public class GroupScanExecutor
     private static final LongAdder exactConflictScans = new LongAdder();
     /** Number of possibly-stale rows materialized by exact-staleness scans for verification. */
     private static final LongAdder conflictRowsResolved = new LongAdder();
+    /**
+     * Number of exact-staleness scans whose seqlock-style post-validation detected a memtable write racing the
+     * scan and were rerun with every posting diverted (see {@link StalenessDetector.Analysis#memtablesChanged()}).
+     */
+    private static final LongAdder exactValidationReruns = new LongAdder();
+    /** Number of keys offered to conflict sinks; observes that overflowed scans short-circuit (tests only). */
+    private static final LongAdder conflictKeysOffered = new LongAdder();
+
+    /**
+     * Test seam: when set, runs after the {@link StalenessDetector} analysis (and the conflict sink decision) and
+     * before the scan iterators are built, allowing tests to deterministically interleave writes between the
+     * analysis and the scan.
+     */
+    @VisibleForTesting
+    static volatile Runnable afterStalenessAnalysisHook;
 
     @VisibleForTesting
     public static long exactCleanScans()
@@ -253,6 +268,24 @@ public class GroupScanExecutor
     public static long conflictRowsResolved()
     {
         return conflictRowsResolved.sum();
+    }
+
+    @VisibleForTesting
+    public static long exactValidationReruns()
+    {
+        return exactValidationReruns.sum();
+    }
+
+    @VisibleForTesting
+    public static long conflictKeysOffered()
+    {
+        return conflictKeysOffered.sum();
+    }
+
+    @VisibleForTesting
+    public static void setAfterStalenessAnalysisHook(Runnable hook)
+    {
+        afterStalenessAnalysisHook = hook;
     }
 
     /**
@@ -332,9 +365,16 @@ public class GroupScanExecutor
         ConflictSink stalenessSink = null;
         if (spec.exactStaleness())
         {
+            // Defensive: a memtable the analysis never captured cannot be vouched for and all its postings must be
+            // diverted, which requires a sink even when the rest of the view is provably clean. With the analysis
+            // built from this very view this is unreachable, but exactness must not depend on that.
+            boolean allMemtablesKnown = true;
+            for (MemtableIndex memtableIndex : view.memtableIndexes)
+                allMemtablesKnown &= analysis.knowsMemtable(memtableIndex);
+
             // Exact mode: when the view is provably clean, pure index math is exact and nothing else is needed.
             // Otherwise divert every possibly-stale posting into the conflict set for row-level verification.
-            if (analysis.provablyClean())
+            if (analysis.provablyClean() && allMemtablesKnown)
             {
                 exactCleanScans.increment();
             }
@@ -349,6 +389,10 @@ public class GroupScanExecutor
             // assume_immutable: no verification, only the tripwire warning
             riskBits = analysis.riskBits();
         }
+
+        Runnable analysisHook = afterStalenessAnalysisHook;
+        if (analysisHook != null)
+            analysisHook.run();
 
         // Metric aggregation over other columns (sum/avg/min/max/count): join the postings against the metric
         // columns' COLUMN_VALUES forward indexes for sstable rows. Memtables have no COLUMN_VALUES, so all memtable
@@ -376,37 +420,37 @@ public class GroupScanExecutor
                                        riskBits | MARKER_METRIC_INDEX_MISSING);
             }
         }
+        // Memtable emptiness is deliberately taken from the analysis capture (never re-read live): see
+        // StalenessDetector.Analysis#shouldScanMemtable.
         ConflictSink memtableDivert = null;
-        if (metricJoin != null && view.memtableIndexes.stream().anyMatch(index -> !index.isEmpty()))
+        if (metricJoin != null && view.memtableIndexes.stream().anyMatch(analysis::shouldScanMemtable))
             memtableDivert = stalenessSink != null ? stalenessSink : new ConflictSink(maxConflictRows);
 
         // All diverted keys (possibly-stale postings and, in metric scans, memtable postings) end up in a single
         // sink: they are deduplicated and resolved through the reconciling read path exactly once each.
         ConflictSink conflicts = stalenessSink != null ? stalenessSink : memtableDivert;
 
-        List<CloseableIterator<TermCount>> sources = new ArrayList<>();
         List<TermCount> groups;
         try
         {
-            for (MemtableIndex memtableIndex : view.memtableIndexes)
-            {
-                if (!memtableIndex.isEmpty())
-                    sources.add(new MemtableTermCountIterator(memtableIndex, keyRange, unrestricted, queryContext,
-                                                              analysis, stalenessSink, memtableDivert));
-            }
+            groups = scanTermCounts(view, keyRange, unrestricted, queryContext, analysis, stalenessSink,
+                                    memtableDivert, metricJoin, metricColumns, maxGroups);
 
-            for (SSTableIndex sstableIndex : view.sstableIndexes)
+            // Seqlock-style post-validation: sstables are immutable but memtables kept taking writes while the
+            // scan ran, and the memtable trie iterators are live, so a racing write can double-count (e.g. an
+            // update K: 'a' -> 'b' whose old value sits in an sstable counted by the fast path also surfaces K
+            // under 'b' in the memtable iterator). If any scanned memtable changed since the analysis captured its
+            // fingerprint, rerun the scan with every posting diverted: the result is then assembled exclusively
+            // from deduplicated reconciling row reads and is exact under any further concurrent writes (bounded by
+            // max_conflict_rows, whose overflow fails the query with a clear message suggesting mode 'rows').
+            if (spec.exactStaleness() && analysis.memtablesChanged())
             {
-                for (Segment segment : sstableIndex.getSegments())
-                {
-                    if (segment.intersects(keyRange))
-                        sources.add(new SegmentTermCountIterator(sstableIndex, segment, keyRange, unrestricted,
-                                                                 queryContext, analysis, stalenessSink,
-                                                                 metricJoin, metricColumns));
-                }
+                exactValidationReruns.increment();
+                ConflictSink rerunSink = new ConflictSink(maxConflictRows);
+                conflicts = rerunSink;
+                groups = scanTermCounts(view, keyRange, unrestricted, queryContext, analysis.divertAll(),
+                                        rerunSink, rerunSink, null, Collections.emptyList(), maxGroups);
             }
-
-            groups = mergeAndAggregate(sources, maxGroups);
         }
         catch (UnsupportedIndexException e)
         {
@@ -418,7 +462,6 @@ public class GroupScanExecutor
         }
         finally
         {
-            FileUtils.closeQuietly(sources);
             FileUtils.closeQuietly(metricJoin);
         }
 
@@ -448,6 +491,56 @@ public class GroupScanExecutor
         }
 
         return buildPartitions(command, context, metricColumns, groups, riskBits);
+    }
+
+    /**
+     * Builds the per-source {@code (term, count)} iterators of the view and k-way merges them into the per-group
+     * partials (see {@link #mergeAndAggregate}). Memtables are only iterated when the analysis captured them as
+     * non-empty ({@link StalenessDetector.Analysis#shouldScanMemtable}); a memtable unknown to the analysis
+     * (defensive, see {@link #search}) has all its postings diverted into the staleness sink.
+     */
+    private static List<TermCount> scanTermCounts(QueryView view,
+                                                  AbstractBounds<PartitionPosition> keyRange,
+                                                  boolean unrestricted,
+                                                  QueryContext queryContext,
+                                                  StalenessDetector.Analysis analysis,
+                                                  ConflictSink stalenessSink,
+                                                  ConflictSink memtableDivert,
+                                                  MetricJoin metricJoin,
+                                                  List<ColumnMetadata> metricColumns,
+                                                  int maxGroups)
+    {
+        List<CloseableIterator<TermCount>> sources = new ArrayList<>();
+        try
+        {
+            for (MemtableIndex memtableIndex : view.memtableIndexes)
+            {
+                if (!analysis.shouldScanMemtable(memtableIndex))
+                    continue;
+                ConflictSink divert = memtableDivert != null || analysis.knowsMemtable(memtableIndex)
+                                      ? memtableDivert
+                                      : stalenessSink;
+                sources.add(new MemtableTermCountIterator(memtableIndex, keyRange, unrestricted, queryContext,
+                                                          analysis, stalenessSink, divert));
+            }
+
+            for (SSTableIndex sstableIndex : view.sstableIndexes)
+            {
+                for (Segment segment : sstableIndex.getSegments())
+                {
+                    if (segment.intersects(keyRange))
+                        sources.add(new SegmentTermCountIterator(sstableIndex, segment, keyRange, unrestricted,
+                                                                 queryContext, analysis, stalenessSink,
+                                                                 metricJoin, metricColumns));
+                }
+            }
+
+            return mergeAndAggregate(sources, maxGroups);
+        }
+        finally
+        {
+            FileUtils.closeQuietly(sources);
+        }
     }
 
     /**
@@ -706,6 +799,7 @@ public class GroupScanExecutor
 
         public void add(PrimaryKey key)
         {
+            conflictKeysOffered.increment();
             if (overflowed)
                 return;
             if (keys.add(key) && keys.size() > limit)
@@ -1003,6 +1097,11 @@ public class GroupScanExecutor
             {
                 while (terms.hasNext())
                 {
+                    // Once the conflict sink overflowed, the whole scan result is discarded for the
+                    // MARKER_MAX_CONFLICT_ROWS_EXCEEDED failure: stop resolving postings (each one costs a
+                    // primary key map lookup) instead of walking the remaining terms for nothing.
+                    if (conflicts != null && conflicts.overflowed)
+                        return endOfData();
                     queryContext.checkpoint();
                     ByteComparable term = terms.next();
                     long count = 0;
@@ -1031,6 +1130,8 @@ public class GroupScanExecutor
                                     if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, primaryKey.partitionKey()))
                                     {
                                         conflicts.add(primaryKey);
+                                        if (conflicts.overflowed)
+                                            return endOfData(); // see the overflow short-circuit above
                                         continue;
                                     }
                                 }
@@ -1120,8 +1221,13 @@ public class GroupScanExecutor
         @Override
         protected TermCount computeNext()
         {
+            // Once the sink this iterator feeds overflowed, the whole scan result is discarded for the
+            // MARKER_MAX_CONFLICT_ROWS_EXCEEDED failure: stop walking terms and keys for nothing.
+            ConflictSink sink = divertAll != null ? divertAll : conflicts;
             while (terms.hasNext())
             {
+                if (sink != null && sink.overflowed)
+                    return endOfData();
                 queryContext.checkpoint();
                 Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>> entry = terms.next();
                 long count = 0;
@@ -1130,11 +1236,21 @@ public class GroupScanExecutor
                     if (!unrestricted && !keyRange.contains(pk.pk.partitionKey()))
                         continue;
                     if (divertAll != null)
+                    {
                         divertAll.add(pk.pk);
+                        if (divertAll.overflowed)
+                            return endOfData(); // see the overflow short-circuit above
+                    }
                     else if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, pk.pk.partitionKey()))
+                    {
                         conflicts.add(pk.pk);
+                        if (conflicts.overflowed)
+                            return endOfData(); // see the overflow short-circuit above
+                    }
                     else
+                    {
                         count++;
+                    }
                 }
                 if (count > 0)
                     return new TermCount(decodeTerm(entry.left), count);

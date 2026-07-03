@@ -164,7 +164,9 @@ final class NumericFacetScan
         {
             for (MemtableIndex memtableIndex : view.memtableIndexes)
             {
-                if (!memtableIndex.isEmpty())
+                // Captured emptiness, never a live isEmpty() re-check: a write racing the scan must not make it
+                // scan a memtable the analysis proved empty (see StalenessDetector.Analysis#shouldScanMemtable)
+                if (analysis.shouldScanMemtable(memtableIndex))
                     scanMemtable(memtableIndex);
             }
             for (SSTableIndex sstableIndex : view.sstableIndexes)

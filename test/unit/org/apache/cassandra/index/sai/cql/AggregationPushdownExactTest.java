@@ -29,8 +29,10 @@ import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
 import org.apache.cassandra.service.ClientState;
@@ -443,6 +445,150 @@ public class AggregationPushdownExactTest extends SAITester
         options.updateConsistency(ConsistencyLevel.ONE);
         ResultMessage.Rows rows = (ResultMessage.Rows) statement.execute(queryState, options, Dispatcher.RequestTime.forImmediateExecution());
         assertRows(UntypedResultSet.create(rows.result), groundTruth());
+    }
+
+    /**
+     * The empty-memtable exclusion race: an empty memtable index registered in the query view is excluded from the
+     * staleness analysis, and the view can be provably clean without it. A write landing between the analysis and
+     * the scan must not make the scan iterate the (now non-empty) memtable without conflict checks: the row's old
+     * value in the sstable is counted by the fast path, so counting the memtable copy too would double-count the
+     * row. The scan must reuse the emptiness captured by the analysis (the racing write is then read as serialized
+     * after the scan, which is exact).
+     */
+    @Test
+    public void testRacingWriteIntoEmptyMemtableDoesNotDoubleCount()
+    {
+        createTableAndIndex();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'a')");
+        flush();
+
+        // Deterministically set up the race window: register the empty memtable index in the view (the write path
+        // does this for partition/range deletions without adding index content), ...
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        IndexContext context = getIndexContexts(KEYSPACE, currentTable()).iterator().next();
+        context.initializeMemtableIndex(cfs.getTracker().getView().getCurrentMemtable());
+
+        long cleanBefore = GroupScanExecutor.exactCleanScans();
+        long rerunsBefore = GroupScanExecutor.exactValidationReruns();
+        // ... then move the flushed row to another group from within the scan, between the staleness analysis and
+        // the iterator construction
+        GroupScanExecutor.setAfterStalenessAnalysisHook(
+            () -> execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'b')"));
+        try
+        {
+            // The row must be counted exactly once (under its pre-race group: the racing write is read as
+            // serialized after the scan), never under both 'a' and 'b'
+            assertRows(execute(EXACT_QUERY), row("a", 1L));
+        }
+        finally
+        {
+            GroupScanExecutor.setAfterStalenessAnalysisHook(null);
+        }
+        // The provably-clean fast path was used and skipping the captured-empty memtable needed no rerun
+        assertThat(GroupScanExecutor.exactCleanScans()).isGreaterThan(cleanBefore);
+        assertThat(GroupScanExecutor.exactValidationReruns()).isEqualTo(rerunsBefore);
+
+        // Once the write is quiesced it must be visible
+        assertRows(execute(EXACT_QUERY), row("b", 1L));
+        assertExactAgreesWithGroundTruth();
+    }
+
+    /**
+     * The seqlock-style post-validation: a write racing the scan into a memtable that IS scanned (captured
+     * non-empty) surfaces in the live memtable trie iterator even though the captured key ranges/counters never
+     * accounted for it. Here the racing update's old value sits in an sstable counted by the fast path (the view
+     * is provably clean at analysis time: disjoint singleton key ranges), so without the post-scan fingerprint
+     * check the row is counted under both its old and its new group. The validation must detect the change and
+     * rerun with every posting diverted through reconciled row reads.
+     */
+    @Test
+    public void testValidationRerunOnRacingMemtableWrite()
+    {
+        createTableAndIndex();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'a')");
+        flush();
+        // Non-empty memtable whose captured key range (only pk 2) is disjoint from the sstable's (only pk 1)
+        execute("INSERT INTO %s (pk, ck, category) VALUES (2, 0, 'm')");
+
+        long cleanBefore = GroupScanExecutor.exactCleanScans();
+        long rerunsBefore = GroupScanExecutor.exactValidationReruns();
+        GroupScanExecutor.setAfterStalenessAnalysisHook(
+            () -> execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'b')"));
+        try
+        {
+            // Without the rerun this returns {a:1, b:1, m:1}: pk 1 double-counted (sstable fast path under 'a',
+            // live memtable iterator under 'b')
+            assertRows(execute(EXACT_QUERY), row("b", 1L), row("m", 1L));
+        }
+        finally
+        {
+            GroupScanExecutor.setAfterStalenessAnalysisHook(null);
+        }
+        assertThat(GroupScanExecutor.exactCleanScans()).isGreaterThan(cleanBefore);
+        assertThat(GroupScanExecutor.exactValidationReruns()).isGreaterThan(rerunsBefore);
+
+        assertExactAgreesWithGroundTruth();
+    }
+
+    /**
+     * {@code SkipListMemtable} (and {@code ShardedSkipListMemtable}) fold the raw
+     * {@code EncodingStats.minLocalDeletionTime} of every update into {@code getMinLocalDeletionTime()}, and an
+     * update without any deletion carries the "no deletion" 2015 serialization epoch rather than
+     * {@code Long.MAX_VALUE}: the staleness tombstone signal must normalize the epoch, or those memtables read as
+     * tombstone-bearing after their first insert and permanently defeat the prove-clean fast path.
+     */
+    @Test
+    public void testSkipListMemtableAppendOnlyProveClean()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, category text, PRIMARY KEY (pk, ck))" +
+                    " WITH memtable = 'skiplist'");
+        createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+        disableCompaction();
+        for (int i = 0; i < 10; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 2));
+
+        // Append-only skiplist memtable: a single clean source, pure index math
+        long cleanBefore = GroupScanExecutor.exactCleanScans();
+        long conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        assertExactAgreesWithGroundTruth();
+        assertThat(GroupScanExecutor.exactCleanScans()).isGreaterThan(cleanBefore);
+        assertThat(GroupScanExecutor.exactConflictScans()).isEqualTo(conflictScansBefore);
+
+        // ... while a real deletion must still flip the signal and divert to row verification
+        execute("DELETE FROM %s WHERE pk = 0 AND ck = 0");
+        conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        assertExactAgreesWithGroundTruth();
+        assertThat(GroupScanExecutor.exactConflictScans()).isGreaterThan(conflictScansBefore);
+    }
+
+    /**
+     * Once the conflict sink overflows {@code max_conflict_rows}, the whole scan result is discarded for the
+     * clear over-limit failure: the posting walks must stop offering keys (each sstable posting costs a primary
+     * key map lookup) instead of resolving every possibly-stale posting of every source for nothing.
+     */
+    @Test
+    public void testConflictOverflowShortCircuitsScan()
+    {
+        createTableAndIndex();
+        int rows = 400;
+        for (int i = 0; i < rows; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "orig");
+        flush();
+        // Overwrite every row into another group: all 2 * rows postings of the two sources are possibly stale
+        for (int i = 0; i < rows; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "moved");
+
+        long offeredBefore = GroupScanExecutor.conflictKeysOffered();
+        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category" +
+                                         " WITH aggregation_options = {'mode':'index', 'staleness':'exact', 'max_conflict_rows':'5'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("max_conflict_rows = 5")
+            .hasMessageContaining("mode 'rows'");
+        long offered = GroupScanExecutor.conflictKeysOffered() - offeredBefore;
+        // The sink overflows at limit + 1 = 6 offered keys; the scan must bail out right there rather than offer
+        // all 800 possibly-stale postings (small slack for per-source loop granularity)
+        assertThat(offered).isGreaterThan(5L);
+        assertThat(offered).isLessThanOrEqualTo(20L);
     }
 
     @Test

@@ -613,7 +613,11 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         RegularAndStaticColumns columns;
 
-        EncodingStats stats;
+        // Volatile: written by the (single) writer under the write lock, but read without it by
+        // getMinLocalDeletionTime()/getMinTimestamp()/getEncodingStats() on read/flush threads; a plain field
+        // would let a reader see arbitrarily stale stats (e.g. miss a partition deletion already visible in the
+        // trie), which in particular breaks the SAI aggregation StalenessDetector's tombstone signal.
+        volatile EncodingStats stats;
 
         @Unmetered  // total pool size should not be included in memtable's deep size
         private final MemtableAllocator allocator;

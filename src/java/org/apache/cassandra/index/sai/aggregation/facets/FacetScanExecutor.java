@@ -324,7 +324,9 @@ public class FacetScanExecutor
         {
             for (MemtableIndex memtableIndex : view.memtableIndexes)
             {
-                if (!memtableIndex.isEmpty())
+                // Captured emptiness, never a live isEmpty() re-check: a write racing the scan must not make it
+                // iterate a memtable the analysis proved empty (see StalenessDetector.Analysis#shouldScanMemtable)
+                if (analysis.shouldScanMemtable(memtableIndex))
                     sources.add(new GroupScanExecutor.MemtableTermCountIterator(memtableIndex, keyRange, unrestricted,
                                                                                 queryContext, analysis, conflicts));
             }
