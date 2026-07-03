@@ -199,7 +199,11 @@ public class MemtableIndexWriter implements PerIndexWriter
                                                                     // The number of postings is unknown. Also, there are stale entries in IndexMemtable.
                                                                     Integer.MAX_VALUE,
                                                                     indexContext().getIndexWriterConfig());
-                 ColumnValuesWriter columnValuesWriter = ColumnValuesWriter.createIfExpected(perIndexComponents))
+                 // The memtable-flush path has no segment-build memory limiter (the docLengths map on the literal
+                 // branch above is similarly unaccounted), so the writer's on-heap rowId -> value buffer cannot be
+                 // charged anywhere; it is at least bounded by min(map footprint, ~8.125 bytes * (maxSegmentRowId + 1))
+                 // thanks to the writer's adaptive sparse/dense storage.
+                 ColumnValuesWriter columnValuesWriter = ColumnValuesWriter.createIfExpected(perIndexComponents, maxSegmentRowId, null))
             {
                 MutableOneDimPointValues values = metadataBuilder.intercept(ImmutableOneDimPointValues.fromTermEnum(terms, termComparator));
                 if (columnValuesWriter != null)

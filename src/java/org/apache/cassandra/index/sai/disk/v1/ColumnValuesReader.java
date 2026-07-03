@@ -66,7 +66,18 @@ public class ColumnValuesReader implements Closeable
         long blockMetaOffset = Long.parseLong(attributes.get(ColumnValuesWriter.ATTR_BLOCK_META_OFFSET));
         this.bitmapOffset = Long.parseLong(attributes.get(ColumnValuesWriter.ATTR_BITMAP_OFFSET));
         this.values = new BlockPackedReader(file, new NumericValuesMeta(valueCount, blockSize, blockMetaOffset)).open();
-        this.bitmapInput = IndexFileUtils.instance().openInput(file);
+        try
+        {
+            this.bitmapInput = IndexFileUtils.instance().openInput(file);
+        }
+        catch (Throwable t)
+        {
+            // the LongArray wraps its own reader over the file handle, which only LongArray.close() closes;
+            // without this, a failed second open would leak it (the recovery path in open() and external callers
+            // only close the FileHandle, which does not close readers created from it)
+            FileUtils.closeQuietly(values);
+            throw t;
+        }
     }
 
     /**

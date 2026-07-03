@@ -19,8 +19,11 @@ package org.apache.cassandra.index.sai.disk.v1;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.After;
 import org.junit.Before;
@@ -49,11 +52,15 @@ import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
+import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
 import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
+import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.MockSchema;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -107,7 +114,7 @@ public class ColumnValuesTest extends SaiRandomizedTest
         IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
 
         SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
-        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components))
+        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, numRows - 1, null))
         {
             assertNotNull("GA numeric index must write COLUMN_VALUES", writer);
             byte[] buffer = new byte[TypeUtil.fixedSizeOf(LongType.instance)];
@@ -163,7 +170,7 @@ public class ColumnValuesTest extends SaiRandomizedTest
         for (int segment = 0; segment < segments; segment++)
         {
             metadataMaps[segment] = new SegmentMetadata.ComponentMetadataMap();
-            try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components))
+            try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, rowsPerSegment - 1, null))
             {
                 assertNotNull(writer);
                 for (int rowId = 0; rowId < rowsPerSegment; rowId++)
@@ -205,7 +212,7 @@ public class ColumnValuesTest extends SaiRandomizedTest
 
         SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
         byte[] buffer = new byte[TypeUtil.fixedSizeOf(Int32Type.instance)];
-        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components))
+        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, 0, null))
         {
             assertNotNull(writer);
             TypeUtil.toComparableBytes(Int32Type.instance.decompose(1), Int32Type.instance, buffer);
@@ -295,7 +302,7 @@ public class ColumnValuesTest extends SaiRandomizedTest
             assertEquals(Version.LATEST, indexContext.version());
             IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
             assertFalse(components.expectedComponentsForVersion().contains(IndexComponentType.COLUMN_VALUES));
-            try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components))
+            try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, 0, null))
             {
                 assertNull(writer);
             }
@@ -303,6 +310,251 @@ public class ColumnValuesTest extends SaiRandomizedTest
         finally
         {
             SAIUtil.setCurrentVersion(Version.GA);
+        }
+    }
+
+    @Test
+    public void testMemoryAccountingChargedDuringBuildAndReleasedOnComplete() throws Exception
+    {
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), Int32Type.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        NamedMemoryLimiter limiter = new NamedMemoryLimiter(1L << 20, "test-column-values");
+        // large enough rowId space that the writer starts with the sparse (map) representation
+        int maxRowId = 200_000;
+        SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
+        byte[] buffer = new byte[TypeUtil.fixedSizeOf(Int32Type.instance)];
+        try (ColumnValuesWriter writer = new ColumnValuesWriter(components, maxRowId, limiter))
+        {
+            assertFalse(writer.isDense());
+            long initialCharge = limiter.currentBytesUsed();
+            assertTrue("buffer must be charged to the limiter on creation", initialCharge > 0);
+            assertEquals(writer.accountedBytes(), initialCharge);
+
+            for (int rowId = 0; rowId < 10_000; rowId += 3)
+            {
+                TypeUtil.toComparableBytes(Int32Type.instance.decompose(rowId), Int32Type.instance, buffer);
+                writer.add(rowId, buffer, buffer.length);
+            }
+            assertTrue("charge must grow with the buffered values", limiter.currentBytesUsed() > initialCharge);
+            assertEquals(writer.accountedBytes(), limiter.currentBytesUsed());
+
+            writer.complete(metadataMap);
+            assertEquals("charge must be released once the buffer is streamed to disk", 0, limiter.currentBytesUsed());
+            assertEquals(0, writer.accountedBytes());
+        }
+        // close() after complete() must not double-release
+        assertEquals(0, limiter.currentBytesUsed());
+
+        // and the written data is intact
+        FileHandle file = components.get(IndexComponentType.COLUMN_VALUES).createFileHandle();
+        try (ColumnValuesReader reader = new ColumnValuesReader(file, metadataMap.get(IndexComponentType.COLUMN_VALUES)))
+        {
+            assertTrue(reader.hasValue(9999));
+            assertFalse(reader.hasValue(9998));
+            assertEquals(Integer.valueOf(9999),
+                         Int32Type.instance.compose(ColumnValuesReader.toRawValue(reader.get(9999), Int32Type.instance)));
+        }
+    }
+
+    @Test
+    public void testMemoryAccountingReleasedOnCloseWithoutComplete() throws Exception
+    {
+        // simulates the failure path: the writer is closed (by try-with-resources at the call sites) without
+        // complete() ever running; the limiter charge must still be released
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), Int32Type.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        NamedMemoryLimiter limiter = new NamedMemoryLimiter(1L << 20, "test-column-values");
+        ColumnValuesWriter writer = new ColumnValuesWriter(components, 200_000, limiter);
+        byte[] buffer = new byte[TypeUtil.fixedSizeOf(Int32Type.instance)];
+        for (int rowId = 0; rowId < 5_000; rowId++)
+        {
+            TypeUtil.toComparableBytes(Int32Type.instance.decompose(rowId), Int32Type.instance, buffer);
+            writer.add(rowId, buffer, buffer.length);
+        }
+        assertTrue(limiter.currentBytesUsed() > 0);
+        writer.close();
+        assertEquals("charge must be released when the writer is closed without completing", 0, limiter.currentBytesUsed());
+        writer.close(); // idempotent
+        assertEquals(0, limiter.currentBytesUsed());
+    }
+
+    @Test
+    public void testSparseToDenseMigrationRoundTrip() throws Exception
+    {
+        // enough values that the sparse map would outgrow the dense representation, forcing a migration mid-build
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), LongType.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        NamedMemoryLimiter limiter = new NamedMemoryLimiter(1L << 20, "test-column-values");
+        int maxRowId = 40_000;
+        SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
+        Map<Integer, Long> expected = new HashMap<>();
+        byte[] buffer = new byte[TypeUtil.fixedSizeOf(LongType.instance)];
+        try (ColumnValuesWriter writer = new ColumnValuesWriter(components, maxRowId, limiter))
+        {
+            assertFalse("must start sparse for a large rowId space", writer.isDense());
+            for (int rowId = 0; rowId <= maxRowId; rowId++)
+            {
+                if (rowId % 7 == 0)
+                    continue; // missing value
+                long value = randomLong();
+                expected.put(rowId, value);
+                TypeUtil.toComparableBytes(LongType.instance.decompose(value), LongType.instance, buffer);
+                writer.add(rowId, buffer, buffer.length);
+            }
+            assertTrue("the map footprint must have triggered migration to the dense representation", writer.isDense());
+            assertEquals(writer.accountedBytes(), limiter.currentBytesUsed());
+            writer.complete(metadataMap);
+        }
+        assertEquals(0, limiter.currentBytesUsed());
+
+        FileHandle file = components.get(IndexComponentType.COLUMN_VALUES).createFileHandle();
+        try (ColumnValuesReader reader = new ColumnValuesReader(file, metadataMap.get(IndexComponentType.COLUMN_VALUES)))
+        {
+            assertEquals(maxRowId + 1, reader.valueCount());
+            for (int rowId = 0; rowId <= maxRowId; rowId++)
+            {
+                Long value = expected.get(rowId);
+                if (value == null)
+                {
+                    assertFalse("rowId " + rowId + " should have no value", reader.hasValue(rowId));
+                }
+                else
+                {
+                    assertTrue("rowId " + rowId + " should have a value", reader.hasValue(rowId));
+                    assertEquals("rowId " + rowId, value,
+                                 LongType.instance.compose(ColumnValuesReader.toRawValue(reader.get(rowId), LongType.instance)));
+                }
+            }
+        }
+        validateWholeFileChecksum(components);
+    }
+
+    @Test
+    public void testSparseSegmentStaysSparse() throws Exception
+    {
+        // few values over a huge rowId space: the writer must keep the map representation, whose footprint stays
+        // far below the ~8.125 bytes/slot of the dense representation
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), Int32Type.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        NamedMemoryLimiter limiter = new NamedMemoryLimiter(1L << 20, "test-column-values");
+        int maxRowId = 1_000_000;
+        SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
+        byte[] buffer = new byte[TypeUtil.fixedSizeOf(Int32Type.instance)];
+        int step = 1999;
+        int lastRowId = -1;
+        try (ColumnValuesWriter writer = new ColumnValuesWriter(components, maxRowId, limiter))
+        {
+            for (int rowId = 0; rowId <= maxRowId; rowId += step)
+            {
+                TypeUtil.toComparableBytes(Int32Type.instance.decompose(rowId), Int32Type.instance, buffer);
+                writer.add(rowId, buffer, buffer.length);
+                lastRowId = rowId;
+            }
+            assertFalse("a sparse segment must not allocate the dense representation", writer.isDense());
+            assertTrue("sparse footprint must stay well below the dense footprint (~8MB here)",
+                       writer.accountedBytes() < 1L << 17);
+            writer.complete(metadataMap);
+        }
+        assertEquals(0, limiter.currentBytesUsed());
+
+        FileHandle file = components.get(IndexComponentType.COLUMN_VALUES).createFileHandle();
+        try (ColumnValuesReader reader = new ColumnValuesReader(file, metadataMap.get(IndexComponentType.COLUMN_VALUES)))
+        {
+            assertEquals(lastRowId + 1, reader.valueCount());
+            assertTrue(reader.hasValue(0));
+            assertTrue(reader.hasValue(lastRowId));
+            assertFalse(reader.hasValue(1));
+            assertFalse(reader.hasValue(lastRowId - 1));
+            assertEquals(Integer.valueOf(step),
+                         Int32Type.instance.compose(ColumnValuesReader.toRawValue(reader.get(step), Int32Type.instance)));
+        }
+    }
+
+    @Test
+    public void testReaderClosesValuesWhenBitmapOpenFails() throws Exception
+    {
+        // write a small valid component
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), Int32Type.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
+        byte[] buffer = new byte[TypeUtil.fixedSizeOf(Int32Type.instance)];
+        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, 9, null))
+        {
+            assertNotNull(writer);
+            for (int rowId = 0; rowId < 10; rowId++)
+            {
+                TypeUtil.toComparableBytes(Int32Type.instance.decompose(rowId), Int32Type.instance, buffer);
+                writer.add(rowId, buffer, buffer.length);
+            }
+            writer.complete(metadataMap);
+        }
+
+        // the reader constructor opens two inputs over the same file handle: the block-packed values LongArray
+        // (via BlockPackedReader.open -> IndexFileUtils.openInput) and then the presence bitmap input. Fail the
+        // second open and verify the first is closed rather than leaked.
+        FileHandle file = components.get(IndexComponentType.COLUMN_VALUES).createFileHandle();
+        TrackingIndexFileUtils tracking = new TrackingIndexFileUtils(file, 2);
+        IndexFileUtils.setOverrideInstance(tracking);
+        try
+        {
+            try
+            {
+                new ColumnValuesReader(file, metadataMap.get(IndexComponentType.COLUMN_VALUES));
+                fail("expected the injected openInput failure");
+            }
+            catch (RuntimeException e)
+            {
+                assertEquals("injected openInput failure", e.getMessage());
+            }
+            assertEquals("exactly one input must have been opened before the failure", 1, tracking.closedFlags.size());
+            assertTrue("the values LongArray opened before the failure must be closed", tracking.closedFlags.get(0).get());
+        }
+        finally
+        {
+            IndexFileUtils.setOverrideInstance(null);
+            file.close();
+        }
+    }
+
+    /**
+     * An {@link IndexFileUtils} override that tracks the close state of every input it opens over a target file
+     * handle and fails the n-th open, to exercise the reader's partial-construction cleanup.
+     */
+    private static class TrackingIndexFileUtils extends IndexFileUtils
+    {
+        private final FileHandle target;
+        private final int failOnNthOpen;
+        private final List<AtomicBoolean> closedFlags = new ArrayList<>();
+        private int opens = 0;
+
+        TrackingIndexFileUtils(FileHandle target, int failOnNthOpen)
+        {
+            super(IndexFileUtils.DEFAULT_WRITER_OPTION);
+            this.target = target;
+            this.failOnNthOpen = failOnNthOpen;
+        }
+
+        @Override
+        public IndexInputReader openInput(FileHandle handle)
+        {
+            if (handle != target)
+                return super.openInput(handle);
+            if (++opens == failOnNthOpen)
+                throw new RuntimeException("injected openInput failure");
+            RandomAccessReader reader = handle.createReader();
+            AtomicBoolean closed = new AtomicBoolean();
+            closedFlags.add(closed);
+            return IndexInputReader.create(reader, () -> closed.set(true));
         }
     }
 

@@ -175,7 +175,10 @@ public abstract class SegmentBuilder
                                                                     maxSegmentRowId,
                                                                     kdTreeRamBuffer.numPoints(),
                                                                     indexWriterConfig);
-                 ColumnValuesWriter columnValuesWriter = ColumnValuesWriter.createIfExpected(components))
+                 // maxSegmentRowId bounds the rowIds the kd-tree visit can produce, and the writer's on-heap
+                 // rowId -> value buffer is charged to the segment-build memory limiter for the duration of the
+                 // flush (it lives concurrently with the accounted kd-tree ram buffer)
+                 ColumnValuesWriter columnValuesWriter = ColumnValuesWriter.createIfExpected(components, maxSegmentRowId, super.limiter))
             {
                 MutableOneDimPointValues values = metadataBuilder.intercept(kdTreeRamBuffer.asPointValues());
                 if (columnValuesWriter != null)
