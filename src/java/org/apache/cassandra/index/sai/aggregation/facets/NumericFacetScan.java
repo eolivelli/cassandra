@@ -164,6 +164,8 @@ final class NumericFacetScan
         {
             for (MemtableIndex memtableIndex : view.memtableIndexes)
             {
+                if (conflictsOverflowed())
+                    return result;
                 // Captured emptiness, never a live isEmpty() re-check: a write racing the scan must not make it
                 // scan a memtable the analysis proved empty (see StalenessDetector.Analysis#shouldScanMemtable)
                 if (analysis.shouldScanMemtable(memtableIndex))
@@ -173,6 +175,8 @@ final class NumericFacetScan
             {
                 for (Segment segment : sstableIndex.getSegments())
                 {
+                    if (conflictsOverflowed())
+                        return result;
                     if (segment.intersects(keyRange))
                         scanSegment(sstableIndex, segment);
                 }
@@ -187,6 +191,17 @@ final class NumericFacetScan
             throw new UncheckedIOException(e);
         }
         return result;
+    }
+
+    /**
+     * Whether the conflict sink overflowed {@code max_conflict_rows}. Once it has, the whole scan result is
+     * discarded for the conflict-overflow marker (see {@link FacetScanExecutor#search}), so the scan short-circuits
+     * instead of resolving further rowIds/terms for a result guaranteed to be thrown away (mirrors the
+     * endOfData() short-circuits of the terms-facet iterators in {@code GroupScanExecutor}).
+     */
+    private boolean conflictsOverflowed()
+    {
+        return conflicts != null && conflicts.overflowed;
     }
 
     private void accumulate(long bucketId, long count)
@@ -216,6 +231,8 @@ final class NumericFacetScan
         Iterator<Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>>> terms = memtableIndex.iterator(null, null);
         while (terms.hasNext())
         {
+            if (conflictsOverflowed())
+                return;
             queryContext.checkpoint();
             Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>> entry = terms.next();
             byte[] encoded = ByteSourceInverse.readBytes(entry.left.getPreencodedBytes());
@@ -228,9 +245,15 @@ final class NumericFacetScan
                 if (!unrestricted && !keyRange.contains(pk.pk.partitionKey()))
                     continue;
                 if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, pk.pk.partitionKey()))
+                {
                     conflicts.add(pk.pk);
+                    if (conflicts.overflowed)
+                        return; // see conflictsOverflowed(): the result is already forfeit
+                }
                 else
+                {
                     count++;
+                }
             }
             if (count > 0)
                 accumulate(function.bucketIdOfEncoded(encoded, 0), count);
@@ -276,6 +299,8 @@ final class NumericFacetScan
                 if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, primaryKey.partitionKey()))
                 {
                     conflicts.add(primaryKey);
+                    if (conflicts.overflowed)
+                        return; // see conflictsOverflowed(): the result is already forfeit
                     continue;
                 }
                 long bucketId = function.bucketIdOfEncoded(iterator.scratch, 0);

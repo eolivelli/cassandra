@@ -364,16 +364,44 @@ public abstract class NumericFacetFunction
         public long bucketIdOfEncoded(byte[] encoded, int offset)
         {
             long bits = decodeFloatBits(encoded, offset, width);
+            if (isSignSetNaN(bits))
+                return signSetNaNBucketId();
             return bucketIdOf(width == 4 ? Float.intBitsToFloat((int) bits) : Double.longBitsToDouble(bits));
         }
 
         @Override
         public long bucketIdOfValue(ByteBuffer value)
         {
+            // Read the raw IEEE bits (not the value: NaN payloads are lost on the double) so that sign-bit-set NaN
+            // patterns bucket exactly like their index encoding does in bucketIdOfEncoded
+            long bits = width == 4 ? value.getInt(value.position()) : value.getLong(value.position());
+            if (isSignSetNaN(bits))
+                return signSetNaNBucketId();
             return bucketIdOf(doubleValue(value, width));
         }
 
+        /**
+         * Whether the raw IEEE bits are a NaN pattern with the sign bit set (exponent all ones, mantissa non-zero,
+         * sign set). The canonical Java NaN is sign-clear and sorts above +Infinity in the index encoding, but
+         * sign-set NaN patterns (writable through the raw protocol: the types validate length only) sort <b>below
+         * -Infinity</b>. Bucketing them as NaN — at the top — would break the required monotonicity of bucket ids
+         * over the encoded order (see {@code BKDReader.BucketFunction}), so they get a dedicated bottom bucket id
+         * from {@link #signSetNaNBucketId} instead.
+         */
+        private boolean isSignSetNaN(long bits)
+        {
+            if (width == 4)
+            {
+                int floatBits = (int) bits;
+                return floatBits < 0 && (floatBits & 0x7FFFFFFF) > 0x7F800000;
+            }
+            return bits < 0 && (bits & 0x7FFFFFFFFFFFFFFFL) > 0x7FF0000000000000L;
+        }
+
         abstract long bucketIdOf(double value);
+
+        /** The dedicated bottom bucket id of sign-bit-set NaN patterns; must be ≤ every other bucket id. */
+        abstract long signSetNaNBucketId();
     }
 
     private static final class LongHistogram extends LongDomain
@@ -428,6 +456,16 @@ public abstract class NumericFacetFunction
         }
 
         @Override
+        long signSetNaNBucketId()
+        {
+            // The bottom of the sortable-bits id space: below every id bucketIdOf can produce (floor(v/interval)
+            // * interval is finite, ±Infinity or the canonical NaN, whose sortable bits are all above it). Renders
+            // as "NaN", like the canonical-NaN top bucket, but keyed at the opposite end — mirroring where the
+            // index encoding actually sorts these patterns.
+            return Long.MIN_VALUE;
+        }
+
+        @Override
         public String renderKey(long bucketId)
         {
             return Double.toString(NumericUtils.sortableLongToDouble(bucketId));
@@ -436,7 +474,19 @@ public abstract class NumericFacetFunction
         @Override
         public long spannedBuckets(ByteBuffer minValue, ByteBuffer maxValue)
         {
-            double span = Math.floor(doubleValue(maxValue, width) / interval) - Math.floor(doubleValue(minValue, width) / interval);
+            double min = doubleValue(minValue, width);
+            double max = doubleValue(maxValue, width);
+
+            // A non-finite endpoint makes the span pre-check inconclusive, not a breach: -Infinity/+Infinity/NaN
+            // each land in a single extreme bucket of their own (see bucketIdOf), and an infinite endpoint says
+            // nothing about where the finite values between the extremes lie, so no dense worst case can be
+            // predicted from the min/max metadata. Return a small count (one bucket per non-finite endpoint plus
+            // one for the unknown finite portion) and let the exact per-bucket enforcement during accumulation
+            // (NumericFacetScan#accumulate) bound the scan instead.
+            if (!Double.isFinite(min) || !Double.isFinite(max))
+                return (Double.isFinite(min) ? 0 : 1) + (Double.isFinite(max) ? 0 : 1) + 1;
+
+            double span = Math.floor(max / interval) - Math.floor(min / interval);
             if (Double.isNaN(span) || span < 0)
                 return Long.MAX_VALUE;
             return span >= Long.MAX_VALUE ? Long.MAX_VALUE : (long) span + 1;
@@ -488,6 +538,16 @@ public abstract class NumericFacetFunction
         {
             int idx = java.util.Arrays.binarySearch(bounds, value);
             return idx >= 0 ? idx : -idx - 2;
+        }
+
+        @Override
+        long signSetNaNBucketId()
+        {
+            // Range bucket ids are the bound ordinals, so the only id below them all is NO_BUCKET: sign-set NaN
+            // patterns count in the scan total but in no bucket, like every value sorting below b0 (their index
+            // encoding sorts below -Infinity). Note the asymmetry with the canonical NaN, which compares above
+            // +Infinity and falls in the unbounded last bucket — the price of keeping the encoded order monotonic.
+            return NO_BUCKET;
         }
 
         @Override

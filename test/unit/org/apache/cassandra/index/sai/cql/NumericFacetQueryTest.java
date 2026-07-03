@@ -29,7 +29,9 @@ import org.junit.Test;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
 import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
+import org.apache.cassandra.index.sai.disk.v1.kdtree.BKDWriter;
 import org.apache.cassandra.service.ClientWarn;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -237,6 +239,48 @@ public class NumericFacetQueryTest extends SAITester
     }
 
     @Test
+    public void testHistogramAndRangeWithNonFiniteDoubles()
+    {
+        // Regression test: NaN/±Infinity values become the source's min/max term, and the histogram span
+        // pre-check used to see a non-finite/NaN span and fail EVERY histogram over the source with a misleading
+        // max_buckets error. Non-finite endpoints now make the pre-check inconclusive (accumulation still enforces
+        // the budget exactly), and the non-finite values land in their own extreme buckets as documented.
+        createTableAndIndexes();
+        execute("INSERT INTO %s (pk, ck, score) VALUES (0, 0, NaN)");
+        execute("INSERT INTO %s (pk, ck, score) VALUES (1, 0, Infinity)");
+        execute("INSERT INTO %s (pk, ck, score) VALUES (2, 0, -Infinity)");
+        execute("INSERT INTO %s (pk, ck, score) VALUES (3, 0, 1.0)");
+        execute("INSERT INTO %s (pk, ck, score) VALUES (4, 0, 3.0)");
+        execute("INSERT INTO %s (pk, ck, score) VALUES (5, 0, Infinity)");
+
+        // Extreme buckets in ascending sortable order: -Infinity < finite lower bounds < +Infinity < NaN
+        String histogram = "SELECT count(*) FROM %s FACET h AS histogram(score, 2.5) AGGREGATE (count(*))";
+        Object[][] expectedHistogram = { row("", null, 6L),
+                                         row("h", "-Infinity", 1L),
+                                         row("h", "0.0", 1L),
+                                         row("h", "2.5", 1L),
+                                         row("h", "Infinity", 2L),
+                                         row("h", "NaN", 1L) };
+        assertRows(execute(histogram), expectedHistogram);      // memtable
+        flush();
+        assertRows(execute(histogram), expectedHistogram);      // kd-tree fast path
+
+        // Range facets over the same data are unaffected: -Infinity is below b0 (no bucket, in the total),
+        // 3.0/Infinity/NaN all fall in the unbounded last bucket
+        Object[][] expectedRange = { row("", null, 6L),
+                                     row("r", "0.0", 1L),
+                                     row("r", "2.5", 4L) };
+        assertRows(execute("SELECT count(*) FROM %s FACET r AS range(score, 0.0, 2.5) AGGREGATE (count(*))"),
+                   expectedRange);
+
+        // The skipped pre-check does not lose safety: the exact per-bucket enforcement during accumulation still
+        // bounds the scan (5 non-empty buckets over an explicit budget of 3)
+        assertThatThrownBy(() -> execute(histogram + " WITH aggregation_options = {'max_buckets':'3'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("max_buckets");
+    }
+
+    @Test
     public void testHistogramTimestamp()
     {
         createTableAndIndexes();
@@ -286,6 +330,65 @@ public class NumericFacetQueryTest extends SAITester
                    row("s", "-1.5", 1L),
                    row("s", "0.5", 1L),
                    row("s", "2.5", 1L));
+    }
+
+    @Test
+    public void testHistogramLargeSingleSegmentFastPath()
+    {
+        // The whole-tree bucket-counting fast path (BKDReader#countBuckets, the OpenSearch "filter rewrite") over
+        // a kd-tree with INTERNAL nodes: more than BKDWriter.DEFAULT_MAX_POINTS_IN_LEAF_NODE (1024) points in one
+        // segment forces multiple leaves, exercising the split-dim save/restore of the internal-node recursion and
+        // the multi-leaf leafCounts subtree summation that single-leaf trees never reach.
+        createTableAndIndexes();
+        int points = 3 * BKDWriter.DEFAULT_MAX_POINTS_IN_LEAF_NODE - 72; // 3000: ~4 leaves of ~750 points
+        List<Long> prices = new ArrayList<>();
+        int pk = 0;
+        // Deterministic spread over [-1249, 1249] with duplicates (i and i + 1250 collide) and both signs
+        for (int i = 0; i < points; i++)
+            insertPrice(prices, pk++, ((i % 2 == 0) ? 1 : -1) * ((i * 7) % 1250));
+        flush(); // one sstable, one segment (well under the segment row id limit)
+
+        // Interval 5: hundreds of buckets, bucket boundaries falling inside leaves (boundary-crossing leaves read
+        // their packed values). Interval 100: boundaries inside leaves and between subtrees. Interval 1000: a
+        // bucket spanning ~750+ consecutive points — whole subtrees fully contained in one bucket, counted from
+        // their leaf headers alone.
+        for (long interval : new long[]{ 5, 100, 1000 })
+        {
+            assertRows(execute("SELECT count(*) FROM %s FACET h AS histogram(price, " + interval + ") AGGREGATE (count(*))"),
+                       expectedHistogram("h", prices, interval));
+        }
+
+        // Range bounds falling inside leaves and between subtrees, with a wide fully-contained middle bucket and
+        // values below the first bound
+        assertRows(execute("SELECT count(*) FROM %s FACET r AS range(price, -1200, -400, 0, 3, 700, 1249) AGGREGATE (count(*))"),
+                   expectedRange("r", prices, -1200, -400, 0, 3, 700, 1249));
+    }
+
+    @Test
+    public void testConflictOverflowShortCircuitsNumericScan()
+    {
+        // Mirrors AggregationPushdownExactTest#testConflictOverflowShortCircuitsScan for the numeric facet path:
+        // once the conflict sink overflows max_conflict_rows the whole result is discarded for the overflow
+        // marker, so the scan must stop offering keys instead of resolving every remaining posting
+        createTableAndIndexes();
+        int rows = 400;
+        for (int i = 0; i < rows; i++)
+            execute("INSERT INTO %s (pk, ck, price) VALUES (?, 0, ?)", i, 100);
+        flush();
+        // Overwrite every row into another bucket: all 2 * rows postings of the two sources are possibly stale
+        for (int i = 0; i < rows; i++)
+            execute("INSERT INTO %s (pk, ck, price) VALUES (?, 0, ?)", i, 900);
+
+        long offeredBefore = GroupScanExecutor.conflictKeysOffered();
+        assertThatThrownBy(() -> execute(PRICE_HISTOGRAM_QUERY +
+                                         " WITH aggregation_options = {'staleness':'exact', 'max_conflict_rows':'5'}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("max_conflict_rows = 5");
+        long offered = GroupScanExecutor.conflictKeysOffered() - offeredBefore;
+        // The sink overflows at limit + 1 = 6 offered keys; the scan must bail out right there rather than offer
+        // all 800 possibly-stale postings (small slack for per-source loop granularity)
+        assertThat(offered).isGreaterThan(5L);
+        assertThat(offered).isLessThanOrEqualTo(20L);
     }
 
     @Test
