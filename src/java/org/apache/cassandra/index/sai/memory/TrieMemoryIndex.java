@@ -759,6 +759,13 @@ public class TrieMemoryIndex extends MemoryIndex
         if (queryLowerBound.compareTo(indexLowerBound) <= 0 && queryUpperBound.compareTo(indexUpperBound) >= 0)
             return indexedRows;
 
+        // A contradictory range (lower bound sorting after the upper bound, e.g. `v > 'b' AND v < 'ab'`) cannot
+        // always be rejected at prepare time because the bounds may be bind markers, and none of the early-outs
+        // above fires when both bounds lie inside [minTerm, maxTerm]. Such a range provably matches nothing.
+        if (queryLowerBound.compareTo(queryUpperBound) > 0)
+            return 0;
+
+        // Clamping into [indexLowerBound, indexUpperBound] is monotonic, so it keeps lower <= upper.
         queryUpperBound = queryUpperBound.min(indexUpperBound).max(indexLowerBound);
         queryLowerBound = queryLowerBound.max(indexLowerBound).min(indexUpperBound);
         assert queryLowerBound.compareTo(queryUpperBound) <= 0

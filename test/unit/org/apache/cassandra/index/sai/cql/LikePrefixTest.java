@@ -81,6 +81,33 @@ public class LikePrefixTest extends SAITester
     }
 
     @Test
+    public void testEmptyStringValue()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 2, "a");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 3, "ab");
+
+        for (int i = 0; i < 3; i++)
+        {
+            // an indexed empty term never matches a non-empty prefix
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'a%%'"), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'ab%%'"), row(3));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'b%%'"));
+            // the empty prefix (LIKE '%') remains rejected by the CQL layer even with an indexed empty term
+            assertInvalidMessage("LIKE value can't be empty", "SELECT pk FROM %s WHERE v LIKE '%%'");
+            assertInvalidMessage("LIKE value can't be empty", "SELECT pk FROM %s WHERE v LIKE ''");
+
+            if (i == 0)
+                flush();
+            else if (i == 1)
+                compact();
+        }
+    }
+
+    @Test
     public void testUnicodePrefixes()
     {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");

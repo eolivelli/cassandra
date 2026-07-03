@@ -228,7 +228,20 @@ public class TermsReader implements Closeable
     public PostingList rangeMatch(Expression exp, ByteComparable lower, ByteComparable upper, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context)
     {
         perQueryEventListener.onSegmentHit();
-        return new RangeQuery(exp, lower, upper, perQueryEventListener, context).execute();
+        return new RangeQuery(exp, lower, upper, false, perQueryEventListener, context).execute();
+    }
+
+    /**
+     * Range query for scans whose only possible over-match is a term exactly equal to the upper bound: the end
+     * bound of the trie scan is always inclusive, so instead of collecting and post-filtering every matched term
+     * (see {@link #rangeMatch}), the postings of the single term equal to {@code upper}, if that term exists, are
+     * excluded from the merge. Used by prefix scans over {@code [enc(prefix), nextOf(enc(prefix)))} on
+     * order-preserving formats (opensearch-catchup W3-T1).
+     */
+    public PostingList rangeMatchExcludingUpperBoundTerm(ByteComparable lower, ByteComparable upper, QueryEventListener.TrieIndexEventListener perQueryEventListener, QueryContext context)
+    {
+        perQueryEventListener.onSegmentHit();
+        return new RangeQuery(null, lower, upper, true, perQueryEventListener, context).execute();
     }
 
     /**
@@ -379,20 +392,31 @@ public class TermsReader implements Closeable
         private final Expression exp;
         private final ByteComparable lower;
         private final ByteComparable upper;
+        private final boolean excludeExactUpperTerm;
 
         // When the exp is not null, we need to post filter the results
-        RangeQuery(Expression exp, ByteComparable lower, ByteComparable upper, QueryEventListener.TrieIndexEventListener listener, QueryContext context)
+        RangeQuery(Expression exp, ByteComparable lower, ByteComparable upper, boolean excludeExactUpperTerm, QueryEventListener.TrieIndexEventListener listener, QueryContext context)
         {
+            assert exp == null || !excludeExactUpperTerm : "per-term post-filtering already excludes the upper bound term";
             this.listener = listener;
             this.exp = exp;
             lookupStartTime = Clock.Global.nanoTime();
             this.context = context;
             this.lower = lower;
             this.upper = upper;
+            this.excludeExactUpperTerm = excludeExactUpperTerm;
         }
 
         public PostingList execute()
         {
+            // The end bound of the trie scan is inclusive. When the caller asked for an end-exclusive scan,
+            // look up the postings offset of the term exactly equal to the upper bound (a single extra trie
+            // descent) so its postings can be skipped by readAndMergePostings without collecting and comparing
+            // the bytes of every matched term.
+            long excludedPostingsOffset = excludeExactUpperTerm && upper != null
+                                          ? lookupExactTermOffset(upper)
+                                          : TrieTermsDictionaryReader.NOT_FOUND;
+
             // Note: we always pass true for include start because we use the ByteComparable terminator above
             // to selectively determine when we have a match on the first/last term. This is probably part of the API
             // that could change, but it's been there for a bit, so we'll leave it for now.
@@ -409,7 +433,7 @@ public class TermsReader implements Closeable
 
                 context.checkpoint();
                 PostingList postings = exp == null
-                                       ? readAndMergePostings(reader)
+                                       ? readAndMergePostings(reader, excludedPostingsOffset)
                                        : readFilterAndMergePosting(reader);
 
                 listener.onTraversalComplete(Clock.Global.nanoTime() - lookupStartTime, TimeUnit.NANOSECONDS);
@@ -426,12 +450,28 @@ public class TermsReader implements Closeable
         }
 
         /**
+         * Looks up the postings offset (the trie payload) of the term exactly equal to the given key, or
+         * {@link TrieTermsDictionaryReader#NOT_FOUND} if the term is not present in this segment.
+         */
+        private long lookupExactTermOffset(ByteComparable term)
+        {
+            try (TrieTermsDictionaryReader reader = new TrieTermsDictionaryReader(termDictionaryFile.instantiateRebufferer(null, ReadPattern.SEQUENTIAL),
+                                                                                  termDictionaryRoot,
+                                                                                  termDictionaryFileEncodingVersion))
+            {
+                return reader.exactMatch(term);
+            }
+        }
+
+        /**
          * Reads the posting lists for the matching terms and merges them into a single posting list.
          * It assumes that the posting list for each term is sorted.
          *
+         * @param excludedPostingsOffset postings offset of the single term to exclude from the merge (the term
+         *        exactly matching an end-exclusive upper bound), or {@link TrieTermsDictionaryReader#NOT_FOUND}
          * @return the posting lists for the terms matching the query.
          */
-        private PostingList readAndMergePostings(TrieTermsDictionaryReader reader) throws IOException
+        private PostingList readAndMergePostings(TrieTermsDictionaryReader reader, long excludedPostingsOffset) throws IOException
         {
             assert reader.hasNext();
             ArrayList<PostingList> postingLists = new ArrayList<>();
@@ -443,6 +483,9 @@ public class TermsReader implements Closeable
             do
             {
                 long postingsOffset = reader.nextAsLong();
+                if (excludedPostingsOffset != TrieTermsDictionaryReader.NOT_FOUND && excludedPostingsOffset == postingsOffset)
+                    continue;
+
                 var currentReader = currentReader(postingsInput, postingsSummaryInput, postingsOffset);
 
                 if (!currentReader.isEmpty())

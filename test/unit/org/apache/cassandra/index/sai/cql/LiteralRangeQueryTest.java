@@ -30,6 +30,7 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.utils.FastByteOperations;
 
 import static org.junit.Assert.assertEquals;
@@ -42,7 +43,9 @@ import static org.junit.Assert.assertEquals;
 public class LiteralRangeQueryTest extends SAITester
 {
     private static final long SEED = System.nanoTime();
-    private static final String[] ALPHABET = { "a", "b", "c", "z", "A", "Z", "0", "9", " ", "~", "é", "ß", "日", "本", "ÿ", "😀" };
+    // The empty string is a valid indexable value and range bound; including it here makes the randomized
+    // matrix occasionally produce empty values and empty bounds.
+    private static final String[] ALPHABET = { "", "a", "b", "c", "z", "A", "Z", "0", "9", " ", "~", "é", "ß", "日", "本", "ÿ", "😀" };
 
     private final Random random = new Random(SEED);
 
@@ -105,6 +108,78 @@ public class LiteralRangeQueryTest extends SAITester
                 flush();
             else if (i == 1)
                 compact();
+        }
+    }
+
+    @Test
+    public void testEmptyStringValueBoundaries()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 2, "a");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 3, "ab");
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 4, "b");
+
+        for (int i = 0; i < 3; i++)
+        {
+            // the empty term sorts before every other term
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v >= ''"), row(1), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v > ''"), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v <= ''"), row(1));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v < ''"));
+            // ranges with a non-empty lower bound never match the empty term
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v < 'a'"), row(1));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v <= 'a'"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v >= 'a'"), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v > '' AND v < 'b'"), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v >= '' AND v <= 'a'"), row(1), row(2));
+
+            if (i == 0)
+                flush();
+            else if (i == 1)
+                compact();
+        }
+    }
+
+    @Test
+    public void testContradictoryRangesWithTermStatistics()
+    {
+        // Regression test (opensearch-catchup W3-T1 review): with term-statistics-based query optimization
+        // enabled, a contradictory range whose bounds both lie strictly inside the indexed [minTerm, maxTerm]
+        // used to trip an assert in the memtable selectivity estimator (TrieMemoryIndex#estimateNumRowsInTermRange).
+        // Contradictions cannot be rejected at prepare time, since the bounds may be bind markers.
+        boolean savedUseTermStats = QueryController.QUERY_OPT_USE_TERM_STATS;
+        QueryController.QUERY_OPT_USE_TERM_STATS = true;
+        try
+        {
+            createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "a");
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 2, "ab");
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 3, "b");
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 4, "c");
+
+            for (int i = 0; i < 3; i++)
+            {
+                // interior contradiction: both bounds sort strictly inside [minTerm, maxTerm]
+                assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v > ? AND v < ?", "b", "ab"));
+                // min/max-coincident contradiction: bounds equal to maxTerm and minTerm respectively
+                assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v >= ? AND v <= ?", "c", "a"));
+                // sanity check: a valid interior range still matches
+                assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v > ? AND v < ?", "ab", "c"), row(3));
+
+                if (i == 0)
+                    flush();
+                else if (i == 1)
+                    compact();
+            }
+        }
+        finally
+        {
+            QueryController.QUERY_OPT_USE_TERM_STATS = savedUseTermStats;
         }
     }
 

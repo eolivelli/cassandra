@@ -174,6 +174,37 @@ public class TrieMemoryIndexTest
         }
     }
 
+    @Test
+    public void testContradictoryRangeEstimates()
+    {
+        // Regression test (opensearch-catchup W3-T1 review): a contradictory range cannot always be rejected at
+        // prepare time (the bounds may be bind markers). When both bounds lie inside [minTerm, maxTerm] none of
+        // the estimator's early-outs fires, and the interpolation used to trip its ordering assert (or return a
+        // negative estimate with asserts off). Such a range provably matches nothing, so the estimate must be 0.
+        IndexContext context = newIndexContext(UTF8Type.instance, UTF8Type.instance);
+        TrieMemoryIndex index = new TrieMemoryIndex(context);
+        for (String value : new String[]{ "a", "ab", "b", "c" })
+            index.add(makeKey(table, value), Clustering.EMPTY, UTF8Type.instance.decompose(value), allocatedBytes -> {}, allocatesBytes -> {});
+
+        // interior contradiction: both bounds sort strictly inside [minTerm, maxTerm]
+        Expression interior = new Expression(context);
+        interior.add(Operator.GT, UTF8Type.instance.decompose("b"));
+        interior.add(Operator.LT, UTF8Type.instance.decompose("ab"));
+        assertEquals(0, index.estimateMatchingRowsCount(interior));
+
+        // min/max-coincident contradiction: the bounds coincide with maxTerm and minTerm respectively
+        Expression coincident = new Expression(context);
+        coincident.add(Operator.GTE, UTF8Type.instance.decompose("c"));
+        coincident.add(Operator.LTE, UTF8Type.instance.decompose("a"));
+        assertEquals(0, index.estimateMatchingRowsCount(coincident));
+
+        // non-contradictory ranges keep returning sane estimates
+        Expression valid = new Expression(context);
+        valid.add(Operator.GTE, UTF8Type.instance.decompose("a"));
+        valid.add(Operator.LTE, UTF8Type.instance.decompose("c"));
+        assertEquals(4, index.estimateMatchingRowsCount(valid));
+    }
+
     // We're not testing full UTF-8 alphabet because the estimation algorithm is not very good
     // when data are non-uniformly distributed. If we use a wider character set, there will be likely
     // huge holes between the code points, and modeling real distribution of characters used by some real

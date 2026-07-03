@@ -275,10 +275,16 @@ public class InvertedIndexSearcher extends IndexSearcher
             QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
             // A prefix query is a bounded scan over the trie: [enc(prefix), nextOf(enc(prefix))), computed on the
             // unterminated byte-comparable. Because the end bound of the trie scan is inclusive, a term exactly
-            // equal to nextOf(enc(prefix)) would be wrongly included, so results are always post-filtered by the
-            // expression, which also covers pre-DB segments.
+            // equal to nextOf(enc(prefix)) would be wrongly included.
             var lower = version.onDiskFormat().encodeForTrie(exp.lower.value.encoded, indexContext.getValidator());
             var upper = exp.getPrefixUpperBoundByteComparable(version);
+            // On order-preserving formats (DB and later) the scan bounds otherwise delimit exactly the terms
+            // starting with the prefix, so that single boundary term is the only possible over-match: exclude it
+            // at the reader level instead of collecting and post-filtering (re-analyzing) every matched term.
+            // Pre-DB segments may store terms in a non-order-preserving encoding, so they keep the unconditional
+            // per-term post-filter by the expression.
+            if (!filterRangeResults && version.onOrAfter(Version.DB))
+                return reader.rangeMatchExcludingUpperBoundTerm(lower, upper, listener, context);
             return reader.rangeMatch(exp, lower, upper, listener, context);
         }
         else if (exp.getOp() == Expression.Op.PHRASE)
