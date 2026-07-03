@@ -554,6 +554,24 @@ public interface GuardrailsConfig
     void setSaiSSTableIndexesPerQueryThreshold(int warn, int fail);
 
     /**
+     * @return the warning threshold for the number of rows materialized by a SAI index-ordered GROUP BY query
+     */
+    int getSaiGroupByRowsWarnThreshold();
+
+    /**
+     * @return the failure threshold for the number of rows materialized by a SAI index-ordered GROUP BY query
+     */
+    int getSaiGroupByRowsFailThreshold();
+
+    /**
+     * Sets warning and failure thresholds for the number of rows materialized by a SAI index-ordered GROUP BY query
+     *
+     * @param warn value to set for warn threshold
+     * @param fail value to set for fail threshold
+     */
+    void setSaiGroupByRowsThreshold(int warn, int fail);
+
+    /**
      * @return the warning threshold for the size of string terms written to an SAI index
      */
     DataStorageSpec.LongBytesBound getSaiStringTermSizeWarnThreshold();

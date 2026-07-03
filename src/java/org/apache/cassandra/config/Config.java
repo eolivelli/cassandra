@@ -974,6 +974,11 @@ public class Config
 
     public volatile int sai_sstable_indexes_per_query_warn_threshold = 32;
     public volatile int sai_sstable_indexes_per_query_fail_threshold = -1;
+    // Bounds on the number of rows a SAI index-ordered GROUP BY query (Mode R aggregation on an indexed non-PK
+    // column) may materialize, applied per replica and on the coordinator. Such queries stream all matching rows,
+    // so this is their only memory bound. POC defaults: warn at 100k rows, fail at 1M rows; -1 disables.
+    public volatile int sai_group_by_rows_warn_threshold = 100_000;
+    public volatile int sai_group_by_rows_fail_threshold = 1_000_000;
     public volatile DataStorageSpec.LongBytesBound sai_string_term_size_warn_threshold = new DataStorageSpec.LongBytesBound("1KiB");
     public volatile DataStorageSpec.LongBytesBound sai_string_term_size_fail_threshold = new DataStorageSpec.LongBytesBound("8KiB");
     public volatile DataStorageSpec.LongBytesBound sai_frozen_term_size_warn_threshold = new DataStorageSpec.LongBytesBound("1KiB");

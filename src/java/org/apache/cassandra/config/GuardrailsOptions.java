@@ -123,6 +123,9 @@ public class GuardrailsOptions implements GuardrailsConfig
                                  config.sai_sstable_indexes_per_query_fail_threshold,
                                  "sai_sstable_indexes_per_query",
                                  false);
+        validateMaxIntThreshold(config.sai_group_by_rows_warn_threshold,
+                                config.sai_group_by_rows_fail_threshold,
+                                "sai_group_by_rows");
         validateMaxIntThreshold(config.tombstone_warn_threshold, config.tombstone_failure_threshold, "tombstone_threshold");
     }
 
@@ -1340,6 +1343,33 @@ public class GuardrailsOptions implements GuardrailsConfig
                                   fail,
                                   () -> config.sai_sstable_indexes_per_query_fail_threshold,
                                   x -> config.sai_sstable_indexes_per_query_fail_threshold = x);
+    }
+
+    @Override
+    public int getSaiGroupByRowsWarnThreshold()
+    {
+        return config.sai_group_by_rows_warn_threshold;
+    }
+
+    @Override
+    public int getSaiGroupByRowsFailThreshold()
+    {
+        return config.sai_group_by_rows_fail_threshold;
+    }
+
+    @Override
+    public void setSaiGroupByRowsThreshold(int warn, int fail)
+    {
+        validateMaxIntThreshold(warn, fail, "sai_group_by_rows");
+        updatePropertyWithLogging("sai_group_by_rows_warn_threshold",
+                                  warn,
+                                  () -> config.sai_group_by_rows_warn_threshold,
+                                  x -> config.sai_group_by_rows_warn_threshold = x);
+
+        updatePropertyWithLogging("sai_group_by_rows_fail_threshold",
+                                  fail,
+                                  () -> config.sai_group_by_rows_fail_threshold,
+                                  x -> config.sai_group_by_rows_fail_threshold = x);
     }
 
     @Override

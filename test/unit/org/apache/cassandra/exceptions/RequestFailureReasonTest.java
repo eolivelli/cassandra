@@ -41,7 +41,8 @@ public class RequestFailureReasonTest
     { 502, "REMOTE_STORAGE_FAILURE" },
     { 503, "INDEX_BUILD_IN_PROGRESS" },
     { 504, "FEATURE_NEEDS_INDEX_REBUILD" },
-    { 505, "SAI_AUTOMATON_EXPANSIONS_EXCEEDED" }
+    { 505, "SAI_AUTOMATON_EXPANSIONS_EXCEEDED" },
+    { 506, "SAI_GROUP_BY_ROWS_EXCEEDED" }
     };
     @Test
     public void testEnumCodesAndNames()

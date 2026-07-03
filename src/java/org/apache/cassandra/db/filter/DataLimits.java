@@ -895,6 +895,20 @@ public abstract class DataLimits
                                  GroupingState state)
         {
             super(bytesLimit, rowLimit, NO_LIMIT, false);
+
+            // GROUP BY on a SAI-indexed non-PK column uses a GroupMaker (IndexedColumnGroupMaker) that can only
+            // detect group boundaries when given the row content. The row-less GroupMaker#isNewGroup overload used
+            // by GroupByAwareCounter conservatively reports every row as a new group, so any bounded limit here
+            // would make the counter stop after N ROWS instead of N groups, silently truncating results. Fail fast
+            // at construction: this kind must always be paired with all-unbounded limits (the user LIMIT counts
+            // groups and is applied at the coordinator fold, see SelectStatement#getDataLimits). This also rejects
+            // paging over such limits (forPaging bounds bytesLimit/rowLimit), which Mode R queries bypass.
+            if (groupBySpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN
+                && (groupLimit != NO_LIMIT || groupPerPartitionLimit != NO_LIMIT || bytesLimit != NO_LIMIT || rowLimit != NO_LIMIT))
+                throw new UnsupportedOperationException("AGGREGATE_BY_INDEXED_COLUMN group-by limits must be unbounded: " +
+                                                        "its group maker cannot count groups without row content, so " +
+                                                        "bounded limits would silently truncate groups");
+
             this.groupLimit = groupLimit;
             this.groupPerPartitionLimit = groupPerPartitionLimit;
             this.groupBySpec = groupBySpec;

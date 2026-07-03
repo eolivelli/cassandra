@@ -214,9 +214,13 @@ public abstract class GroupMaker
         @Override
         public boolean isNewGroup(DecoratedKey partitionKey, Clustering<?> clustering)
         {
-            // Without access to the row content we cannot compare the grouped column value. This code path is only
-            // exercised by the replica/coordinator DataLimits counters, which for this aggregation kind are always
-            // built with unbounded limits, so the returned value has no effect on the query results.
+            // Without access to the row content we cannot compare the grouped column value, so this overload cannot
+            // detect real group boundaries. It IS on the live path: the replica/coordinator DataLimits group-by
+            // counters (GroupByAwareCounter.applyToRow/applyToPartition) call it for every processed row, so it must
+            // not throw. Returning a constant is only safe because this aggregation kind is always paired with
+            // all-unbounded group-by limits, which DataLimits.CQLGroupByLimits now enforces at construction time
+            // (see the AGGREGATE_BY_INDEXED_COLUMN check there): with unbounded limits the counter never stops on
+            // the (meaningless) per-row group count this constant produces.
             return true;
         }
 

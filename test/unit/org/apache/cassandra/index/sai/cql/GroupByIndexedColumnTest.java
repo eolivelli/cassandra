@@ -27,17 +27,22 @@ import java.util.function.Predicate;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
+import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientWarn;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -468,6 +473,135 @@ public class GroupByIndexedColumnTest extends SAITester
                 assertThat(deserialized.newGroupMaker()).isNotNull();
             }
         }
+    }
+
+    /** Runs the given block with the sai_group_by_rows guardrail set to the given thresholds, restoring defaults. */
+    private static void withGroupByRowsThresholds(int warn, int fail, Runnable block)
+    {
+        int oldWarn = Guardrails.instance.getSaiGroupByRowsWarnThreshold();
+        int oldFail = Guardrails.instance.getSaiGroupByRowsFailThreshold();
+        Guardrails.instance.setSaiGroupByRowsThreshold(warn, fail);
+        try
+        {
+            block.run();
+        }
+        finally
+        {
+            Guardrails.instance.setSaiGroupByRowsThreshold(oldWarn, oldFail);
+        }
+    }
+
+    private List<TestRow> createTableAndInsertRows(int count)
+    {
+        createTableAndIndexes();
+        List<TestRow> rows = new ArrayList<>();
+        for (int i = 0; i < count; i++)
+            insert(rows, i, 0, "cat" + (i % 3), i);
+        flush();
+        return rows;
+    }
+
+    @Test
+    public void testGroupByRowsGuardrailFailThreshold()
+    {
+        List<TestRow> rows = createTableAndInsertRows(20);
+
+        withGroupByRowsThresholds(5, 10, () -> {
+            // The replica-side accumulation breaches the fail threshold (20 matching rows > 10) and aborts the
+            // query with a SAI_GROUP_BY_ROWS_EXCEEDED failure, even though the LIMIT (counting groups) is 1
+            assertThatThrownBy(() -> execute(AGGREGATION_QUERY + " GROUP BY category"))
+                .hasMessageContaining(RequestFailureReason.SAI_GROUP_BY_ROWS_EXCEEDED.name());
+            assertThatThrownBy(() -> execute(AGGREGATION_QUERY + " GROUP BY category LIMIT 1"))
+                .hasMessageContaining(RequestFailureReason.SAI_GROUP_BY_ROWS_EXCEEDED.name());
+
+            // A query matching fewer rows than the fail threshold still works (7 'cat0' rows, warns only)...
+            assertRows(execute(AGGREGATION_QUERY + " WHERE category = 'cat0' GROUP BY category"),
+                       expectedGroups(rows, r -> "cat0".equals(r.category)));
+
+            // ... and so do non-GROUP-BY queries: the node survived the guardrail breach
+            assertThat(execute("SELECT * FROM %s WHERE category = 'cat1'").size()).isEqualTo(7);
+        });
+
+        // With the default thresholds restored the failing query works again
+        assertGroups(rows);
+    }
+
+    @Test
+    public void testGroupByRowsGuardrailWarnThreshold()
+    {
+        List<TestRow> rows = createTableAndInsertRows(20);
+
+        withGroupByRowsThresholds(5, 100, () -> {
+            // Between warn (5) and fail (100): results are complete and a client warning is emitted by the
+            // coordinator-side row collection (TopKProcessor#reorder)
+            ClientWarn.instance.captureWarnings();
+            assertRows(execute(AGGREGATION_QUERY + " GROUP BY category"), expectedGroups(rows, r -> true));
+            List<String> warnings = ClientWarn.instance.getWarnings();
+            ClientWarn.instance.resetWarnings();
+            assertThat(warnings).isNotNull();
+            assertThat(warnings.toString()).contains("sai_group_by_rows");
+        });
+    }
+
+    @Test
+    public void testGroupByRowsGuardrailUnderThresholdUnaffected()
+    {
+        List<TestRow> rows = createTableAndInsertRows(20);
+
+        withGroupByRowsThresholds(50, 100, () -> {
+            ClientWarn.instance.captureWarnings();
+            assertRows(execute(AGGREGATION_QUERY + " GROUP BY category"), expectedGroups(rows, r -> true));
+            List<String> warnings = ClientWarn.instance.getWarnings();
+            ClientWarn.instance.resetWarnings();
+            assertThat(warnings == null ? "" : warnings.toString()).doesNotContain("sai_group_by_rows");
+        });
+    }
+
+    @Test
+    public void testGroupByRowsGuardrailDoesNotApplyToBoundedTopK()
+    {
+        createTableAndInsertRows(20);
+
+        withGroupByRowsThresholds(2, 5, () -> {
+            // Bounded top-k (ORDER BY on the indexed column with a LIMIT) materializes more rows than both
+            // thresholds but is exempt from the guardrail: it is already bounded by its LIMIT
+            ClientWarn.instance.captureWarnings();
+            assertThat(execute("SELECT pk FROM %s ORDER BY category LIMIT 15").size()).isEqualTo(15);
+            List<String> warnings = ClientWarn.instance.getWarnings();
+            ClientWarn.instance.resetWarnings();
+            assertThat(warnings == null ? "" : warnings.toString()).doesNotContain("sai_group_by_rows");
+        });
+    }
+
+    @Test
+    public void testBoundedGroupByLimitsRejectedForIndexedColumnSpec()
+    {
+        // The IndexedColumnGroupMaker cannot detect group boundaries without row content (its row-less isNewGroup
+        // overload, called per row by the DataLimits counters on the live path, conservatively reports every row
+        // as a new group), so pairing this aggregation kind with bounded group-by limits would silently truncate
+        // groups after N rows. Such limits must fail fast at construction.
+        createTableAndIndexes();
+        TableMetadata metadata = getCurrentColumnFamilyStore().metadata();
+        ColumnMetadata column = metadata.getColumn(ColumnIdentifier.getInterned("category", false));
+        AggregationSpecification spec =
+            AggregationSpecification.aggregateByIndexedColumnFactory(column).newInstance(QueryOptions.DEFAULT);
+
+        int noLimit = DataLimits.NO_LIMIT;
+        assertThatThrownBy(() -> DataLimits.groupByLimits(10, noLimit, noLimit, noLimit, spec))
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageContaining("unbounded");
+        assertThatThrownBy(() -> DataLimits.groupByLimits(noLimit, 10, noLimit, noLimit, spec))
+            .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> DataLimits.groupByLimits(noLimit, noLimit, 1024, noLimit, spec))
+            .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> DataLimits.groupByLimits(noLimit, noLimit, noLimit, 10, spec))
+            .isInstanceOf(UnsupportedOperationException.class);
+
+        // The all-unbounded limits used by Mode R queries are accepted, but bounding them afterwards (e.g. paging,
+        // which Mode R queries bypass) also fails fast
+        DataLimits unbounded = DataLimits.groupByLimits(noLimit, noLimit, noLimit, noLimit, spec);
+        assertThatThrownBy(() -> unbounded.forPaging(PageSize.inRows(100)))
+            .isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test

@@ -605,6 +605,20 @@ public final class Guardrails implements GuardrailsMBean
                              what, isWarning ? "warning" : "failure", threshold, value)));
 
     /**
+     * Guardrail on the number of rows materialized by a SAI index-ordered GROUP BY query (aggregation on an indexed
+     * non-PK column). Such queries stream ALL matching rows (the user LIMIT counts groups, not rows), so this
+     * threshold is the only bound on the rows accumulated in memory, both per replica and on the coordinator.
+     */
+    public static final MaxThreshold saiGroupByRows =
+    new MaxThreshold("sai_group_by_rows",
+                     "GROUP BY on a SAI-indexed column materializes every matching row in memory",
+                     state -> CONFIG_PROVIDER.getOrCreate(state).getSaiGroupByRowsWarnThreshold(),
+                     state -> CONFIG_PROVIDER.getOrCreate(state).getSaiGroupByRowsFailThreshold(),
+                     ((isWarning, what, value, threshold) ->
+                      format("The number of rows materialized by the GROUP BY query %s violated %s threshold value %s with value %s",
+                             what, isWarning ? "warning" : "failure", threshold, value)));
+
+    /**
      * Guardrail on the size of a string term written to SAI index.
      */
     public static final MaxThreshold saiStringTermSize =
@@ -1553,6 +1567,24 @@ public final class Guardrails implements GuardrailsMBean
     public void setSaiSSTableIndexesPerQueryThreshold(int warn, int fail)
     {
         DEFAULT_CONFIG.setSaiSSTableIndexesPerQueryThreshold(warn, fail);
+    }
+
+    @Override
+    public int getSaiGroupByRowsWarnThreshold()
+    {
+        return DEFAULT_CONFIG.getSaiGroupByRowsWarnThreshold();
+    }
+
+    @Override
+    public int getSaiGroupByRowsFailThreshold()
+    {
+        return DEFAULT_CONFIG.getSaiGroupByRowsFailThreshold();
+    }
+
+    @Override
+    public void setSaiGroupByRowsThreshold(int warn, int fail)
+    {
+        DEFAULT_CONFIG.setSaiGroupByRowsThreshold(warn, fail);
     }
 
     @Override

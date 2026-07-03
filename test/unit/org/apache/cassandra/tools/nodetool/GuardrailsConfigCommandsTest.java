@@ -239,6 +239,7 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "query_filters_threshold                   [-1, -1]      \n" +
     "sai_ann_rerank_k_threshold                [4000, -1]    \n" +
     "sai_frozen_term_size_threshold            [8KiB, 1KiB]  \n" +
+    "sai_group_by_rows_threshold               [1000000, 100000]\n" +
     "sai_indexes_per_table_threshold           [10, -1]      \n" +
     "sai_indexes_total_threshold               [10, -1]      \n" +
     "sai_sstable_indexes_per_query_threshold   [-1, 32]      \n" +
@@ -294,6 +295,8 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "sai_ann_rerank_k_warn_threshold              -1   \n" +
     "sai_frozen_term_size_fail_threshold          8KiB \n" +
     "sai_frozen_term_size_warn_threshold          1KiB \n" +
+    "sai_group_by_rows_fail_threshold             1000000\n" +
+    "sai_group_by_rows_warn_threshold             100000\n" +
     "sai_indexes_per_table_fail_threshold         10   \n" +
     "sai_indexes_per_table_warn_threshold         -1   \n" +
     "sai_indexes_total_fail_threshold             10   \n" +
