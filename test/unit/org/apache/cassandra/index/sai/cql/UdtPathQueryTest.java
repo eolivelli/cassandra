@@ -391,6 +391,31 @@ public class UdtPathQueryTest extends SAITester
     }
 
     @Test
+    public void testCaseInsensitiveLikeConsistency()
+    {
+        createAddressTable(true);
+        createIndex(String.format("CREATE CUSTOM INDEX udt_path_idx_%d ON %%s(addr.city) USING 'StorageAttachedIndex' WITH OPTIONS = {'case_sensitive': 'false'}", indexCounter++));
+
+        execute("INSERT INTO %s (k, addr) VALUES (1, {city: 'PARIS', zip: '75001'})");
+        execute("INSERT INTO %s (k, addr) VALUES (2, {city: 'paramus', zip: '07652'})");
+        execute("INSERT INTO %s (k, addr) VALUES (3, {city: 'London', zip: 'SW1A'})");
+
+        for (int i = 0; i < 2; i++)
+        {
+            // LIKE expressions must carry the index analyzer into the coordinator post-filter like Eq and Slice
+            // do: with raw byte comparison 'PARIS' does not start with 'par', so without the analyzer the
+            // post-filter would drop the rows the case-insensitive index correctly matched.
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'par%%'"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'PAR%%'"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'lon%%'"), row(3));
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'z%%'"));
+
+            if (i == 0)
+                flush();
+        }
+    }
+
+    @Test
     public void testValidationErrors()
     {
         createAddressTable(true);

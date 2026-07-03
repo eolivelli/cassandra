@@ -2257,19 +2257,27 @@ public abstract class SingleColumnRestriction implements SingleRestriction
                     new RowFilter.FieldPathExpression(columnDef, fieldPositions, operation.left, operation.right);
 
                 // there must be a suitable index for LIKE_XXX expressions
-                indexHints.getBestIndexFor(indexRegistry.listIndexes(), index -> index.supportsExpression(expression), false)
-                          .orElseThrow(() -> {
-                              // If the path has an index that only supports prefix LIKE restrictions (e.g. SAI),
-                              // give a more specific error message for the unsupported LIKE variants.
-                              if (operation.left != Operator.LIKE_PREFIX
-                                  && indexHints.getBestIndexFor(indexRegistry.listIndexes(),
-                                                                index -> index.supportsExpression(probe(Operator.LIKE_PREFIX)),
-                                                                false).isPresent())
-                                  return invalidRequest(LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, pathAsString());
-                              return invalidRequest("%s is only supported on properly indexed columns", expression);
-                          });
+                Index index =
+                    indexHints.getBestIndexFor(indexRegistry.listIndexes(), idx -> idx.supportsExpression(expression), false)
+                              .orElseThrow(() -> {
+                                  // If the path has an index that only supports prefix LIKE restrictions (e.g. SAI),
+                                  // give a more specific error message for the unsupported LIKE variants.
+                                  if (operation.left != Operator.LIKE_PREFIX
+                                      && indexHints.getBestIndexFor(indexRegistry.listIndexes(),
+                                                                    idx -> idx.supportsExpression(probe(Operator.LIKE_PREFIX)),
+                                                                    false).isPresent())
+                                      return invalidRequest(LikeRestriction.INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, pathAsString());
+                                  return invalidRequest("%s is only supported on properly indexed columns", expression);
+                              });
 
-                filter.add(expression);
+                // Attach the analyzer of the serving index, if any, so that coordinator-side post-filtering of
+                // e.g. a case-insensitive index stays consistent with the index behaviour and with replica-side
+                // deserialization (which re-derives the analyzer), like addFieldPathExpression does for the other
+                // operators (the helper isn't reused here only because LIKE must fail when no index exists).
+                Index.Analyzer analyzer = index.getAnalyzer(expression.getIndexValue()).orElse(null);
+                filter.add(analyzer == null
+                           ? expression
+                           : new RowFilter.FieldPathExpression(columnDef, fieldPositions, operation.left, operation.right, analyzer));
             }
 
             @Override
