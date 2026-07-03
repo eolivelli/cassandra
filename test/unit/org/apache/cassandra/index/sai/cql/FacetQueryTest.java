@@ -498,11 +498,13 @@ public class FacetQueryTest extends SAITester
         createTableAndIndexes();
         execute("INSERT INTO %s (pk, ck, brand, vendor, notes, tag, price) VALUES (1, 1, 'a', 'v', 'n', 't', 1)");
 
-        // Unknown facet function, with the supported list in the error
-        assertThatThrownBy(() -> execute("SELECT count(*) FROM %s FACET f AS histogram(price, 100) AGGREGATE (count(*))"))
+        // Unknown facet function, with the supported list in the error (histogram/range are valid since slice 2)
+        assertThatThrownBy(() -> execute("SELECT count(*) FROM %s FACET f AS percentiles(price, 50) AGGREGATE (count(*))"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining("Unknown facet function 'histogram'")
-            .hasMessageContaining("terms");
+            .hasMessageContaining("Unknown facet function 'percentiles'")
+            .hasMessageContaining("terms")
+            .hasMessageContaining("histogram")
+            .hasMessageContaining("range");
 
         // Bad terms arguments
         assertThatThrownBy(() -> execute("SELECT count(*) FROM %s FACET f AS terms(brand) AGGREGATE (count(*))"))

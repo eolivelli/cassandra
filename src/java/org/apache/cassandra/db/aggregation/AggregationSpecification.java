@@ -210,18 +210,25 @@ public abstract class AggregationSpecification
      * {@code org.apache.cassandra.cql3.facets.FacetQueryPlan}).
      *
      * @param columns the bucket columns, in facet ordinal order
-     * @param shardSizes the per-facet number of top buckets each replica scan keeps and ships
+     * @param shardSizes the per-facet number of top buckets each replica scan keeps and ships (terms facets;
+     * 0 for numeric bucket facets, which ship all buckets within the budget)
+     * @param functions the per-facet function codes ({@code 0} = terms; see
+     * {@code NumericFacetFunction.Kind#code()} for histogram/range)
+     * @param bucketArgs the per-facet literal bucket arguments (empty for terms; the interval / range bounds
+     * literals for the numeric functions, re-parsed replica-side against the column type)
      * @param maxBuckets the maximum total number of buckets a replica scan (and the final reduce) may produce
      * @param exactStaleness whether possibly-stale postings must be verified by materializing the affected rows
      * @param maxConflictRows the maximum number of possibly-stale rows an exact-staleness scan may verify, per facet
      */
     public static AggregationSpecification.Factory facetsFactory(final List<ColumnMetadata> columns,
                                                                  final int[] shardSizes,
+                                                                 final int[] functions,
+                                                                 final List<List<String>> bucketArgs,
                                                                  final int maxBuckets,
                                                                  final boolean exactStaleness,
                                                                  final int maxConflictRows)
     {
-        return options -> new Facets(columns, shardSizes, maxBuckets, exactStaleness, maxConflictRows);
+        return options -> new Facets(columns, shardSizes, functions, bucketArgs, maxBuckets, exactStaleness, maxConflictRows);
     }
 
     /**
@@ -473,8 +480,14 @@ public abstract class AggregationSpecification
         /** The facets' bucket columns, in facet ordinal order (duplicates allowed). */
         private final ImmutableList<ColumnMetadata> columns;
 
-        /** Per facet, the number of top buckets each replica scan keeps and ships ({@code shard_size}). */
+        /** Per facet, the number of top buckets each replica scan keeps and ships ({@code shard_size}; terms only). */
         private final int[] shardSizes;
+
+        /** Per facet, the function code: {@code 0} = terms, else {@code NumericFacetFunction.Kind#code()}. */
+        private final int[] functions;
+
+        /** Per facet, the literal bucket arguments of the numeric functions (empty for terms facets). */
+        private final ImmutableList<List<String>> bucketArgs;
 
         /** The maximum total number of buckets a replica scan may produce across all facets. */
         private final int maxBuckets;
@@ -484,14 +497,20 @@ public abstract class AggregationSpecification
 
         public Facets(List<ColumnMetadata> columns,
                       int[] shardSizes,
+                      int[] functions,
+                      List<List<String>> bucketArgs,
                       int maxBuckets,
                       boolean exactStaleness,
                       int maxConflictRows)
         {
             super(Kind.FACETS);
-            assert columns.size() == shardSizes.length;
+            assert columns.size() == shardSizes.length
+                   && columns.size() == functions.length
+                   && columns.size() == bucketArgs.size();
             this.columns = ImmutableList.copyOf(columns);
             this.shardSizes = shardSizes;
+            this.functions = functions;
+            this.bucketArgs = ImmutableList.copyOf(bucketArgs);
             this.maxBuckets = maxBuckets;
             this.exactStaleness = exactStaleness;
             this.maxConflictRows = maxConflictRows;
@@ -505,6 +524,23 @@ public abstract class AggregationSpecification
         public int shardSize(int facet)
         {
             return shardSizes[facet];
+        }
+
+        /** The facet's function code: {@code 0} for terms, else {@code NumericFacetFunction.Kind#code()}. */
+        public int function(int facet)
+        {
+            return functions[facet];
+        }
+
+        public boolean isTerms(int facet)
+        {
+            return functions[facet] == 0;
+        }
+
+        /** The facet's literal bucket arguments (numeric functions only; empty for terms facets). */
+        public List<String> bucketArgs(int facet)
+        {
+            return bucketArgs.get(facet);
         }
 
         public int maxBuckets()
@@ -589,6 +625,11 @@ public abstract class AggregationSpecification
                     {
                         ByteBufferUtil.writeWithShortLength(facetsSpec.columns.get(i).name.bytes, out);
                         out.writeUnsignedVInt32(facetsSpec.shardSizes[i]);
+                        out.writeByte(facetsSpec.functions[i]);
+                        List<String> args = facetsSpec.bucketArgs.get(i);
+                        out.writeUnsignedVInt32(args.size());
+                        for (String arg : args)
+                            out.writeUTF(arg);
                     }
                     out.writeByte(facetsSpec.exactStaleness ? 1 : 0);
                     out.writeUnsignedVInt32(facetsSpec.maxBuckets);
@@ -649,6 +690,8 @@ public abstract class AggregationSpecification
                     int facetCount = in.readUnsignedVInt32();
                     List<ColumnMetadata> facetColumns = new ArrayList<>(facetCount);
                     int[] shardSizes = new int[facetCount];
+                    int[] functions = new int[facetCount];
+                    List<List<String>> bucketArgs = new ArrayList<>(facetCount);
                     for (int i = 0; i < facetCount; i++)
                     {
                         ByteBuffer columnName = ByteBufferUtil.readWithShortLength(in);
@@ -658,11 +701,17 @@ public abstract class AggregationSpecification
                                                                 UTF8Type.instance.getString(columnName), metadata));
                         facetColumns.add(facetColumn);
                         shardSizes[i] = in.readUnsignedVInt32();
+                        functions[i] = in.readUnsignedByte();
+                        int argCount = in.readUnsignedVInt32();
+                        List<String> args = new ArrayList<>(argCount);
+                        for (int a = 0; a < argCount; a++)
+                            args.add(in.readUTF());
+                        bucketArgs.add(args);
                     }
                     boolean facetsExact = in.readUnsignedByte() != 0;
                     int maxBuckets = in.readUnsignedVInt32();
                     int facetsMaxConflictRows = facetsExact ? in.readUnsignedVInt32() : 0;
-                    return new Facets(facetColumns, shardSizes, maxBuckets, facetsExact, facetsMaxConflictRows);
+                    return new Facets(facetColumns, shardSizes, functions, bucketArgs, maxBuckets, facetsExact, facetsMaxConflictRows);
                 default:
                     throw new AssertionError("Unknow aggregation kind: " + kind);
             }
@@ -705,6 +754,11 @@ public abstract class AggregationSpecification
                     {
                         size += ByteBufferUtil.serializedSizeWithShortLength(facetsSpec.columns.get(i).name.bytes);
                         size += TypeSizes.sizeofUnsignedVInt(facetsSpec.shardSizes[i]);
+                        size += TypeSizes.sizeof((byte) 0);
+                        List<String> args = facetsSpec.bucketArgs.get(i);
+                        size += TypeSizes.sizeofUnsignedVInt(args.size());
+                        for (String arg : args)
+                            size += TypeSizes.sizeof(arg);
                     }
                     size += TypeSizes.sizeof((byte) 0);
                     size += TypeSizes.sizeofUnsignedVInt(facetsSpec.maxBuckets);

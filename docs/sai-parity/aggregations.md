@@ -322,7 +322,18 @@ response = serialized `PartialResult` tree. Coordinator: `service/reads/FacetQue
 3. `histogram(col, interval)` / `date_histogram(col, unit)` — BKD traversal with OpenSearch filter-rewrite
    optimization (`bucket/filterrewrite/`): tree nodes fully inside a bucket contribute cardinality without visiting
    postings; only edge leaves iterate.
+   *(Landed, slice 2: `histogram(col, interval)` over int/bigint/timestamp — integer interval — and float/double —
+   decimal interval; buckets `floor(v/interval)*interval` (true floor for negatives), empty buckets omitted,
+   ascending-key order, keys rendered as the text lower bound (timestamps as epoch millis). `date_histogram`
+   calendar units deferred. Filter rewrite implemented as `BKDReader.countBuckets`: single in-order traversal,
+   fully-contained cells contribute leaf-header point counts without reading values or postings. Histogram bucket
+   budget pre-validated replica-side from segment/memtable min/max metadata — a conservative worst-case span
+   check — and enforced while scanning.)*
 4. `range(col, ...)` — same BKD machinery, arbitrary bounds.
+   *(Landed, slice 2, with the flat-bounds syntax fitting the slice-1 facet grammar — `range(col, b0, b1, ..., bn)`
+   instead of the bracketed-interval sketch above: n+1 half-open buckets `[b0,b1) ... [bn,+inf)` including an
+   unbounded last bucket keyed by its lower bound; bounds strictly increasing, at least two; values below `b0`
+   fall in no bucket; empty buckets omitted, unlike OpenSearch's zero-count range buckets.)*
 5. `cardinality(col)` — exact via merged term walk when segments ≤ threshold, HLL over terms for large.
 6. `percentiles(col, q...)` — t-digest fed from `ColumnValuesSource`.
 7. Nested sub-facets (one level), then N levels.

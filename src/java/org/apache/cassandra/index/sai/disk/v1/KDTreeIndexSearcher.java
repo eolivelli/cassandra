@@ -83,6 +83,17 @@ public class KDTreeIndexSearcher extends IndexSearcher
         return bkdReader.memoryUsage();
     }
 
+    /**
+     * The segment's kd-tree reader, used by the numeric facet scans ({@code histogram}/{@code range}; see
+     * {@code org.apache.cassandra.index.sai.aggregation.facets.FacetScanExecutor}) for whole-segment bucket
+     * counting ({@link BKDReader#countBuckets}) and ordered (value, rowId) iteration
+     * ({@link BKDReader#iteratorState}).
+     */
+    public BKDReader bkdReader()
+    {
+        return bkdReader;
+    }
+
     @Override
     public KeyRangeIterator search(Expression exp, AbstractBounds<PartitionPosition> keyRange, QueryContext context, boolean defer) throws IOException
     {

@@ -155,12 +155,13 @@ public class FacetQueryPlan
         {
             FacetSpec spec = raw.prepare(table, indexRegistry, indexHints);
             checkTrue(names.add(spec.name), DUPLICATE_NAME_ERROR, spec.name);
-            shardSizeSum += spec.shardSize;
+            shardSizeSum += spec.knownBucketCount();
             facets.add(spec);
         }
 
-        // The bucket budget is enforced replica-side and in the final reduce; a query whose over-fetched shard
-        // buckets alone may exceed it is rejected upfront with a clear error.
+        // The bucket budget is enforced replica-side and in the final reduce; a query whose statically-known bucket
+        // needs (terms shard_size over-fetches plus range bound counts; histogram bucket counts are data-dependent
+        // and validated replica-side against segment min/max metadata) may exceed it is rejected upfront.
         if (shardSizeSum > maxBuckets)
             throw invalidRequest(MAX_BUCKETS_PREPARE_ERROR, shardSizeSum, maxBuckets);
 
@@ -175,9 +176,12 @@ public class FacetQueryPlan
         {
             if (FacetSpec.isCountRows(selectable))
                 continue; // count(*) is the first facet's scan total, always shipped/rendered
-            int countFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "count"));
-            int minFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "min"));
-            int maxFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "max"));
+            int countFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "count"), false);
+            // Root min/max come from a terms facet's global term bounds; numeric facet scans do not ship them
+            // (their raw min/max terms would not render in the text-typed result columns), so min/max over a
+            // column that is only histogram/range-faceted is rejected like any other unsupported selection.
+            int minFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "min"), true);
+            int maxFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "max"), true);
             if (countFacet >= 0)
                 rootCountFacet = countFacet;
             else if (minFacet >= 0)
@@ -192,13 +196,13 @@ public class FacetQueryPlan
                                   maxConflictRows);
     }
 
-    private static int facetForColumn(List<FacetSpec> facets, ColumnMetadata column)
+    private static int facetForColumn(List<FacetSpec> facets, ColumnMetadata column, boolean termsOnly)
     {
         if (column == null)
             return -1;
         for (int i = 0; i < facets.size(); i++)
         {
-            if (facets.get(i).bucketColumn.equals(column))
+            if (facets.get(i).bucketColumn.equals(column) && (!termsOnly || facets.get(i).isTerms()))
                 return i;
         }
         return -1;

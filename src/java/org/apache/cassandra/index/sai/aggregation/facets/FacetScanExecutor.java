@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.TreeMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -63,12 +64,16 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CloseableIterator;
 
 /**
- * Replica-side executor for facet queries ({@code SELECT ... FACET <name> AS terms(<col>, <N>) AGGREGATE (...)}).
+ * Replica-side executor for facet queries ({@code SELECT ... FACET <name> AS terms(<col>, <N>) AGGREGATE (...)},
+ * plus the numeric bucket facets {@code histogram(<col>, <interval>)} and {@code range(<col>, <b0>, ...)}; see
+ * {@link NumericFacetFunction}/{@link NumericFacetScan} for the numeric bucket semantics and kd-tree execution —
+ * numeric facets ship all their non-empty buckets in ascending bucket order, with the 8-byte bucket ids in the
+ * synthetic {@link ColumnMetadata#SYNTHETIC_FACET_KEY_ID} column, no truncation and no error bound).
  * <p>
- * The executor runs one term-merge scan per facet, each over the ordered term dictionary of the facet's bucket
- * column index (the exact scan machinery of Stage 1 "Mode P": {@link GroupScanExecutor.SegmentTermCountIterator} /
- * {@link GroupScanExecutor.MemtableTermCountIterator} k-way merged on raw term bytes), and folds the merged
- * {@code (term, count)} stream of each facet into:
+ * For terms facets the executor runs one term-merge scan per facet, each over the ordered term dictionary of the
+ * facet's bucket column index (the exact scan machinery of Stage 1 "Mode P":
+ * {@link GroupScanExecutor.SegmentTermCountIterator} / {@link GroupScanExecutor.MemtableTermCountIterator} k-way
+ * merged on raw term bytes), and folds the merged {@code (term, count)} stream of each facet into:
  * <ul>
  *   <li>a bounded top-{@code shard_size} bucket heap, ranked by descending count with ascending key tie-break
  *   ({@code shard_size = N * 1.5 + 10}, the OpenSearch per-shard over-fetch heuristic);</li>
@@ -141,7 +146,9 @@ public class FacetScanExecutor
     public static final String NOT_A_RANGE_COMMAND_ERROR =
         "Facet queries are only supported for partition range queries";
     public static final String UNSUPPORTED_INDEX_ERROR =
-        "Facet queries require a non-analyzed literal SAI index on every facet bucket column";
+        "Facet queries require a non-analyzed literal SAI index on every terms facet bucket column";
+    public static final String UNSUPPORTED_NUMERIC_INDEX_ERROR =
+        "Facet queries require a numeric (kd-tree) SAI index on every histogram/range facet bucket column";
 
     /**
      * Computes the per-facet partials for the given facet query command.
@@ -176,8 +183,17 @@ public class FacetScanExecutor
         {
             ColumnMetadata column = spec.columns().get(facet);
             IndexContext context = controller.indexContextFor(column);
-            if (context == null || !context.isLiteral() || context.isAnalyzed() || TypeUtil.isComposite(context.getValidator()))
-                throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
+            boolean isTerms = spec.isTerms(facet);
+            if (isTerms)
+            {
+                if (context == null || !context.isLiteral() || context.isAnalyzed() || TypeUtil.isComposite(context.getValidator()))
+                    throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
+            }
+            else
+            {
+                if (context == null || context.isLiteral() || !NumericFacetFunction.isSupported(context.getValidator()))
+                    throw new InvalidRequestException(UNSUPPORTED_NUMERIC_INDEX_ERROR);
+            }
 
             QueryView view = controller.getQueryView(context);
             StalenessDetector.Analysis analysis = StalenessDetector.analyze(view);
@@ -194,58 +210,62 @@ public class FacetScanExecutor
             }
 
             FacetResult result;
-            List<CloseableIterator<TermCount>> sources = new ArrayList<>();
-            try
+            if (isTerms)
             {
-                for (MemtableIndex memtableIndex : view.memtableIndexes)
+                long[] marker = new long[1];
+                result = scanTermsFacet(controller, command, queryContext, executionController, spec, facet,
+                                        context, view, keyRange, unrestricted, analysis, conflicts, maxBuckets,
+                                        marker);
+                if (result == null)
                 {
-                    if (!memtableIndex.isEmpty())
-                        sources.add(new GroupScanExecutor.MemtableTermCountIterator(memtableIndex, keyRange, unrestricted,
-                                                                                    queryContext, analysis, conflicts));
-                }
-                for (SSTableIndex sstableIndex : view.sstableIndexes)
-                {
-                    for (Segment segment : sstableIndex.getSegments())
-                    {
-                        if (segment.intersects(keyRange))
-                            sources.add(new GroupScanExecutor.SegmentTermCountIterator(sstableIndex, segment, keyRange,
-                                                                                       unrestricted, queryContext,
-                                                                                       analysis, conflicts));
-                    }
-                }
-
-                // With no conflicts to resolve, the merged per-term counts are final and can be folded into the
-                // bounded top-shard_size heap on the fly. Exact-mode conflict scans must materialize the full
-                // per-term counts (bounded by the bucket budget), resolve the conflicted rows, and only then
-                // truncate: conflict resolution may add counts to any term, including ones a premature heap
-                // would have dropped.
-                if (conflicts == null)
-                {
-                    result = foldStreaming(GroupScanExecutor.mergedTermCounts(sources), spec.shardSize(facet));
-                }
-                else
-                {
-                    List<TermCount> allTerms = GroupScanExecutor.mergeAndAggregate(sources, maxBuckets);
-                    if (allTerms.size() > maxBuckets)
-                    {
-                        riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
-                        break;
-                    }
-                    if (conflicts.overflowed)
-                    {
-                        riskBits |= GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED;
-                        break;
-                    }
-                    if (!conflicts.keys.isEmpty())
-                        allTerms = GroupScanExecutor.resolveConflicts(controller, command, queryContext,
-                                                                      executionController, context,
-                                                                      conflicts.keys, allTerms);
-                    result = foldStreaming(allTerms.iterator(), spec.shardSize(facet));
+                    riskBits |= marker[0];
+                    break;
                 }
             }
-            finally
+            else
             {
-                FileUtils.closeQuietly(sources);
+                NumericFacetFunction function = NumericFacetFunction.create(spec.columns().get(facet).name.toString(),
+                                                                            NumericFacetFunction.Kind.fromCode(spec.function(facet)),
+                                                                            context.getValidator(),
+                                                                            spec.bucketArgs(facet));
+
+                // Pre-validate a tiny-interval-over-wide-range histogram from the view's min/max metadata, before
+                // any scanning: the worst-case (dense) bucket span already breaching the budget fails cleanly with
+                // the same budget marker the coordinator turns into a clear error
+                if (function.kind() == NumericFacetFunction.Kind.HISTOGRAM
+                    && NumericFacetScan.spannedHistogramBuckets(function, view, keyRange) > maxBuckets)
+                {
+                    riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
+                    break;
+                }
+
+                NumericFacetScan scan = new NumericFacetScan(function, keyRange, unrestricted, queryContext,
+                                                             analysis, conflicts, maxBuckets);
+                NumericFacetScan.Result numericResult = scan.scan(view);
+                if (numericResult.budgetExceeded)
+                {
+                    riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
+                    break;
+                }
+                if (conflicts != null && conflicts.overflowed)
+                {
+                    riskBits |= GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED;
+                    break;
+                }
+                if (conflicts != null && !conflicts.keys.isEmpty()
+                    && !scan.resolveConflicts(controller, command, executionController, column, conflicts.keys))
+                {
+                    riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
+                    break;
+                }
+
+                // Numeric bucket facets ship every non-empty bucket (bounded by the budget), in ascending bucket
+                // id order (the transport key bytes preserve the id order under the unsigned merge/reduce order),
+                // with no truncation and hence no error bound; min/max terms are not shipped (terms facets only)
+                result = new FacetResult();
+                result.total = numericResult.total;
+                for (Map.Entry<Long, long[]> bucket : numericResult.buckets.entrySet())
+                    result.buckets.add(new TermCount(NumericFacetFunction.keyBytes(bucket.getKey()), bucket.getValue()[0]));
             }
 
             bucketsKept += result.buckets.size();
@@ -262,6 +282,77 @@ public class FacetScanExecutor
             results.clear(); // ship only the marker; the coordinator fails the query with a clear error
 
         return buildPartitions(command, spec, results, riskBits);
+    }
+
+    /**
+     * Runs a terms facet scan (slice 1): the k-way term-count merge of the Stage-1 machinery folded into the
+     * bounded top-{@code shard_size} heap. Returns {@code null} (with the marker bit in {@code markerOut[0]}) when
+     * the scan overflowed the bucket budget or the conflict-row bound.
+     */
+    private static FacetResult scanTermsFacet(QueryController controller,
+                                              ReadCommand command,
+                                              QueryContext queryContext,
+                                              ReadExecutionController executionController,
+                                              AggregationSpecification.Facets spec,
+                                              int facet,
+                                              IndexContext context,
+                                              QueryView view,
+                                              AbstractBounds<PartitionPosition> keyRange,
+                                              boolean unrestricted,
+                                              StalenessDetector.Analysis analysis,
+                                              ConflictSink conflicts,
+                                              int maxBuckets,
+                                              long[] markerOut)
+    {
+        List<CloseableIterator<TermCount>> sources = new ArrayList<>();
+        try
+        {
+            for (MemtableIndex memtableIndex : view.memtableIndexes)
+            {
+                if (!memtableIndex.isEmpty())
+                    sources.add(new GroupScanExecutor.MemtableTermCountIterator(memtableIndex, keyRange, unrestricted,
+                                                                                queryContext, analysis, conflicts));
+            }
+            for (SSTableIndex sstableIndex : view.sstableIndexes)
+            {
+                for (Segment segment : sstableIndex.getSegments())
+                {
+                    if (segment.intersects(keyRange))
+                        sources.add(new GroupScanExecutor.SegmentTermCountIterator(sstableIndex, segment, keyRange,
+                                                                                   unrestricted, queryContext,
+                                                                                   analysis, conflicts));
+                }
+            }
+
+            // With no conflicts to resolve, the merged per-term counts are final and can be folded into the
+            // bounded top-shard_size heap on the fly. Exact-mode conflict scans must materialize the full
+            // per-term counts (bounded by the bucket budget), resolve the conflicted rows, and only then
+            // truncate: conflict resolution may add counts to any term, including ones a premature heap
+            // would have dropped.
+            if (conflicts == null)
+                return foldStreaming(GroupScanExecutor.mergedTermCounts(sources), spec.shardSize(facet));
+
+            List<TermCount> allTerms = GroupScanExecutor.mergeAndAggregate(sources, maxBuckets);
+            if (allTerms.size() > maxBuckets)
+            {
+                markerOut[0] = MARKER_MAX_BUCKETS_EXCEEDED;
+                return null;
+            }
+            if (conflicts.overflowed)
+            {
+                markerOut[0] = GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED;
+                return null;
+            }
+            if (!conflicts.keys.isEmpty())
+                allTerms = GroupScanExecutor.resolveConflicts(controller, command, queryContext,
+                                                              executionController, context,
+                                                              conflicts.keys, allTerms);
+            return foldStreaming(allTerms.iterator(), spec.shardSize(facet));
+        }
+        finally
+        {
+            FileUtils.closeQuietly(sources);
+        }
     }
 
     /**
@@ -333,11 +424,20 @@ public class FacetScanExecutor
         ColumnMetadata sourceColumn = spec.columns().get(0);
         ColumnMetadata ordinalColumn = ColumnMetadata.syntheticFacetOrdinalColumn(sourceColumn, Int32Type.instance);
         ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(sourceColumn, LongType.instance);
+        ColumnMetadata keyColumn = ColumnMetadata.syntheticFacetKeyColumn(sourceColumn, LongType.instance);
 
         RegularAndStaticColumns columns = RegularAndStaticColumns.of(ordinalColumn)
                                                                  .mergeTo(RegularAndStaticColumns.of(countColumn));
-        for (ColumnMetadata bucketColumn : spec.columns())
-            columns = columns.mergeTo(RegularAndStaticColumns.of(bucketColumn));
+        boolean hasNumericFacet = false;
+        for (int facet = 0; facet < spec.columns().size(); facet++)
+        {
+            if (spec.isTerms(facet))
+                columns = columns.mergeTo(RegularAndStaticColumns.of(spec.columns().get(facet)));
+            else
+                hasNumericFacet = true;
+        }
+        if (hasNumericFacet)
+            columns = columns.mergeTo(RegularAndStaticColumns.of(keyColumn));
 
         Clustering<?> clustering;
         int clusteringSize = metadata.comparator.size();
@@ -359,7 +459,10 @@ public class FacetScanExecutor
         for (int facet = 0; facet < results.size(); facet++)
         {
             FacetResult result = results.get(facet);
-            ColumnMetadata bucketColumn = spec.columns().get(facet);
+            // Terms facets ship their (variable-length text) bucket key in the bucket column itself; numeric
+            // bucket facets ship the 8-byte bucket id in the synthetic key column (the bucket column's fixed
+            // value length may differ from 8, so its cells cannot carry the id)
+            ColumnMetadata bucketColumn = spec.isTerms(facet) ? spec.columns().get(facet) : keyColumn;
 
             for (TermCount bucket : result.buckets)
             {
