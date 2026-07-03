@@ -81,12 +81,18 @@ import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.PostingList;
+import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
+import org.apache.cassandra.index.sai.disk.v1.InvertedIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v1.Segment;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
+import org.apache.cassandra.index.sai.iterators.KeyRangeIntersectionIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeTermIterator;
+import org.apache.cassandra.index.sai.iterators.KeyRangeUnionIterator;
+import org.apache.cassandra.index.sai.iterators.NestedIntersectionIterator;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
@@ -486,8 +492,180 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      */
     private KeyRangeIterator buildIterator(Expression predicate)
     {
+        if (predicate.getOp() == Expression.Op.NESTED)
+            return buildNestedIterator(predicate);
+
         QueryView view = getQueryView(predicate.context);
         return KeyRangeTermIterator.build(predicate, view, mergeRange, queryContext, false);
+    }
+
+    /**
+     * Builds the key iterator of an {@link Expression.Op#NESTED} expression — a {@code CONTAINS ELEMENT} group
+     * served with index-level per-element precision (nested-data stage N3.2, opensearch-catchup W2-N3b).
+     * <p>
+     * Per source (memtable or sstable), the group's sub-predicates are intersected as narrowly as that source
+     * allows, and the per-source results are unioned:
+     * <ul>
+     *   <li>sstables whose involved indexes carry element ordinals in every segment (built at
+     *       {@link Version#NESTED_EARLIEST}+): per-element {@code (rowId, ordinal)} intersection via
+     *       {@link NestedIntersectionIterator} — the precision layer;</li>
+     *   <li>sstables lacking ordinals anywhere (pre-GA builds; no rebuild required): per-sstable row-level AND
+     *       of the sub-predicates;</li>
+     *   <li>memtables: row-level AND over the memtable indexes (the memtable index stores per-key ordinal sets
+     *       for flushing, but its query path intentionally stays row-level — the per-element row post-filter
+     *       corrects the overshoot and memtable rows are cheap to re-read).</li>
+     * </ul>
+     * A source can be skipped entirely when some sub-predicate cannot match in it (its index view does not
+     * include the sstable): an element matching the whole group always lives in ONE cell, so all its sub-terms
+     * are indexed by the same source, and per-source intersection never loses a true match. All of this is a
+     * candidate generator only — the unconditional per-element post-filter
+     * ({@link org.apache.cassandra.db.filter.RowFilter.NestedExpression#isSatisfiedBy}) guarantees correctness.
+     */
+    private KeyRangeIterator buildNestedIterator(Expression nested)
+    {
+        List<Expression> subs = nested.getNestedSubExpressions();
+        assert subs != null && subs.size() >= 2;
+
+        List<QueryView> views = new ArrayList<>(subs.size());
+        Set<SSTableIndex> referencedIndexes = new HashSet<>();
+        for (Expression sub : subs)
+        {
+            QueryView view = getQueryView(sub.context);
+            views.add(view);
+            referencedIndexes.addAll(view.sstableIndexes);
+        }
+
+        List<KeyRangeIterator> parts = new ArrayList<>();
+        try
+        {
+            // 1. Memtables: row-level AND over each sub-predicate's memtable indexes.
+            KeyRangeIntersectionIterator.Builder memtableIntersection = KeyRangeIntersectionIterator.builder(subs.size());
+            for (int i = 0; i < subs.size(); i++)
+            {
+                KeyRangeIterator memtableIterator = subs.get(i).context.searchMemtable(queryContext, views.get(i).memtableIndexes, subs.get(i), mergeRange);
+                memtableIntersection.add(memtableIterator == null ? KeyRangeIterator.empty() : memtableIterator);
+            }
+            KeyRangeIterator memtablePart = memtableIntersection.build();
+            if (memtablePart.getMaxKeys() > 0)
+                parts.add(memtablePart);
+            else
+                FileUtils.closeQuietly(memtablePart);
+
+            // 2. SSTables: group the involved per-path indexes by sstable. An sstable missing from any
+            // sub-predicate's view cannot contain a matching element (the sub-term does not occur there), so
+            // only sstables present in every view contribute.
+            Map<SSTableReader, SSTableIndex[]> indexesBySSTable = new HashMap<>();
+            for (SSTableIndex index : views.get(0).sstableIndexes)
+                indexesBySSTable.computeIfAbsent(index.getSSTable(), s -> new SSTableIndex[subs.size()])[0] = index;
+            for (int i = 1; i < subs.size(); i++)
+                for (SSTableIndex index : views.get(i).sstableIndexes)
+                {
+                    SSTableIndex[] indexes = indexesBySSTable.get(index.getSSTable());
+                    if (indexes != null)
+                        indexes[i] = index;
+                }
+
+            for (Map.Entry<SSTableReader, SSTableIndex[]> entry : indexesBySSTable.entrySet())
+            {
+                SSTableIndex[] indexes = entry.getValue();
+                boolean complete = true;
+                for (SSTableIndex index : indexes)
+                    complete &= index != null;
+                if (!complete)
+                    continue;
+
+                queryContext.checkpoint();
+                queryContext.addSstablesHit(1);
+
+                KeyRangeIterator sstablePart = buildNestedSSTableIterator(subs, indexes);
+                if (sstablePart != null && sstablePart.getMaxKeys() > 0)
+                    parts.add(sstablePart);
+                else
+                    FileUtils.closeQuietly(sstablePart);
+            }
+
+            return KeyRangeTermIterator.wrap(KeyRangeUnionIterator.build(parts), referencedIndexes, queryContext);
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(parts);
+            throw Throwables.cleaned(t);
+        }
+    }
+
+    /**
+     * Builds the per-element {@code (rowId, ordinal)} intersection of the group's sub-predicates over one
+     * sstable, or falls back to the row-level AND of the sub-predicates over that sstable when any involved
+     * index segment does not carry ordinals (see {@link InvertedIndexSearcher#searchElementOrdinalPostings}).
+     */
+    @SuppressWarnings("resource")
+    private KeyRangeIterator buildNestedSSTableIterator(List<Expression> subs, SSTableIndex[] indexes) throws Exception
+    {
+        // Gather each sub-predicate's ordinal-bearing postings across the segments of its index. Any segment
+        // without ordinals (pre-GA build) fails the whole sstable over to the row-level fallback.
+        List<PostingList> subPostings = new ArrayList<>(subs.size());
+        try
+        {
+            for (int i = 0; i < subs.size(); i++)
+            {
+                List<PostingList> segmentPostings = new ArrayList<>();
+                List<Long> segmentOffsets = new ArrayList<>();
+                for (Segment segment : indexes[i].getSegments())
+                {
+                    if (!segment.intersects(mergeRange))
+                        continue;
+                    if (!(segment.getIndexSearcher() instanceof InvertedIndexSearcher))
+                        return closeAndFallBackToRowLevel(subPostings, segmentPostings, subs, indexes);
+                    PostingList postings = ((InvertedIndexSearcher) segment.getIndexSearcher()).searchElementOrdinalPostings(subs.get(i), queryContext);
+                    if (postings == null)
+                        return closeAndFallBackToRowLevel(subPostings, segmentPostings, subs, indexes);
+                    segmentPostings.add(postings);
+                    segmentOffsets.add(segment.metadata.segmentRowIdOffset);
+                }
+                if (segmentPostings.isEmpty())
+                {
+                    // no segment of this sub-predicate's index intersects the key range: nothing can match here
+                    FileUtils.closeQuietly(subPostings);
+                    return null;
+                }
+                subPostings.add(NestedIntersectionIterator.SegmentOrdinalPostings.concat(segmentPostings, segmentOffsets));
+            }
+
+            SSTableIndex first = indexes[0];
+            PrimaryKey.Factory keyFactory = subs.get(0).context.keyFactory();
+            PrimaryKey minimumKey = keyFactory.createPartitionKeyOnly(first.minKey());
+            PrimaryKey maximumKey = keyFactory.createPartitionKeyOnly(first.maxKey());
+            PrimaryKeyMap primaryKeyMap = first.getSSTableContext().primaryKeyMapFactory().newPerSSTablePrimaryKeyMap();
+            return NestedIntersectionIterator.build(subPostings, primaryKeyMap, minimumKey, maximumKey, queryContext);
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(subPostings);
+            throw t;
+        }
+    }
+
+    /**
+     * Row-level per-sstable fallback for {@link #buildNestedSSTableIterator}: intersects the plain per-sstable
+     * search results of the sub-predicates. Used for sstables whose index builds predate element ordinals
+     * ({@link Version#NESTED_EARLIEST}); such sstables never need a rebuild for correctness — {@code nodetool
+     * rebuild_index} upgrades them to the per-element precision layer.
+     */
+    private KeyRangeIterator closeAndFallBackToRowLevel(List<PostingList> subPostings,
+                                                        List<PostingList> segmentPostings,
+                                                        List<Expression> subs,
+                                                        SSTableIndex[] indexes) throws Exception
+    {
+        FileUtils.closeQuietly(subPostings);
+        FileUtils.closeQuietly(segmentPostings);
+
+        KeyRangeIntersectionIterator.Builder intersection = KeyRangeIntersectionIterator.builder(subs.size());
+        for (int i = 0; i < subs.size(); i++)
+        {
+            KeyRangeIterator keyIterator = indexes[i].search(subs.get(i), mergeRange, queryContext, false);
+            intersection.add(keyIterator == null ? KeyRangeIterator.empty() : keyIterator);
+        }
+        return intersection.build();
     }
 
     /**
@@ -605,6 +783,19 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                 }
             }
         }
+    }
+
+    /**
+     * Adds the plan leaf of an {@link Expression.Op#NESTED} expression (a {@code CONTAINS ELEMENT} group served
+     * with per-element intersection, nested-data stage N3.2) to the given builder. The matching-row estimate
+     * comes from actually building the nested iterator (memorized in {@code keyIterators} for execution), like
+     * the legacy index estimation path.
+     */
+    void buildPlanForNestedExpression(Plan.Builder builder, Expression nested)
+    {
+        assert nested.getOp() == Expression.Op.NESTED;
+        long expectedMatchingRowCount = Math.min(estimateMatchingRowCount(nested), planFactory.tableMetrics.rows);
+        builder.add(planFactory.indexScan(nested, expectedMatchingRowCount));
     }
 
     @Override

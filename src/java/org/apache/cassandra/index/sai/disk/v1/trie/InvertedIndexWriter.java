@@ -52,11 +52,24 @@ public class InvertedIndexWriter implements Closeable
      */
     public static final String HAS_TERM_FREQUENCIES = "HAS_TERM_FREQUENCIES";
 
+    /**
+     * Per-segment metadata attribute (attached to the {@link IndexComponentType#POSTING_LISTS} component metadata)
+     * recording whether the posting lists of this segment interleave an element ordinal with each row id
+     * (nested-data stage N3.2, opensearch-catchup W2-N3b; see
+     * {@link org.apache.cassandra.index.sai.disk.PostingListWithOrdinals}). Only {@code values(col).field}
+     * indexes over non-frozen collections of frozen UDT elements written at {@link Version#NESTED_EARLIEST} or
+     * later carry ordinals; readers must derive ordinal presence from this attribute — segments written before
+     * the attribute existed never have ordinals, which is what makes the per-sstable fallback of
+     * {@code CONTAINS ELEMENT} per-element intersection work without rebuilding old indexes.
+     */
+    public static final String HAS_ORDINALS = "HAS_ORDINALS";
+
     private final TrieTermsDictionaryWriter termsDictionaryWriter;
     private final PostingsWriter postingsWriter;
     private final DocLengthsWriter docLengthsWriter;
     private final PositionsWriter positionsWriter;
     private final boolean writeFrequencies;
+    private final boolean writeOrdinals;
     private long postingsAdded;
 
     public InvertedIndexWriter(IndexComponents.ForWrite components) throws IOException
@@ -74,6 +87,11 @@ public class InvertedIndexWriter implements Closeable
         this(components, writeFrequencies, writeDocLengths, false);
     }
 
+    public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions) throws IOException
+    {
+        this(components, writeFrequencies, writeDocLengths, writePositions, false);
+    }
+
     /**
      * @param writePositions whether the posting lists given to {@link #writeAll} carry per-posting token
      *        positions (they must implement {@link org.apache.cassandra.index.sai.disk.PostingListWithPositions})
@@ -82,12 +100,19 @@ public class InvertedIndexWriter implements Closeable
      *        {@code POSITIONS} component is part of the expected build but positions are not available (the
      *        memtable flush path), an empty {@code POSITIONS} region is appended and the segment is marked
      *        {@code HAS_POSITIONS=false}, so discovery/validation still see a complete build.
+     * @param writeOrdinals whether the posting lists given to {@link #writeAll} carry per-posting element
+     *        ordinals (they must implement {@link org.apache.cassandra.index.sai.disk.PostingListWithOrdinals})
+     *        to be interleaved into the {@code POSTING_LISTS} component, allowing repeated row ids (one per
+     *        matching element). This is the case for {@code values(col).field} indexes over non-frozen
+     *        collections of frozen UDT elements at {@link Version#NESTED_EARLIEST}+ (nested-data stage N3.2);
+     *        the segment is marked with the {@code HAS_ORDINALS} attribute accordingly.
      */
-    public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions) throws IOException
+    public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions, boolean writeOrdinals) throws IOException
     {
         this.termsDictionaryWriter = new TrieTermsDictionaryWriter(components);
         this.writeFrequencies = writeFrequencies;
-        this.postingsWriter = new PostingsWriter(components, writeFrequencies);
+        this.writeOrdinals = writeOrdinals;
+        this.postingsWriter = new PostingsWriter(components, writeFrequencies, writeOrdinals);
         this.docLengthsWriter = writeDocLengths && components.version().onOrAfter(Version.BM25_EARLIEST)
                                 ? new DocLengthsWriter(components)
                                 : null;
@@ -147,10 +172,11 @@ public class InvertedIndexWriter implements Closeable
         map.put(SAICodecUtils.FOOTER_POINTER, "" + footerPointer.getValue());
 
         // Postings list file pointers are stored directly in TERMS_DATA, so a root is not needed.
-        // Record whether this segment's postings interleave term frequencies so readers don't have to guess from
-        // the format version (see HAS_TERM_FREQUENCIES).
+        // Record whether this segment's postings interleave term frequencies and/or element ordinals so readers
+        // don't have to guess from the format version (see HAS_TERM_FREQUENCIES / HAS_ORDINALS).
         components.put(IndexComponentType.POSTING_LISTS, -1, postingsOffset, postingsLength,
-                       Map.of(HAS_TERM_FREQUENCIES, Boolean.toString(writeFrequencies)));
+                       Map.of(HAS_TERM_FREQUENCIES, Boolean.toString(writeFrequencies),
+                              HAS_ORDINALS, Boolean.toString(writeOrdinals)));
         components.put(IndexComponentType.TERMS_DATA, termsRoot, termsOffset, termsLength, map);
 
         // Write doc lengths

@@ -55,6 +55,7 @@ import org.apache.cassandra.index.sai.memory.MemoryIndex.PkWithFrequency;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.plan.Orderer;
 import org.apache.cassandra.index.sai.utils.BM25Utils;
+import org.apache.cassandra.index.sai.utils.ElementOrdinals;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithByteComparable;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
@@ -254,6 +255,64 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
         writeCount.increment();
         insertionCount.increment();
         onIndexUpdated();
+    }
+
+    @Override
+    public void index(DecoratedKey key, Clustering clustering, ByteBuffer value, int elementOrdinal, Memtable memtable, OpOrder.Group opGroup)
+    {
+        if (value == null || (value.remaining() == 0 && TypeUtil.skipsEmptyValue(validator)))
+            return;
+
+        RequestSensors sensors = requestTracker.get();
+        if (sensors != null)
+            sensors.registerSensor(sensorContext, Type.INDEX_WRITE_BYTES);
+        ((TrieMemoryIndex) rangeIndexes[boundaries.getShardForKey(key)])
+        .add(key,
+             clustering,
+             value,
+             elementOrdinal,
+             allocatedBytes -> {
+                 memtable.markExtraOnHeapUsed(allocatedBytes, opGroup);
+                 estimatedOnHeapMemoryUsed.add(allocatedBytes);
+                 if (sensors != null)
+                     sensors.incrementSensor(sensorContext, Type.INDEX_WRITE_BYTES, allocatedBytes);
+             },
+             allocatedBytes -> {
+                 memtable.markExtraOffHeapUsed(allocatedBytes, opGroup);
+                 estimatedOffHeapMemoryUsed.add(allocatedBytes);
+                 if (sensors != null)
+                     sensors.incrementSensor(sensorContext, Type.INDEX_WRITE_BYTES, allocatedBytes);
+             });
+        writeCount.increment();
+        insertionCount.increment();
+        onIndexUpdated();
+    }
+
+    @Override
+    public void updateWithOrdinals(DecoratedKey key,
+                                   Clustering clustering,
+                                   Iterator<ElementOrdinals.ValueWithOrdinal> oldValues,
+                                   Iterator<ElementOrdinals.ValueWithOrdinal> newValues,
+                                   Memtable memtable,
+                                   OpOrder.Group opGroup)
+    {
+        ((TrieMemoryIndex) rangeIndexes[boundaries.getShardForKey(key)])
+        .updateWithOrdinals(key,
+                            clustering,
+                            oldValues,
+                            newValues,
+                            allocatedBytes -> {
+                                memtable.markExtraOnHeapUsed(allocatedBytes, opGroup);
+                                estimatedOnHeapMemoryUsed.add(allocatedBytes);
+                            },
+                            allocatedBytes -> {
+                                memtable.markExtraOffHeapUsed(allocatedBytes, opGroup);
+                                estimatedOffHeapMemoryUsed.add(allocatedBytes);
+                            });
+        writeCount.increment();
+        // Multi-value (collection) updates are not classified more precisely: collections are not eligible for
+        // aggregation pushdown, so a coarse "some in-place update happened" signal is enough.
+        updateCount.increment();
     }
 
     @Override

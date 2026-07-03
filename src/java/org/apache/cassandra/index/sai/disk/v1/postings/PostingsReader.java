@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.index.sai.disk.PostingList;
+import org.apache.cassandra.index.sai.disk.PostingListWithOrdinals;
 import org.apache.cassandra.index.sai.disk.io.IndexInput;
 import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
 import org.apache.cassandra.index.sai.disk.oldlucene.LuceneCompat;
@@ -45,7 +46,7 @@ import org.apache.lucene.util.LongValues;
  * load.
  */
 @NotThreadSafe
-public class PostingsReader implements OrdinalPostingList
+public class PostingsReader implements OrdinalPostingList, PostingListWithOrdinals
 {
     private static final Logger logger = LoggerFactory.getLogger(PostingsReader.class);
 
@@ -70,12 +71,20 @@ public class PostingsReader implements OrdinalPostingList
     private LongValues currentFORValues;
     private int postingsDecoded = 0;
     private int currentFrequency = Integer.MIN_VALUE;
+    private int currentElementOrdinal = -1;
     private final boolean readFrequencies;
+    private final boolean readOrdinals;
 
     @VisibleForTesting
     public PostingsReader(IndexInput input, long summaryOffset, QueryEventListener.PostingListEventListener listener) throws IOException
     {
         this(input, new BlocksSummary(input, summaryOffset, InputCloser.NOOP), listener);
+    }
+
+    @VisibleForTesting
+    public PostingsReader(IndexInput input, long summaryOffset, boolean readFrequencies, boolean readOrdinals, QueryEventListener.PostingListEventListener listener) throws IOException
+    {
+        this(input, new BlocksSummary(input, summaryOffset, InputCloser.NOOP), readFrequencies, readOrdinals, listener, InputCloser.NOOP);
     }
 
     public PostingsReader(IndexInput input, BlocksSummary summary, QueryEventListener.PostingListEventListener listener) throws IOException
@@ -94,7 +103,21 @@ public class PostingsReader implements OrdinalPostingList
 
     public PostingsReader(IndexInput input, BlocksSummary summary, boolean readFrequencies, QueryEventListener.PostingListEventListener listener) throws IOException
     {
-        this(input, summary, readFrequencies, listener, () -> {
+        this(input, summary, readFrequencies, false, listener, () -> {
+            try
+            {
+                input.close();
+            }
+            finally
+            {
+                summary.close();
+            }
+        });
+    }
+
+    public PostingsReader(IndexInput input, BlocksSummary summary, boolean readFrequencies, boolean readOrdinals, QueryEventListener.PostingListEventListener listener) throws IOException
+    {
+        this(input, summary, readFrequencies, readOrdinals, listener, () -> {
             try
             {
                 input.close();
@@ -108,9 +131,20 @@ public class PostingsReader implements OrdinalPostingList
 
     public PostingsReader(IndexInput input, BlocksSummary summary, boolean readFrequencies, QueryEventListener.PostingListEventListener listener, InputCloser runOnClose) throws IOException
     {
+        this(input, summary, readFrequencies, false, listener, runOnClose);
+    }
+
+    /**
+     * @param readOrdinals whether the postings of this list interleave an element ordinal with each posting
+     *        (nested-data stage N3.2, see {@link PostingListWithOrdinals}); derived from the
+     *        {@code HAS_ORDINALS} component metadata attribute by the callers.
+     */
+    public PostingsReader(IndexInput input, BlocksSummary summary, boolean readFrequencies, boolean readOrdinals, QueryEventListener.PostingListEventListener listener, InputCloser runOnClose) throws IOException
+    {
         assert input instanceof IndexInputReader;
         logger.trace("Opening postings reader for {}", input);
         this.readFrequencies = readFrequencies;
+        this.readOrdinals = readOrdinals;
         this.input = input;
         this.seekingInput = new SeekingRandomAccessInput(input);
         this.blockOffsets = summary.offsets;
@@ -382,13 +416,19 @@ public class PostingsReader implements OrdinalPostingList
         if (currentFORValues == null)
         {
             currentFrequency = Integer.MIN_VALUE;
+            // An all-zero block ([delta 0][ordinal 0] tuples) is written with bitsPerValue == 0.
+            currentElementOrdinal = readOrdinals ? 0 : -1;
             return 0;
         }
 
-        long offset = readFrequencies ? 2L * blockIdx : blockIdx;
+        // Values are interleaved per posting: [delta][freq?][ordinal?]
+        long stride = 1L + (readFrequencies ? 1 : 0) + (readOrdinals ? 1 : 0);
+        long offset = stride * blockIdx;
         long id = currentFORValues.get(offset);
         if (readFrequencies)
             currentFrequency = Math.toIntExact(currentFORValues.get(offset + 1));
+        if (readOrdinals)
+            currentElementOrdinal = Math.toIntExact(currentFORValues.get(offset + stride - 1));
         postingsDecoded++;
         return Math.toIntExact(id);
     }
@@ -442,5 +482,23 @@ public class PostingsReader implements OrdinalPostingList
     @Override
     public int frequency() {
         return currentFrequency;
+    }
+
+    /**
+     * @return the element ordinal interleaved with the posting most recently returned by {@link #nextPosting()}
+     * or {@link #advance(int)}; only meaningful when this reader decodes ordinals (see {@link PostingListWithOrdinals}).
+     */
+    @Override
+    public int elementOrdinal()
+    {
+        return currentElementOrdinal;
+    }
+
+    /**
+     * @return whether this reader decodes interleaved element ordinals (nested-data stage N3.2).
+     */
+    public boolean readsOrdinals()
+    {
+        return readOrdinals;
     }
 }

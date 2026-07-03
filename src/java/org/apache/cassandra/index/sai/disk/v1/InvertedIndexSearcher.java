@@ -97,6 +97,7 @@ public class InvertedIndexSearcher extends IndexSearcher
     private final SegmentMetadata.ComponentMetadata docLengthsMeta;
     private final FileHandle docLengths;
     private final long segmentRowIdOffset;
+    private final boolean hasElementOrdinals;
 
     protected InvertedIndexSearcher(SSTableContext sstableContext,
                                     PerIndexFiles perIndexFiles,
@@ -145,6 +146,16 @@ public class InvertedIndexSearcher extends IndexSearcher
                                  ? Boolean.parseBoolean(hasFrequenciesAttribute)
                                  : indexContext.isAnalyzed() && version.onOrAfter(Version.BM25_EARLIEST);
 
+        // Whether the postings of this segment interleave element ordinals (values(col).field indexes over
+        // non-frozen collections of frozen UDT elements written at Version NESTED_EARLIEST+, nested-data stage
+        // N3.2) is likewise per-segment. Segments written before the attribute existed never carry ordinals,
+        // so no fallback rule is needed: absence simply means "no ordinals" and the per-element intersection
+        // of CONTAINS ELEMENT groups degrades to the row-level AND for the sstables owning such segments.
+        String hasOrdinalsAttribute = postingListsMeta == null
+                                      ? null
+                                      : postingListsMeta.attributes.get(InvertedIndexWriter.HAS_ORDINALS);
+        this.hasElementOrdinals = hasOrdinalsAttribute != null && Boolean.parseBoolean(hasOrdinalsAttribute);
+
         var perIndexComponents = perIndexFiles.usedPerIndexComponents();
         reader = new TermsReader(indexContext,
                                  indexFiles.termsData(),
@@ -153,7 +164,8 @@ public class InvertedIndexSearcher extends IndexSearcher
                                  root,
                                  footerPointer,
                                  version,
-                                 hasFrequencies);
+                                 hasFrequencies,
+                                 hasElementOrdinals);
     }
 
     @Override
@@ -180,6 +192,40 @@ public class InvertedIndexSearcher extends IndexSearcher
     public TermsIterator allTerms()
     {
         return reader.allTerms(true);
+    }
+
+    /**
+     * @return whether the postings of this segment interleave element ordinals (nested-data stage N3.2,
+     * opensearch-catchup W2-N3b; see {@link InvertedIndexWriter#HAS_ORDINALS}).
+     */
+    public boolean hasElementOrdinals()
+    {
+        return hasElementOrdinals;
+    }
+
+    /**
+     * Ordinal-aware entry point for the per-element intersection of {@code CONTAINS ELEMENT} sub-predicates
+     * (nested-data stage N3.2, opensearch-catchup W2-N3b): returns the raw ordinal-bearing postings of the given
+     * equality/contains sub-predicate within this segment. The returned postings use segment-local row ids and
+     * may repeat a row id (once per matching element, ascending ordinals within a row); each posting implements
+     * {@link org.apache.cassandra.index.sai.disk.PostingListWithOrdinals}.
+     *
+     * @return the postings (possibly {@link PostingList#EMPTY} when the term does not occur in this segment), or
+     * {@code null} when this segment does not carry ordinals (pre-{@code GA} builds — the caller then falls back
+     * to the row-level AND for the whole sstable) or the expression shape is not an exact term match.
+     */
+    @javax.annotation.Nullable
+    public PostingList searchElementOrdinalPostings(Expression exp, QueryContext context)
+    {
+        if (!hasElementOrdinals)
+            return null;
+        if (exp.lower == null || !(exp.getOp().isEquality() || exp.getOp() == Expression.Op.MATCH))
+            return null;
+
+        ByteComparable term = version.onDiskFormat().encodeForTrie(exp.lower.value.encoded, indexContext.getValidator());
+        QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
+        PostingList postings = reader.exactMatch(term, listener, context);
+        return postings == null ? PostingList.EMPTY : postings;
     }
 
     private PostingList searchPosting(Expression exp, QueryContext context)

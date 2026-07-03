@@ -39,7 +39,16 @@ import org.apache.cassandra.index.sai.utils.TypeUtil;
  *         {@link org.apache.cassandra.index.sai.disk.v1.ColumnValuesWriter} for the format;</li>
  *     <li>the per-index {@link IndexComponentType#POSITIONS} component (per-(term, rowId) token positions) for
  *         analyzed, non-collection literal indexes that opt in with {@code 'index_positions': 'true'}; see
- *         {@link org.apache.cassandra.index.sai.disk.v1.PositionsWriter} for the format.</li>
+ *         {@link org.apache.cassandra.index.sai.disk.v1.PositionsWriter} for the format;</li>
+ *     <li>element-ordinal-bearing posting lists (nested-data stage N3.2, {@code Version.NESTED_EARLIEST}) for
+ *         {@code values(col).field} indexes over non-frozen collections of frozen UDT elements with a literal
+ *         terminal type: each posting interleaves the Murmur-hash ordinal of the element the term came from
+ *         ({@code [delta][ordinal]}, repeated row ids allowed), enabling the per-element intersection of
+ *         {@code CONTAINS ELEMENT} groups. This needs no new {@link IndexComponentType}: the ordinals live
+ *         inside {@link IndexComponentType#POSTING_LISTS} and their presence is a per-segment metadata
+ *         attribute ({@code HAS_ORDINALS}, see
+ *         {@link org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter}), so pre-GA segments simply
+ *         read as ordinal-free and fall back to row-level intersection.</li>
  * </ul>
  * Other feature components are not written yet; the corresponding feature tasks add them on top of this format
  * so that all workstreams share a single version bump.

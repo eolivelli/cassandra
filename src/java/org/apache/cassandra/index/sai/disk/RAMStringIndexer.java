@@ -18,6 +18,7 @@
 package org.apache.cassandra.index.sai.disk;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.NoSuchElementException;
 import javax.annotation.Nullable;
@@ -61,6 +62,7 @@ public class RAMStringIndexer
 
     private final boolean writeFrequencies;
     private final boolean writePositions;
+    private final boolean writeOrdinals;
     private final int maxDocSize;
     private final Int2IntHashMap docLengths = new Int2IntHashMap(Integer.MIN_VALUE);
 
@@ -71,20 +73,38 @@ public class RAMStringIndexer
 
     public RAMStringIndexer(boolean writeFrequencies, boolean writePositions)
     {
-        this(writeFrequencies, writePositions, MAX_DOCS_SIZE);
+        this(writeFrequencies, writePositions, false, MAX_DOCS_SIZE);
+    }
+
+    /**
+     * @param writeOrdinals whether each (term, row) pair carries the element ordinals of the row's collection
+     *        elements matching the term (nested-data stage N3.2, opensearch-catchup W2-N3b); posting lists
+     *        produced by {@link #getTermsWithPostings} then expand to one posting per (rowId, ordinal) pair and
+     *        implement {@link PostingListWithOrdinals}.
+     */
+    public RAMStringIndexer(boolean writeFrequencies, boolean writePositions, boolean writeOrdinals)
+    {
+        this(writeFrequencies, writePositions, writeOrdinals, MAX_DOCS_SIZE);
     }
 
     @VisibleForTesting
     RAMStringIndexer(boolean writeFrequencies, int maxDocSize)
     {
-        this(writeFrequencies, false, maxDocSize);
+        this(writeFrequencies, false, false, maxDocSize);
     }
 
     @VisibleForTesting
     RAMStringIndexer(boolean writeFrequencies, boolean writePositions, int maxDocSize)
     {
+        this(writeFrequencies, writePositions, false, maxDocSize);
+    }
+
+    @VisibleForTesting
+    RAMStringIndexer(boolean writeFrequencies, boolean writePositions, boolean writeOrdinals, int maxDocSize)
+    {
         this.writeFrequencies = writeFrequencies;
         this.writePositions = writePositions;
+        this.writeOrdinals = writeOrdinals;
         this.maxDocSize = maxDocSize;
         termsBytesUsed = Counter.newCounter();
         slicesBytesUsed = Counter.newCounter();
@@ -93,7 +113,7 @@ public class RAMStringIndexer
 
         termsHash = new BytesRefHash(termsPool);
 
-        slices = new RAMPostingSlices(slicesBytesUsed, writeFrequencies, writePositions);
+        slices = new RAMPostingSlices(slicesBytesUsed, writeFrequencies, writePositions, writeOrdinals);
     }
 
     public long estimatedBytesUsed()
@@ -207,14 +227,29 @@ public class RAMStringIndexer
      */
     public long addAll(List<BytesRef> terms, @Nullable int[] positions, int segmentRowId)
     {
+        return addAll(terms, positions, null, segmentRowId);
+    }
+
+    /**
+     * Same as {@link #addAll(List, int[], int)}, additionally providing the element ordinal of each term
+     * (parallel to {@code terms}; required when this indexer writes ordinals, ignored otherwise). All the terms
+     * of one row must be added in a single call so the per-(term, row) ordinal sets can be sorted before they
+     * are recorded (nested-data stage N3.2).
+     */
+    public long addAll(List<BytesRef> terms, @Nullable int[] positions, @Nullable int[] ordinals, int segmentRowId)
+    {
         assert !writePositions || (positions != null && positions.length == terms.size())
                : "positions must be provided for every term when position writing is enabled";
+        assert !writeOrdinals || (ordinals != null && ordinals.length == terms.size())
+               : "ordinals must be provided for every term when ordinal writing is enabled";
 
         long startBytes = estimatedBytesUsed();
         Int2IntHashMap frequencies = new Int2IntHashMap(Integer.MIN_VALUE);
         Int2IntHashMap deltas = new Int2IntHashMap(Integer.MIN_VALUE);
         // per-term ordered token positions of this row; only allocated when positions are written
         Int2ObjectHashMap<IntArrayList> termPositions = writePositions ? new Int2ObjectHashMap<>() : null;
+        // per-term element ordinals of this row; only allocated when ordinals are written
+        Int2ObjectHashMap<IntArrayList> termOrdinals = writeOrdinals ? new Int2ObjectHashMap<>() : null;
 
         for (int i = 0; i < terms.size(); i++)
         {
@@ -233,6 +268,8 @@ public class RAMStringIndexer
                     frequencies.put(termID, 1);
                 if (writePositions)
                     addPosition(termPositions, termID, positions[i]);
+                if (writeOrdinals)
+                    addPosition(termOrdinals, termID, ordinals[i]);
             }
             else
             {
@@ -244,6 +281,8 @@ public class RAMStringIndexer
                     frequencies.put(termID, frequencies.getOrDefault(termID, 0) + 1);
                 if (writePositions)
                     addPosition(termPositions, termID, positions[i]);
+                if (writeOrdinals)
+                    addPosition(termOrdinals, termID, ordinals[i]);
                 // Skip computing a delta if we've already seen this term in this row
                 if (segmentRowId == lastSegmentRowID[termID])
                     continue;
@@ -257,9 +296,23 @@ public class RAMStringIndexer
             lastSegmentRowID[termID] = segmentRowId;
         }
 
-        // add the postings now that we know the frequencies (and the positions)
+        // add the postings now that we know the frequencies (and the positions/ordinals)
         deltas.forEachInt((termID, delta) -> {
-            slices.writePosting(termID, delta, frequencies.get(termID), termPositions == null ? null : termPositions.get(termID));
+            IntArrayList rowOrdinals = termOrdinals == null ? null : termOrdinals.get(termID);
+            if (rowOrdinals != null && rowOrdinals.size() > 1)
+            {
+                // the element order is not guaranteed by the collection cell iteration, and the on-disk
+                // interleave requires ascending ordinals within a row
+                int[] sorted = rowOrdinals.toIntArray();
+                Arrays.sort(sorted);
+                IntArrayList sortedList = new IntArrayList();
+                for (int ordinal : sorted)
+                    sortedList.addInt(ordinal);
+                rowOrdinals = sortedList;
+            }
+            slices.writePosting(termID, delta, frequencies.get(termID),
+                                termPositions == null ? null : termPositions.get(termID),
+                                rowOrdinals);
         });
 
         docLengths.put(segmentRowId, terms.size());

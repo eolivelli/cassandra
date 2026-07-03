@@ -24,6 +24,7 @@ CQL-integration tests, validated after merge (JDK 22, `ant testclasslist`).
 | Full `LIKE` (`%x%`, `%x`, `a%b`) + `col : fuzzy/regexp/wildcard(...)` over the automaton engine, expansion guardrail | W3-T8 | `d0ec7ee75d` |
 | Phrase queries `col : phrase('…')` — positions-verified intersection, per-segment fallback + re-analysis post-filter, Lucene match_phrase semantics | W3-phrase | `ed6c93d3fd` |
 | FACET engine slice 1: `FACET name AS terms(col, N) AGGREGATE (count/min/max)` + implicit root facet row, per-facet term-merge scans over the Stage-1 machinery, `shard_size = N*1.5+10` over-fetch, synthetic-row transport, coordinator top-N reduce with `doc_count_error_upper_bound` analog, `staleness:'exact'` via `StalenessDetector`, `max_buckets` budget, CL ONE/LOCAL_ONE gate | W1 Stage 2 (slice 1) | `6bb223d703` |
+| Element-ordinal postings (`[delta][ordinal]` interleave, `HAS_ORDINALS`, CellPath-hash ordinal identity) + per-sstable `(rowId, ordinal)` nested intersection for `CONTAINS ELEMENT` groups, per-sstable row-level fallback for pre-GA builds, memtable/flush/compaction ordinal plumbing | W2-N3b (N3.2) | (this commit) |
 
 ## In progress
 - FACET engine core: `FACET name AS terms(col,N) AGGREGATE (…)` — FacetSpec, segment aggregator on the Stage-1 scan, top-N over-fetch + coordinator reduce.
@@ -31,7 +32,7 @@ CQL-integration tests, validated after merge (JDK 22, `ant testclasslist`).
 ## Remaining (per docs/sai-parity/ specs)
 - **W1 Stage 2** (terms slice landed): histogram/date_histogram/range/cardinality(HLL++)/percentiles(t-digest) facet functions; nested sub-facets; metrics over non-bucket columns (sum/avg via `COLUMN_VALUES`, min/max of other indexed columns); WHERE-filtered facets (index intersection); dedicated `SAI_FACET_REQ/RSP` verb pair (spec 2.2) replacing the synthetic-row transport; `NamedMemoryLimiter` byte accounting for variable-size partials; star-tree sketch (Stage 3).
 - **W1**: sum/avg pushdown via `COLUMN_VALUES` (component landed, consumer not wired); digest-compare consistency for CL>ONE; Mode P for numeric (BKD) grouped columns; paging for pushdown; cost-model auto mode.
-- **W2 N3b**: element-ordinal postings (`(rowId, ordinal)` interleave) + `NestedIntersectionIterator` precision layer; KD-tree ordinals; `[*]` query sugar; guardrails/virtual-table columns.
+- **W2 N3b remainder** (ordinal postings + trie intersection landed): KD-tree (numeric sub-field) ordinals — numeric range sub-predicates stay row-level; ordinal-aware memtable query path (memtable stays row-level by design, post-filter corrects); `IndexFeatureSet` per-view ordinal advertisement (per-segment fallback covers it); `[*]` query sugar; guardrails/virtual-table columns.
 - **W3**: slop/intervals, `match_phrase_prefix`, N-of-M `minimum_should_match`, relation-level index hints, memtable/flush positions (currently compaction-only).
 - Cross-cutting: messaging-version gating for the new RowFilter kinds/spec kinds (all flagged local-only POC), in-JVM dtests for RFP/CL paths, `docs/sai-parity` sync as features land.
 

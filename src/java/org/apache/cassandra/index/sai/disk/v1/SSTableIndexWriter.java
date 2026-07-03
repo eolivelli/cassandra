@@ -40,6 +40,7 @@ import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.disk.PerIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v3.V3OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v5.V5VectorIndexSearcher;
@@ -48,6 +49,7 @@ import org.apache.cassandra.index.sai.disk.vector.CassandraDiskAnn;
 import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression.CompressionType;
 import org.apache.cassandra.index.sai.metrics.IndexMetrics;
+import org.apache.cassandra.index.sai.utils.ElementOrdinals;
 import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
@@ -118,7 +120,17 @@ public class SSTableIndexWriter implements PerIndexWriter
             return;
 
         boolean addedRow = false;
-        if (indexContext.isNonFrozenCollection())
+        if (indexContext.hasElementOrdinals() && perIndexComponents.version().onOrAfter(Version.NESTED_EARLIEST))
+        {
+            // Ordinal-carrying targets (values(col).field over non-frozen collections of frozen UDTs,
+            // nested-data stage N3.2): all the per-element terms of the row are added in one call, each paired
+            // with the ordinal of the element it was extracted from, so the segment postings interleave the
+            // (rowId, ordinal) pairs required by the per-element intersection of CONTAINS ELEMENT groups.
+            Iterator<ElementOrdinals.ValueWithOrdinal> valueIterator = indexContext.getValuesWithOrdinalsOf(row, nowInSec);
+            if (valueIterator != null)
+                addedRow = addTermsWithOrdinals(valueIterator, key, sstableRowId);
+        }
+        else if (indexContext.isNonFrozenCollection())
         {
             Iterator<ByteBuffer> valueIterator = indexContext.getValuesOf(row, nowInSec);
             if (valueIterator != null)
@@ -256,6 +268,52 @@ public class SSTableIndexWriter implements PerIndexWriter
 
         // if index is unloaded after unassigning tenant, fail the compaction task or index build to avoid incomplete index files
         throw runtimeException;
+    }
+
+    /**
+     * Adds all the per-element terms of one row of an ordinal-carrying index, paired with their element ordinals
+     * (nested-data stage N3.2, opensearch-catchup W2-N3b). Mirrors {@link #addTerm} but performs the segment
+     * rotation checks once for the whole row, because all its terms must land in the same
+     * {@link SegmentBuilder#addWithOrdinals} call (the per-(term, row) ordinal sets are sorted there).
+     */
+    private boolean addTermsWithOrdinals(Iterator<ElementOrdinals.ValueWithOrdinal> values, PrimaryKey key, long sstableRowId) throws IOException
+    {
+        List<ByteBuffer> terms = new ArrayList<>();
+        List<Integer> ordinals = new ArrayList<>();
+        while (values.hasNext())
+        {
+            ElementOrdinals.ValueWithOrdinal value = values.next();
+            ByteBuffer term = TypeUtil.asIndexBytes(value.value.duplicate(), indexContext.getValidator());
+            if (!indexContext.validateMaxTermSize(key.partitionKey(), term))
+                continue;
+            if (term.remaining() == 0 && TypeUtil.skipsEmptyValue(indexContext.getValidator()))
+                continue;
+            terms.add(term);
+            ordinals.add(value.ordinal);
+        }
+
+        if (terms.isEmpty())
+            return false;
+
+        if (currentBuilder == null)
+        {
+            currentBuilder = newSegmentBuilder(sstableRowId);
+        }
+        else if (shouldFlush(sstableRowId))
+        {
+            flushSegment();
+            currentBuilder = newSegmentBuilder(sstableRowId);
+        }
+
+        int[] ordinalArray = new int[ordinals.size()];
+        for (int i = 0; i < ordinalArray.length; i++)
+            ordinalArray[i] = ordinals.get(i);
+
+        long allocated = currentBuilder.addWithOrdinals(terms, ordinalArray, key, sstableRowId);
+        limiter.increment(allocated);
+        if (indexMetrics != null)
+            indexMetrics.compactionTermsProcessedCount.inc(terms.size());
+        return true;
     }
 
     private boolean addTerm(ByteBuffer term, PrimaryKey key, long sstableRowId, AbstractType<?> type) throws IOException

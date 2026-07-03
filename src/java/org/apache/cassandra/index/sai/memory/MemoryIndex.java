@@ -106,4 +106,23 @@ public abstract class MemoryIndex
             this.frequency = frequency;
         }
     }
+
+    /**
+     * A {@link PkWithFrequency} additionally carrying the sorted element ordinals of the key for the term
+     * (nested-data stage N3.2, opensearch-catchup W2-N3b): produced by ordinal-carrying memtable indexes
+     * ({@code values(col).field} targets over non-frozen collections of frozen UDT elements) so the flush can
+     * expand each (term, key) pair into one ordinal-bearing posting per matching element.
+     */
+    public static class PkWithOrdinals extends PkWithFrequency
+    {
+        /** sorted ascending, never empty */
+        public final int[] ordinals;
+
+        public PkWithOrdinals(PrimaryKey pk, int frequency, int[] ordinals)
+        {
+            super(pk, frequency);
+            assert ordinals != null && ordinals.length > 0;
+            this.ordinals = ordinals;
+        }
+    }
 }

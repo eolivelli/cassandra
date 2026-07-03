@@ -36,6 +36,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterators;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,6 +85,7 @@ import org.apache.cassandra.index.sai.metrics.AbstractMetrics;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.index.sai.metrics.IndexMetrics;
 import org.apache.cassandra.index.sai.plan.Expression;
+import org.apache.cassandra.index.sai.utils.ElementOrdinals;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.index.sai.view.IndexViewManager;
@@ -350,7 +352,22 @@ public class IndexContext
 
         long start = nanoTime();
 
-        if (isNonFrozenCollection())
+        if (hasElementOrdinals())
+        {
+            // Ordinal-carrying targets (values(col).field over non-frozen collections of frozen UDTs, stage N3.2)
+            // pass the element ordinal along with each extracted field value, so the memtable index can record
+            // the (term, key, ordinal) triple and the flush can write ordinal-bearing postings.
+            Iterator<ElementOrdinals.ValueWithOrdinal> valueIterator = getValuesWithOrdinalsOf(row, FBUtilities.nowInSeconds());
+            if (valueIterator != null)
+            {
+                while (valueIterator.hasNext())
+                {
+                    ElementOrdinals.ValueWithOrdinal value = valueIterator.next();
+                    target.index(key, row.clustering(), value.value, value.ordinal, mt, opGroup);
+                }
+            }
+        }
+        else if (isNonFrozenCollection())
         {
             Iterator<ByteBuffer> bufferIterator = getValuesOf(row, FBUtilities.nowInSeconds());
             if (bufferIterator != null)
@@ -491,7 +508,13 @@ public class IndexContext
         // C* has already determined this is the current represntation of the oldRow in the memtable, and that means
         // we need to add the newValue to the index and remove the oldValue from it, even if it has already expired via
         // TTL.
-        if (isNonFrozenCollection())
+        if (hasElementOrdinals())
+        {
+            Iterator<ElementOrdinals.ValueWithOrdinal> oldValues = getValuesWithOrdinalsOf(oldRow, 0);
+            Iterator<ElementOrdinals.ValueWithOrdinal> newValues = getValuesWithOrdinalsOf(newRow, FBUtilities.nowInSeconds());
+            target.updateWithOrdinals(key, oldRow.clustering(), oldValues, newValues, memtable, opGroup);
+        }
+        else if (isNonFrozenCollection())
         {
             Iterator<ByteBuffer> oldValues = getValuesOf(oldRow, 0);
             Iterator<ByteBuffer> newValues = getValuesOf(newRow, FBUtilities.nowInSeconds());
@@ -1033,6 +1056,48 @@ public class IndexContext
     @Nullable
     private Iterator<ByteBuffer> collectionFieldIterator(@Nullable ComplexColumnData complexData, long nowInSecs)
     {
+        Iterator<ElementOrdinals.ValueWithOrdinal> iterator = collectionFieldWithOrdinalIterator(complexData, nowInSecs);
+        return iterator == null ? null : Iterators.transform(iterator, v -> v.value);
+    }
+
+    /**
+     * @return whether the terms of this index carry per-element ordinals (nested-data stage N3.2,
+     * opensearch-catchup W2-N3b): {@code values(col).field} targets over non-frozen collections of frozen UDT
+     * elements with a literal terminal type (numeric terminals are BKD-served; KD-tree ordinals are a later
+     * task, those indexes stay at row-level intersection which is still correct).
+     */
+    public boolean hasElementOrdinals()
+    {
+        return fieldPath != null && isNonFrozenCollection() && isLiteral();
+    }
+
+    /**
+     * Per-element variant of {@link #getValuesOf} for ordinal-carrying targets (see {@link #hasElementOrdinals()}):
+     * pairs each extracted field value with the stable ordinal of the element it came from (the Murmur hash of
+     * the element's cell path, see {@link ElementOrdinals}).
+     */
+    @Nullable
+    public Iterator<ElementOrdinals.ValueWithOrdinal> getValuesWithOrdinalsOf(Row row, long nowInSecs)
+    {
+        if (row == null)
+            return null;
+
+        switch (column.kind)
+        {
+            case STATIC:
+                if (!row.isStatic())
+                    return null;
+            case REGULAR:
+                return collectionFieldWithOrdinalIterator(row.getComplexColumnData(column), nowInSecs);
+
+            default:
+                return null;
+        }
+    }
+
+    @Nullable
+    private Iterator<ElementOrdinals.ValueWithOrdinal> collectionFieldWithOrdinalIterator(@Nullable ComplexColumnData complexData, long nowInSecs)
+    {
         if (complexData == null)
             return null;
 
@@ -1040,10 +1105,15 @@ public class IndexContext
 
         return StreamSupport.stream(complexData.spliterator(), false)
                             .filter(cell -> cell != null && cell.isLive(nowInSecs))
-                            .map(cell -> elementInCellPath ? cell.path().get(0) : cell.buffer())
-                            .map(element -> element == null
-                                            ? null
-                                            : RowFilter.FieldPathExpression.walkFieldPath(fieldPathRoot, element, fieldPath, 0))
+                            .map(cell -> {
+                                ByteBuffer element = elementInCellPath ? cell.path().get(0) : cell.buffer();
+                                ByteBuffer value = element == null
+                                                   ? null
+                                                   : RowFilter.FieldPathExpression.walkFieldPath(fieldPathRoot, element, fieldPath, 0);
+                                return value == null
+                                       ? null
+                                       : new ElementOrdinals.ValueWithOrdinal(value, ElementOrdinals.ordinalOf(cell.path()));
+                            })
                             .filter(java.util.Objects::nonNull)
                             .iterator();
     }

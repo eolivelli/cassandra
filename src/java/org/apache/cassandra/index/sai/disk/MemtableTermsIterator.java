@@ -35,6 +35,7 @@ public class MemtableTermsIterator implements TermsIterator
     private final ByteBuffer minTerm;
     private final ByteBuffer maxTerm;
     private final Iterator<Pair<ByteComparable.Preencoded, List<RowMapping.RowIdWithFrequency>>> iterator;
+    private final boolean expandOrdinals;
 
     private Pair<ByteComparable.Preencoded, List<RowMapping.RowIdWithFrequency>> current;
 
@@ -45,10 +46,25 @@ public class MemtableTermsIterator implements TermsIterator
                                  ByteBuffer maxTerm,
                                  Iterator<Pair<ByteComparable.Preencoded, List<RowMapping.RowIdWithFrequency>>> iterator)
     {
+        this(minTerm, maxTerm, iterator, false);
+    }
+
+    /**
+     * @param expandOrdinals when true, entries carrying element ordinals ({@link RowMapping.RowIdWithOrdinals},
+     *        nested-data stage N3.2) are expanded into one posting per (rowId, ordinal) pair — repeated row ids
+     *        with ascending ordinals — and the returned posting lists implement
+     *        {@link PostingListWithOrdinals}, so the flush can write ordinal-bearing postings.
+     */
+    public MemtableTermsIterator(ByteBuffer minTerm,
+                                 ByteBuffer maxTerm,
+                                 Iterator<Pair<ByteComparable.Preencoded, List<RowMapping.RowIdWithFrequency>>> iterator,
+                                 boolean expandOrdinals)
+    {
         Preconditions.checkArgument(iterator != null);
         this.minTerm = minTerm;
         this.maxTerm = maxTerm;
         this.iterator = iterator;
+        this.expandOrdinals = expandOrdinals;
     }
 
     @Override
@@ -83,33 +99,105 @@ public class MemtableTermsIterator implements TermsIterator
 
         var it = list.iterator();
 
-        return new PostingList()
+        if (!expandOrdinals)
         {
-            int frequency;
+            return new PostingList()
+            {
+                int frequency;
+
+                @Override
+                public int nextPosting()
+                {
+                    if (!it.hasNext())
+                    {
+                        return END_OF_STREAM;
+                    }
+
+                    var rowIdWithFrequency = it.next();
+                    frequency = rowIdWithFrequency.frequency;
+                    return rowIdWithFrequency.rowId;
+                }
+
+                @Override
+                public int size()
+                {
+                    return list.size();
+                }
+
+                @Override
+                public int frequency()
+                {
+                    return frequency;
+                }
+
+                @Override
+                public int advance(int targetRowID)
+                {
+                    throw new UnsupportedOperationException();
+                }
+            };
+        }
+
+        // Ordinal expansion (nested-data stage N3.2): one posting per (rowId, elementOrdinal) pair, repeated
+        // row ids with ascending ordinals within each row. Entries without ordinals (defensive; should not
+        // happen for ordinal-carrying indexes) contribute a single posting with ordinal 0.
+        int expanded = 0;
+        for (RowMapping.RowIdWithFrequency entry : list)
+            expanded += entry instanceof RowMapping.RowIdWithOrdinals ? ((RowMapping.RowIdWithOrdinals) entry).ordinals.length : 1;
+        int size = expanded;
+
+        return new PostingListWithOrdinals()
+        {
+            RowMapping.RowIdWithFrequency entry;
+            int ordinalIdx;
+            int ordinal;
 
             @Override
             public int nextPosting()
             {
-                if (!it.hasNext())
+                if (entry instanceof RowMapping.RowIdWithOrdinals)
                 {
-                    return END_OF_STREAM;
+                    int[] ordinals = ((RowMapping.RowIdWithOrdinals) entry).ordinals;
+                    if (ordinalIdx < ordinals.length)
+                    {
+                        ordinal = ordinals[ordinalIdx++];
+                        return entry.rowId;
+                    }
                 }
 
-                var rowIdWithFrequency = it.next();
-                frequency = rowIdWithFrequency.frequency;
-                return rowIdWithFrequency.rowId;
+                if (!it.hasNext())
+                    return END_OF_STREAM;
+
+                entry = it.next();
+                if (entry instanceof RowMapping.RowIdWithOrdinals)
+                {
+                    ordinal = ((RowMapping.RowIdWithOrdinals) entry).ordinals[0];
+                    ordinalIdx = 1;
+                }
+                else
+                {
+                    ordinal = 0;
+                    ordinalIdx = 0;
+                }
+                return entry.rowId;
             }
 
             @Override
             public int size()
             {
-                return list.size();
+                return size;
             }
 
             @Override
             public int frequency()
             {
-                return frequency;
+                return entry == null ? 1 : Math.max(1, entry.frequency);
+            }
+
+            @Override
+            public int elementOrdinal()
+            {
+                return ordinal;
             }
 
             @Override

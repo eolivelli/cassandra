@@ -65,7 +65,11 @@ public class Expression
         EQ, MATCH, PREFIX, NOT_EQ, RANGE,
         CONTAINS_KEY, CONTAINS_VALUE,
         NOT_CONTAINS_VALUE, NOT_CONTAINS_KEY,
-        IN, ORDER_BY, BOUNDED_ANN, AUTOMATON, PHRASE;
+        IN, ORDER_BY, BOUNDED_ANN, AUTOMATON, PHRASE,
+        // A CONTAINS ELEMENT group served by per-element (rowId, elementOrdinal) intersection of its
+        // sub-predicates' values(col).path indexes (nested-data stage N3.2, opensearch-catchup W2-N3b). Never
+        // produced by Op.valueOf: built explicitly by Operation.NestedNode via Expression#nested.
+        NESTED;
 
         public static Op valueOf(Operator operator)
         {
@@ -202,6 +206,15 @@ public class Expression
     private int[] phraseOffsets;
     private PhraseQueries.Tokens queryPhrase;
 
+    /**
+     * For {@link Op#NESTED} expressions (nested-data stage N3.2, opensearch-catchup W2-N3b): the per-sub-predicate
+     * CONTAINS expressions of a {@code CONTAINS ELEMENT} group, each targeting its own {@code values(col).path}
+     * index, to be intersected per-element on {@code (rowId, elementOrdinal)} per sstable (with a per-sstable
+     * row-level fallback where ordinals are unavailable; see QueryController#buildNestedIterator).
+     * {@code null} for all other operations.
+     */
+    private List<Expression> nestedSubExpressions;
+
     private float boundedAnnEuclideanDistanceThreshold = 0;
     private float searchRadiusMeters = 0;
     private float searchRadiusDegreesSquared = 0;
@@ -217,6 +230,28 @@ public class Expression
         this.context = indexContext;
         this.analyzerFactory = indexContext.getAnalyzerFactory();
         this.validator = indexContext.getValidator();
+    }
+
+    /**
+     * Builds an {@link Op#NESTED} expression over the given per-sub-predicate CONTAINS expressions of one
+     * {@code CONTAINS ELEMENT} group (nested-data stage N3.2). The expression is keyed to the first
+     * sub-predicate's index context (used for plan bookkeeping); execution spans all sub-expressions' indexes.
+     */
+    public static Expression nested(List<Expression> subExpressions)
+    {
+        assert subExpressions != null && subExpressions.size() >= 2 : "a nested group needs at least two indexed sub-predicates";
+        Expression nested = new Expression(subExpressions.get(0).context);
+        nested.operation = Op.NESTED;
+        nested.nestedSubExpressions = subExpressions;
+        return nested;
+    }
+
+    /**
+     * @return the sub-predicate expressions of an {@link Op#NESTED} expression, {@code null} otherwise.
+     */
+    public List<Expression> getNestedSubExpressions()
+    {
+        return nestedSubExpressions;
     }
 
     public boolean isLiteral()
@@ -742,7 +777,8 @@ public class Expression
                                     .append(patternOperator)
                                     .append(validator)
                                     .append(lower).append(upper)
-                                    .append(exclusions).build();
+                                    .append(exclusions)
+                                    .append(nestedSubExpressions).build();
     }
 
     public boolean equals(Object other)
@@ -761,7 +797,8 @@ public class Expression
                 && patternOperator == o.patternOperator
                 && Objects.equals(lower, o.lower)
                 && Objects.equals(upper, o.upper)
-                && exclusions.equals(o.exclusions);
+                && exclusions.equals(o.exclusions)
+                && Objects.equals(nestedSubExpressions, o.nestedSubExpressions);
     }
 
     /**

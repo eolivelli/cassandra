@@ -23,6 +23,8 @@ import java.util.Iterator;
 import java.util.List;
 import javax.annotation.Nullable;
 
+import com.google.common.collect.Iterators;
+
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.PartitionPosition;
@@ -33,6 +35,7 @@ import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.plan.Expression;
+import org.apache.cassandra.index.sai.utils.ElementOrdinals;
 import org.apache.cassandra.index.sai.utils.MemtableOrdering;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -101,8 +104,36 @@ public interface MemtableIndex extends MemtableOrdering
 
     void index(DecoratedKey key, Clustering clustering, ByteBuffer value, Memtable memtable, OpOrder.Group opGroup);
 
+    /**
+     * Ordinal-carrying variant of {@link #index} for {@code values(col).field} targets over non-frozen
+     * collections of frozen UDT elements (nested-data stage N3.2, opensearch-catchup W2-N3b): records the
+     * (term, key, elementOrdinal) triple so the memtable flush can write ordinal-bearing postings. The default
+     * implementation drops the ordinal.
+     */
+    default void index(DecoratedKey key, Clustering clustering, ByteBuffer value, int elementOrdinal, Memtable memtable, OpOrder.Group opGroup)
+    {
+        index(key, clustering, value, memtable, opGroup);
+    }
+
     void update(DecoratedKey key, Clustering clustering, ByteBuffer oldValue, ByteBuffer newValue, Memtable memtable, OpOrder.Group opGroup);
     void update(DecoratedKey key, Clustering clustering, Iterator<ByteBuffer> oldValues, Iterator<ByteBuffer> newValues, Memtable memtable, OpOrder.Group opGroup);
+
+    /**
+     * Ordinal-carrying variant of the collection {@link #update} (see {@link #index(DecoratedKey, Clustering,
+     * ByteBuffer, int, Memtable, OpOrder.Group)}). The default implementation drops the ordinals.
+     */
+    default void updateWithOrdinals(DecoratedKey key,
+                                    Clustering clustering,
+                                    Iterator<ElementOrdinals.ValueWithOrdinal> oldValues,
+                                    Iterator<ElementOrdinals.ValueWithOrdinal> newValues,
+                                    Memtable memtable,
+                                    OpOrder.Group opGroup)
+    {
+        update(key, clustering,
+               oldValues == null ? null : Iterators.transform(oldValues, v -> v.value),
+               newValues == null ? null : Iterators.transform(newValues, v -> v.value),
+               memtable, opGroup);
+    }
 
     KeyRangeIterator search(QueryContext queryContext, Expression expression, AbstractBounds<PartitionPosition> keyRange);
 

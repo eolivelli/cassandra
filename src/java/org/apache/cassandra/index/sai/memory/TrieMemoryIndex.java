@@ -73,6 +73,7 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithByteComparable;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
+import org.apache.cassandra.index.sai.utils.ElementOrdinals;
 import org.apache.cassandra.index.sai.utils.PrimaryKeys;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.AbstractGuavaIterator;
@@ -163,6 +164,84 @@ public class TrieMemoryIndex extends MemoryIndex
     {
         final PrimaryKey primaryKey = indexContext.keyFactory().create(key, clustering);
         applyTransformer(primaryKey, value, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
+    }
+
+    /**
+     * Ordinal-carrying variant of {@link #add} for {@code values(col).field} targets over non-frozen collections
+     * of frozen UDT elements (nested-data stage N3.2, opensearch-catchup W2-N3b): records the element ordinal of
+     * the value alongside the (term, primary key) pair, so that the flush produces ordinal-bearing postings
+     * (see {@link org.apache.cassandra.index.sai.utils.PrimaryKeys#addWithOrdinal}).
+     */
+    public synchronized void add(DecoratedKey key,
+                                 Clustering clustering,
+                                 ByteBuffer value,
+                                 int elementOrdinal,
+                                 LongConsumer onHeapAllocationsTracker,
+                                 LongConsumer offHeapAllocationsTracker)
+    {
+        final PrimaryKey primaryKey = indexContext.keyFactory().create(key, clustering);
+        primaryKeysAccumulator.setPendingOrdinal(elementOrdinal);
+        try
+        {
+            applyTransformer(primaryKey, value, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
+        }
+        finally
+        {
+            primaryKeysAccumulator.clearPendingOrdinal();
+        }
+    }
+
+    /**
+     * Ordinal-carrying variant of the collection update (see {@link #add(DecoratedKey, Clustering, ByteBuffer,
+     * int, LongConsumer, LongConsumer)}): ordinals of removed values are removed from the per-key ordinal sets,
+     * ordinals of added values are merged in.
+     */
+    public synchronized void updateWithOrdinals(DecoratedKey key,
+                                                Clustering clustering,
+                                                Iterator<ElementOrdinals.ValueWithOrdinal> oldValues,
+                                                Iterator<ElementOrdinals.ValueWithOrdinal> newValues,
+                                                LongConsumer onHeapAllocationsTracker,
+                                                LongConsumer offHeapAllocationsTracker)
+    {
+        final PrimaryKey primaryKey = indexContext.keyFactory().create(key, clustering);
+        try
+        {
+            // Because an update can add and remove the same term, we collect the set of the seen PrimaryKeys
+            // objects touched by the new values and pass it to the remover to prevent removing the PrimaryKey from
+            // the PrimaryKeys object if it was updated during the add part of this update.
+            var seenPrimaryKeys = new HashSet<PrimaryKeys>();
+            primaryKeysAccumulator.setSeenPrimaryKeys(seenPrimaryKeys);
+            primaryKeysRemover.setSeenPrimaryKeys(seenPrimaryKeys);
+
+            // Add before removing to prevent a period where the values are not available in the index
+            while (newValues != null && newValues.hasNext())
+            {
+                ElementOrdinals.ValueWithOrdinal newValue = newValues.next();
+                if (newValue.value != null && newValue.value.hasRemaining())
+                {
+                    primaryKeysAccumulator.setPendingOrdinal(newValue.ordinal);
+                    applyTransformer(primaryKey, newValue.value, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysAccumulator);
+                }
+            }
+
+            while (oldValues != null && oldValues.hasNext())
+            {
+                ElementOrdinals.ValueWithOrdinal oldValue = oldValues.next();
+                if (oldValue.value != null && oldValue.value.hasRemaining())
+                {
+                    primaryKeysRemover.setPendingOrdinal(oldValue.ordinal);
+                    applyTransformer(primaryKey, oldValue.value, onHeapAllocationsTracker, offHeapAllocationsTracker, primaryKeysRemover);
+                }
+            }
+        }
+        finally
+        {
+            // Return the accumulator and remover to their default state.
+            primaryKeysAccumulator.setSeenPrimaryKeys(null);
+            primaryKeysRemover.setSeenPrimaryKeys(null);
+            primaryKeysAccumulator.clearPendingOrdinal();
+            primaryKeysRemover.clearPendingOrdinal();
+        }
     }
 
     public synchronized void update(DecoratedKey key,
@@ -794,6 +873,12 @@ public class TrieMemoryIndex extends MemoryIndex
         private final LongAdder heapAllocations;
         private final boolean trackFrequencies;
         private HashSet<PrimaryKeys> seenPrimaryKeys;
+        /**
+         * The element ordinal of the value currently being indexed, or {@code null} when the index does not
+         * carry ordinals (nested-data stage N3.2). Only set from within the synchronized methods of
+         * {@link TrieMemoryIndex}.
+         */
+        private Integer pendingOrdinal;
 
         PrimaryKeysAccumulator(LongAdder heapAllocations)
         {
@@ -804,6 +889,16 @@ public class TrieMemoryIndex extends MemoryIndex
         {
             this.heapAllocations = heapAllocations;
             this.trackFrequencies = trackFrequencies;
+        }
+
+        void setPendingOrdinal(int ordinal)
+        {
+            this.pendingOrdinal = ordinal;
+        }
+
+        void clearPendingOrdinal()
+        {
+            this.pendingOrdinal = null;
         }
 
         /**
@@ -824,6 +919,17 @@ public class TrieMemoryIndex extends MemoryIndex
             {
                 existing = new PrimaryKeys();
                 heapAllocations.add(PrimaryKeys.unsharedHeapSize());
+            }
+
+            // Ordinal-carrying indexes (nested-data stage N3.2) record the (key, elementOrdinal) pair; their
+            // targets are never analyzed, so frequency accounting does not apply. The PrimaryKeys object is
+            // still registered with seenPrimaryKeys so the remover of the same update skips it.
+            if (pendingOrdinal != null)
+            {
+                if (seenPrimaryKeys != null)
+                    seenPrimaryKeys.add(existing);
+                heapAllocations.add(existing.addWithOrdinal(neww, pendingOrdinal));
+                return existing;
             }
 
             // When term frequencies are disabled ('enable_term_frequencies': 'false') we skip the frequency
@@ -859,10 +965,22 @@ public class TrieMemoryIndex extends MemoryIndex
     {
         private final LongAdder heapAllocations;
         private Set<PrimaryKeys> seenPrimaryKeys;
+        /** see {@link PrimaryKeysAccumulator#pendingOrdinal} */
+        private Integer pendingOrdinal;
 
         PrimaryKeysRemover(LongAdder heapAllocations)
         {
             this.heapAllocations = heapAllocations;
+        }
+
+        void setPendingOrdinal(int ordinal)
+        {
+            this.pendingOrdinal = ordinal;
+        }
+
+        void clearPendingOrdinal()
+        {
+            this.pendingOrdinal = null;
         }
 
         /**
@@ -887,7 +1005,12 @@ public class TrieMemoryIndex extends MemoryIndex
             if (seenPrimaryKeys != null && seenPrimaryKeys.contains(existing))
                 return existing;
 
-            heapAllocations.add(existing.remove(neww));
+            // Ordinal-carrying indexes remove at element granularity: only the removed element's ordinal is
+            // dropped; the key stays as long as another element of the row still matches the term.
+            if (pendingOrdinal != null)
+                heapAllocations.add(existing.removeWithOrdinal(neww, pendingOrdinal));
+            else
+                heapAllocations.add(existing.remove(neww));
             return existing;
         }
     }

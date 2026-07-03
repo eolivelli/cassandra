@@ -728,8 +728,32 @@ public class Operation
             if (indexExpressions.isEmpty())
                 return controller.planFactory.everything;
 
+            // Per-element precision layer (stage N3b, opensearch-catchup W2-N3b): the equality sub-predicates
+            // served by ordinal-carrying literal values(col).path indexes are fused into a single NESTED leaf,
+            // executed as a per-sstable (rowId, elementOrdinal) intersection with per-sstable row-level fallback
+            // for pre-GA index builds (see QueryController#buildNestedIterator). This shrinks the candidate set
+            // from "rows where the sub-terms occur in ANY elements" to "rows where ONE element matches all fused
+            // sub-predicates within one sstable/memtable". Range sub-predicates (numeric/BKD — KD-tree ordinals
+            // are a later task) and everything else stay row-level leaves of the same intersection; the
+            // per-element FilterTree post-filter remains on unconditionally either way.
+            List<Expression> nestedSubs = new ArrayList<>();
+            List<Expression> rowLevel = new ArrayList<>();
+            for (Expression e : indexExpressions)
+            {
+                if (e.getOp() == Expression.Op.CONTAINS_VALUE && e.context.hasElementOrdinals())
+                    nestedSubs.add(e);
+                else
+                    rowLevel.add(e);
+            }
+
             Plan.Builder builder = controller.planFactory.intersectionBuilder();
-            controller.buildPlanForExpressions(builder, indexExpressions);
+            if (nestedSubs.size() >= 2)
+                controller.buildPlanForNestedExpression(builder, Expression.nested(nestedSubs));
+            else
+                rowLevel = indexExpressions;
+
+            if (!rowLevel.isEmpty())
+                controller.buildPlanForExpressions(builder, rowLevel);
             return builder.build();
         }
 
