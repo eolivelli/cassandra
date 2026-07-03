@@ -72,6 +72,17 @@ public class KeyRangeTermIterator extends KeyRangeIterator
         return new KeyRangeTermIterator(rangeIterator, view.sstableIndexes, queryContext);
     }
 
+    /**
+     * Wraps an externally built iterator so that the given sstable indexes stay referenced for the iterator's
+     * lifetime (released on close). Used by the per-element nested intersection
+     * ({@link org.apache.cassandra.index.sai.plan.QueryController#buildNestedIterator}, nested-data stage N3.2),
+     * which builds its union across the views of several per-path indexes.
+     */
+    public static KeyRangeTermIterator wrap(KeyRangeIterator iterator, Set<SSTableIndex> referencedIndexes, QueryContext queryContext)
+    {
+        return new KeyRangeTermIterator(iterator, referencedIndexes, queryContext);
+    }
+
     private static KeyRangeIterator buildRangeIterator(final Expression e, QueryView view, AbstractBounds<PartitionPosition> keyRange, QueryContext queryContext, boolean defer)
     {
         final List<KeyRangeIterator> tokens = new ArrayList<>(1 + view.sstableIndexes.size());

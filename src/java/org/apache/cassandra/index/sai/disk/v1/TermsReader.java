@@ -86,6 +86,7 @@ public class TermsReader implements Closeable
     private final Version version;
     private final ByteComparable.Version termDictionaryFileEncodingVersion;
     private final boolean readFrequencies;
+    private final boolean readOrdinals;
 
     public TermsReader(IndexContext indexContext,
                        FileHandle termsData,
@@ -111,9 +112,29 @@ public class TermsReader implements Closeable
                        Version version,
                        boolean readFrequencies) throws IOException
     {
+        this(indexContext, termsData, termsDataEncodingVersion, postingLists, root, termsFooterPointer, version,
+             readFrequencies, false);
+    }
+
+    /**
+     * @param readOrdinals whether the postings of this segment interleave an element ordinal with each row id
+     *        (nested-data stage N3.2, opensearch-catchup W2-N3b). This is a per-segment property, recorded in
+     *        the segment metadata (see InvertedIndexWriter#HAS_ORDINALS).
+     */
+    public TermsReader(IndexContext indexContext,
+                       FileHandle termsData,
+                       ByteComparable.Version termsDataEncodingVersion,
+                       FileHandle postingLists,
+                       long root,
+                       long termsFooterPointer,
+                       Version version,
+                       boolean readFrequencies,
+                       boolean readOrdinals) throws IOException
+    {
         this.indexContext = indexContext;
         this.version = version;
         this.readFrequencies = readFrequencies;
+        this.readOrdinals = readOrdinals;
         termDictionaryFile = termsData;
         postingsFile = postingLists;
         termDictionaryRoot = root;
@@ -345,7 +366,7 @@ public class TermsReader implements Closeable
         {
             PostingsReader.BlocksSummary header = new PostingsReader.BlocksSummary(postingsSummaryInput, offset);
 
-            return new PostingsReader(postingsInput, header, readFrequencies(), listener.postingListEventListener());
+            return new PostingsReader(postingsInput, header, readFrequencies(), readOrdinals(), listener.postingListEventListener());
         }
     }
 
@@ -481,6 +502,7 @@ public class TermsReader implements Closeable
             return new PostingsReader(postingsInput,
                                       blocksSummary,
                                       readFrequencies(),
+                                      readOrdinals(),
                                       listener.postingListEventListener(),
                                       PostingsReader.InputCloser.NOOP);
         }
@@ -591,7 +613,7 @@ public class TermsReader implements Closeable
                         continue;
 
                     var summary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
-                    var currentReader = new PostingsReader(postingsInput, summary, readFrequencies(), listener.postingListEventListener(), PostingsReader.InputCloser.NOOP);
+                    var currentReader = new PostingsReader(postingsInput, summary, readFrequencies(), readOrdinals(), listener.postingListEventListener(), PostingsReader.InputCloser.NOOP);
 
                     if (!currentReader.isEmpty())
                         postingLists.add(currentReader);
@@ -617,6 +639,15 @@ public class TermsReader implements Closeable
         // Whether the postings of the segment being read interleave term frequencies. This is a per-segment
         // property (see InvertedIndexWriter#HAS_TERM_FREQUENCIES), passed in at construction time.
         return readFrequencies;
+    }
+
+    /**
+     * Whether the postings of the segment being read interleave element ordinals. This is a per-segment
+     * property (see InvertedIndexWriter#HAS_ORDINALS), passed in at construction time.
+     */
+    public boolean readOrdinals()
+    {
+        return readOrdinals;
     }
 
     private class TermsScanner implements TermsIterator
@@ -651,7 +682,7 @@ public class TermsReader implements Closeable
         {
             assert entry != null;
             var blockSummary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
-            return new ScanningPostingsReader(postingsInput, blockSummary, readFrequencies());
+            return new ScanningPostingsReader(postingsInput, blockSummary, readFrequencies(), readOrdinals());
         }
 
         @Override
@@ -712,7 +743,7 @@ public class TermsReader implements Closeable
         {
             assert entry != null;
             var blockSummary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
-            return new ScanningPostingsReader(postingsInput, blockSummary, readFrequencies());
+            return new ScanningPostingsReader(postingsInput, blockSummary, readFrequencies(), readOrdinals());
         }
 
         @Override

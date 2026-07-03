@@ -135,7 +135,7 @@ public class MemtableIndexWriter implements PerIndexWriter
             else
             {
                 var iterator = rowMapping.merge(memtableIndex);
-                try (MemtableTermsIterator terms = new MemtableTermsIterator(memtableIndex.getMinTerm(), memtableIndex.getMaxTerm(), iterator))
+                try (MemtableTermsIterator terms = new MemtableTermsIterator(memtableIndex.getMinTerm(), memtableIndex.getMaxTerm(), iterator, writeOrdinals()))
                 {
                     long cellCount = flush(minKey, maxKey, indexContext().getValidator(), terms, rowMapping.maxSegmentRowId);
 
@@ -167,7 +167,11 @@ public class MemtableIndexWriter implements PerIndexWriter
             // this path: the memtable index does not retain per-(term, key) positions and the values are not
             // re-analyzed at flush time, so a positions-enabled index gets an empty POSITIONS region marked
             // HAS_POSITIONS=false here (see PositionsWriter); compaction/rebuild produces the real positions.
-            try (InvertedIndexWriter writer = new InvertedIndexWriter(perIndexComponents, writeFrequencies(), indexContext().termFrequenciesEnabled()))
+            try (InvertedIndexWriter writer = new InvertedIndexWriter(perIndexComponents,
+                                                                      writeFrequencies(),
+                                                                      indexContext().termFrequenciesEnabled(),
+                                                                      false,
+                                                                      writeOrdinals()))
             {
                 // Convert PrimaryKey->length map to rowId->length using RowMapping
                 var docLengths = new Int2IntHashMap(Integer.MIN_VALUE);
@@ -240,6 +244,16 @@ public class MemtableIndexWriter implements PerIndexWriter
         return indexContext().isAnalyzed()
                && indexContext().version().onOrAfter(Version.BM25_EARLIEST)
                && indexContext().termFrequenciesEnabled();
+    }
+
+    private boolean writeOrdinals()
+    {
+        // Element ordinals (nested-data stage N3.2, opensearch-catchup W2-N3b) are written for
+        // values(col).field indexes over non-frozen collections of frozen UDT elements with a literal terminal
+        // type, on nested-capable format versions. The memtable index always accumulates ordinals for such
+        // targets (see TrieMemoryIndex), so flush-produced segments are always ordinal-bearing at GA+.
+        return indexContext().hasElementOrdinals()
+               && perIndexComponents.version().onOrAfter(Version.NESTED_EARLIEST);
     }
 
     private void flushVectorIndex(DecoratedKey minKey, DecoratedKey maxKey, long startTime, Stopwatch stopwatch) throws IOException

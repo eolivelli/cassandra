@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import org.agrona.collections.LongArrayList;
 import org.apache.cassandra.index.sai.disk.PostingList;
+import org.apache.cassandra.index.sai.disk.PostingListWithOrdinals;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.io.IndexOutput;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
@@ -99,6 +100,7 @@ public class PostingsWriter implements Closeable
     private final int blockEntries;
     private final long[] deltaBuffer;
     private final int[] freqBuffer; // frequency is capped at 255
+    private final int[] ordinalBuffer; // element ordinals, non-negative (see PostingListWithOrdinals)
     private final LongArrayList blockOffsets = new LongArrayList();
     private final LongArrayList blockMaxIDs = new LongArrayList();
     private final ResettableByteBuffersIndexOutput inMemoryOutput;
@@ -107,10 +109,13 @@ public class PostingsWriter implements Closeable
 
     private int bufferUpto;
     private long lastSegmentRowId;
+    private int lastOrdinal;
+    private boolean firstPostingOfList;
     // This number is the count of row ids written to the postings for this segment. Because a segment row id can be in
     // multiple postings list for the segment, this number could exceed Integer.MAX_VALUE, so we use a long.
     private long totalPostings;
     private final boolean writeFrequencies;
+    private final boolean writeOrdinals;
 
     public PostingsWriter(IndexComponents.ForWrite components) throws IOException
     {
@@ -119,31 +124,50 @@ public class PostingsWriter implements Closeable
 
     public PostingsWriter(IndexComponents.ForWrite components, boolean writeFrequencies) throws IOException
     {
-        this(components.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true), BLOCK_ENTRIES, writeFrequencies);
+        this(components.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true), BLOCK_ENTRIES, writeFrequencies, false);
+    }
+
+    /**
+     * @param writeOrdinals whether each posting additionally interleaves the element ordinal of the posting.
+     *        Posting lists given to {@link #write} must then implement {@link PostingListWithOrdinals} and are
+     *        allowed to repeat a row id (once per element, with ascending ordinals within the row); see
+     *        nested-data stage N3.2 (opensearch-catchup W2-N3b).
+     */
+    public PostingsWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeOrdinals) throws IOException
+    {
+        this(components.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true), BLOCK_ENTRIES, writeFrequencies, writeOrdinals);
     }
 
 
     public PostingsWriter(IndexOutput dataOutput) throws IOException
     {
-        this(dataOutput, BLOCK_ENTRIES, false);
+        this(dataOutput, BLOCK_ENTRIES, false, false);
+    }
+
+    @VisibleForTesting
+    public PostingsWriter(IndexOutput dataOutput, boolean writeFrequencies, boolean writeOrdinals) throws IOException
+    {
+        this(dataOutput, BLOCK_ENTRIES, writeFrequencies, writeOrdinals);
     }
 
     @VisibleForTesting
     PostingsWriter(IndexComponents.ForWrite components, int blockEntries) throws IOException
     {
-        this(components.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true), blockEntries, false);
+        this(components.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true), blockEntries, false, false);
     }
 
-    private PostingsWriter(IndexOutput dataOutput, int blockEntries, boolean writeFrequencies) throws IOException
+    private PostingsWriter(IndexOutput dataOutput, int blockEntries, boolean writeFrequencies, boolean writeOrdinals) throws IOException
     {
         assert dataOutput instanceof IndexOutputWriter;
         logger.debug("Creating postings writer for output {}", dataOutput);
         this.writeFrequencies = writeFrequencies;
+        this.writeOrdinals = writeOrdinals;
         this.blockEntries = blockEntries;
         this.dataOutput = dataOutput;
         startOffset = dataOutput.getFilePointer();
         deltaBuffer = new long[blockEntries];
         freqBuffer = new int[blockEntries];
+        ordinalBuffer = new int[blockEntries];
         inMemoryOutput = LuceneCompat.getResettableByteBuffersIndexOutput(dataOutput.order(), 1024, "blockOffsets", dataOutput.version());
         SAICodecUtils.writeHeader(dataOutput);
     }
@@ -189,10 +213,14 @@ public class PostingsWriter implements Closeable
     {
         checkArgument(postings != null, "Expected non-null posting list.");
         checkArgument(postings.size() > 0, "Expected non-empty posting list.");
+        checkArgument(!writeOrdinals || postings instanceof PostingListWithOrdinals,
+                      "Posting lists must carry element ordinals when ordinals are written.");
 
         resetBlockCounters();
         blockOffsets.clear();
         blockMaxIDs.clear();
+        firstPostingOfList = true;
+        lastOrdinal = 0;
 
         int segmentRowId;
         // When postings list are merged, we don't know exact size, just an upper bound.
@@ -200,7 +228,9 @@ public class PostingsWriter implements Closeable
         int size = 0;
         while ((segmentRowId = postings.nextPosting()) != PostingList.END_OF_STREAM)
         {
-            writePosting(segmentRowId, postings.frequency());
+            writePosting(segmentRowId,
+                         postings.frequency(),
+                         writeOrdinals ? ((PostingListWithOrdinals) postings).elementOrdinal() : 0);
             size++;
             totalPostings++;
         }
@@ -219,14 +249,22 @@ public class PostingsWriter implements Closeable
         return totalPostings;
     }
 
-    private void writePosting(long segmentRowId, int freq) throws IOException {
+    private void writePosting(long segmentRowId, int freq, int ordinal) throws IOException {
+        // Row ids must be non-decreasing. Only ordinal-bearing posting lists (nested-data stage N3.2) may
+        // legitimately repeat a row id (once per element of the row, with non-descending ordinals); without
+        // ordinals a repeated row id keeps the historical, tolerated behavior of plain duplicates.
         if (!(segmentRowId >= lastSegmentRowId || lastSegmentRowId == 0))
             throw new IllegalArgumentException(String.format(POSTINGS_MUST_BE_SORTED_ERROR_MSG, segmentRowId, lastSegmentRowId));
+        if (writeOrdinals && segmentRowId == lastSegmentRowId && !firstPostingOfList && ordinal < lastOrdinal)
+            throw new IllegalArgumentException(String.format("Ordinals must be non-descending within a row, got [%s] after [%s] for row [%s]",
+                                                             ordinal, lastOrdinal, segmentRowId));
 
         assert freq > 0;
+        assert !writeOrdinals || ordinal >= 0 : "element ordinals must be non-negative: " + ordinal;
         final long delta = segmentRowId - lastSegmentRowId;
         deltaBuffer[bufferUpto] = delta;
         freqBuffer[bufferUpto] = min(freq, 255);
+        ordinalBuffer[bufferUpto] = ordinal;
         bufferUpto++;
 
         if (bufferUpto == blockEntries) {
@@ -235,6 +273,8 @@ public class PostingsWriter implements Closeable
             resetBlockCounters();
         }
         lastSegmentRowId = segmentRowId;
+        lastOrdinal = ordinal;
+        firstPostingOfList = false;
     }
 
     private void finish() throws IOException
@@ -287,22 +327,29 @@ public class PostingsWriter implements Closeable
             maxValue = max(maxValue, deltaBuffer[i]);
             if (writeFrequencies)
                 maxValue = max(maxValue, freqBuffer[i]);
+            if (writeOrdinals)
+                maxValue = max(maxValue, ordinalBuffer[i]);
         }
-        
+
         // Use the maximum bits needed for either value type
         final int bitsPerValue = maxValue == 0 ? 0 : LuceneCompat.directWriterUnsignedBitsRequired(dataOutput.order(), maxValue);
-        
+
+        // Values interleaved per posting: [delta] then, when enabled, [freq] and/or [ordinal]
+        final int valuesPerPosting = 1 + (writeFrequencies ? 1 : 0) + (writeOrdinals ? 1 : 0);
+
         dataOutput.writeByte((byte) bitsPerValue);
         if (bitsPerValue > 0) {
-            // Write interleaved [delta][freq] pairs
+            // Write interleaved [delta][freq?][ordinal?] tuples
             final DirectWriterAdapter writer = LuceneCompat.directWriterGetInstance(dataOutput.order(),
                                                                                     dataOutput,
-                                                                                    writeFrequencies ? entries * 2L : entries,
+                                                                                    (long) entries * valuesPerPosting,
                                                                                     bitsPerValue);
             for (int i = 0; i < entries; ++i) {
                 writer.add(deltaBuffer[i]);
                 if (writeFrequencies)
                     writer.add(freqBuffer[i]);
+                if (writeOrdinals)
+                    writer.add(ordinalBuffer[i]);
             }
             writer.finish();
         }

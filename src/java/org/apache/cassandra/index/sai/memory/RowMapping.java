@@ -101,6 +101,22 @@ public class RowMapping
     }
 
     /**
+     * A {@link RowIdWithFrequency} additionally carrying the sorted element ordinals of the row for the term
+     * (nested-data stage N3.2, opensearch-catchup W2-N3b), produced when the merged memtable index recorded
+     * ordinals (see {@link MemoryIndex.PkWithOrdinals}); the flush expands it into one ordinal-bearing posting
+     * per element.
+     */
+    public static class RowIdWithOrdinals extends RowIdWithFrequency {
+        /** sorted ascending, never empty */
+        public final int[] ordinals;
+
+        public RowIdWithOrdinals(int rowId, int frequency, int[] ordinals) {
+            super(rowId, frequency);
+            this.ordinals = ordinals;
+        }
+    }
+
+    /**
      * Merge IndexMemtable(index term to PrimaryKeys mappings) with row mapping of a sstable
      * (PrimaryKey to RowId mappings).
      *
@@ -133,7 +149,9 @@ public class RowMapping
                         if (segmentRowId != null)
                         {
                             postings = postings == null ? new ArrayList<>() : postings;
-                            postings.add(new RowIdWithFrequency(segmentRowId, pkWithFreq.frequency));
+                            postings.add(pkWithFreq instanceof MemoryIndex.PkWithOrdinals
+                                         ? new RowIdWithOrdinals(segmentRowId, pkWithFreq.frequency, ((MemoryIndex.PkWithOrdinals) pkWithFreq).ordinals)
+                                         : new RowIdWithFrequency(segmentRowId, pkWithFreq.frequency));
                         }
                     }
                     if (postings != null && !postings.isEmpty())

@@ -205,11 +205,19 @@ public abstract class SegmentBuilder
         @Nullable
         private int[] pendingPositions;
 
+        /**
+         * Element ordinals of the terms of the row currently being added, parallel to the terms list passed to
+         * {@link #addInternal}; only set (by {@link SegmentBuilder#addWithOrdinals}) while
+         * {@link #writeOrdinals()} is enabled (nested-data stage N3.2).
+         */
+        @Nullable
+        private int[] pendingOrdinals;
+
         RAMStringSegmentBuilder(IndexComponents.ForWrite components, long rowIdOffset, NamedMemoryLimiter limiter)
         {
             super(components, rowIdOffset, limiter);
             this.byteComparableVersion = components.byteComparableVersionFor(IndexComponentType.TERMS_DATA);
-            ramIndexer = new RAMStringIndexer(writeFrequencies(), writePositions());
+            ramIndexer = new RAMStringIndexer(writeFrequencies(), writePositions(), writeOrdinals());
             totalBytesAllocated = ramIndexer.estimatedBytesUsed();
             totalBytesAllocatedConcurrent.add(totalBytesAllocated);
         }
@@ -230,6 +238,15 @@ public abstract class SegmentBuilder
             return !(analyzer instanceof NoOpAnalyzer)
                    && components.version().onOrAfter(Version.PHRASE_EARLIEST)
                    && components.context().positionsEnabled();
+        }
+
+        private boolean writeOrdinals()
+        {
+            // Element ordinals (nested-data stage N3.2, opensearch-catchup W2-N3b) are written for
+            // values(col).field indexes over non-frozen collections of frozen UDT elements with a literal
+            // terminal type, on nested-capable format versions.
+            return components.context().hasElementOrdinals()
+                   && components.version().onOrAfter(Version.NESTED_EARLIEST);
         }
 
         public boolean isEmpty()
@@ -276,7 +293,26 @@ public abstract class SegmentBuilder
                                  .map(BytesRef::new)
                                  .collect(Collectors.toList());
             // ramIndexer is responsible for merging duplicate (term, row) pairs
-            return ramIndexer.addAll(bytesRefs, pendingPositions, segmentRowId);
+            return ramIndexer.addAll(bytesRefs, pendingPositions, pendingOrdinals, segmentRowId);
+        }
+
+        @Override
+        long addWithOrdinals(List<ByteBuffer> rawTerms, int[] ordinals, PrimaryKey key, long sstableRowId)
+        {
+            assert writeOrdinals() : "addWithOrdinals must only be used for ordinal-carrying indexes";
+            assert analyzer instanceof NoOpAnalyzer : "ordinal-carrying targets are never analyzed";
+            pendingOrdinals = ordinals;
+            try
+            {
+                // The cast makes the private outer-class method visible from this static nested class
+                long totalSize = ((SegmentBuilder) this).add(rawTerms, key, sstableRowId);
+                totalTermCount += rawTerms.size();
+                return totalSize;
+            }
+            finally
+            {
+                pendingOrdinals = null;
+            }
         }
 
         @Override
@@ -287,7 +323,8 @@ public abstract class SegmentBuilder
             try (InvertedIndexWriter writer = new InvertedIndexWriter(components,
                                                                       writeFrequencies(),
                                                                       components.context().termFrequenciesEnabled(),
-                                                                      writePositions()))
+                                                                      writePositions(),
+                                                                      writeOrdinals()))
             {
                 TermsIterator termsWithPostings = ramIndexer.getTermsWithPostings(minTerm, maxTerm, byteComparableVersion);
                 var docLengths = ramIndexer.getDocLengths();
@@ -613,6 +650,21 @@ public abstract class SegmentBuilder
     protected long addInternalAsync(List<ByteBuffer> terms, int segmentRowId)
     {
         throw new UnsupportedOperationException();
+    }
+
+    /**
+     * Adds all the (non-analyzed) per-element terms of one row together with the element ordinal each term was
+     * extracted from (nested-data stage N3.2, opensearch-catchup W2-N3b). All the terms of a row must be added
+     * in one call so the ordinals of each (term, row) pair can be sorted before they are recorded. Only
+     * supported by the literal (trie) builder of ordinal-carrying indexes.
+     *
+     * @param rawTerms the row's per-element terms (already validated and encoded via TypeUtil.asIndexBytes)
+     * @param ordinals the element ordinal of each term, parallel to {@code rawTerms}
+     * @return bytes allocated
+     */
+    long addWithOrdinals(List<ByteBuffer> rawTerms, int[] ordinals, PrimaryKey key, long sstableRowId)
+    {
+        throw new UnsupportedOperationException("Element ordinals are only supported by the literal segment builder");
     }
 
     public boolean supportsAsyncAdd() {

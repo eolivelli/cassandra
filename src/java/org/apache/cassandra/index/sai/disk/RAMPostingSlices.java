@@ -44,6 +44,8 @@ class RAMPostingSlices
     private final boolean includeFrequencies;
     /** true if we're also writing per-posting token positions for an analyzed index */
     private final boolean includePositions;
+    /** true if we're also writing per-posting element ordinals (nested-data stage N3.2, values(col).field indexes) */
+    private final boolean includeOrdinals;
 
     /** The starting positions of postings for each term.  Term id = index in array. */
     private int[] postingStarts = new int[DEFAULT_TERM_DICT_SIZE];
@@ -59,9 +61,15 @@ class RAMPostingSlices
 
     RAMPostingSlices(Counter memoryUsage, boolean includeFrequencies, boolean includePositions)
     {
+        this(memoryUsage, includeFrequencies, includePositions, false);
+    }
+
+    RAMPostingSlices(Counter memoryUsage, boolean includeFrequencies, boolean includePositions, boolean includeOrdinals)
+    {
         postingsPool = new ByteBlockPool(new ByteBlockPool.DirectTrackingAllocator(memoryUsage));
         this.includeFrequencies = includeFrequencies;
         this.includePositions = includePositions;
+        this.includeOrdinals = includeOrdinals;
     }
 
     long arrayMemoryUsage()
@@ -80,18 +88,29 @@ class RAMPostingSlices
 
         final MutableValueInt lastSegmentRowId = new MutableValueInt();
 
-        return new PostingListWithPositions()
+        return new OrdinalExpandingPostingList()
         {
             int frequency = Integer.MIN_VALUE;
             int[] positions = null;
+            // element ordinals of the current row (nested-data stage N3.2); the row id is re-emitted once per
+            // ordinal, in ascending ordinal order, producing repeated row ids in the expanded posting stream
+            int[] ordinals = null;
+            int ordinalIdx = 0;
 
             @Override
             public int nextPosting() throws IOException
             {
+                if (includeOrdinals && ordinals != null && ordinalIdx < ordinals.length)
+                {
+                    ordinalIdx++;
+                    return lastSegmentRowId.value;
+                }
+
                 if (reader.eof())
                 {
                     frequency = Integer.MIN_VALUE;
                     positions = null;
+                    ordinals = null;
                     return PostingList.END_OF_STREAM;
                 }
                 else
@@ -110,8 +129,24 @@ class RAMPostingSlices
                             positions[i] = previous;
                         }
                     }
+                    if (includeOrdinals)
+                    {
+                        int count = reader.readVInt();
+                        ordinals = new int[count];
+                        for (int i = 0; i < count; i++)
+                            ordinals[i] = reader.readVInt();
+                        ordinalIdx = 1;
+                    }
                     return lastSegmentRowId.value;
                 }
+            }
+
+            @Override
+            public int elementOrdinal()
+            {
+                if (!includeOrdinals || ordinals == null)
+                    return -1;
+                return ordinals[ordinalIdx - 1];
             }
 
             @Override
@@ -180,16 +215,25 @@ class RAMPostingSlices
 
     void writePosting(int termID, int deltaRowId, int frequency)
     {
-        writePosting(termID, deltaRowId, frequency, null);
+        writePosting(termID, deltaRowId, frequency, null, null);
+    }
+
+    void writePosting(int termID, int deltaRowId, int frequency, @Nullable IntArrayList positions)
+    {
+        writePosting(termID, deltaRowId, frequency, positions, null);
     }
 
     /**
-     * Writes a posting (row id delta, optional frequency, optional token positions) for the given term ID.
+     * Writes a posting (row id delta, optional frequency, optional token positions, optional element ordinals)
+     * for the given term ID.
      *
      * @param positions the ordered token positions of the term within the row's analyzed value; must be non-null
      *                  when this instance tracks positions, ignored otherwise
+     * @param ordinals the sorted (ascending) element ordinals of the row's elements matching the term; must be
+     *                 non-null and non-empty when this instance tracks ordinals, ignored otherwise. The posting
+     *                 counts once per ordinal in the expanded posting stream (see {@link #postingList}).
      */
-    void writePosting(int termID, int deltaRowId, int frequency, @Nullable IntArrayList positions)
+    void writePosting(int termID, int deltaRowId, int frequency, @Nullable IntArrayList positions, @Nullable IntArrayList ordinals)
     {
         assert termID >= 0 : termID;
         assert deltaRowId >= 0 : deltaRowId;
@@ -215,7 +259,34 @@ class RAMPostingSlices
             }
         }
 
+        if (includeOrdinals)
+        {
+            assert ordinals != null && !ordinals.isEmpty() : "ordinals must be provided when they are tracked";
+            writeVInt(termID, ordinals.size());
+            int previous = -1;
+            for (int i = 0; i < ordinals.size(); i++)
+            {
+                int ordinal = ordinals.getInt(i);
+                assert ordinal >= 0 : "ordinals must be non-negative: " + ordinal;
+                assert ordinal >= previous : "ordinals must be ascending: " + ordinal + " after " + previous;
+                writeVInt(termID, ordinal);
+                previous = ordinal;
+            }
+            // the expanded posting stream repeats the row id once per ordinal
+            sizes[termID] += ordinals.size();
+            return;
+        }
+
         sizes[termID]++;
+    }
+
+    /**
+     * Union of the two posting carrier interfaces implemented by the lists returned from {@link #postingList}:
+     * positions when tracked, element ordinals when tracked (never both in practice — ordinal-carrying targets
+     * are not analyzed).
+     */
+    private interface OrdinalExpandingPostingList extends PostingListWithPositions, PostingListWithOrdinals
+    {
     }
 
     /**
