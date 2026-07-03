@@ -32,12 +32,11 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.index.Index;
-import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.io.sstable.Component;
@@ -48,9 +47,6 @@ import org.apache.cassandra.io.sstable.SSTable;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
-import org.apache.cassandra.schema.ColumnMetadata;
-import org.apache.cassandra.schema.IndexMetadata;
-import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.OutputHandler;
@@ -143,22 +139,13 @@ public class SSTableImporter
 
                                     for (Index index : saiIndexGroup.getIndexes())
                                     {
-                                        TableMetadata tableMetadata = cfs.metadata();
-                                        IndexMetadata indexMetadata = index.getIndexMetadata();
-                                        TargetParser.ParsedTarget target = TargetParser.parse(tableMetadata, indexMetadata);
-                                        int[] fieldPath = target.hasPath()
-                                                          ? IndexTarget.resolvePathPositions(target.column.type, target.path, target.column.name)
-                                                          : null;
-                                        IndexContext indexContext = new IndexContext(tableMetadata.keyspace,
-                                                                                     tableMetadata.name,
-                                                                                     tableMetadata.id,
-                                                                                     tableMetadata.partitionKeyType,
-                                                                                     tableMetadata.comparator,
-                                                                                     target.column,
-                                                                                     target.type,
-                                                                                     fieldPath,
-                                                                                     indexMetadata,
-                                                                                     cfs);
+                                        // Reuse the index's own IndexContext rather than rebuilding one here: the
+                                        // context construction resolves UDT field paths against the proper root type
+                                        // (e.g. the collection element type for values(col).field targets, see
+                                        // IndexTarget#pathRootType and the StorageAttachedIndex constructor), and
+                                        // a reconstruction that resolved against the raw column type failed every
+                                        // import of a collection-path index.
+                                        IndexContext indexContext = ((StorageAttachedIndex) index).getIndexContext();
                                         if (!indexDescriptor.perIndexComponents(indexContext).isComplete())
                                             throw new IllegalStateException(String.format("Missing SAI index to import for index %s on %s.%s",
                                                                                           index.getIndexMetadata().name,

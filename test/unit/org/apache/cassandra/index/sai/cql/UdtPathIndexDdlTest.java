@@ -281,6 +281,49 @@ public class UdtPathIndexDdlTest extends SAITester
     }
 
     @Test
+    public void testAmbiguousPathTargetRejected()
+    {
+        String type = createAddressType();
+        // the table has a column literally named "address.city" next to the UDT column "address"
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">, \"address.city\" text)");
+
+        // The index target is persisted as the string "address.city", which TargetParser would resolve to the
+        // whole column of that literal name on reload (whole-string lookup takes precedence for backwards
+        // compatibility), silently rebinding the index. Creation must be rejected.
+        assertInvalidThrowMessage("ambiguous",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        // non-colliding paths on the same column are still accepted
+        createIndex("CREATE CUSTOM INDEX idx_zip_unambiguous ON %s(address.zip) USING 'StorageAttachedIndex'");
+        assertTrue(currentTableMetadata().indexes.has("idx_zip_unambiguous"));
+    }
+
+    @Test
+    public void testAlterAddShadowingColumnRejected()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+        createIndex("CREATE CUSTOM INDEX idx_city_shadow ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        // Adding a column literally named "address.city" would make the stored target string of the existing
+        // path index resolve to the new whole column on the next index reload, silently invalidating the index.
+        assertInvalidThrowMessage("ambiguous",
+                                  InvalidRequestException.class,
+                                  "ALTER TABLE %s ADD \"address.city\" text");
+
+        // ... including a column shadowing a strict prefix of a resolvable path
+        String inner = createType("CREATE TYPE %s (lat double, lon double)");
+        createIndex("CREATE CUSTOM INDEX idx_lat_shadow ON %s(address.geo.lat) USING 'StorageAttachedIndex'");
+        assertInvalidThrowMessage("ambiguous",
+                                  InvalidRequestException.class,
+                                  "ALTER TABLE %s ADD \"address.geo\" frozen<" + inner + '>');
+
+        // non-colliding additions still work (schemaChange throws on failure)
+        schemaChange(formatQuery("ALTER TABLE %s ADD unrelated_column text"));
+    }
+
+    @Test
     public void testDescribeRoundTrip()
     {
         String type = createAddressType();

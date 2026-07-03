@@ -213,6 +213,54 @@ public class FieldPathExpressionTest extends CQLTester
     }
 
     @Test
+    public void testDeserializationDerivesIndexAnalyzer() throws Exception
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+        createIndex("CREATE CUSTOM INDEX fpe_ci_idx ON %s(address.city) USING 'StorageAttachedIndex' " +
+                    "WITH OPTIONS = {'case_sensitive': 'false'}");
+        execute("INSERT INTO %s (k, address) VALUES (1, {city: 'PARIS', zip: '75001'})");
+
+        TableMetadata metadata = currentTableMetadata();
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        DecoratedKey dk = metadata.partitioner.decorateKey(Int32Type.instance.decompose(1));
+        Row row = Util.getOnlyRow(Util.cmd(cfs, 1).build());
+        long nowInSec = FBUtilities.nowInSeconds();
+
+        // sanity check: an analyzer-less expression compares raw bytes, so 'paris' doesn't match 'PARIS'
+        assertFalse(isSatisfied(1, CITY, Operator.EQ, utf8("paris")));
+
+        // The analyzer is not serialized (like SimpleExpression's), so the deserializing replica must re-derive
+        // it from its local index registry, otherwise it filters with different semantics than the coordinator.
+        RowFilter.Expression paris = roundTrip(expression(CITY, Operator.EQ, utf8("paris")), metadata);
+        assertTrue(paris.isSatisfiedBy(metadata, dk, row, nowInSec));
+
+        // ... while a genuinely different value still doesn't match
+        RowFilter.Expression london = roundTrip(expression(CITY, Operator.EQ, utf8("london")), metadata);
+        assertFalse(london.isSatisfiedBy(metadata, dk, row, nowInSec));
+
+        // slice expressions re-derive the analyzer too: raw comparison would reject 'PARIS' > 'paris'-ish bounds
+        // differently than the normalized one ('PARIS' < 'berlin' raw, but 'paris' > 'berlin' analyzed)
+        RowFilter.Expression slice = roundTrip(expression(CITY, Operator.GT, utf8("berlin")), metadata);
+        assertTrue(slice.isSatisfiedBy(metadata, dk, row, nowInSec));
+    }
+
+    private static RowFilter.Expression roundTrip(RowFilter.Expression expression, TableMetadata metadata) throws Exception
+    {
+        int version = MessagingService.current_version;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            RowFilter.Expression.serializer.serialize(expression, out, version);
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            {
+                RowFilter.Expression deserialized = RowFilter.Expression.serializer.deserialize(in, version, metadata, IndexHints.NONE);
+                assertEquals(expression, deserialized);
+                return deserialized;
+            }
+        }
+    }
+
+    @Test
     public void testEqualsHashCodeAndToString()
     {
         String type = createAddressType();

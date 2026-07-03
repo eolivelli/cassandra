@@ -165,6 +165,14 @@ public class IndexContext
     @Nullable
     private final AbstractType<?> fieldPathRoot;
 
+    /**
+     * For field-path targets on non-frozen UDT columns, the pre-computed cell path of the first path hop, used by
+     * {@link #getValueOf} to address the field cell directly; {@code null} otherwise. Pre-computed once instead of
+     * per indexed row, as value extraction sits on the hot write path.
+     */
+    @Nullable
+    private final CellPath firstFieldCellPath;
+
     private final AbstractType<?> validator;
     private final ColumnFamilyStore cfs;
 
@@ -229,6 +237,9 @@ public class IndexContext
         // values() targets on collections of frozen UDTs (stage N2, opensearch-catchup W2-T7) the path resolves
         // against the collection's element type and the field is extracted from each element.
         this.fieldPathRoot = this.fieldPath == null ? null : IndexTarget.pathRootType(column.type, indexType);
+        this.firstFieldCellPath = this.fieldPath != null && column.isComplex()
+                                  ? CellPath.create(ByteBufferUtil.bytes((short) this.fieldPath[0]))
+                                  : null;
         this.validator = this.fieldPath == null
                          ? TypeUtil.cellValueType(column, indexType)
                          : RowFilter.FieldPathExpression.resolveTerminalType(fieldPathRoot, this.fieldPath);
@@ -1002,7 +1013,7 @@ public class IndexContext
                 {
                     // Non-frozen UDT column: the first path hop addresses a field cell directly by its cell path;
                     // any deeper hops walk the (frozen) field value.
-                    Cell<?> cell = row.getCell(column, CellPath.create(ByteBufferUtil.bytes((short) fieldPath[0])));
+                    Cell<?> cell = row.getCell(column, firstFieldCellPath);
                     if (cell == null || !cell.isLive(nowInSecs))
                         return null;
                     AbstractType<?> fieldType = ((UserType) column.type.unwrap()).fieldType(fieldPath[0]);

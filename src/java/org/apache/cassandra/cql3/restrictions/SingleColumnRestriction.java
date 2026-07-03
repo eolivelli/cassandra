@@ -2036,6 +2036,25 @@ public abstract class SingleColumnRestriction implements SingleRestriction
         }
 
         /**
+         * Adds a {@link RowFilter.FieldPathExpression} with the given operator and value to the filter, attaching
+         * the analyzer of the index best supporting it, if any, so that coordinator-side post-filtering stays
+         * consistent with the index behaviour (the field-path counterpart of what
+         * {@link RowFilter.Builder#add(ColumnMetadata, Operator, ByteBuffer)} does for whole columns).
+         */
+        protected void addFieldPathExpression(RowFilter.Builder filter,
+                                              IndexRegistry indexRegistry,
+                                              IndexHints indexHints,
+                                              Operator operator,
+                                              ByteBuffer value)
+        {
+            RowFilter.FieldPathExpression expression = new RowFilter.FieldPathExpression(columnDef, fieldPositions, operator, value);
+            Index.Analyzer analyzer = analyzerFor(indexRegistry, indexHints, expression);
+            filter.add(analyzer == null
+                       ? expression
+                       : new RowFilter.FieldPathExpression(columnDef, fieldPositions, operator, value, analyzer));
+        }
+
+        /**
          * An equality restriction on a UDT field path: {@code column.field[.field]* = value}.
          */
         public static final class Eq extends UdtFieldRestriction
@@ -2067,12 +2086,7 @@ public abstract class SingleColumnRestriction implements SingleRestriction
                                        ANNOptions annOptions,
                                        IndexHints indexHints)
             {
-                ByteBuffer value = term.bindAndGet(options);
-                RowFilter.FieldPathExpression expression = new RowFilter.FieldPathExpression(columnDef, fieldPositions, Operator.EQ, value);
-                Index.Analyzer analyzer = analyzerFor(indexRegistry, indexHints, expression);
-                filter.add(analyzer == null
-                           ? expression
-                           : new RowFilter.FieldPathExpression(columnDef, fieldPositions, Operator.EQ, value, analyzer));
+                addFieldPathExpression(filter, indexRegistry, indexHints, Operator.EQ, term.bindAndGet(options));
             }
 
             @Override
@@ -2151,14 +2165,16 @@ public abstract class SingleColumnRestriction implements SingleRestriction
                                        ANNOptions annOptions,
                                        IndexHints indexHints)
             {
+                // Attach the analyzer of the serving index to slice/NEQ expressions like Eq does, so that
+                // coordinator-side post-filtering of e.g. a normalized index stays consistent with the index.
                 for (Bound b : Bound.values())
                     if (hasBound(b))
-                        filter.add(new RowFilter.FieldPathExpression(columnDef, fieldPositions, slice.getIndexOperator(b), slice.bound(b).bindAndGet(options)));
+                        addFieldPathExpression(filter, indexRegistry, indexHints, slice.getIndexOperator(b), slice.bound(b).bindAndGet(options));
 
                 for (MarkerOrTerms markerOrTerms : skippedValues)
                 {
                     for (ByteBuffer value : markerOrTerms.bindAndGet(options, columnDef.name))
-                        filter.add(new RowFilter.FieldPathExpression(columnDef, fieldPositions, Operator.NEQ, value));
+                        addFieldPathExpression(filter, indexRegistry, indexHints, Operator.NEQ, value);
                 }
             }
 

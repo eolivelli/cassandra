@@ -125,6 +125,10 @@ public class TargetParser
                 if (pathTarget != null)
                     return pathTarget;
 
+                // Pre-CQL (or oddly quoted) tables may legally have a column literally named e.g.
+                // "values(m).city": when the path interpretation doesn't resolve, treat the whole target
+                // string as a plain column name with the implicit VALUES target type, like the
+                // non-matching case below.
                 columnName = target;
                 targetType = IndexTarget.Type.VALUES;
             }

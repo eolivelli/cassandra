@@ -1378,7 +1378,19 @@ public class RowFilter
                         for (int i = 0; i < pathLength; i++)
                             path[i] = in.readUnsignedVInt32();
                         ByteBuffer pathValue = ByteBufferUtil.readWithShortLength(in);
-                        return new FieldPathExpression(column, path, operator, pathValue);
+                        // Like the SIMPLE case above, re-derive the analyzer of the index serving this expression
+                        // so that replica-side filtering matches the coordinator (e.g. a case-insensitive path
+                        // index). IndexRegistry#getAnalyzerFor selects the index by column and operator only and is
+                        // not path-aware, so select the index by expression support instead, the same way
+                        // UdtFieldRestriction#analyzerFor does on the coordinator.
+                        FieldPathExpression fieldPathExpression = new FieldPathExpression(column, path, operator, pathValue);
+                        Index.Analyzer fieldPathAnalyzer =
+                            indexHints.getBestIndexFor(indexRegistry.listIndexes(), idx -> idx.supportsExpression(fieldPathExpression), false)
+                                      .flatMap(idx -> idx.getAnalyzer(fieldPathExpression.getIndexValue()))
+                                      .orElse(null);
+                        return fieldPathAnalyzer == null
+                               ? fieldPathExpression
+                               : new FieldPathExpression(column, path, operator, pathValue, fieldPathAnalyzer);
                     case NESTED:
                         int subCount = in.readUnsignedVInt32();
                         List<NestedExpression.SubPredicate> subs = new ArrayList<>(subCount);
@@ -1909,6 +1921,13 @@ public class RowFilter
         @Nullable
         private final Index.Analyzer indexAnalyzer;
 
+        /**
+         * For non-frozen UDT columns, the pre-computed cell path of the first path hop, used to address the field
+         * cell directly; {@code null} for frozen UDT columns. Pre-computed once instead of per evaluated row.
+         */
+        @Nullable
+        private final CellPath firstFieldCellPath;
+
         public FieldPathExpression(ColumnMetadata column, int[] path, Operator operator, ByteBuffer value)
         {
             this(column, path, operator, value, null);
@@ -1923,6 +1942,10 @@ public class RowFilter
             this.path = path;
             this.terminalType = resolveTerminalType(column, path);
             this.indexAnalyzer = indexAnalyzer;
+            // resolveTerminalType above guarantees the column is a UDT, so a complex column is a non-frozen UDT
+            this.firstFieldCellPath = column.isComplex()
+                                      ? CellPath.create(ByteBufferUtil.bytes((short) path[0]))
+                                      : null;
         }
 
         public static AbstractType<?> resolveTerminalType(ColumnMetadata column, int[] path)
@@ -1997,7 +2020,7 @@ public class RowFilter
             if (column.isComplex())
             {
                 // non-frozen UDT column: the first hop addresses a field cell directly by its cell path
-                Cell<?> cell = row.getCell(column, CellPath.create(ByteBufferUtil.bytes((short) path[0])));
+                Cell<?> cell = row.getCell(column, firstFieldCellPath);
                 if (cell == null || cell.isTombstone() || !cell.isLive(nowInSec))
                     return null;
                 buffer = cell.buffer();

@@ -812,6 +812,49 @@ public class ImportTest extends CQLTester
     }
 
     @Test
+    public void mustNotFailOnBuiltCollectionPathSAIIndexTest() throws Throwable
+    {
+        // Import with a UDT field-path index over a collection (values(people).city): verifying the SAI
+        // components must resolve the field path against the collection's element type, exactly like the
+        // index itself does, or the import fails for every such index despite complete components.
+        String table = "sai_coll_path_test";
+        try
+        {
+            schemaChange(String.format("CREATE TYPE %s.import_person (city text, age int)", KEYSPACE));
+            schemaChange(String.format("CREATE TABLE %s.%s (id int primary key, people list<frozen<import_person>>)", KEYSPACE, table));
+            createIndexAndWait(String.format("CREATE CUSTOM INDEX sai_coll_path_idx ON %s.%s(values(people).city) USING 'StorageAttachedIndex'", KEYSPACE, table),
+                               "sai_coll_path_idx");
+
+            for (int i = 0; i < 10; i++)
+                execute(String.format("INSERT INTO %s.%s (id, people) values (?, [{city: 'Paris', age: 30}])", KEYSPACE, table), i);
+
+            ColumnFamilyStore cfs = getColumnFamilyStore(KEYSPACE, table);
+            Util.flush(cfs);
+
+            Set<SSTableReader> sstables = cfs.getLiveSSTables();
+            cfs.clearUnsafe();
+
+            File backupDir = moveToBackupDir(sstables);
+
+            assertEquals(0, execute(String.format("SELECT * FROM %s.%s", KEYSPACE, table)).size());
+
+            SSTableImporter importer = new SSTableImporter(cfs);
+            SSTableImporter.Options options = SSTableImporter.Options.options(backupDir.toString())
+                                                                     .copyData(true)
+                                                                     .failOnMissingIndex(true)
+                                                                     .build();
+            assertTrue(importer.importNewSSTables(options).isEmpty());
+            assertEquals(10, execute(String.format("SELECT * FROM %s.%s", KEYSPACE, table)).size());
+            assertEquals(10, execute(String.format("SELECT * FROM %s.%s WHERE people CONTAINS ELEMENT (city = 'Paris')", KEYSPACE, table)).size());
+        }
+        finally
+        {
+            execute(String.format("DROP TABLE IF EXISTS %s.%s", KEYSPACE, table));
+            execute(String.format("DROP TYPE IF EXISTS %s.import_person", KEYSPACE));
+        }
+    }
+
+    @Test
     public void mustNotFailOnMissingSAIIndexWhenSAIDoesNotExistTest() throws Throwable
     {
         try

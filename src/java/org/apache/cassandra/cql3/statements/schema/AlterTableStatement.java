@@ -53,6 +53,7 @@ import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -305,8 +306,33 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             TableMetadata tableMetadata = tableBuilder.build();
             tableMetadata.validate();
 
+            validateIndexTargetsUnambiguous(table, tableMetadata);
+
             return keyspace.withSwapped(keyspace.tables.withSwapped(tableMetadata))
                            .withSwapped(viewsBuilder.build());
+        }
+
+        /**
+         * Index targets are persisted as strings and re-parsed by {@link TargetParser} on every index (re)load,
+         * where a whole-string column name lookup takes precedence over the UDT field-path interpretation for
+         * backwards compatibility with quoted column names containing dots. Adding a column whose name collides
+         * with the rendered target of an existing field-path index (e.g. a column literally named {@code "a.b"}
+         * while an index on field {@code b} of UDT column {@code a} exists) would therefore silently rebind that
+         * index to the new whole column, invalidating its on-disk components without error. Reject any added
+         * column that changes how an existing index target string parses.
+         */
+        private void validateIndexTargetsUnambiguous(TableMetadata before, TableMetadata after)
+        {
+            for (IndexMetadata index : before.indexes)
+            {
+                String targetString = index.options.get(IndexTarget.TARGET_OPTION_NAME);
+                if (targetString == null)
+                    continue;
+
+                if (!Objects.equals(TargetParser.parse(before, targetString), TargetParser.parse(after, targetString)))
+                    throw ire("Cannot add column: the name of an added column makes the target '%s' of index %s ambiguous",
+                              targetString, index.name);
+            }
         }
 
         private void addColumn(KeyspaceMetadata keyspace,

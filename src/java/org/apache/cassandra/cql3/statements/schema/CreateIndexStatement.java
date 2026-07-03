@@ -48,6 +48,7 @@ import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -97,6 +98,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     public static final String CREATE_ON_NON_FROZEN_UDT = "Cannot create index on non-frozen UDT column %s";
     public static final String FIELD_PATH_REQUIRES_SAI = "Index on UDT field path '%s' is only supported by StorageAttachedIndex (SAI) custom indexes";
     public static final String FIELD_PATH_UNSUPPORTED_TERMINAL_TYPE = "Cannot create index on UDT field path '%s': type %s is not supported by SAI for field path indexes";
+    public static final String AMBIGUOUS_INDEX_TARGET = "Cannot create index on UDT field path '%s': the target is ambiguous because a column name of the table shadows it";
     public static final String INDEX_ALREADY_EXISTS = "Index '%s' already exists";
     public static final String INDEX_DUPLICATE_OF_EXISTING = "Index %s is a duplicate of existing index %s";
     public static final String KEYSPACE_DOES_NOT_MATCH_TABLE = "Keyspace name '%s' doesn't match table name '%s'";
@@ -356,7 +358,10 @@ public final class CreateIndexStatement extends AlterSchemaStatement
             throw ire(CREATE_WITH_NON_MAP_TYPE, target.type, column);
 
         if (target.hasPath())
+        {
             validateFieldPathTarget(kind, target, column);
+            validateFieldPathTargetRoundTrip(table, target, column);
+        }
 
         // An index on a non-frozen UDT column is only supported for SAI indexes on a field path (in which case
         // validateFieldPathTarget above has already vetted the target); whole-column indexes remain rejected.
@@ -385,6 +390,28 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         // and nested collections/UDTs as terminals for this first stage of nested-data support.
         if (!StorageAttachedIndex.SUPPORTED_TYPES.contains(terminalType.asCQL3Type()))
             throw ire(FIELD_PATH_UNSUPPORTED_TERMINAL_TYPE, target.asCqlString(), terminalType.asCQL3Type());
+    }
+
+    /**
+     * The index target is persisted as a string (see {@link IndexMetadata#fromIndexTargets} and
+     * {@link IndexTarget#asCqlString}) and re-parsed by {@link TargetParser} on every index (re)load, where the
+     * whole-string column lookup takes precedence over the field-path interpretation for backwards compatibility
+     * with quoted column names containing dots. If the table also has a column whose (quoted) name renders
+     * identically to the field-path target (e.g. a column literally named {@code "a.b"} next to an index on field
+     * {@code b} of UDT column {@code a}), or one that shadows a prefix of the path, the stored string would
+     * silently resolve to a different target on reload. Reject such creations up front by verifying that the
+     * rendered target string round-trips to the same (column, type, path).
+     */
+    private void validateFieldPathTargetRoundTrip(TableMetadata table, IndexTarget target, ColumnMetadata column)
+    {
+        // TargetParser never emits Type.SIMPLE: plain column targets implicitly parse as Type.VALUES
+        Type expectedType = target.type == Type.SIMPLE ? Type.VALUES : target.type;
+        TargetParser.ParsedTarget parsed = TargetParser.parse(table, target.asCqlString());
+        if (parsed == null
+            || !parsed.column.equals(column)
+            || parsed.type != expectedType
+            || !parsed.path.equals(target.path))
+            throw ire(AMBIGUOUS_INDEX_TARGET, target.asCqlString());
     }
 
     private boolean isStorageAttachedIndex()

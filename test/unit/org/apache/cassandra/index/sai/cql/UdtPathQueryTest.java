@@ -367,6 +367,30 @@ public class UdtPathQueryTest extends SAITester
     }
 
     @Test
+    public void testCaseInsensitiveSliceConsistency()
+    {
+        createAddressTable(true);
+        createIndex(String.format("CREATE CUSTOM INDEX udt_path_idx_%d ON %%s(addr.city) USING 'StorageAttachedIndex' WITH OPTIONS = {'case_sensitive': 'false'}", indexCounter++));
+
+        execute("INSERT INTO %s (k, addr) VALUES (1, {city: 'paris', zip: '75001'})");
+        execute("INSERT INTO %s (k, addr) VALUES (2, {city: 'ZURICH', zip: '8001'})");
+        execute("INSERT INTO %s (k, addr) VALUES (3, {city: 'Berlin', zip: '10115'})");
+
+        for (int i = 0; i < 2; i++)
+        {
+            // Slice expressions must carry the index analyzer into the coordinator post-filter like Eq does:
+            // with raw byte comparison 'ZURICH' < 'paris' ('Z' sorts before 'p'), so without the analyzer the
+            // post-filter would drop the row the case-insensitive index correctly matched.
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city > 'paris'"), row(2));
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city >= 'berlin' AND addr.city < 'zurich'"), row(1), row(3));
+            assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city <= 'BERLIN'"), row(3));
+
+            if (i == 0)
+                flush();
+        }
+    }
+
+    @Test
     public void testValidationErrors()
     {
         createAddressTable(true);
