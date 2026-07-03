@@ -27,6 +27,7 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 
 /**
@@ -175,6 +176,29 @@ public class UdtPathQueryTest extends SAITester
                     compact();
             }
         }
+    }
+
+    @Test
+    public void testLikeComplexityGuardOnUdtPath()
+    {
+        createAddressTable(false);
+        createPathIndex("addr.city");
+        insertAddresses();
+
+        // A generic LIKE pattern ('a%a%a%...a', LIKE_MATCHES) whose NFA-to-DFA determinization exceeds the
+        // Lucene work limit must fail at the coordinator with a clear invalid-request "Invalid pattern" error
+        // from the eager compile in UdtFieldRestriction.Like#addToRowFilter, exactly like the whole-column
+        // path (AutomatonQueryTest#testLikeComplexityGuard). Before that eager compile the first compile
+        // happened on the replicas, mid-read, and surfaced as a generic read failure with an UNKNOWN reason.
+        StringBuilder pattern = new StringBuilder();
+        for (int i = 0; i < 1000; i++)
+            pattern.append("a%");
+        pattern.append('a');
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE addr.city LIKE ?", pattern.toString()))
+            .hasMessageContaining("Invalid pattern");
+
+        // ... while reasonable generic patterns on the same path keep working
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city LIKE 'P%%s'"), row(1), row(2));
     }
 
     @Test

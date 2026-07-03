@@ -2304,6 +2304,15 @@ public abstract class SingleColumnRestriction implements SingleRestriction
                                   return invalidRequest("%s is only supported on properly indexed columns", expression);
                               });
 
+                // SAI serves the suffix/contains/matches LIKE variants through a compiled automaton (LIKE_PREFIX
+                // keeps its dedicated bounded range scan). Compile (and cache) the automaton eagerly, mirroring
+                // LikeRestriction#addToRowFilter, so a pattern that is too complex to determinize fails here, at
+                // the coordinator, with a clear InvalidRequestException instead of first compiling on the replicas
+                // and surfacing as a generic read failure. Gated on the selected index being SAI, like the
+                // whole-column path, so custom index implementations keep their own pattern semantics.
+                if (index instanceof StorageAttachedIndex && LikeRestriction.isAutomatonServedLike(operation.left))
+                    AutomatonQueries.forPatternOperator(operation.left, operation.right, pathAsString());
+
                 // Attach the analyzer of the serving index, if any, so that coordinator-side post-filtering of
                 // e.g. a case-insensitive index stays consistent with the index behaviour and with replica-side
                 // deserialization (which re-derives the analyzer), like addFieldPathExpression does for the other
