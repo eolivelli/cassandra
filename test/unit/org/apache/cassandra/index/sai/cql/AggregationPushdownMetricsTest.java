@@ -34,6 +34,8 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
@@ -555,6 +557,211 @@ public class AggregationPushdownMetricsTest extends SAITester
         assertThat(SelectStatement.AGGREGATION_PUSHDOWN_METRIC_NOT_INDEXED_ERROR).contains("SAI index");
         assertThat(SelectStatement.AGGREGATION_PUSHDOWN_METRIC_TYPE_ERROR).contains("not eligible");
         assertThat(SelectStatement.AGGREGATION_PUSHDOWN_METRIC_SUM_TYPE_ERROR).contains("sum() and avg()");
+        assertThat(SelectStatement.AGGREGATION_PUSHDOWN_METRIC_NON_REGULAR_ERROR).contains("not a regular column");
+        assertThat(SelectStatement.AGGREGATION_PUSHDOWN_METRIC_NOT_QUERYABLE_ERROR).contains("not queryable yet");
         assertThat(GroupScanExecutor.METRIC_COLUMN_VALUES_REQUIRED_ERROR).contains("COLUMN_VALUES");
+        assertThat(GroupScanExecutor.METRIC_INDEX_REQUIRED_ERROR).contains("queryable SAI index");
+    }
+
+    /**
+     * THE view-drift exactness case: the group view is captured before the metric columns' views, and a compaction
+     * completing between the two captures replaces the group view's sstables with a new one. The group scan then
+     * walks the old sstables' postings, but the metric views only know the compaction result, so a per-sstable
+     * lookup by the old sstables finds nothing; treating that as "no indexed values" would silently aggregate every
+     * metric of every row of those sstables as null (count(*) stays right, sum/avg/min/max/count(col) all wrong).
+     * The uncovered sstables' postings must instead be diverted to the reconciled-row resolution path.
+     */
+    @Test
+    public void testCompactionBetweenGroupAndMetricViewCapturesExact()
+    {
+        assertCompactionBetweenViewCapturesIsExact(MODE_EXACT);
+    }
+
+    /** Same drift scenario under staleness 'assume_immutable' (no staleness sink exists to reuse). */
+    @Test
+    public void testCompactionBetweenGroupAndMetricViewCapturesAssumeImmutable()
+    {
+        assertCompactionBetweenViewCapturesIsExact(MODE_IMMUTABLE);
+    }
+
+    private void assertCompactionBetweenViewCapturesIsExact(String mode)
+    {
+        createTableAndIndexes("int");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (1, 1, 'a', 10)");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (2, 1, 'a', 20)");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (3, 1, 'b', 5)");
+        flush();
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (4, 1, 'b', 40)");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (5, 1, 'a', 30)");
+        flush();
+        assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).hasSize(2);
+
+        // Compact the two sstables into one from within the scan, after the group view was captured and before the
+        // metric views are (the hook runs exactly between the two captures)
+        GroupScanExecutor.setAfterStalenessAnalysisHook(this::compact);
+        try
+        {
+            assertRows(execute(METRIC_SELECTION + " GROUP BY category" + mode),
+                       row("a", 3L, 3L, 60, 20, 10, 30),
+                       row("b", 2L, 2L, 45, 22, 5, 40));
+        }
+        finally
+        {
+            GroupScanExecutor.setAfterStalenessAnalysisHook(null);
+        }
+        // The compaction must really have run inside the capture window for the scenario to be exercised
+        assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).hasSize(1);
+
+        assertAgreesWithModeRows(METRIC_SELECTION);
+    }
+
+    /**
+     * A metric column whose single SAI index is not queryable (its initial build is still running or has failed)
+     * has {@code COLUMN_VALUES} coverage for an unknown subset of the sstables: reading it would silently aggregate
+     * the unbuilt rows' metric values as null. Both resolution sides must refuse it with a clear error: the
+     * replica-side metric join (reached here through the cached prepared statement, which skips coordinator
+     * validation, exactly like a replica whose build lags the coordinator's) and coordinator preparation (reached
+     * through a freshly prepared statement).
+     */
+    @Test
+    public void testNonQueryableMetricIndexFailsClearly()
+    {
+        createTableAndIndexes("int");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (1, 1, 'a', 10)");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (2, 1, 'a', 20)");
+        flush();
+
+        String query = "SELECT category, sum(price) FROM %s GROUP BY category" + MODE_EXACT;
+        // Executes and caches the internal prepared statement while the index is queryable
+        assertRows(execute(query), row("a", 30));
+
+        SecondaryIndexManager indexManager = getCurrentColumnFamilyStore().indexManager;
+        Index priceIndex = indexManager.listIndexes()
+                                       .stream()
+                                       .filter(index -> index.getIndexMetadata().name.contains("price"))
+                                       .findFirst()
+                                       .orElseThrow();
+        indexManager.makeIndexNonQueryable(priceIndex, Index.Status.FULL_REBUILD_STARTED);
+        try
+        {
+            // Replica side: the cached statement bypasses coordinator validation; the metric join must refuse the
+            // non-queryable index and ship the marker instead of silently aggregating nulls
+            assertThatThrownBy(() -> execute(query))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("queryable SAI index")
+                .hasMessageContaining("price");
+
+            // Coordinator side: a freshly prepared statement (different query string) fails validation with the
+            // clear not-queryable error
+            assertThatThrownBy(() -> execute(query + " "))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("not queryable yet")
+                .hasMessageContaining("price");
+        }
+        finally
+        {
+            indexManager.makeIndexQueryable(priceIndex, Index.Status.BUILD_SUCCEEDED);
+        }
+
+        // Once queryable again, both paths recover
+        assertRows(execute(query), row("a", 30));
+    }
+
+    /**
+     * A column may carry several SAI indexes (a plain one and an {@code index_analyzer} twin, which on a numeric
+     * column downgrades to a no-op analyzer but is still a separate index). The metric resolution must not pick
+     * whatever twin is listed first: it must pick a queryable, COLUMN_VALUES-eligible one on both sides, whichever
+     * of the twins that is.
+     */
+    @Test
+    public void testTwinMetricIndexesResolveToQueryableOne()
+    {
+        createTableAndIndexes("int");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (1, 1, 'a', 10)");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (2, 1, 'a', 20)");
+        flush();
+
+        // The analyzer twin: legal on a numeric column (the analyzer downgrades to NoOpAnalyzer with a warning)
+        createIndex("CREATE CUSTOM INDEX ON %s(price) USING 'StorageAttachedIndex' " +
+                    "WITH OPTIONS = {'index_analyzer': 'standard'}");
+
+        String query = "SELECT category, sum(price), min(price) FROM %s GROUP BY category" + MODE_EXACT;
+        assertRows(execute(query), row("a", 30, 10));
+
+        SecondaryIndexManager indexManager = getCurrentColumnFamilyStore().indexManager;
+        List<Index> priceIndexes = indexManager.listIndexes()
+                                               .stream()
+                                               .filter(index -> index.getIndexMetadata().name.contains("price"))
+                                               .collect(java.util.stream.Collectors.toList());
+        assertThat(priceIndexes).hasSize(2);
+
+        // Whichever single twin is non-queryable, the resolution must skip it and use the queryable one
+        for (Index nonQueryable : priceIndexes)
+        {
+            indexManager.makeIndexNonQueryable(nonQueryable, Index.Status.FULL_REBUILD_STARTED);
+            try
+            {
+                assertRows(execute(query), row("a", 30, 10));
+            }
+            finally
+            {
+                indexManager.makeIndexQueryable(nonQueryable, Index.Status.BUILD_SUCCEEDED);
+            }
+        }
+
+        // With both twins non-queryable there is nothing eligible left: clear error, not silent nulls
+        priceIndexes.forEach(index -> indexManager.makeIndexNonQueryable(index, Index.Status.FULL_REBUILD_STARTED));
+        try
+        {
+            assertThatThrownBy(() -> execute(query))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("queryable");
+        }
+        finally
+        {
+            priceIndexes.forEach(index -> indexManager.makeIndexQueryable(index, Index.Status.BUILD_SUCCEEDED));
+        }
+        assertRows(execute(query), row("a", 30, 10));
+    }
+
+    /**
+     * Static and primary key metric columns have no per-row regular cells, so the row-fed resolution path would
+     * silently aggregate them as null: they must be rejected with a clear error (mode 'rows' supports them).
+     */
+    @Test
+    public void testNonRegularMetricColumnsRejected()
+    {
+        SAIUtil.setCurrentVersion(Version.AGGREGATION_EARLIEST);
+        createTable("CREATE TABLE %s (pk int, ck int, category text, price int static, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(price) USING 'StorageAttachedIndex'");
+        disableCompaction();
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (1, 1, 'a', 10)");
+        execute("INSERT INTO %s (pk, ck, category, price) VALUES (2, 1, 'a', 20)");
+        flush();
+
+        // Static metric column: clear rejection (the group postings walk regular rows, whose getCell(price) is
+        // always null for a static column)
+        for (String aggregate : new String[]{ "sum(price)", "avg(price)", "min(price)", "max(price)", "count(price)" })
+        {
+            assertThatThrownBy(() -> execute("SELECT category, " + aggregate + " FROM %s GROUP BY category" + MODE_EXACT))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("not a regular column")
+                .hasMessageContaining("price");
+        }
+
+        // Primary key metric columns: same rejection
+        assertThatThrownBy(() -> execute("SELECT category, sum(pk) FROM %s GROUP BY category" + MODE_EXACT))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("not a regular column")
+            .hasMessageContaining("pk");
+        assertThatThrownBy(() -> execute("SELECT category, max(ck) FROM %s GROUP BY category" + MODE_EXACT))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("not a regular column")
+            .hasMessageContaining("ck");
+
+        // ... while mode 'rows' supports them all
+        assertRows(execute("SELECT category, sum(price), sum(pk), max(ck) FROM %s GROUP BY category" + MODE_ROWS),
+                   row("a", 30, 3, 1));
     }
 }

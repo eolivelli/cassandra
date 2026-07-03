@@ -26,10 +26,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ThreadLocalRandom;
@@ -68,10 +70,12 @@ import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.TermsIterator;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.ColumnValuesReader;
 import org.apache.cassandra.index.sai.disk.v1.InvertedIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v1.Segment;
+import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
 import org.apache.cassandra.index.sai.memory.MemoryIndex;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.plan.Orderer;
@@ -79,6 +83,8 @@ import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.index.sai.plan.QueryView;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -147,7 +153,8 @@ public class GroupScanExecutor
     public static final String UNSUPPORTED_INDEX_ERROR =
         "Index-computed aggregations require a non-analyzed literal SAI index on the grouped column";
     public static final String METRIC_INDEX_REQUIRED_ERROR =
-        "Index-computed aggregates over column %s require a SAI index on that column";
+        "Index-computed aggregates over column %s require a queryable SAI index on that column; the index was " +
+        "dropped, or its initial build has not completed yet";
     public static final String METRIC_COLUMN_VALUES_REQUIRED_ERROR =
         "Index-computed aggregates over column %s require every index segment to carry the COLUMN_VALUES forward " +
         "index, which is only written at SAI version '%s' (Version.AGGREGATION_EARLIEST) or later; rebuild the " +
@@ -189,8 +196,10 @@ public class GroupScanExecutor
      */
     public static final long MARKER_UNSUPPORTED_INDEX = 32;
     /**
-     * Marker bit: a metric column has no SAI index on the replica (dropped since coordinator validation). The
-     * coordinator fails the query with {@link #METRIC_INDEX_REQUIRED_ERROR}.
+     * Marker bit: a metric column has no usable SAI index on the replica: it was dropped since coordinator
+     * validation, or it is not queryable (its initial build is still running or failed, so reading it would
+     * silently aggregate the unbuilt rows' values as null). The coordinator fails the query with
+     * {@link #METRIC_INDEX_REQUIRED_ERROR}.
      */
     public static final long MARKER_METRIC_INDEX_MISSING = 64;
     /**
@@ -403,7 +412,7 @@ public class GroupScanExecutor
         {
             try
             {
-                metricJoin = new MetricJoin(controller, metricColumns);
+                metricJoin = new MetricJoin(controller, metricColumns, view);
             }
             catch (MissingColumnValuesException e)
             {
@@ -412,29 +421,35 @@ public class GroupScanExecutor
                 return buildPartitions(command, context, metricColumns, Collections.emptyList(),
                                        riskBits | MARKER_METRIC_COLUMN_VALUES_MISSING);
             }
-            catch (MissingMetricIndexException e)
+            catch (MissingMetricIndexException | QueryView.Builder.MissingIndexException e)
             {
                 // Defensive re-validation of what the coordinator already checked at prepare time: a metric
-                // column's index was dropped by a concurrent DDL race. Ship as a marker row, like above.
+                // column's index was dropped by a concurrent DDL race (either resolved to nothing, or resolved but
+                // dropped before its view could be built), or is not (yet) queryable. Ship as a marker row, like
+                // above.
                 return buildPartitions(command, context, metricColumns, Collections.emptyList(),
                                        riskBits | MARKER_METRIC_INDEX_MISSING);
             }
         }
         // Memtable emptiness is deliberately taken from the analysis capture (never re-read live): see
-        // StalenessDetector.Analysis#shouldScanMemtable.
-        ConflictSink memtableDivert = null;
-        if (metricJoin != null && view.memtableIndexes.stream().anyMatch(analysis::shouldScanMemtable))
-            memtableDivert = stalenessSink != null ? stalenessSink : new ConflictSink(maxConflictRows);
+        // StalenessDetector.Analysis#shouldScanMemtable. Uncovered sstables (present in the group view but not in
+        // some metric column's view, see MetricJoin#covers) are diverted through the same row-fed path as the
+        // memtables.
+        ConflictSink metricDivert = null;
+        if (metricJoin != null && (metricJoin.hasUncoveredSSTables()
+                                   || view.memtableIndexes.stream().anyMatch(analysis::shouldScanMemtable)))
+            metricDivert = stalenessSink != null ? stalenessSink : new ConflictSink(maxConflictRows);
 
-        // All diverted keys (possibly-stale postings and, in metric scans, memtable postings) end up in a single
-        // sink: they are deduplicated and resolved through the reconciling read path exactly once each.
-        ConflictSink conflicts = stalenessSink != null ? stalenessSink : memtableDivert;
+        // All diverted keys (possibly-stale postings and, in metric scans, memtable and uncovered-sstable postings)
+        // end up in a single sink: they are deduplicated and resolved through the reconciling read path exactly
+        // once each.
+        ConflictSink conflicts = stalenessSink != null ? stalenessSink : metricDivert;
 
         List<TermCount> groups;
         try
         {
             groups = scanTermCounts(view, keyRange, unrestricted, queryContext, analysis, stalenessSink,
-                                    memtableDivert, metricJoin, metricColumns, maxGroups);
+                                    metricDivert, metricJoin, metricColumns, maxGroups);
 
             // Seqlock-style post-validation: sstables are immutable but memtables kept taking writes while the
             // scan ran, and the memtable trie iterators are live, so a racing write can double-count (e.g. an
@@ -505,7 +520,7 @@ public class GroupScanExecutor
                                                   QueryContext queryContext,
                                                   StalenessDetector.Analysis analysis,
                                                   ConflictSink stalenessSink,
-                                                  ConflictSink memtableDivert,
+                                                  ConflictSink metricDivert,
                                                   MetricJoin metricJoin,
                                                   List<ColumnMetadata> metricColumns,
                                                   int maxGroups)
@@ -517,8 +532,8 @@ public class GroupScanExecutor
             {
                 if (!analysis.shouldScanMemtable(memtableIndex))
                     continue;
-                ConflictSink divert = memtableDivert != null || analysis.knowsMemtable(memtableIndex)
-                                      ? memtableDivert
+                ConflictSink divert = metricDivert != null || analysis.knowsMemtable(memtableIndex)
+                                      ? metricDivert
                                       : stalenessSink;
                 sources.add(new MemtableTermCountIterator(memtableIndex, keyRange, unrestricted, queryContext,
                                                           analysis, stalenessSink, divert));
@@ -526,12 +541,18 @@ public class GroupScanExecutor
 
             for (SSTableIndex sstableIndex : view.sstableIndexes)
             {
+                // An sstable of the group view not covered by every metric column's view (sstable-set drift
+                // between the group and metric view captures, see MetricJoin#covers) has no COLUMN_VALUES to join
+                // against: divert all its postings to the reconciled-row resolution path, like the memtables.
+                ConflictSink divertAll = metricJoin != null && !metricJoin.covers(sstableIndex.getSSTable())
+                                         ? metricDivert
+                                         : null;
                 for (Segment segment : sstableIndex.getSegments())
                 {
                     if (segment.intersects(keyRange))
                         sources.add(new SegmentTermCountIterator(sstableIndex, segment, keyRange, unrestricted,
                                                                  queryContext, analysis, stalenessSink,
-                                                                 metricJoin, metricColumns));
+                                                                 metricJoin, metricColumns, divertAll));
                 }
             }
 
@@ -552,23 +573,43 @@ public class GroupScanExecutor
     static final class MetricJoin implements java.io.Closeable
     {
         private final List<ColumnMetadata> columns;
-        /** Per metric column, the metric index segments of each sstable of the metric column's query view. */
-        private final List<Map<Object, List<Segment>>> segmentsPerColumn;
+        /**
+         * Per metric column, the metric index segments of each sstable of the metric column's query view, keyed
+         * by sstable {@link Descriptor} rather than {@link SSTableReader} identity: the group view and the metric
+         * views are captured at different times, so the same logical sstable may be represented by different
+         * reader instances (e.g. after a reader replacement), which must still join.
+         */
+        private final List<Map<Descriptor, List<Segment>>> segmentsPerColumn;
+        /**
+         * SSTables of the <em>group</em> view that some metric column's view does not cover (the sstable was
+         * compacted away, or the metric index build over it has not completed, between the two view captures).
+         * Their metric values cannot be read from any {@code COLUMN_VALUES} forward index, so all their group
+         * postings are diverted to the reconciled-row resolution path instead (see {@link #covers}); treating
+         * them as "no indexed values" would silently aggregate every row of the sstable as null.
+         */
+        private final Set<Descriptor> uncovered = new HashSet<>();
         /** Lazily opened forward-index readers, keyed by metric index segment. */
         private final Map<Segment, ColumnValuesReader> readers = new HashMap<>();
 
-        MetricJoin(QueryController controller, List<ColumnMetadata> columns)
+        MetricJoin(QueryController controller, List<ColumnMetadata> columns, QueryView groupView)
         {
             this.columns = columns;
             this.segmentsPerColumn = new ArrayList<>(columns.size());
             for (ColumnMetadata column : columns)
             {
-                IndexContext metricContext = controller.indexContextFor(column);
+                // Resolve the metric column's index like the coordinator did: it must be COLUMN_VALUES-eligible
+                // (a column may carry several SAI indexes, e.g. a plain and an analyzed twin, and only picking by
+                // whatever is listed first could validate the wrong one) and queryable (a metric index whose
+                // initial build is still running covers an unknown subset of the sstables; reading it would
+                // silently aggregate the missing rows' values as null).
+                IndexContext metricContext =
+                    controller.indexContextFor(column, context -> V9OnDiskFormat.supportsColumnValues(context)
+                                                                  && controller.isIndexQueryable(context));
                 if (metricContext == null)
                     throw new MissingMetricIndexException();
 
                 QueryView metricView = controller.getQueryView(metricContext);
-                Map<Object, List<Segment>> segments = new HashMap<>();
+                Map<Descriptor, List<Segment>> segments = new HashMap<>();
                 for (SSTableIndex index : metricView.sstableIndexes)
                 {
                     // Eager validation: every segment of the metric index must carry the COLUMN_VALUES component
@@ -579,10 +620,44 @@ public class GroupScanExecutor
                         if (segment.metadata.componentMetadatas.getOptional(IndexComponentType.COLUMN_VALUES) == null)
                             throw new MissingColumnValuesException();
                     }
-                    segments.put(index.getSSTable(), index.getSegments());
+                    segments.put(index.getSSTable().descriptor, index.getSegments());
                 }
                 segmentsPerColumn.add(segments);
+
+                // Coverage verification: the group view was captured before the metric views, and the sstable set
+                // may have drifted in between (a compaction replacing group-view sstables, a reader replacement, a
+                // metric index build completing). Every sstable the group scan will walk must either be present in
+                // the metric view or be provably complete-but-empty for the metric index (the column has no
+                // indexed value in the sstable, so null is the exact answer for every row); anything else is
+                // diverted to row-fed resolution.
+                for (SSTableIndex groupIndex : groupView.sstableIndexes)
+                {
+                    Descriptor descriptor = groupIndex.getSSTable().descriptor;
+                    if (segments.containsKey(descriptor) || uncovered.contains(descriptor))
+                        continue;
+                    IndexComponents.ForRead metricComponents = groupIndex.getSSTableContext()
+                                                                         .usedPerSSTableComponents()
+                                                                         .indexDescriptor()
+                                                                         .perIndexComponents(metricContext);
+                    if (!metricComponents.isComplete() || !metricComponents.isEmpty())
+                        uncovered.add(descriptor);
+                }
             }
+        }
+
+        /**
+         * Whether the given group-view sstable is covered by every metric column's view. Postings of an uncovered
+         * sstable must be diverted to the reconciled-row resolution path: {@link #rawValue} has no forward index
+         * to read their metric values from.
+         */
+        boolean covers(SSTableReader sstable)
+        {
+            return !uncovered.contains(sstable.descriptor);
+        }
+
+        boolean hasUncoveredSSTables()
+        {
+            return !uncovered.isEmpty();
         }
 
         /**
@@ -590,9 +665,9 @@ public class GroupScanExecutor
          * if the row has no value for the column (a null cell, or a row not covered by the metric index).
          */
         @javax.annotation.Nullable
-        ByteBuffer rawValue(int metricIndex, Object sstable, long sstableRowId) throws IOException
+        ByteBuffer rawValue(int metricIndex, SSTableReader sstable, long sstableRowId) throws IOException
         {
-            List<Segment> segments = segmentsPerColumn.get(metricIndex).get(sstable);
+            List<Segment> segments = segmentsPerColumn.get(metricIndex).get(sstable.descriptor);
             if (segments == null)
                 return null; // the metric column has no indexed values in this sstable: all its values are null there
 
@@ -637,9 +712,10 @@ public class GroupScanExecutor
     }
 
     /**
-     * Internal signal that a metric column has no SAI index on this replica (dropped by a DDL race since
-     * coordinator validation); converted into the {@link #MARKER_METRIC_INDEX_MISSING} marker so the coordinator
-     * can fail the query with a clear error.
+     * Internal signal that a metric column has no usable SAI index on this replica (dropped by a DDL race since
+     * coordinator validation, ineligible for COLUMN_VALUES, or not queryable because its initial build has not
+     * completed); converted into the {@link #MARKER_METRIC_INDEX_MISSING} marker so the coordinator can fail the
+     * query with a clear error.
      */
     private static final class MissingMetricIndexException extends RuntimeException
     {
@@ -1010,11 +1086,12 @@ public class GroupScanExecutor
         private final boolean fastPath;
         private final boolean needsKeys;
         private final boolean perKeyConflictChecks;
-        private final Object sourceOwner;
+        private final SSTableReader sourceOwner;
         private final StalenessDetector.Analysis analysis;
         private final ConflictSink conflicts;
         private final MetricJoin metricJoin;
         private final List<ColumnMetadata> metricColumns;
+        private final ConflictSink divertAll;
         private final long segmentRowIdOffset;
         private final TermsIterator terms;
         private final PrimaryKeyMap primaryKeyMap;
@@ -1029,9 +1106,14 @@ public class GroupScanExecutor
                                  ConflictSink conflicts)
         {
             this(sstableIndex, segment, keyRange, unrestricted, queryContext, analysis, conflicts,
-                 null, Collections.emptyList());
+                 null, Collections.emptyList(), null);
         }
 
+        /**
+         * @param divertAll when non-null, every in-range posting primary key of the segment is diverted into this
+         * sink for reconciled-row resolution instead of being counted (used by metric scans for group-view
+         * sstables not covered by every metric column's view, see {@link MetricJoin#covers})
+         */
         public SegmentTermCountIterator(SSTableIndex sstableIndex,
                                  Segment segment,
                                  AbstractBounds<PartitionPosition> keyRange,
@@ -1040,7 +1122,8 @@ public class GroupScanExecutor
                                  StalenessDetector.Analysis analysis,
                                  ConflictSink conflicts,
                                  MetricJoin metricJoin,
-                                 List<ColumnMetadata> metricColumns)
+                                 List<ColumnMetadata> metricColumns,
+                                 ConflictSink divertAll)
         {
             if (!(segment.getIndexSearcher() instanceof InvertedIndexSearcher))
                 throw new UnsupportedIndexException();
@@ -1054,6 +1137,7 @@ public class GroupScanExecutor
             this.conflicts = conflicts;
             this.metricJoin = metricJoin;
             this.metricColumns = metricColumns;
+            this.divertAll = divertAll;
             // A segment is fully contained in the queried range when both its min and max keys are; in that case the
             // per-term counts are just the postings sizes. Token-boundary cases conservatively use the slow path.
             boolean fullyContained = unrestricted
@@ -1063,7 +1147,7 @@ public class GroupScanExecutor
             // to primary keys and classified one by one. Conflict analysis is per sstable, not per segment: a row
             // exists in exactly one segment of its sstable.
             this.perKeyConflictChecks = conflicts != null && analysis.needsPerKeyChecks(sourceOwner);
-            this.needsKeys = !fullyContained || perKeyConflictChecks;
+            this.needsKeys = !fullyContained || perKeyConflictChecks || divertAll != null;
             // Metric scans must walk the postings to join every row id against the metric forward indexes, but a
             // fully contained, conflict-free segment still avoids resolving row ids to primary keys.
             this.fastPath = !needsKeys && metricJoin == null;
@@ -1097,10 +1181,10 @@ public class GroupScanExecutor
             {
                 while (terms.hasNext())
                 {
-                    // Once the conflict sink overflowed, the whole scan result is discarded for the
+                    // Once the sink this iterator feeds overflowed, the whole scan result is discarded for the
                     // MARKER_MAX_CONFLICT_ROWS_EXCEEDED failure: stop resolving postings (each one costs a
                     // primary key map lookup) instead of walking the remaining terms for nothing.
-                    if (conflicts != null && conflicts.overflowed)
+                    if (conflicts != null && conflicts.overflowed || divertAll != null && divertAll.overflowed)
                         return endOfData();
                     queryContext.checkpoint();
                     ByteComparable term = terms.next();
@@ -1116,7 +1200,7 @@ public class GroupScanExecutor
                         }
                         else
                         {
-                            if (metricJoin != null)
+                            if (metricJoin != null && divertAll == null)
                                 partials = GroupMetrics.newPartials(metricColumns);
                             int rowId;
                             while ((rowId = postings.nextPosting()) != PostingList.END_OF_STREAM)
@@ -1127,6 +1211,17 @@ public class GroupScanExecutor
                                     PrimaryKey primaryKey = primaryKeyMap.primaryKeyFromRowId(sstableRowId);
                                     if (!unrestricted && !keyRange.contains(primaryKey.partitionKey()))
                                         continue;
+                                    if (divertAll != null)
+                                    {
+                                        // Materialize the (lazily loaded) key now: its backing primary key map is
+                                        // closed with this iterator, long before the sink is resolved. The other
+                                        // sink paths load implicitly through partitionKey() (range or conflict
+                                        // checks); this one may add without ever touching the key.
+                                        divertAll.add(primaryKey.loadDeferred());
+                                        if (divertAll.overflowed)
+                                            return endOfData(); // see the overflow short-circuit above
+                                        continue;
+                                    }
                                     if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, primaryKey.partitionKey()))
                                     {
                                         conflicts.add(primaryKey);

@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -141,6 +142,7 @@ import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
@@ -237,6 +239,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public static final String AGGREGATION_PUSHDOWN_METRIC_SUM_TYPE_ERROR =
         "aggregation_options mode 'index' only supports sum() and avg() over int, bigint, float and double " +
         "columns; column %s is of type %s. Use mode 'rows'";
+    public static final String AGGREGATION_PUSHDOWN_METRIC_NON_REGULAR_ERROR =
+        "aggregation_options mode 'index' cannot compute %s: column %s is not a regular column (static and " +
+        "primary key columns are not supported as metric columns). Use mode 'rows'";
+    public static final String AGGREGATION_PUSHDOWN_METRIC_NOT_QUERYABLE_ERROR =
+        "aggregation_options mode 'index' cannot compute %s: the SAI index on column %s is not queryable yet " +
+        "(its initial build is still running or has failed); retry once the index is built, or use mode 'rows'";
     public static final String AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR =
         "aggregation_options mode 'index' does not support WHERE restrictions other than token range restrictions " +
         "on the partition key; use mode 'rows' for restricted queries";
@@ -2585,16 +2593,33 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             ColumnMetadata metricColumn = (ColumnMetadata) withFunction.args.get(0);
 
-            // The metric column values are read from the COLUMN_VALUES forward index of the column's own SAI index,
-            // so it must have one, and the writer's eligibility predicate must hold for it (numeric non-collection
-            // types whose index encoding fits in 8 bytes; decimal/varint/analyzed columns are excluded).
-            IndexContext metricContext = saiIndexContextFor(metricColumn, indexRegistry, indexHints);
-            if (metricContext == null)
-                throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_NOT_INDEXED_ERROR,
+            // Metric aggregation joins the grouped column's postings (regular rows) against per-row metric values;
+            // static cells live on the static row and primary key columns have no cells at all, so neither can be
+            // aggregated per group row (the row-fed resolution path would silently read them as null).
+            if (!metricColumn.isRegular())
+                throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_NON_REGULAR_ERROR,
                                      selectable, metricColumn.name.toCQLString());
-            if (!V9OnDiskFormat.supportsColumnValues(metricContext))
+
+            // The metric column values are read from the COLUMN_VALUES forward index of the column's own SAI index,
+            // so it must have one satisfying the writer's eligibility predicate (numeric non-collection types whose
+            // index encoding fits in 8 bytes; decimal/varint/analyzed columns are excluded) that is also queryable
+            // (built). A column may carry several SAI indexes (e.g. a plain and an analyzed twin), so the supporting
+            // one must be picked by predicate, not by whatever is listed first; the replica-side resolution
+            // (GroupScanExecutor.MetricJoin) applies the same predicate so both sides resolve consistently.
+            IndexContext metricContext = saiIndexContextFor(metricColumn, indexRegistry, indexHints,
+                                                            V9OnDiskFormat::supportsColumnValues, true);
+            if (metricContext == null)
+            {
+                if (saiIndexContextFor(metricColumn, indexRegistry, indexHints, context -> true, false) == null)
+                    throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_NOT_INDEXED_ERROR,
+                                         selectable, metricColumn.name.toCQLString());
+                if (saiIndexContextFor(metricColumn, indexRegistry, indexHints,
+                                       V9OnDiskFormat::supportsColumnValues, false) != null)
+                    throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_NOT_QUERYABLE_ERROR,
+                                         selectable, metricColumn.name.toCQLString());
                 throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_TYPE_ERROR,
                                      selectable, metricColumn.name.toCQLString(), metricColumn.type.asCQL3Type());
+            }
 
             // sum/avg additionally require a fixed-width numeric type with native sum semantics
             if ((kind == AggregationPushdownPlan.Output.Kind.METRIC_SUM
@@ -2613,15 +2638,33 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
 
         /**
-         * Returns the {@link IndexContext} of the SAI index on the given column, or {@code null} if the column has
-         * no (non-excluded) SAI index.
+         * Returns the {@link IndexContext} of an SAI index on the given column that satisfies the given eligibility
+         * predicate, or {@code null} if the column has no such (non-excluded) SAI index. A column may carry several
+         * SAI indexes, so callers with per-index-kind requirements must pass them here instead of validating
+         * whatever index happens to be listed first (mirrors {@code QueryController#indexContextFor}).
+         *
+         * @param requireQueryable when {@code true}, indexes that are not queryable on this node (initial build
+         * still running or failed) are skipped; only meaningful when the registry is the live
+         * {@link SecondaryIndexManager} (other registries carry no build state and are treated as queryable)
          */
-        private static IndexContext saiIndexContextFor(ColumnMetadata column, IndexRegistry indexRegistry, IndexHints indexHints)
+        private static IndexContext saiIndexContextFor(ColumnMetadata column,
+                                                       IndexRegistry indexRegistry,
+                                                       IndexHints indexHints,
+                                                       Predicate<IndexContext> eligible,
+                                                       boolean requireQueryable)
         {
             for (Index index : indexRegistry.listNotExcludedIndexes(indexHints))
             {
-                if (index instanceof StorageAttachedIndex && index.dependsOn(column))
-                    return ((StorageAttachedIndex) index).getIndexContext();
+                if (!(index instanceof StorageAttachedIndex) || !index.dependsOn(column))
+                    continue;
+                IndexContext context = ((StorageAttachedIndex) index).getIndexContext();
+                if (!eligible.test(context))
+                    continue;
+                if (requireQueryable
+                    && indexRegistry instanceof SecondaryIndexManager
+                    && !((SecondaryIndexManager) indexRegistry).isIndexQueryable(index))
+                    continue;
+                return context;
             }
             return null;
         }

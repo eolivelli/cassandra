@@ -79,7 +79,7 @@ public class QueryView implements AutoCloseable
      * For use with SAI ordered queries to ensure that the view is consistent over the lifetime of the query,
      * which is particularly important for validation of a cell's source memtable/sstable.
      */
-    static class Builder
+    public static class Builder
     {
         private static final Logger logger = LoggerFactory.getLogger(Builder.class);
 
@@ -95,8 +95,11 @@ public class QueryView implements AutoCloseable
         /**
          * Denotes a situation when there exist no index for an active memtable or sstable.
          * This can happen e.g. when the index gets dropped while running the query.
+         * Public so that consumers outside this package (e.g. the aggregation pushdown scans, which build
+         * additional views for their metric columns' indexes) can convert it into their marker channels instead
+         * of letting it escape as an opaque replica read failure.
          */
-        static class MissingIndexException extends RuntimeException
+        public static class MissingIndexException extends RuntimeException
         {
             final boolean isDropped;
             final String indexName;

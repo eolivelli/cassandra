@@ -566,7 +566,20 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
                     {
                         String nameString = UTF8Type.instance.getString(name);
                         if (nameString.startsWith(ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX))
-                            groupMetricsOrdinal = Integer.parseInt(nameString.substring(ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX.length()));
+                        {
+                            try
+                            {
+                                groupMetricsOrdinal = Integer.parseInt(nameString.substring(ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX.length()));
+                            }
+                            catch (NumberFormatException e)
+                            {
+                                // fall through to the "unknown" failure below rather than leaking a raw
+                                // NumberFormatException out of deserialization
+                            }
+                            // a negative parsed ordinal must not silently fall into the group-count branch below
+                            if (groupMetricsOrdinal < 0)
+                                throw new IllegalStateException("Unknown synthetic column " + nameString);
+                        }
                         else
                             throw new IllegalStateException("Unknown synthetic column " + nameString);
                     }

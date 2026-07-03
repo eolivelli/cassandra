@@ -1033,6 +1033,17 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     }
 
     /**
+     * Returns whether the index behind the given context is queryable on this node (its initial build completed
+     * successfully). Reading from a non-queryable index would silently miss whatever the pending build has not
+     * covered yet, so callers resolving auxiliary indexes through {@link #indexContextFor} (which bypasses the
+     * regular query-plan queryability gate) must include this in their eligibility predicate.
+     */
+    public boolean isIndexQueryable(IndexContext context)
+    {
+        return cfs.indexManager.isIndexQueryable(context.getIndexName());
+    }
+
+    /**
      * Returns the {@link IndexContext} of the SAI index on the given column, used by facet scans (which read the
      * ordered term dictionaries of several indexed columns in a single query; only the first facet's column is
      * described by a filter expression/orderer). Returns {@code null} if the column has no SAI index.

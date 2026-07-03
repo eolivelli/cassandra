@@ -19,6 +19,7 @@
 package org.apache.cassandra.db;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -42,8 +43,11 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.BytesType;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.serializers.AbstractTypeSerializer;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -538,6 +542,63 @@ public class ColumnsTest
     private static ColumnMetadata def(String name, AbstractType<?> type, ColumnMetadata.Kind kind)
     {
         return new ColumnMetadata(TABLE_METADATA, bytes(name), type, ColumnMetadata.NO_POSITION, kind, null);
+    }
+
+    /**
+     * A synthetic column name carrying the group-metrics prefix but a malformed (or negative) ordinal suffix must
+     * fail deserialization with the clear "Unknown synthetic column" {@link IllegalStateException} of the sibling
+     * branches, not leak a raw {@link NumberFormatException} (and a negative ordinal must not silently fall into
+     * the group-count branch), while a well-formed ordinal round-trips.
+     */
+    @Test
+    public void testSyntheticGroupMetricsColumnDeserialization() throws IOException
+    {
+        TableMetadata metadata = TableMetadata.builder(TABLE_METADATA.keyspace, TABLE_METADATA.name)
+                                              .addPartitionKeyColumn("pk", UTF8Type.instance)
+                                              .addRegularColumn("price", Int32Type.instance)
+                                              .build();
+        ColumnMetadata source = metadata.getColumn(bytes("price"));
+
+        // Well-formed ordinal round-trips
+        Columns columns = Columns.of(ColumnMetadata.syntheticGroupMetricsColumn(source, BytesType.instance, 1));
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Columns.serializer.serialize(columns, out);
+            Columns deserialized = Columns.serializer.deserialize(new DataInputBuffer(out.buffer(), false), metadata);
+            Assert.assertEquals(columns, deserialized);
+        }
+
+        // Malformed/unknown synthetic names: the clear IllegalStateException, never a raw NumberFormatException
+        for (String name : new String[]{ ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX + "x",
+                                         ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX, // empty ordinal
+                                         ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX + "-1",
+                                         "+:!bogus" })
+        {
+            ByteBuffer serialized = serializeSyntheticColumn(name, source);
+            try
+            {
+                Columns.serializer.deserialize(new DataInputBuffer(serialized, false), metadata);
+                Assert.fail("Expected IllegalStateException for synthetic column name " + name);
+            }
+            catch (IllegalStateException e)
+            {
+                Assert.assertTrue("Unexpected message: " + e.getMessage(),
+                                  e.getMessage().contains("Unknown synthetic column"));
+            }
+        }
+    }
+
+    /** Serializes a single synthetic column entry (and no regular columns) as {@code Columns.serializer} would. */
+    private static ByteBuffer serializeSyntheticColumn(String name, ColumnMetadata sourceColumn) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            out.writeUnsignedVInt(1L << 20); // packed count: one synthetic column, zero regular columns
+            org.apache.cassandra.utils.ByteBufferUtil.writeWithVIntLength(bytes(name), out);
+            org.apache.cassandra.utils.ByteBufferUtil.writeWithVIntLength(sourceColumn.name.bytes, out);
+            new AbstractTypeSerializer().serialize(BytesType.instance, out);
+            return out.buffer();
+        }
     }
 
     private static TableMetadata mock(Columns columns)
