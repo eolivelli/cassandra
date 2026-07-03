@@ -212,6 +212,13 @@ public class FacetReducer
             throw invalidRequest(MAX_BUCKETS_EXCEEDED_ERROR, plan.maxBuckets());
         if ((riskBits & GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED) != 0)
             throw invalidRequest(MAX_CONFLICT_ROWS_EXCEEDED_ERROR, plan.maxConflictRows());
+        if ((riskBits & GroupScanExecutor.MARKER_UNSUPPORTED_INDEX) != 0)
+            throw invalidRequest(FacetScanExecutor.UNSUPPORTED_INDEX_ERROR);
+
+        // Version-skew guard: a marker bit this coordinator does not know how to interpret may flag a condition
+        // that invalidates the shipped partials (the known abort markers above ship no buckets at all); silently
+        // discarding it could surface a partial or empty result as if it were complete.
+        GroupScanExecutor.rejectUnknownMarkerBits(riskBits, FacetScanExecutor.KNOWN_MARKER_BITS);
 
         String tripwireWarning = GroupScanExecutor.tripwireWarning(riskBits);
         if (tripwireWarning != null)

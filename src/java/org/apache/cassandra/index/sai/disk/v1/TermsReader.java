@@ -704,19 +704,35 @@ public class TermsReader implements Closeable
         private TermsScanner(Version version, AbstractType<?> type)
         {
             this.termsDictionaryReader = new TrieTermsDictionaryReader(termDictionaryFile.instantiateRebufferer(null, ReadPattern.SEQUENTIAL), termDictionaryRoot, termDictionaryFileEncodingVersion);
-            this.postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            this.postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
-            // We decode based on the logic used to encode the min and max terms in the trie.
-            if (version.onOrAfter(Version.DB) && TypeUtil.isComposite(type))
+            // If any acquisition or the min/max term decoding below throws, the constructor exits before the
+            // caller could close the scanner: release whatever was already acquired on the way out.
+            IndexInput postingsInput = null;
+            IndexInput postingsSummaryInput = null;
+            try
             {
-                this.minTerm = indexContext.getValidator().fromComparableBytes(ByteSource.peekable(termsDictionaryReader.getMinTerm().asComparableBytes(termDictionaryFileEncodingVersion)), termDictionaryFileEncodingVersion);
-                this.maxTerm = indexContext.getValidator().fromComparableBytes(ByteSource.peekable(termsDictionaryReader.getMaxTerm().asComparableBytes(termDictionaryFileEncodingVersion)), termDictionaryFileEncodingVersion);
+                postingsInput = IndexFileUtils.instance().openInput(postingsFile);
+                postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+                // We decode based on the logic used to encode the min and max terms in the trie.
+                if (version.onOrAfter(Version.DB) && TypeUtil.isComposite(type))
+                {
+                    this.minTerm = indexContext.getValidator().fromComparableBytes(ByteSource.peekable(termsDictionaryReader.getMinTerm().asComparableBytes(termDictionaryFileEncodingVersion)), termDictionaryFileEncodingVersion);
+                    this.maxTerm = indexContext.getValidator().fromComparableBytes(ByteSource.peekable(termsDictionaryReader.getMaxTerm().asComparableBytes(termDictionaryFileEncodingVersion)), termDictionaryFileEncodingVersion);
+                }
+                else
+                {
+                    this.minTerm = ByteBuffer.wrap(ByteSourceInverse.readBytes(termsDictionaryReader.getMinTerm().asComparableBytes(termDictionaryFileEncodingVersion)));
+                    this.maxTerm = ByteBuffer.wrap(ByteSourceInverse.readBytes(termsDictionaryReader.getMaxTerm().asComparableBytes(termDictionaryFileEncodingVersion)));
+                }
             }
-            else
+            catch (Throwable t)
             {
-                this.minTerm = ByteBuffer.wrap(ByteSourceInverse.readBytes(termsDictionaryReader.getMinTerm().asComparableBytes(termDictionaryFileEncodingVersion)));
-                this.maxTerm = ByteBuffer.wrap(ByteSourceInverse.readBytes(termsDictionaryReader.getMaxTerm().asComparableBytes(termDictionaryFileEncodingVersion)));
+                FileUtils.closeQuietly(postingsInput);
+                FileUtils.closeQuietly(postingsSummaryInput);
+                FileUtils.closeQuietly(termsDictionaryReader);
+                throw t;
             }
+            this.postingsInput = postingsInput;
+            this.postingsSummaryInput = postingsSummaryInput;
         }
 
         @Override
@@ -776,8 +792,21 @@ public class TermsReader implements Closeable
         private ReverseTermsScanner()
         {
             this.iterator = new ReverseTrieTermsDictionaryReader(termDictionaryFile.instantiateRebufferer(null, ReadPattern.SEQUENTIAL), termDictionaryRoot);
-            this.postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            this.postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            // If the second open throws, the constructor exits before the caller could close the scanner:
+            // release whatever was already acquired on the way out.
+            IndexInput postingsInput = null;
+            try
+            {
+                postingsInput = IndexFileUtils.instance().openInput(postingsFile);
+                this.postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(postingsInput);
+                FileUtils.closeQuietly(iterator);
+                throw t;
+            }
+            this.postingsInput = postingsInput;
         }
 
         @Override

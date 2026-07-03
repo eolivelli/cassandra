@@ -143,6 +143,19 @@ public class FacetScanExecutor
      */
     public static final long MARKER_MAX_BUCKETS_EXCEEDED = 16;
 
+    /**
+     * Every marker/tripwire bit this node knows how to interpret on the facet marker channel. Any other bit comes
+     * from a replica speaking a newer protocol; the coordinator must reject the response (see
+     * {@link GroupScanExecutor#rejectUnknownMarkerBits}) rather than silently return results computed from markers
+     * it cannot interpret. Keep in sync with the bits shipped by this executor: every new bit must be added here
+     * and handled by {@code org.apache.cassandra.cql3.facets.FacetReducer}.
+     */
+    public static final long KNOWN_MARKER_BITS = GroupScanExecutor.RISK_TOMBSTONES
+                                                 | GroupScanExecutor.RISK_OVERLAPPING_SOURCES
+                                                 | GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED
+                                                 | GroupScanExecutor.MARKER_UNSUPPORTED_INDEX
+                                                 | MARKER_MAX_BUCKETS_EXCEEDED;
+
     public static final String NOT_A_RANGE_COMMAND_ERROR =
         "Facet queries are only supported for partition range queries";
     public static final String UNSUPPORTED_INDEX_ERROR =
@@ -278,7 +291,9 @@ public class FacetScanExecutor
             results.add(result);
         }
 
-        if ((riskBits & (MARKER_MAX_BUCKETS_EXCEEDED | GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED)) != 0)
+        if ((riskBits & (MARKER_MAX_BUCKETS_EXCEEDED
+                         | GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED
+                         | GroupScanExecutor.MARKER_UNSUPPORTED_INDEX)) != 0)
             results.clear(); // ship only the marker; the coordinator fails the query with a clear error
 
         return buildPartitions(command, spec, results, riskBits);
@@ -348,6 +363,14 @@ public class FacetScanExecutor
                                                               executionController, context,
                                                               conflicts.keys, allTerms);
             return foldStreaming(allTerms.iterator(), spec.shardSize(facet));
+        }
+        catch (GroupScanExecutor.UnsupportedIndexException e)
+        {
+            // Defensive per-segment re-validation (see SegmentTermCountIterator): a segment whose searcher is not
+            // the expected inverted-index searcher means the bucket column's index was replaced by a concurrent
+            // DDL race. Ship as a marker row so the coordinator renders the clear validation error.
+            markerOut[0] = GroupScanExecutor.MARKER_UNSUPPORTED_INDEX;
+            return null;
         }
         finally
         {

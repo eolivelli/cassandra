@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 import org.junit.Test;
@@ -34,11 +35,24 @@ import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
+import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
+import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
+import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
+import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
+import org.apache.cassandra.index.sai.disk.v1.Segment;
 import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
+import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
@@ -636,5 +650,163 @@ public class AggregationPushdownTest extends SAITester
                                           .map(e -> row(e.getKey(), e.getValue()))
                                           .toArray(Object[][]::new);
         assertRows(execute("SELECT category, count(*) FROM %s GROUP BY category" + MODE_INDEX), expectedRows);
+    }
+
+    /**
+     * A failure while opening the terms scanner throws out of the {@code SegmentTermCountIterator} constructor,
+     * before the caller could register the iterator for closing: nothing acquired by the constructor may leak.
+     * The per-sstable {@link org.apache.cassandra.index.sai.disk.PrimaryKeyMap} is acquired last (nothing after it
+     * can throw), so a terms-scanner failure can no longer strand it; the inputs the terms scanner itself opened
+     * before the failure are asserted closed through the {@link IndexFileUtils} tracking override (mirroring
+     * {@code ColumnValuesTest#testReaderClosesValuesWhenBitmapOpenFails}).
+     */
+    @Test
+    public void testSegmentIteratorConstructionFailureDoesNotLeak() throws Exception
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, category text)");
+        String indexName = createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+        for (int i = 0; i < 10; i++)
+            execute("INSERT INTO %s (pk, category) VALUES (?, ?)", i, "cat" + (i % 3));
+        flush();
+
+        IndexContext context = getIndexContext(indexName);
+        SSTableIndex sstableIndex = context.getView().getIndexes().iterator().next();
+        Segment segment = sstableIndex.getSegments().get(0);
+
+        // A key range that does not fully contain the segment, so that the iterator also opens the per-sstable
+        // PrimaryKeyMap (needsKeys == true), like the construction that leaked it before the fix
+        AbstractBounds<PartitionPosition> keyRange = new Range<>(new Murmur3Partitioner.LongToken(0).minKeyBound(),
+                                                                 new Murmur3Partitioner.LongToken(1).maxKeyBound());
+
+        // Sanity: with these arguments and no fault injection the iterator constructs and closes cleanly
+        new GroupScanExecutor.SegmentTermCountIterator(sstableIndex, segment, keyRange, false, new QueryContext(),
+                                                       null, null).close();
+
+        // Fail the first input open of the terms scanner: construction fails before anything trackable (or the
+        // PrimaryKeyMap, which is acquired after the terms scanner) was acquired
+        TrackingIndexFileUtils tracking = expectInjectedConstructionFailure(sstableIndex, segment, keyRange, 1);
+        assertThat(tracking.closedFlags).isEmpty();
+
+        // Fail the second input open of the terms scanner: the input opened before the failure must be closed on
+        // the way out of the constructor, not leaked
+        tracking = expectInjectedConstructionFailure(sstableIndex, segment, keyRange, 2);
+        assertThat(tracking.closedFlags).hasSize(1);
+        assertThat(tracking.closedFlags.get(0).get())
+            .as("the postings input opened before the injected failure must be closed, not leaked")
+            .isTrue();
+    }
+
+    /**
+     * Replica-side re-validation of the segment searcher type (a DDL race may have replaced the grouped column's
+     * index since coordinator validation) signals {@link GroupScanExecutor.UnsupportedIndexException}, which the
+     * scans convert into the {@link GroupScanExecutor#MARKER_UNSUPPORTED_INDEX} marker row, instead of throwing
+     * {@link InvalidRequestException} on the replica read thread (which would surface as an opaque read failure).
+     */
+    @Test
+    public void testNonInvertedSegmentSignalsUnsupportedIndex() throws Exception
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, price int)");
+        String indexName = createIndex("CREATE CUSTOM INDEX ON %s(price) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (pk, price) VALUES (1, 10)");
+        flush();
+
+        IndexContext context = getIndexContext(indexName);
+        SSTableIndex sstableIndex = context.getView().getIndexes().iterator().next();
+        Segment segment = sstableIndex.getSegments().get(0); // a numeric (kd-tree) segment, not an inverted index
+
+        AbstractBounds<PartitionPosition> keyRange = new Range<>(new Murmur3Partitioner.LongToken(0).minKeyBound(),
+                                                                 new Murmur3Partitioner.LongToken(1).maxKeyBound());
+        assertThatThrownBy(() -> new GroupScanExecutor.SegmentTermCountIterator(sstableIndex, segment, keyRange,
+                                                                                false, new QueryContext(), null, null))
+            .isInstanceOf(GroupScanExecutor.UnsupportedIndexException.class);
+    }
+
+    /**
+     * The coordinator rejects marker bits it does not know how to interpret instead of silently discarding them:
+     * an unknown bit may flag a condition that invalidates the shipped partials (e.g. a newer replica aborted the
+     * scan for a reason this coordinator does not know), and ignoring it could surface a partial or empty result
+     * as if it were complete.
+     */
+    @Test
+    public void testUnknownMarkerBitsRejected()
+    {
+        // Every declared marker/tripwire bit is covered by the known mask and passes the strict check
+        assertThat(GroupScanExecutor.KNOWN_MARKER_BITS)
+            .isEqualTo(GroupScanExecutor.RISK_TOMBSTONES
+                       | GroupScanExecutor.RISK_OVERLAPPING_SOURCES
+                       | GroupScanExecutor.MARKER_MAX_GROUPS_EXCEEDED
+                       | GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED
+                       | GroupScanExecutor.MARKER_METRIC_COLUMN_VALUES_MISSING
+                       | GroupScanExecutor.MARKER_UNSUPPORTED_INDEX
+                       | GroupScanExecutor.MARKER_METRIC_INDEX_MISSING);
+        GroupScanExecutor.rejectUnknownMarkerBits(GroupScanExecutor.KNOWN_MARKER_BITS,
+                                                  GroupScanExecutor.KNOWN_MARKER_BITS);
+
+        // An unknown bit is rejected, also when combined with known bits
+        long unknownBit = Long.highestOneBit(GroupScanExecutor.KNOWN_MARKER_BITS) << 1;
+        assertThatThrownBy(() -> GroupScanExecutor.rejectUnknownMarkerBits(unknownBit,
+                                                                           GroupScanExecutor.KNOWN_MARKER_BITS))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("unknown to this coordinator");
+        assertThatThrownBy(() -> GroupScanExecutor.rejectUnknownMarkerBits(
+                               GroupScanExecutor.MARKER_MAX_GROUPS_EXCEEDED | unknownBit,
+                               GroupScanExecutor.KNOWN_MARKER_BITS))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("unknown to this coordinator");
+    }
+
+    /**
+     * Constructs a {@code SegmentTermCountIterator} with an {@link IndexFileUtils} override failing the n-th
+     * input open and asserts the construction fails with the injected error; returns the override for close-state
+     * assertions on the inputs opened before the failure.
+     */
+    private TrackingIndexFileUtils expectInjectedConstructionFailure(SSTableIndex sstableIndex,
+                                                                     Segment segment,
+                                                                     AbstractBounds<PartitionPosition> keyRange,
+                                                                     int failOnNthOpen)
+    {
+        TrackingIndexFileUtils tracking = new TrackingIndexFileUtils(failOnNthOpen);
+        IndexFileUtils.setOverrideInstance(tracking);
+        try
+        {
+            assertThatThrownBy(() -> new GroupScanExecutor.SegmentTermCountIterator(sstableIndex, segment, keyRange,
+                                                                                    false, new QueryContext(),
+                                                                                    null, null))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("injected openInput failure");
+            return tracking;
+        }
+        finally
+        {
+            IndexFileUtils.setOverrideInstance(null);
+        }
+    }
+
+    /**
+     * An {@link IndexFileUtils} override that tracks the close state of every input it opens and fails the n-th
+     * open, to exercise the partial-construction cleanup of the segment term-count iterator.
+     */
+    private static class TrackingIndexFileUtils extends IndexFileUtils
+    {
+        private final List<AtomicBoolean> closedFlags = new ArrayList<>();
+        private final int failOnNthOpen;
+        private int opens = 0;
+
+        TrackingIndexFileUtils(int failOnNthOpen)
+        {
+            super(IndexFileUtils.DEFAULT_WRITER_OPTION);
+            this.failOnNthOpen = failOnNthOpen;
+        }
+
+        @Override
+        public IndexInputReader openInput(FileHandle handle)
+        {
+            if (++opens == failOnNthOpen)
+                throw new RuntimeException("injected openInput failure");
+            RandomAccessReader reader = handle.createReader();
+            AtomicBoolean closed = new AtomicBoolean();
+            closedFlags.add(closed);
+            return IndexInputReader.create(reader, () -> closed.set(true));
+        }
     }
 }

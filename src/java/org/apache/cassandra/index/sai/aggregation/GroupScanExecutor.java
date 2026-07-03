@@ -180,6 +180,55 @@ public class GroupScanExecutor
      * surface as an opaque read failure through the distributed read path).
      */
     public static final long MARKER_METRIC_COLUMN_VALUES_MISSING = 16;
+    /**
+     * Marker bit: the replica-side re-validation found the grouped column's index unusable for Mode P (not a
+     * non-analyzed literal index, or a segment whose searcher is not the expected inverted-index searcher).
+     * Coordinator preparation already validates this, so hitting it on a replica means a concurrent DDL race
+     * replaced the index between preparation and execution; the coordinator fails the query with
+     * {@link #UNSUPPORTED_INDEX_ERROR} (a replica-side exception would surface as an opaque read failure).
+     */
+    public static final long MARKER_UNSUPPORTED_INDEX = 32;
+    /**
+     * Marker bit: a metric column has no SAI index on the replica (dropped since coordinator validation). The
+     * coordinator fails the query with {@link #METRIC_INDEX_REQUIRED_ERROR}.
+     */
+    public static final long MARKER_METRIC_INDEX_MISSING = 64;
+    /**
+     * Every marker/tripwire bit this node knows how to interpret on the Mode P (group pushdown) marker channel.
+     * Any other bit in a marker row comes from a replica speaking a newer protocol; the coordinator must reject
+     * the response (see {@link #rejectUnknownMarkerBits}) rather than silently return results computed from
+     * markers it cannot interpret. Keep in sync with the bit constants above: every new bit must be added here
+     * and handled by {@code SelectStatement#processPushdownAggregation}.
+     */
+    public static final long KNOWN_MARKER_BITS = RISK_TOMBSTONES
+                                                 | RISK_OVERLAPPING_SOURCES
+                                                 | MARKER_MAX_GROUPS_EXCEEDED
+                                                 | MARKER_MAX_CONFLICT_ROWS_EXCEEDED
+                                                 | MARKER_METRIC_COLUMN_VALUES_MISSING
+                                                 | MARKER_UNSUPPORTED_INDEX
+                                                 | MARKER_METRIC_INDEX_MISSING;
+
+    public static final String UNKNOWN_MARKER_BITS_ERROR =
+        "The aggregation pushdown response carried marker bits (0x%x) unknown to this coordinator, likely from a " +
+        "replica running a newer version; retry once the cluster is fully upgraded, or use aggregation_options " +
+        "mode 'rows'";
+
+    /**
+     * Rejects replica marker/tripwire bits this coordinator does not know how to interpret. Marker bits ship
+     * error/warning conditions detected by the replica scans; silently discarding an unknown bit could surface a
+     * partial or empty result as if it were complete (e.g. under version skew, when a newer replica aborts the
+     * scan for a reason this coordinator does not know).
+     *
+     * @param riskBits the accumulated marker/tripwire bits of a reduced response
+     * @param knownBits the mask of bits the calling reduce path knows how to interpret ({@link #KNOWN_MARKER_BITS}
+     * for Mode P group pushdown, {@code FacetScanExecutor.KNOWN_MARKER_BITS} for facet queries)
+     */
+    public static void rejectUnknownMarkerBits(long riskBits, long knownBits)
+    {
+        long unknown = riskBits & ~knownBits;
+        if (unknown != 0)
+            throw new InvalidRequestException(String.format(UNKNOWN_MARKER_BITS_ERROR, unknown));
+    }
 
     /** Number of exact-staleness scans that were proven clean and used pure index math (no row was read). */
     private static final LongAdder exactCleanScans = new LongAdder();
@@ -245,16 +294,29 @@ public class GroupScanExecutor
         AggregationSpecification spec = command.limits().aggregationSpecification();
         assert spec != null && spec.isPushdown() : "GroupScanExecutor invoked without a pushdown aggregation specification";
 
+        // Defensive re-validation of what coordinator preparation already guarantees: pushdown aggregations are
+        // only planned for partition range commands, so hitting this means a programming error rather than a DDL
+        // race. It fires before the marker channel exists (the synthetic marker partitions are only meaningful
+        // within a range response), so it stays a replica-side exception rather than a marker bit.
         if (!(command instanceof PartitionRangeReadCommand))
             throw new InvalidRequestException(NOT_A_RANGE_COMMAND_ERROR);
 
+        // Defensive re-validation: a missing orderer means the grouped column's index was dropped since
+        // coordinator validation. Without the orderer there is no IndexContext to derive the synthetic marker
+        // columns from, so the marker channel cannot express this one; the replica-side exception (an opaque
+        // ReadFailure at the client) is accepted for this DDL-race window.
         Orderer orderer = controller.getOrderer();
         if (orderer == null)
             throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
 
+        // Defensive re-validation: coordinator preparation only plans Mode P for non-analyzed literal indexes, so
+        // hitting this means a concurrent DDL race replaced the index. Ship the failure as a marker row: the
+        // coordinator renders the clear validation error (a replica-side exception would surface as an opaque
+        // read failure through the distributed read path).
         IndexContext context = orderer.context;
         if (!context.isLiteral() || context.isAnalyzed() || TypeUtil.isComposite(context.getValidator()))
-            throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
+            return buildPartitions(command, context, spec.metricColumns(), Collections.emptyList(),
+                                   MARKER_UNSUPPORTED_INDEX);
 
         AbstractBounds<PartitionPosition> keyRange = ((PartitionRangeReadCommand) command).dataRange().keyRange();
         boolean unrestricted = keyRange.left.isMinimum() && keyRange.right.isMinimum();
@@ -306,6 +368,13 @@ public class GroupScanExecutor
                 return buildPartitions(command, context, metricColumns, Collections.emptyList(),
                                        riskBits | MARKER_METRIC_COLUMN_VALUES_MISSING);
             }
+            catch (MissingMetricIndexException e)
+            {
+                // Defensive re-validation of what the coordinator already checked at prepare time: a metric
+                // column's index was dropped by a concurrent DDL race. Ship as a marker row, like above.
+                return buildPartitions(command, context, metricColumns, Collections.emptyList(),
+                                       riskBits | MARKER_METRIC_INDEX_MISSING);
+            }
         }
         ConflictSink memtableDivert = null;
         if (metricJoin != null && view.memtableIndexes.stream().anyMatch(index -> !index.isEmpty()))
@@ -338,6 +407,14 @@ public class GroupScanExecutor
             }
 
             groups = mergeAndAggregate(sources, maxGroups);
+        }
+        catch (UnsupportedIndexException e)
+        {
+            // Defensive per-segment re-validation (see SegmentTermCountIterator): a segment whose searcher is not
+            // the expected inverted-index searcher means the index was replaced by a concurrent DDL race. Ship as
+            // a marker row so the coordinator renders the clear validation error.
+            return buildPartitions(command, context, metricColumns, Collections.emptyList(),
+                                   riskBits | MARKER_UNSUPPORTED_INDEX);
         }
         finally
         {
@@ -395,8 +472,7 @@ public class GroupScanExecutor
             {
                 IndexContext metricContext = controller.indexContextFor(column);
                 if (metricContext == null)
-                    throw new InvalidRequestException(String.format(METRIC_INDEX_REQUIRED_ERROR,
-                                                                    column.name.toCQLString()));
+                    throw new MissingMetricIndexException();
 
                 QueryView metricView = controller.getQueryView(metricContext);
                 Map<Object, List<Segment>> segments = new HashMap<>();
@@ -464,6 +540,25 @@ public class GroupScanExecutor
      * clear error naming the requirement.
      */
     private static final class MissingColumnValuesException extends RuntimeException
+    {
+    }
+
+    /**
+     * Internal signal that a metric column has no SAI index on this replica (dropped by a DDL race since
+     * coordinator validation); converted into the {@link #MARKER_METRIC_INDEX_MISSING} marker so the coordinator
+     * can fail the query with a clear error.
+     */
+    private static final class MissingMetricIndexException extends RuntimeException
+    {
+    }
+
+    /**
+     * Internal signal that a segment's index searcher is not the expected inverted-index searcher (the grouped
+     * column's index was replaced by a DDL race since coordinator validation); converted into the
+     * {@link #MARKER_UNSUPPORTED_INDEX} marker by both the group scan ({@link #search}) and the terms facet scan
+     * ({@code FacetScanExecutor#scanTermsFacet}) so the coordinator can fail the query with a clear error.
+     */
+    public static final class UnsupportedIndexException extends RuntimeException
     {
     }
 
@@ -854,7 +949,7 @@ public class GroupScanExecutor
                                  List<ColumnMetadata> metricColumns)
         {
             if (!(segment.getIndexSearcher() instanceof InvertedIndexSearcher))
-                throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
+                throw new UnsupportedIndexException();
 
             this.keyRange = keyRange;
             this.unrestricted = unrestricted;
@@ -878,8 +973,27 @@ public class GroupScanExecutor
             // Metric scans must walk the postings to join every row id against the metric forward indexes, but a
             // fully contained, conflict-free segment still avoids resolving row ids to primary keys.
             this.fastPath = !needsKeys && metricJoin == null;
-            this.primaryKeyMap = needsKeys ? segment.sstableContext.primaryKeyMapFactory.newPerSSTablePrimaryKeyMap() : null;
-            this.terms = ((InvertedIndexSearcher) segment.getIndexSearcher()).allTerms();
+            // Resource acquisition: a failure here throws out of the constructor before the caller could register
+            // the iterator for closing, so anything acquired earlier must be released on the way out (the
+            // PrimaryKeyMap holds resources over the sstable's per-SSTable components). The terms scanner (the
+            // acquisition that decodes index content and is the more likely to fail) is opened first and the
+            // primary key map last, with nothing after it that can throw; the catch covers whichever acquisition
+            // did succeed if a later one fails.
+            TermsIterator terms = null;
+            PrimaryKeyMap primaryKeyMap = null;
+            try
+            {
+                terms = ((InvertedIndexSearcher) segment.getIndexSearcher()).allTerms();
+                primaryKeyMap = needsKeys ? segment.sstableContext.primaryKeyMapFactory.newPerSSTablePrimaryKeyMap() : null;
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(terms);
+                FileUtils.closeQuietly(primaryKeyMap);
+                throw t;
+            }
+            this.terms = terms;
+            this.primaryKeyMap = primaryKeyMap;
         }
 
         @Override

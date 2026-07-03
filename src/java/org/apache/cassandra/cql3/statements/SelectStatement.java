@@ -1680,6 +1680,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                               .collect(Collectors.joining(", ")),
                                  org.apache.cassandra.index.sai.disk.format.Version.AGGREGATION_EARLIEST);
 
+        if ((riskBits & GroupScanExecutor.MARKER_UNSUPPORTED_INDEX) != 0)
+            throw invalidRequest(GroupScanExecutor.UNSUPPORTED_INDEX_ERROR);
+
+        if ((riskBits & GroupScanExecutor.MARKER_METRIC_INDEX_MISSING) != 0)
+            throw invalidRequest(GroupScanExecutor.METRIC_INDEX_REQUIRED_ERROR,
+                                 metricColumns.stream()
+                                              .map(column -> column.name.toCQLString())
+                                              .collect(Collectors.joining(", ")));
+
+        // Version-skew guard: a marker bit this coordinator does not know how to interpret may flag a condition
+        // that invalidates the shipped partials (the known abort markers above ship no groups at all); silently
+        // discarding it could surface a partial or empty result as if it were complete.
+        GroupScanExecutor.rejectUnknownMarkerBits(riskBits, GroupScanExecutor.KNOWN_MARKER_BITS);
+
         String tripwireWarning = GroupScanExecutor.tripwireWarning(riskBits);
         if (tripwireWarning != null)
             ClientWarn.instance.warn(tripwireWarning);

@@ -47,6 +47,7 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
+import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
 import org.apache.cassandra.index.sai.aggregation.facets.FacetScanExecutor;
 import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 import org.apache.cassandra.schema.TableMetadata;
@@ -490,6 +491,41 @@ public class FacetQueryTest extends SAITester
         // A within-budget query on the same data is fine (20 distinct buckets, top 10 returned)
         UntypedResultSet result = execute(BRANDS_QUERY);
         assertThat(result.size()).isEqualTo(11); // root + 10 buckets
+    }
+
+    /**
+     * The facet reduce rejects marker bits it does not know how to interpret instead of silently discarding them:
+     * an unknown bit may flag a condition that invalidates the shipped partials (e.g. a newer replica aborted the
+     * scan for a reason this coordinator does not know), and ignoring it could surface a partial or empty result
+     * as if it were complete.
+     */
+    @Test
+    public void testUnknownMarkerBitsRejected()
+    {
+        createTableAndIndexes();
+        FacetQueryPlan plan = prepareFacetPlan("brands", "brand", 2, null);
+
+        // Known marker/tripwire bits keep reducing normally (the tripwire renders a warning, not an error)
+        FacetReducer clean = new FacetReducer(plan);
+        clean.accumulate(FacetScanExecutor.KIND_BUCKET, ByteBufferUtil.bytes("a"), 1);
+        clean.accumulateMarker(GroupScanExecutor.RISK_TOMBSTONES);
+        ClientWarn.instance.captureWarnings();
+        try
+        {
+            assertThat(clean.result(getCurrentColumnFamilyStore().metadata()).size()).isEqualTo(2); // root + bucket
+        }
+        finally
+        {
+            ClientWarn.instance.resetWarnings();
+        }
+
+        // A response row carrying a marker bit outside the facet channel's known mask fails the query
+        FacetReducer reducer = new FacetReducer(plan);
+        reducer.accumulate(FacetScanExecutor.KIND_BUCKET, ByteBufferUtil.bytes("a"), 1);
+        reducer.accumulateMarker(Long.highestOneBit(FacetScanExecutor.KNOWN_MARKER_BITS) << 1);
+        assertThatThrownBy(() -> reducer.result(getCurrentColumnFamilyStore().metadata()))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("unknown to this coordinator");
     }
 
     @Test
