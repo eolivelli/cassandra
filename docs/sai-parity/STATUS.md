@@ -28,6 +28,27 @@ CQL-integration tests, validated after merge (JDK 22, `ant testclasslist`).
 | FACET engine slice 2: `histogram(col, interval)` / `range(col, b0..bn)` facets over kd-tree (numeric) SAI indexes (int/bigint/timestamp/float/double) — filter-rewrite BKD traversal (`BKDReader.countBuckets`: fully-contained cells contribute leaf-header cardinalities, only boundary-crossing leaves read values), memtable trie encoded-term bucketing, exact staleness via per-point conflict diversion + reconciled re-bucketing, `max_buckets` span pre-validation from segment/memtable min/max metadata, buckets rendered key-asc (lower bound as text) | W1 Stage 2 (slice 2) | `a83c0243f6` |
 | Element-ordinal postings (`[delta][ordinal]` interleave, `HAS_ORDINALS`, CellPath-hash ordinal identity) + per-sstable `(rowId, ordinal)` nested intersection for `CONTAINS ELEMENT` groups, per-sstable row-level fallback for pre-GA builds, memtable/flush/compaction ordinal plumbing | W2-N3b (N3.2) | `a97b9607eb` |
 
+## Review campaign (2026-07-03/04)
+
+All 19 feature commits were reviewed by the `patch-reviewer` agent (focus: consistency, concurrency, resource
+allocation; findings only counted if still present at the tip), with a fixer agent addressing findings and up to
+3 review iterations per patch. **Outcome: 19/19 approved, 0 aborted.** 8 patches approved on first pass; 11
+required fixes. Review-fix commits (in order): `b4e3b6fcac` (COLUMN_VALUES build-buffer limiter accounting +
+reader ctor leak), `2330264506` (`sai_group_by_rows` guardrail bounding Mode R materialization + bounded-limits
+guard), `a4aa5b6b74` (inverted-range estimator guard + PREFIX plain-mode with successor-term exclusion),
+`d88f48f6da` (SSTableImporter path-root fix, FIELD_PATH deserialize analyzer, ambiguous-target guards),
+`c9ad2c9ab4` (UDT-path LIKE analyzer), `4de6fba2e4` (PK-column field-path rejection + symmetric restriction
+merging), `a2516b64e7` (PrimaryKeyMap/TermsScanner ctor leaks, strict marker-bit masks, marker-channel
+conversions), `0d80dc734c` (per-query automaton expansions budget, two-open leak sweep, lock-free compile cache),
+`593a580390` (CONTAINS ELEMENT PK-column rejection), `6bd7cc9a7a` (seqlock post-validation closing the
+analyze-vs-scan race in exact pushdown), `5dbb046a48` (skiplist memtable epoch-aware LDT fold), `11cabfe586`
+(pattern-function bind validation, coordinator LIKE compile, NONE/SINGLE automaton estimates), `4c2c542f88`
+(UDT-path LIKE eager compile), `d2fd4799eb` (numeric-facet bucket columns in the ColumnFilter, predicate-based
+facet index resolution, duplicate root aggregates), `b6aad71551` (metric-view coverage divert + queryability-aware
+metric index resolution), `d101d07dca` (non-finite histogram endpoints, sign-set NaN monotonicity, numeric
+conflict-overflow short-circuit, multi-leaf BKD fast-path test), `36ac79c847` (nested cross-view skew
+mismatch-degrade with deterministic e2e repro, iterator-assembly leak cleanup, ordinal accounting no-ops).
+
 ## Remaining (per docs/sai-parity/ specs)
 - **W1 Stage 2** (terms + histogram/range slices landed): date_histogram (calendar units)/cardinality(HLL++)/percentiles(t-digest) facet functions; nested sub-facets; metrics over non-bucket columns in facets (sum/avg/min/max — numeric facets currently support count only; the Mode P GROUP BY metric machinery from W1-T6 is the building block); WHERE-filtered facets (index intersection); dedicated `SAI_FACET_REQ/RSP` verb pair (spec 2.2) replacing the synthetic-row transport; `NamedMemoryLimiter` byte accounting for variable-size partials; star-tree sketch (Stage 3).
 - **W1**: digest-compare consistency for CL>ONE; Mode P for numeric (BKD) grouped columns; paging for pushdown; cost-model auto mode; metric aggregates in Mode P with non-token WHERE clauses.
