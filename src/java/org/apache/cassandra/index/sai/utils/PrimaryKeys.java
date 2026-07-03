@@ -85,18 +85,26 @@ public class PrimaryKeys implements Iterable<MemoryIndex.PkWithFrequency>
     {
         long allocated = addAndResetFrequency(key);
         ConcurrentSkipListMap<PrimaryKey, int[]> ordinals = ordinalsMap();
-        int[] merged = ordinals.merge(key, new int[]{ ordinal }, PrimaryKeys::mergeOrdinal);
-        // approximate: one map entry the first time, plus the int slot if the ordinal was new
-        if (merged.length == 1)
-            allocated += MAP_ENTRY_OVERHEAD;
-        else
-            allocated += Integer.BYTES;
-        return allocated;
+        // approximate: one map entry when the mapping is created, one int slot when the ordinal is new,
+        // nothing on a duplicate addition (mergeOrdinal signals the no-op by returning the existing array)
+        long[] delta = new long[1];
+        ordinals.compute(key, (k, existing) -> {
+            if (existing == null)
+            {
+                delta[0] = MAP_ENTRY_OVERHEAD;
+                return new int[]{ ordinal };
+            }
+            int[] merged = mergeOrdinal(existing, new int[]{ ordinal });
+            delta[0] = merged == existing ? 0 : Integer.BYTES;
+            return merged;
+        });
+        return allocated + delta[0];
     }
 
     /**
      * Removes the given element ordinal from the specified {@link PrimaryKey}, removing the key entirely when its
-     * ordinal set becomes empty (nested-data stage N3.2).
+     * ordinal set becomes empty (nested-data stage N3.2). Removing an ordinal that was never added is a no-op and
+     * releases nothing ({@code removeOrdinal} signals it by returning the existing array).
      *
      * @return the bytes released (approximate, negative or zero)
      */
@@ -106,14 +114,24 @@ public class PrimaryKeys implements Iterable<MemoryIndex.PkWithFrequency>
         if (ordinals == null)
             return remove(key);
 
-        int[] remaining = ordinals.computeIfPresent(key, (k, existing) -> removeOrdinal(existing, ordinal));
+        long[] delta = new long[1];
+        int[] remaining = ordinals.computeIfPresent(key, (k, existing) -> {
+            int[] shrunk = removeOrdinal(existing, ordinal);
+            if (shrunk == existing)
+                delta[0] = 0;                   // absent ordinal: nothing was allocated for it, release nothing
+            else if (shrunk == null)
+                delta[0] = -MAP_ENTRY_OVERHEAD; // last ordinal: the mapping is removed, mirroring its creation
+            else
+                delta[0] = -Integer.BYTES;
+            return shrunk;
+        });
         if (remaining == null)
         {
-            // ordinal set exhausted (or never present): the key no longer has any matching element for this term
-            ordinals.remove(key);
-            return remove(key);
+            // ordinal set exhausted (or never present, delta 0): the key no longer has any matching element
+            // for this term
+            return delta[0] + remove(key);
         }
-        return -Integer.BYTES;
+        return delta[0];
     }
 
     /**

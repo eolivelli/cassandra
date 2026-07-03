@@ -22,8 +22,10 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -100,6 +102,7 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.RowWithSourceTable;
 import org.apache.cassandra.index.sai.utils.RangeUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -515,11 +518,16 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      *       for flushing, but its query path intentionally stays row-level — the per-element row post-filter
      *       corrects the overshoot and memtable rows are cheap to re-read).</li>
      * </ul>
-     * A source can be skipped entirely when some sub-predicate cannot match in it (its index view does not
-     * include the sstable): an element matching the whole group always lives in ONE cell, so all its sub-terms
-     * are indexed by the same source, and per-source intersection never loses a true match. All of this is a
-     * candidate generator only — the unconditional per-element post-filter
-     * ({@link org.apache.cassandra.db.filter.RowFilter.NestedExpression#isSatisfiedBy}) guarantees correctness.
+     * The per-source pairing above is only sound when every sub-predicate's view covers exactly the same
+     * sources: the views are built sequentially with no cross-index atomicity, so a flush or compaction landing
+     * between two {@link #getQueryView} calls makes them disagree (e.g. one view sees a memtable that another
+     * view only sees as its flushed sstable). A source absent from a view is NOT term-absence — view membership
+     * is term-independent — so pairing across skewed views could silently drop true matches. When the views do
+     * not agree ({@link #viewsAgreeOnSources}), the whole group degrades to the skew-safe row-level plan
+     * ({@link #buildRowLevelNestedIterator}), where each sub-predicate is served completely by its own view.
+     * All of this is a candidate generator only — the unconditional per-element post-filter
+     * ({@link org.apache.cassandra.db.filter.RowFilter.NestedExpression#isSatisfiedBy}) guarantees correctness
+     * by removing false positives, but it can never resurrect a dropped candidate, hence the care above.
      */
     private KeyRangeIterator buildNestedIterator(Expression nested)
     {
@@ -535,15 +543,33 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             referencedIndexes.addAll(view.sstableIndexes);
         }
 
+        // Concurrent flush/compaction between the getQueryView calls above: per-source pairing would lose
+        // true matches, fall back to the row-level plan where each leaf handles its own view completely.
+        if (!viewsAgreeOnSources(views))
+        {
+            Tracing.trace("Nested query views disagree on sources (concurrent flush or compaction); using row-level intersection");
+            return buildRowLevelNestedIterator(subs, views);
+        }
+
         List<KeyRangeIterator> parts = new ArrayList<>();
         try
         {
-            // 1. Memtables: row-level AND over each sub-predicate's memtable indexes.
+            // 1. Memtables: row-level AND over each sub-predicate's memtable indexes (the views agree on the
+            // covered memtables, so every sub-predicate searches the same memtable set).
             KeyRangeIntersectionIterator.Builder memtableIntersection = KeyRangeIntersectionIterator.builder(subs.size());
-            for (int i = 0; i < subs.size(); i++)
+            try
             {
-                KeyRangeIterator memtableIterator = subs.get(i).context.searchMemtable(queryContext, views.get(i).memtableIndexes, subs.get(i), mergeRange);
-                memtableIntersection.add(memtableIterator == null ? KeyRangeIterator.empty() : memtableIterator);
+                for (int i = 0; i < subs.size(); i++)
+                {
+                    KeyRangeIterator memtableIterator = subs.get(i).context.searchMemtable(queryContext, views.get(i).memtableIndexes, subs.get(i), mergeRange);
+                    memtableIntersection.add(memtableIterator == null ? KeyRangeIterator.empty() : memtableIterator);
+                }
+            }
+            catch (Throwable t)
+            {
+                // the iterators already added to the builder are not part of `parts` yet
+                FileUtils.closeQuietly(memtableIntersection.ranges());
+                throw t;
             }
             KeyRangeIterator memtablePart = memtableIntersection.build();
             if (memtablePart.getMaxKeys() > 0)
@@ -551,28 +577,21 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             else
                 FileUtils.closeQuietly(memtablePart);
 
-            // 2. SSTables: group the involved per-path indexes by sstable. An sstable missing from any
-            // sub-predicate's view cannot contain a matching element (the sub-term does not occur there), so
-            // only sstables present in every view contribute.
-            Map<SSTableReader, SSTableIndex[]> indexesBySSTable = new HashMap<>();
-            for (SSTableIndex index : views.get(0).sstableIndexes)
-                indexesBySSTable.computeIfAbsent(index.getSSTable(), s -> new SSTableIndex[subs.size()])[0] = index;
-            for (int i = 1; i < subs.size(); i++)
+            // 2. SSTables: group the involved per-path indexes by sstable (by Descriptor — SSTableReader
+            // instances may differ across views for the same sstable). The views agree on the covered
+            // sstables, so every descriptor gets one index per sub-predicate.
+            Map<Descriptor, SSTableIndex[]> indexesBySSTable = new HashMap<>();
+            for (int i = 0; i < subs.size(); i++)
                 for (SSTableIndex index : views.get(i).sstableIndexes)
-                {
-                    SSTableIndex[] indexes = indexesBySSTable.get(index.getSSTable());
-                    if (indexes != null)
-                        indexes[i] = index;
-                }
+                    indexesBySSTable.computeIfAbsent(index.getSSTable().descriptor, s -> new SSTableIndex[subs.size()])[i] = index;
 
-            for (Map.Entry<SSTableReader, SSTableIndex[]> entry : indexesBySSTable.entrySet())
+            for (Map.Entry<Descriptor, SSTableIndex[]> entry : indexesBySSTable.entrySet())
             {
                 SSTableIndex[] indexes = entry.getValue();
-                boolean complete = true;
+                // guaranteed by viewsAgreeOnSources; never skip silently — that would drop true matches
                 for (SSTableIndex index : indexes)
-                    complete &= index != null;
-                if (!complete)
-                    continue;
+                    if (index == null)
+                        throw new IllegalStateException("Nested query views unexpectedly disagree on sstable " + entry.getKey());
 
                 queryContext.checkpoint();
                 queryContext.addSstablesHit(1);
@@ -594,6 +613,76 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     }
 
     /**
+     * Returns whether all views cover exactly the same sources: the same memtables (by identity) and the same
+     * sstables (by {@link Descriptor} — {@link SSTableReader} does not define equality and instances may differ
+     * across views for the same on-disk sstable). Only then may {@link #buildNestedIterator} pair the views'
+     * indexes per source; see {@link #sourcesAgree}.
+     */
+    private static boolean viewsAgreeOnSources(List<QueryView> views)
+    {
+        List<Set<Descriptor>> perViewSSTables = new ArrayList<>(views.size());
+        List<Set<Memtable>> perViewMemtables = new ArrayList<>(views.size());
+        for (QueryView view : views)
+        {
+            Set<Descriptor> descriptors = new HashSet<>();
+            for (SSTableIndex index : view.sstableIndexes)
+                descriptors.add(index.getSSTable().descriptor);
+            perViewSSTables.add(descriptors);
+
+            Set<Memtable> memtables = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (MemtableIndex index : view.memtableIndexes)
+                memtables.add(index.getMemtable());
+            perViewMemtables.add(memtables);
+        }
+        return sourcesAgree(perViewSSTables, perViewMemtables);
+    }
+
+    /**
+     * Mismatch detection for {@link #buildNestedIterator}'s per-source pairing (nested-data stage N3.2): the
+     * i-th entry of each list is the set of sources covered by the i-th sub-predicate's view. Any disagreement
+     * — a source present in some views but not all (flush skew: a memtable seen by an earlier view appears
+     * only as its flushed sstable in a later view; compaction skew: input and output sstables split across
+     * views) — means per-source pairing could silently drop true matches, and the caller must degrade to the
+     * skew-safe row-level plan.
+     */
+    @VisibleForTesting
+    static boolean sourcesAgree(List<Set<Descriptor>> perViewSSTables, List<Set<Memtable>> perViewMemtables)
+    {
+        assert perViewSSTables.size() == perViewMemtables.size();
+        for (int i = 1; i < perViewSSTables.size(); i++)
+        {
+            if (!perViewSSTables.get(i).equals(perViewSSTables.get(0)))
+                return false;
+            if (!perViewMemtables.get(i).equals(perViewMemtables.get(0)))
+                return false;
+        }
+        return true;
+    }
+
+    /**
+     * Skew-safe row-level plan for the whole {@code CONTAINS ELEMENT} group — the pre-N3b shape: each
+     * sub-predicate is served completely by its own view ({@link KeyRangeTermIterator} over the view's
+     * memtables and sstables), and the sub-results are intersected on primary keys. Each leaf is complete for
+     * its own view, so view skew cannot drop a true match: a row matching sub A in a memtable and sub B in
+     * that memtable's flushed sstable is found by both leaves regardless of which sources their views cover.
+     */
+    private KeyRangeIterator buildRowLevelNestedIterator(List<Expression> subs, List<QueryView> views)
+    {
+        KeyRangeIntersectionIterator.Builder intersection = KeyRangeIntersectionIterator.builder(subs.size());
+        try
+        {
+            for (int i = 0; i < subs.size(); i++)
+                intersection.add(KeyRangeTermIterator.build(subs.get(i), views.get(i), mergeRange, queryContext, false));
+            return intersection.build();
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(intersection.ranges());
+            throw Throwables.cleaned(t);
+        }
+    }
+
+    /**
      * Builds the per-element {@code (rowId, ordinal)} intersection of the group's sub-predicates over one
      * sstable, or falls back to the row-level AND of the sub-predicates over that sstable when any involved
      * index segment does not carry ordinals (see {@link InvertedIndexSearcher#searchElementOrdinalPostings}).
@@ -604,11 +693,14 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         // Gather each sub-predicate's ordinal-bearing postings across the segments of its index. Any segment
         // without ordinals (pre-GA build) fails the whole sstable over to the row-level fallback.
         List<PostingList> subPostings = new ArrayList<>(subs.size());
+        // the current sub-predicate's per-segment postings, tracked outside the loop so that a mid-loop throw
+        // (I/O errors, AbortedOperationException from the timeout checkpoints) closes the in-progress list too
+        List<PostingList> segmentPostings = null;
         try
         {
             for (int i = 0; i < subs.size(); i++)
             {
-                List<PostingList> segmentPostings = new ArrayList<>();
+                segmentPostings = new ArrayList<>();
                 List<Long> segmentOffsets = new ArrayList<>();
                 for (Segment segment : indexes[i].getSegments())
                 {
@@ -629,17 +721,21 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                     return null;
                 }
                 subPostings.add(NestedIntersectionIterator.SegmentOrdinalPostings.concat(segmentPostings, segmentOffsets));
+                segmentPostings = null; // ownership transferred to subPostings
             }
 
             SSTableIndex first = indexes[0];
             PrimaryKey.Factory keyFactory = subs.get(0).context.keyFactory();
             PrimaryKey minimumKey = keyFactory.createPartitionKeyOnly(first.minKey());
             PrimaryKey maximumKey = keyFactory.createPartitionKeyOnly(first.maxKey());
+            // acquired last, right before the build call that takes ownership: nothing in between can throw
             PrimaryKeyMap primaryKeyMap = first.getSSTableContext().primaryKeyMapFactory().newPerSSTablePrimaryKeyMap();
             return NestedIntersectionIterator.build(subPostings, primaryKeyMap, minimumKey, maximumKey, queryContext);
         }
         catch (Throwable t)
         {
+            if (segmentPostings != null)
+                FileUtils.closeQuietly(segmentPostings);
             FileUtils.closeQuietly(subPostings);
             throw t;
         }
@@ -658,14 +754,27 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     {
         FileUtils.closeQuietly(subPostings);
         FileUtils.closeQuietly(segmentPostings);
+        // emptied so that the caller's catch-all cleanup cannot close the postings a second time if the
+        // row-level searches below throw
+        subPostings.clear();
+        segmentPostings.clear();
 
         KeyRangeIntersectionIterator.Builder intersection = KeyRangeIntersectionIterator.builder(subs.size());
-        for (int i = 0; i < subs.size(); i++)
+        try
         {
-            KeyRangeIterator keyIterator = indexes[i].search(subs.get(i), mergeRange, queryContext, false);
-            intersection.add(keyIterator == null ? KeyRangeIterator.empty() : keyIterator);
+            for (int i = 0; i < subs.size(); i++)
+            {
+                KeyRangeIterator keyIterator = indexes[i].search(subs.get(i), mergeRange, queryContext, false);
+                intersection.add(keyIterator == null ? KeyRangeIterator.empty() : keyIterator);
+            }
+            return intersection.build();
         }
-        return intersection.build();
+        catch (Throwable t)
+        {
+            // close the iterators a previous loop iteration already handed to the builder
+            FileUtils.closeQuietly(intersection.ranges());
+            throw t;
+        }
     }
 
     /**

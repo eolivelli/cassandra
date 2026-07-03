@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.After;
 import org.junit.Before;
@@ -32,9 +33,15 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
+import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
+import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
+import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.RandomAccessReader;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -408,6 +415,148 @@ public class NestedElementOrdinalTest extends SAITester
                 flush();
             else if (state == 1)
                 compact();
+        }
+    }
+
+    /**
+     * A failure in the middle of the per-element assembly (an I/O error or an
+     * {@link org.apache.cassandra.index.sai.utils.AbortedOperationException} from a timeout checkpoint while
+     * opening a later segment's postings) must not leak the postings already opened — in particular the
+     * in-progress per-segment list of the failing sub-predicate, which is not yet owned by any closeable
+     * container. The sstable is compacted into multiple small segments so that failures land mid-segment-loop
+     * with earlier segments' postings already open. Every input opened during the failed query — whatever the
+     * failure point — must be closed by the time the query unwinds (injection through the {@link IndexFileUtils}
+     * override seam, mirroring {@code AggregationPushdownTest#testSegmentIteratorConstructionFailureDoesNotLeak}).
+     */
+    @Test
+    public void testMidAssemblyFailureDoesNotLeakInputs() throws Throwable
+    {
+        SAIUtil.setCurrentVersion(Version.NESTED_EARLIEST);
+        createPeopleTable();
+        createPathIndexes("values(people).city", "values(people).zip");
+
+        for (int i = 1; i <= 16; i++)
+            execute("INSERT INTO %s (k, people) VALUES (?, [" + person("Paris", "zip" + i, 20)
+                    + ", " + person("City" + i, "75001", 30) + "])", i);
+        execute("INSERT INTO %s (k, people) VALUES (17, [" + person("Paris", "75001", 40) + "])");
+        flush();
+
+        // rebuild into many small segments, so every segment carries both terms and the per-sub segment loop
+        // has in-progress postings when a later segment's open fails
+        long previous = SegmentBuilder.updateLastValidSegmentRowId(3);
+        try
+        {
+            compact();
+        }
+        finally
+        {
+            SegmentBuilder.updateLastValidSegmentRowId(previous);
+        }
+
+        assertInjectedFailuresNeverLeakInputs("SELECT k FROM %s WHERE people CONTAINS ELEMENT (city = 'Paris' AND zip = '75001')",
+                                              new Object[][]{ new Object[]{ 17 } });
+    }
+
+    /**
+     * Same leak proof for the per-sstable row-level fallback ({@code QueryController#closeAndFallBackToRowLevel}):
+     * on a pre-GA (FA) sstable the ordinal probe opens nothing and the fallback intersects the plain per-sstable
+     * searches — a failure while searching a later sub-predicate must close the iterators the earlier
+     * sub-predicates already handed to the intersection builder.
+     */
+    @Test
+    public void testFallbackMidSearchFailureDoesNotLeakInputs() throws Throwable
+    {
+        SAIUtil.setCurrentVersion(Version.FA);
+        createPeopleTable();
+        createPathIndexes("values(people).city", "values(people).zip");
+
+        execute("INSERT INTO %s (k, people) VALUES (1, [" + person("Paris", "75001", 30) + "])");
+        execute("INSERT INTO %s (k, people) VALUES (2, [" + person("Paris", "11111", 25) + ", " + person("Lyon", "75001", 40) + "])");
+        flush();
+
+        // queries run at GA but the sstable index build predates ordinals: per-sstable row-level fallback
+        SAIUtil.setCurrentVersion(Version.NESTED_EARLIEST);
+
+        assertInjectedFailuresNeverLeakInputs("SELECT k FROM %s WHERE people CONTAINS ELEMENT (city = 'Paris' AND zip = '75001')",
+                                              new Object[][]{ new Object[]{ 1 } });
+    }
+
+    /**
+     * Runs the query once under close-tracking to count the inputs it opens (all of which must be closed when
+     * the query completes), then re-runs it once per open with an injected failure at exactly that open,
+     * asserting the query fails and every input opened before the failure is closed on the way out.
+     */
+    private void assertInjectedFailuresNeverLeakInputs(String query, Object[][] expectedRows) throws Throwable
+    {
+        TrackingIndexFileUtils tracking = new TrackingIndexFileUtils(Integer.MAX_VALUE);
+        IndexFileUtils.setOverrideInstance(tracking);
+        try
+        {
+            assertRowsIgnoringOrder(execute(query), expectedRows);
+        }
+        finally
+        {
+            IndexFileUtils.setOverrideInstance(null);
+        }
+        int totalOpens = tracking.closedFlags.size();
+        assertTrue("expected the nested query to open several inputs, opened " + totalOpens, totalOpens >= 4);
+        assertAllTrackedInputsClosed("clean run", tracking);
+
+        for (int n = 1; n <= totalOpens; n++)
+        {
+            tracking = new TrackingIndexFileUtils(n);
+            IndexFileUtils.setOverrideInstance(tracking);
+            Throwable failure = null;
+            try
+            {
+                execute(query);
+            }
+            catch (Throwable t)
+            {
+                failure = t;
+            }
+            finally
+            {
+                IndexFileUtils.setOverrideInstance(null);
+            }
+            assertNotNull("the query should fail when open " + n + " of " + totalOpens + " fails", failure);
+            assertAllTrackedInputsClosed("failing open " + n + " of " + totalOpens, tracking);
+        }
+    }
+
+    private static void assertAllTrackedInputsClosed(String stage, TrackingIndexFileUtils tracking)
+    {
+        for (int i = 0; i < tracking.closedFlags.size(); i++)
+            assertTrue(stage + ": input " + (i + 1) + " of " + tracking.closedFlags.size() + " was leaked",
+                       tracking.closedFlags.get(i).get());
+    }
+
+    /**
+     * An {@link IndexFileUtils} override that tracks the close state of every input it opens and fails the n-th
+     * open, to exercise the partial-assembly cleanup of the nested per-element iterator
+     * (same seam as {@code AggregationPushdownTest.TrackingIndexFileUtils}).
+     */
+    private static class TrackingIndexFileUtils extends IndexFileUtils
+    {
+        private final List<AtomicBoolean> closedFlags = new ArrayList<>();
+        private final int failOnNthOpen;
+        private int opens = 0;
+
+        TrackingIndexFileUtils(int failOnNthOpen)
+        {
+            super(IndexFileUtils.DEFAULT_WRITER_OPTION);
+            this.failOnNthOpen = failOnNthOpen;
+        }
+
+        @Override
+        public synchronized IndexInputReader openInput(FileHandle handle)
+        {
+            if (++opens == failOnNthOpen)
+                throw new RuntimeException("injected openInput failure");
+            RandomAccessReader reader = handle.createReader();
+            AtomicBoolean closed = new AtomicBoolean();
+            closedFlags.add(closed);
+            return IndexInputReader.create(reader, () -> closed.set(true));
         }
     }
 }
