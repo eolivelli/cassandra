@@ -161,6 +161,111 @@ public class AggregationPushdownExactTest extends SAITester
         }
     }
 
+    /**
+     * The metric-column analog of {@link #testFuzzInterleavedMutations}: randomized interleavings of inserts,
+     * metric-only overwrites (a row's price changes between sstables while its category posting stays in an older
+     * segment: THE critical stale-COLUMN_VALUES case), group moves, metric nulls, deletes, flushes and compactions,
+     * continuously comparing the pushdown metric aggregates ({@code sum}/{@code avg}/{@code min}/{@code max}/
+     * {@code count}) against mode {@code 'rows'} (the native CQL aggregates over the real rows).
+     */
+    @Test
+    public void testFuzzMetricOverwrites()
+    {
+        org.apache.cassandra.index.sai.SAIUtil.setCurrentVersion(org.apache.cassandra.index.sai.disk.format.Version.AGGREGATION_EARLIEST);
+        try
+        {
+            String selection = "SELECT category, count(*), count(price), sum(price), avg(price), min(price), max(price) FROM %s";
+            long[] seeds = { 7L, 4242L, 20260703L };
+            for (long seed : seeds)
+            {
+                createTable("CREATE TABLE %s (pk int, ck int, category text, price int, PRIMARY KEY (pk, ck))");
+                createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+                createIndex("CREATE CUSTOM INDEX ON %s(price) USING 'StorageAttachedIndex'");
+                disableCompaction();
+
+                Random random = new Random(seed);
+                int verified = 0;
+                for (int op = 0; op < 140; op++)
+                {
+                    int pk = random.nextInt(24);
+                    int ck = random.nextInt(3);
+                    int kind = random.nextInt(100);
+                    if (kind < 35)
+                    {
+                        // insert or full overwrite (row may move between groups, price changes)
+                        execute("INSERT INTO %s (pk, ck, category, price) VALUES (?, ?, ?, ?)",
+                                pk, ck, "cat" + random.nextInt(5), random.nextInt(2001) - 1000);
+                    }
+                    else if (kind < 55)
+                    {
+                        // metric-only overwrite: the category posting (if any) stays in its original source while
+                        // a newer source carries the new price - stale COLUMN_VALUES entries must not be used
+                        execute("UPDATE %s SET price = ? WHERE pk = ? AND ck = ?",
+                                random.nextInt(2001) - 1000, pk, ck);
+                    }
+                    else if (kind < 62)
+                    {
+                        // metric null-out: the row stays in its group but must leave sum/avg/min/max/count(price)
+                        execute("UPDATE %s SET price = null WHERE pk = ? AND ck = ?", pk, ck);
+                    }
+                    else if (kind < 70)
+                    {
+                        execute("DELETE FROM %s WHERE pk = ? AND ck = ?", pk, ck);
+                    }
+                    else if (kind < 75)
+                    {
+                        execute("DELETE FROM %s WHERE pk = ?", pk);
+                    }
+                    else if (kind < 88)
+                    {
+                        flush();
+                    }
+                    else if (kind < 92)
+                    {
+                        compact();
+                    }
+
+                    if (op % 12 == 11)
+                    {
+                        assertMetricAgreement(selection);
+                        verified++;
+                    }
+                }
+                assertMetricAgreement(selection);
+                assertThat(verified).isGreaterThan(5);
+            }
+        }
+        finally
+        {
+            org.apache.cassandra.index.sai.SAIUtil.resetCurrentVersion();
+        }
+    }
+
+    /** Asserts pushdown metric aggregates byte-for-byte equal to the native mode 'rows' fold. */
+    private void assertMetricAgreement(String selection)
+    {
+        UntypedResultSet pushdown = execute(selection + " GROUP BY category" + MODE_EXACT);
+        UntypedResultSet reference = execute(selection + " GROUP BY category" + MODE_ROWS);
+        assertThat(materialize(pushdown)).isEqualTo(materialize(reference));
+    }
+
+    private static java.util.List<java.util.List<java.nio.ByteBuffer>> materialize(UntypedResultSet resultSet)
+    {
+        java.util.List<java.util.List<java.nio.ByteBuffer>> rows = new java.util.ArrayList<>();
+        int columns = resultSet.metadata().size();
+        for (UntypedResultSet.Row row : resultSet)
+        {
+            java.util.List<java.nio.ByteBuffer> values = new java.util.ArrayList<>(columns);
+            for (int i = 0; i < columns; i++)
+            {
+                String name = resultSet.metadata().get(i).name.toString();
+                values.add(row.has(name) ? row.getBytes(name) : null);
+            }
+            rows.add(values);
+        }
+        return rows;
+    }
+
     @Test
     public void testProveCleanFastPathAppendOnly()
     {

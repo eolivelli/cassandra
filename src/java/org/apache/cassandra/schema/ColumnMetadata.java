@@ -115,6 +115,16 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static final ColumnIdentifier SYNTHETIC_FACET_ORDINAL_ID = ColumnIdentifier.getInterned("+:!facet_ordinal", true);
 
     /**
+     * Name prefix of the synthetic columns used by SAI partial-aggregate pushdown to ship the per-group partial
+     * aggregates ({@code blob}-encoded non-null count, sum and min/max, see
+     * {@code org.apache.cassandra.index.sai.aggregation.GroupMetrics.Partial}) of the i-th metric column
+     * ({@code sum(price)}, {@code avg(price)}, ...) from the replicas to the coordinator. The full column name is
+     * {@code +:!group_metrics_<i>} where {@code <i>} is the index of the metric column in the pushdown
+     * specification's metric column list; the synthetic source column is the metric column itself.
+     */
+    public static final String SYNTHETIC_GROUP_METRICS_PREFIX = "+:!group_metrics_";
+
+    /**
      * Whether this is a dropped column.
      */
     private final boolean isDropped;
@@ -238,6 +248,20 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static ColumnMetadata syntheticFacetOrdinalColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
     {
         return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_FACET_ORDINAL_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
+    }
+
+    /**
+     * Creates the synthetic column carrying the per-group partial aggregates of the {@code ordinal}-th metric
+     * column of a SAI partial-aggregate pushdown (see {@link #SYNTHETIC_GROUP_METRICS_PREFIX}).
+     *
+     * @param sourceColumn the metric column the partial aggregates are computed from
+     * @param type the type of the partial values (a {@code blob}-compatible type)
+     * @param ordinal the index of the metric column in the pushdown specification's metric column list
+     */
+    public static ColumnMetadata syntheticGroupMetricsColumn(ColumnMetadata sourceColumn, AbstractType<?> type, int ordinal)
+    {
+        ColumnIdentifier name = ColumnIdentifier.getInterned(SYNTHETIC_GROUP_METRICS_PREFIX + ordinal, true);
+        return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, name, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
     }
 
     /**

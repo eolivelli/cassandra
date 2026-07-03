@@ -159,7 +159,7 @@ public abstract class AggregationSpecification
      */
     public static AggregationSpecification.Factory aggregateByIndexedColumnFactory(final ColumnMetadata column)
     {
-        return options -> new AggregateByIndexedColumn(column, false, 0, false, 0);
+        return options -> new AggregateByIndexedColumn(column, Collections.emptyList(), false, 0, false, 0);
     }
 
     /**
@@ -181,7 +181,24 @@ public abstract class AggregationSpecification
                                                                                            final boolean exactStaleness,
                                                                                            final int maxConflictRows)
     {
-        return options -> new AggregateByIndexedColumn(column, true, maxGroups, exactStaleness, maxConflictRows);
+        return aggregateByIndexedColumnPushdownFactory(column, Collections.emptyList(), maxGroups, exactStaleness, maxConflictRows);
+    }
+
+    /**
+     * Variant of {@link #aggregateByIndexedColumnPushdownFactory(ColumnMetadata, int, boolean, int)} for pushdown
+     * aggregations that also compute per-group partial aggregates ({@code sum}/{@code avg}/{@code min}/{@code max}/
+     * {@code count}) of numeric SAI-indexed <em>metric</em> columns different from the grouped column, from the
+     * {@code COLUMN_VALUES} forward index of those columns' indexes.
+     *
+     * @param metricColumns the distinct metric columns, in synthetic-column ordinal order
+     */
+    public static AggregationSpecification.Factory aggregateByIndexedColumnPushdownFactory(final ColumnMetadata column,
+                                                                                           final List<ColumnMetadata> metricColumns,
+                                                                                           final int maxGroups,
+                                                                                           final boolean exactStaleness,
+                                                                                           final int maxConflictRows)
+    {
+        return options -> new AggregateByIndexedColumn(column, metricColumns, true, maxGroups, exactStaleness, maxConflictRows);
     }
 
     /**
@@ -248,6 +265,16 @@ public abstract class AggregationSpecification
     public ColumnMetadata groupedColumn()
     {
         return null;
+    }
+
+    /**
+     * @return for pushdown {@link Kind#AGGREGATE_BY_INDEXED_COLUMN} specifications, the distinct metric columns
+     * (numeric SAI-indexed columns different from the grouped column) whose per-group partial aggregates the
+     * replicas must compute, in synthetic-column ordinal order; an empty list otherwise.
+     */
+    public List<ColumnMetadata> metricColumns()
+    {
+        return Collections.emptyList();
     }
 
     /**
@@ -369,7 +396,14 @@ public abstract class AggregationSpecification
          */
         private final int maxConflictRows;
 
+        /**
+         * The distinct metric columns whose per-group partial aggregates the replicas must compute from the
+         * {@code COLUMN_VALUES} forward index, in synthetic-column ordinal order (pushdown only, may be empty).
+         */
+        private final ImmutableList<ColumnMetadata> metricColumns;
+
         public AggregateByIndexedColumn(ColumnMetadata column,
+                                        List<ColumnMetadata> metricColumns,
                                         boolean pushdown,
                                         int maxGroups,
                                         boolean exactStaleness,
@@ -377,6 +411,7 @@ public abstract class AggregationSpecification
         {
             super(Kind.AGGREGATE_BY_INDEXED_COLUMN);
             this.column = column;
+            this.metricColumns = ImmutableList.copyOf(metricColumns);
             this.pushdown = pushdown;
             this.maxGroups = maxGroups;
             this.exactStaleness = exactStaleness;
@@ -411,6 +446,12 @@ public abstract class AggregationSpecification
         public ColumnMetadata groupedColumn()
         {
             return column;
+        }
+
+        @Override
+        public List<ColumnMetadata> metricColumns()
+        {
+            return metricColumns;
         }
 
         @Override
@@ -522,12 +563,21 @@ public abstract class AggregationSpecification
                     // feature notes: mixed-mode clusters are not supported for this query kind yet.
                     AggregateByIndexedColumn indexedSpec = (AggregateByIndexedColumn) aggregationSpec;
                     ByteBufferUtil.writeWithShortLength(indexedSpec.column.name.bytes, out);
-                    // flags: bit 0 = pushdown, bit 1 = exact staleness (verify possibly-stale postings)
-                    out.writeByte((indexedSpec.pushdown ? 1 : 0) | (indexedSpec.exactStaleness ? 2 : 0));
+                    // flags: bit 0 = pushdown, bit 1 = exact staleness (verify possibly-stale postings),
+                    // bit 2 = the pushdown also aggregates metric columns (sum/avg/min/max/count over other columns)
+                    out.writeByte((indexedSpec.pushdown ? 1 : 0)
+                                  | (indexedSpec.exactStaleness ? 2 : 0)
+                                  | (indexedSpec.metricColumns.isEmpty() ? 0 : 4));
                     if (indexedSpec.pushdown)
                         out.writeUnsignedVInt32(indexedSpec.maxGroups);
                     if (indexedSpec.exactStaleness)
                         out.writeUnsignedVInt32(indexedSpec.maxConflictRows);
+                    if (!indexedSpec.metricColumns.isEmpty())
+                    {
+                        out.writeUnsignedVInt32(indexedSpec.metricColumns.size());
+                        for (ColumnMetadata metricColumn : indexedSpec.metricColumns)
+                            ByteBufferUtil.writeWithShortLength(metricColumn.name.bytes, out);
+                    }
                     break;
                 case FACETS:
                     // Note: like AGGREGATE_BY_INDEXED_COLUMN above, this new kind is serialized unconditionally
@@ -576,9 +626,25 @@ public abstract class AggregationSpecification
                     int flags = in.readUnsignedByte();
                     boolean pushdown = (flags & 1) != 0;
                     boolean exactStaleness = (flags & 2) != 0;
+                    boolean hasMetricColumns = (flags & 4) != 0;
                     int maxGroups = pushdown ? in.readUnsignedVInt32() : 0;
                     int maxConflictRows = exactStaleness ? in.readUnsignedVInt32() : 0;
-                    return new AggregateByIndexedColumn(column, pushdown, maxGroups, exactStaleness, maxConflictRows);
+                    List<ColumnMetadata> metricColumns = Collections.emptyList();
+                    if (hasMetricColumns)
+                    {
+                        int metricCount = in.readUnsignedVInt32();
+                        metricColumns = new ArrayList<>(metricCount);
+                        for (int i = 0; i < metricCount; i++)
+                        {
+                            ByteBuffer metricName = ByteBufferUtil.readWithShortLength(in);
+                            ColumnMetadata metricColumn = metadata.getColumn(metricName);
+                            if (metricColumn == null)
+                                throw new IOException(String.format("Unknown metric column %s in GROUP BY aggregation specification for table %s",
+                                                                    UTF8Type.instance.getString(metricName), metadata));
+                            metricColumns.add(metricColumn);
+                        }
+                    }
+                    return new AggregateByIndexedColumn(column, metricColumns, pushdown, maxGroups, exactStaleness, maxConflictRows);
                 case FACETS:
                     int facetCount = in.readUnsignedVInt32();
                     List<ColumnMetadata> facetColumns = new ArrayList<>(facetCount);
@@ -625,6 +691,12 @@ public abstract class AggregationSpecification
                         size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxGroups);
                     if (indexedSpec.exactStaleness)
                         size += TypeSizes.sizeofUnsignedVInt(indexedSpec.maxConflictRows);
+                    if (!indexedSpec.metricColumns.isEmpty())
+                    {
+                        size += TypeSizes.sizeofUnsignedVInt(indexedSpec.metricColumns.size());
+                        for (ColumnMetadata metricColumn : indexedSpec.metricColumns)
+                            size += ByteBufferUtil.serializedSizeWithShortLength(metricColumn.name.bytes);
+                    }
                     break;
                 case FACETS:
                     Facets facetsSpec = (Facets) aggregationSpec;

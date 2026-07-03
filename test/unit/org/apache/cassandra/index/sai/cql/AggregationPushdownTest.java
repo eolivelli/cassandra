@@ -500,18 +500,22 @@ public class AggregationPushdownTest extends SAITester
         createTableAndIndexes();
         execute("INSERT INTO %s (pk, ck, category, vendor, price) VALUES (1, 1, 'a', 'v1', 1)");
 
-        // Aggregates over other columns are not supported by mode 'index' (they need row values), with an error
-        // pointing at mode 'rows'
-        for (String selection : new String[]{ "sum(price)", "avg(price)", "min(price)", "max(price)", "count(price)", "min(vendor)" })
+        // Aggregates over numeric SAI-indexed columns ARE supported by mode 'index' (via the COLUMN_VALUES forward
+        // index / row resolution; see AggregationPushdownMetricsTest for the full coverage). The single row has
+        // price = 1 (an int).
+        for (String selection : new String[]{ "sum(price)", "avg(price)", "min(price)", "max(price)" })
         {
-            assertThatThrownBy(() -> execute("SELECT category, " + selection + " FROM %s GROUP BY category" + MODE_INDEX))
-                .isInstanceOf(InvalidRequestException.class)
-                .hasMessageContaining("mode 'index' only supports")
-                .hasMessageContaining("mode 'rows'");
-
-            // ... while mode 'rows' supports them
-            execute("SELECT category, " + selection + " FROM %s GROUP BY category" + MODE_ROWS);
+            assertRows(execute("SELECT category, " + selection + " FROM %s GROUP BY category" + MODE_INDEX),
+                       row("a", 1));
         }
+        assertRows(execute("SELECT category, count(price) FROM %s GROUP BY category" + MODE_INDEX), row("a", 1L));
+
+        // ... while aggregates over non-numeric columns are not eligible, with an error pointing at mode 'rows'
+        assertThatThrownBy(() -> execute("SELECT category, min(vendor) FROM %s GROUP BY category" + MODE_INDEX))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("not eligible")
+            .hasMessageContaining("mode 'rows'");
+        execute("SELECT category, min(vendor) FROM %s GROUP BY category" + MODE_ROWS);
 
         // Non-aggregated other columns are not supported either (Mode R returns the first row of each group)
         assertThatThrownBy(() -> execute("SELECT category, pk, count(*) FROM %s GROUP BY category" + MODE_INDEX))

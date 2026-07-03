@@ -121,6 +121,7 @@ import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -138,11 +139,15 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
 import org.apache.cassandra.index.sai.aggregation.AggregationPushdownPlan;
+import org.apache.cassandra.index.sai.aggregation.GroupMetrics;
 import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
+import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
@@ -220,8 +225,18 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         "(e.g. text or ascii); use mode 'rows' for other types";
     public static final String AGGREGATION_PUSHDOWN_UNSUPPORTED_SELECTION_ERROR =
         "aggregation_options mode 'index' only supports selecting the grouped column, count(*), count(<grouped " +
-        "column>), min(<grouped column>) and max(<grouped column>); '%s' is not supported. Use mode 'rows' for " +
-        "other aggregates";
+        "column>), min(<grouped column>), max(<grouped column>) and sum/avg/min/max/count of a numeric SAI-indexed " +
+        "column; '%s' is not supported. Use mode 'rows' for other aggregates";
+    public static final String AGGREGATION_PUSHDOWN_METRIC_NOT_INDEXED_ERROR =
+        "aggregation_options mode 'index' can only compute %s if column %s has a SAI index carrying the " +
+        "COLUMN_VALUES forward index; create a StorageAttachedIndex on it or use mode 'rows'";
+    public static final String AGGREGATION_PUSHDOWN_METRIC_TYPE_ERROR =
+        "aggregation_options mode 'index' cannot compute %s: column %s of type %s is not eligible for the " +
+        "COLUMN_VALUES forward index, which requires a non-collection numeric type whose index encoding fits in " +
+        "8 bytes (decimal, varint, collections and analyzed columns are excluded). Use mode 'rows'";
+    public static final String AGGREGATION_PUSHDOWN_METRIC_SUM_TYPE_ERROR =
+        "aggregation_options mode 'index' only supports sum() and avg() over int, bigint, float and double " +
+        "columns; column %s is of type %s. Use mode 'rows'";
     public static final String AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR =
         "aggregation_options mode 'index' does not support WHERE restrictions other than token range restrictions " +
         "on the partition key; use mode 'rows' for restricted queries";
@@ -731,13 +746,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     }
 
     /**
-     * Returns a copy of the given column filter that also selects the synthetic column used by partial-aggregate
-     * pushdown to ship the per-group partial counts from the replicas to the coordinator.
+     * Returns a copy of the given column filter that also selects the synthetic columns used by partial-aggregate
+     * pushdown to ship the per-group partials from the replicas to the coordinator: the partial count column and,
+     * when the pushdown aggregates metric columns ({@code sum(price)} etc.), one blob column per metric column.
      */
-    private static ColumnFilter addSyntheticGroupCountColumn(ColumnFilter columnFilter, ColumnMetadata groupedColumn)
+    private static ColumnFilter addSyntheticPushdownColumns(ColumnFilter columnFilter, AggregationSpecification aggregationSpec)
     {
-        ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(groupedColumn, LongType.instance);
+        ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(aggregationSpec.groupedColumn(), LongType.instance);
         RegularAndStaticColumns queried = columnFilter.queriedColumns().mergeTo(RegularAndStaticColumns.of(countColumn));
+        List<ColumnMetadata> metricColumns = aggregationSpec.metricColumns();
+        for (int m = 0; m < metricColumns.size(); m++)
+        {
+            ColumnMetadata metricsColumn = ColumnMetadata.syntheticGroupMetricsColumn(metricColumns.get(m), BytesType.instance, m);
+            queried = queried.mergeTo(RegularAndStaticColumns.of(metricsColumn));
+        }
         return ColumnFilter.selection(queried);
     }
 
@@ -767,7 +789,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         // the response rows, which must therefore be part of the column filter of the command (the same way the
         // synthetic +score column of ANN queries is).
         if (isAggregationPushdown(aggregationSpec))
-            columnFilter = addSyntheticGroupCountColumn(columnFilter, aggregationSpec.groupedColumn());
+            columnFilter = addSyntheticPushdownColumns(columnFilter, aggregationSpec);
 
         // Facet queries similarly ship their partials in the facet bucket columns plus two synthetic columns
         if (isFacets(aggregationSpec))
@@ -1584,8 +1606,19 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         ColumnMetadata groupedColumn = plan.groupedColumn();
         ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(groupedColumn, LongType.instance);
+        List<ColumnMetadata> metricColumns = plan.metricColumns();
+        ColumnMetadata[] metricsColumns = new ColumnMetadata[metricColumns.size()];
+        for (int m = 0; m < metricsColumns.length; m++)
+            metricsColumns[m] = ColumnMetadata.syntheticGroupMetricsColumn(metricColumns.get(m), BytesType.instance, m);
 
-        TreeMap<ByteBuffer, long[]> groups = new TreeMap<>(groupedColumn.type);
+        // Per group: [0] the reduced row count, [1] the reduced metric partials (when metrics are aggregated)
+        final class GroupPartials
+        {
+            long count;
+            final GroupMetrics.Partial[] metrics = GroupMetrics.newPartials(metricColumns);
+        }
+
+        TreeMap<ByteBuffer, GroupPartials> groups = new TreeMap<>(groupedColumn.type);
         long riskBits = 0;
         while (partitions.hasNext())
         {
@@ -1610,7 +1643,17 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                         continue;
                     }
 
-                    groups.computeIfAbsent(valueCell.buffer(), k -> new long[1])[0] += count;
+                    GroupPartials partials = groups.computeIfAbsent(valueCell.buffer(), k -> new GroupPartials());
+                    partials.count += count;
+                    for (int m = 0; m < metricsColumns.length; m++)
+                    {
+                        Cell<?> metricsCell = row.getCell(metricsColumns[m]);
+                        if (metricsCell == null)
+                            throw new IllegalStateException("Unexpected row without the group metric partials in a " +
+                                                            "pushdown aggregation response");
+                        partials.metrics[m].merge(GroupMetrics.Partial.deserialize(metricsCell.buffer(),
+                                                                                   metricColumns.get(m).type));
+                    }
 
                     if (groups.size() > plan.maxGroups())
                         throw invalidRequest(AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR, plan.maxGroups());
@@ -1624,25 +1667,60 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if ((riskBits & GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED) != 0)
             throw invalidRequest(AGGREGATION_PUSHDOWN_MAX_CONFLICT_ROWS_EXCEEDED_ERROR, plan.maxConflictRows());
 
+        if ((riskBits & GroupScanExecutor.MARKER_METRIC_COLUMN_VALUES_MISSING) != 0)
+            throw invalidRequest(GroupScanExecutor.METRIC_COLUMN_VALUES_REQUIRED_ERROR,
+                                 metricColumns.stream()
+                                              .map(column -> column.name.toCQLString())
+                                              .collect(Collectors.joining(", ")),
+                                 org.apache.cassandra.index.sai.disk.format.Version.AGGREGATION_EARLIEST);
+
         String tripwireWarning = GroupScanExecutor.tripwireWarning(riskBits);
         if (tripwireWarning != null)
             ClientWarn.instance.warn(tripwireWarning);
 
         List<List<ByteBuffer>> rows = new ArrayList<>(Math.min(groups.size(), Math.max(0, userLimit)));
-        for (Map.Entry<ByteBuffer, long[]> group : groups.entrySet())
+        for (Map.Entry<ByteBuffer, GroupPartials> group : groups.entrySet())
         {
             if (rows.size() >= userLimit)
                 break;
 
             List<ByteBuffer> row = new ArrayList<>(plan.outputs().size());
             for (AggregationPushdownPlan.Output output : plan.outputs())
-                row.add(output == AggregationPushdownPlan.Output.GROUP_VALUE
-                        ? group.getKey()
-                        : LongType.instance.decompose(group.getValue()[0]));
+                row.add(renderPushdownOutput(output, group.getKey(), group.getValue().count, group.getValue().metrics));
             rows.add(row);
         }
 
         return new ResultSet(getResultMetadata(), rows);
+    }
+
+    /**
+     * Renders one selected column of a pushdown aggregation from the reduced per-group partials, honoring the
+     * native CQL aggregate semantics (see {@link GroupMetrics.Partial}).
+     */
+    private static ByteBuffer renderPushdownOutput(AggregationPushdownPlan.Output output,
+                                                   ByteBuffer groupValue,
+                                                   long count,
+                                                   GroupMetrics.Partial[] metrics)
+    {
+        switch (output.kind)
+        {
+            case GROUP_VALUE:
+                return groupValue;
+            case COUNT:
+                return LongType.instance.decompose(count);
+            case METRIC_SUM:
+                return metrics[output.metricIndex].renderSum();
+            case METRIC_AVG:
+                return metrics[output.metricIndex].renderAvg();
+            case METRIC_MIN:
+                return metrics[output.metricIndex].renderMin();
+            case METRIC_MAX:
+                return metrics[output.metricIndex].renderMax();
+            case METRIC_COUNT:
+                return metrics[output.metricIndex].renderCount();
+            default:
+                throw new AssertionError("Unknown pushdown output kind: " + output.kind);
+        }
     }
 
     public static ByteBuffer[] getComponents(TableMetadata metadata, DecoratedKey dk)
@@ -1974,7 +2052,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 // per-group partial counts directly from the index structures (term dictionaries and postings)
                 // instead of streaming the matching rows. Mode 'rows'/'auto' keeps the row-fed "Mode R" execution.
                 if (aggregationOptions != null && aggregationOptions.mode == AggregationOptions.Mode.INDEX)
-                    aggregationPushdown = prepareAggregationPushdown(indexedGroupByColumn, selectables, aggregationOptions);
+                    aggregationPushdown = prepareAggregationPushdown(indexedGroupByColumn, selectables,
+                                                                     aggregationOptions, indexRegistry, indexHints);
 
                 orderings = Collections.singletonList(
                     new Ordering(new Ordering.SingleColumn(indexedGroupByColumn, Ordering.Direction.ASC),
@@ -2366,7 +2445,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
          */
         private AggregationPushdownPlan prepareAggregationPushdown(ColumnMetadata groupedColumn,
                                                                    List<Selectable> selectables,
-                                                                   AggregationOptions aggregationOptions)
+                                                                   AggregationOptions aggregationOptions,
+                                                                   IndexRegistry indexRegistry,
+                                                                   IndexHints indexHints)
         {
             checkFalse(parameters.isJson, AGGREGATION_PUSHDOWN_JSON_ERROR);
 
@@ -2378,9 +2459,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 checkTrue(relation.onToken(), AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
 
             List<AggregationPushdownPlan.Output> outputs = new ArrayList<>(selectables.size());
+            List<ColumnMetadata> metricColumns = new ArrayList<>();
             for (Selectable selectable : selectables)
             {
                 AggregationPushdownPlan.Output output = pushdownOutput(groupedColumn, selectable);
+                if (output == null)
+                    output = pushdownMetricOutput(groupedColumn, selectable, indexRegistry, indexHints, metricColumns);
                 if (output == null)
                     throw invalidRequest(AGGREGATION_PUSHDOWN_UNSUPPORTED_SELECTION_ERROR, selectable);
                 outputs.add(output);
@@ -2388,6 +2472,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             return new AggregationPushdownPlan(groupedColumn,
                                                outputs,
+                                               metricColumns,
                                                aggregationOptions.maxGroups,
                                                aggregationOptions.staleness == AggregationOptions.Staleness.EXACT,
                                                aggregationOptions.maxConflictRows);
@@ -2395,7 +2480,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         /**
          * Returns how the given selectable is rendered from a per-group {@code (group value, count)} partial, or
-         * {@code null} if it is not supported by partial-aggregate pushdown.
+         * {@code null} if it is not derivable from the grouped column's term dictionary alone (in which case
+         * {@link #pushdownMetricOutput} decides whether it is a supported metric aggregate).
          */
         private static AggregationPushdownPlan.Output pushdownOutput(ColumnMetadata groupedColumn, Selectable selectable)
         {
@@ -2430,6 +2516,85 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
 
         /**
+         * Returns how the given selectable is rendered from the per-group partials of a <em>metric</em> column (a
+         * numeric SAI-indexed column different from the grouped column): {@code sum}/{@code avg}/{@code min}/
+         * {@code max}/{@code count} computed replica-side by joining the group postings against the metric column's
+         * {@code COLUMN_VALUES} forward index. Returns {@code null} if the selectable has no metric aggregate shape,
+         * and fails with a clear error if it does but the metric column is not eligible (no SAI index, a type
+         * excluded from {@code COLUMN_VALUES}, or a non-summable type for {@code sum}/{@code avg}).
+         */
+        private static AggregationPushdownPlan.Output pushdownMetricOutput(ColumnMetadata groupedColumn,
+                                                                           Selectable selectable,
+                                                                           IndexRegistry indexRegistry,
+                                                                           IndexHints indexHints,
+                                                                           List<ColumnMetadata> metricColumns)
+        {
+            if (!(selectable instanceof WithFunction))
+                return null;
+
+            WithFunction withFunction = (WithFunction) selectable;
+            if (withFunction.args.size() != 1 || !(withFunction.args.get(0) instanceof ColumnMetadata))
+                return null;
+
+            FunctionName name = withFunction.function.name();
+            AggregationPushdownPlan.Output.Kind kind;
+            if (name.equalsNativeFunction(FunctionName.nativeFunction("sum")))
+                kind = AggregationPushdownPlan.Output.Kind.METRIC_SUM;
+            else if (name.equalsNativeFunction(FunctionName.nativeFunction("avg")))
+                kind = AggregationPushdownPlan.Output.Kind.METRIC_AVG;
+            else if (name.equalsNativeFunction(FunctionName.nativeFunction("min")))
+                kind = AggregationPushdownPlan.Output.Kind.METRIC_MIN;
+            else if (name.equalsNativeFunction(FunctionName.nativeFunction("max")))
+                kind = AggregationPushdownPlan.Output.Kind.METRIC_MAX;
+            else if (name.equalsNativeFunction(FunctionName.nativeFunction("count")))
+                kind = AggregationPushdownPlan.Output.Kind.METRIC_COUNT;
+            else
+                return null;
+
+            ColumnMetadata metricColumn = (ColumnMetadata) withFunction.args.get(0);
+
+            // The metric column values are read from the COLUMN_VALUES forward index of the column's own SAI index,
+            // so it must have one, and the writer's eligibility predicate must hold for it (numeric non-collection
+            // types whose index encoding fits in 8 bytes; decimal/varint/analyzed columns are excluded).
+            IndexContext metricContext = saiIndexContextFor(metricColumn, indexRegistry, indexHints);
+            if (metricContext == null)
+                throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_NOT_INDEXED_ERROR,
+                                     selectable, metricColumn.name.toCQLString());
+            if (!V9OnDiskFormat.supportsColumnValues(metricContext))
+                throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_TYPE_ERROR,
+                                     selectable, metricColumn.name.toCQLString(), metricColumn.type.asCQL3Type());
+
+            // sum/avg additionally require a fixed-width numeric type with native sum semantics
+            if ((kind == AggregationPushdownPlan.Output.Kind.METRIC_SUM
+                 || kind == AggregationPushdownPlan.Output.Kind.METRIC_AVG)
+                && GroupMetrics.Kind.of(metricColumn.type) == GroupMetrics.Kind.ORDER_ONLY)
+                throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_SUM_TYPE_ERROR,
+                                     metricColumn.name.toCQLString(), metricColumn.type.asCQL3Type());
+
+            int metricIndex = metricColumns.indexOf(metricColumn);
+            if (metricIndex < 0)
+            {
+                metricIndex = metricColumns.size();
+                metricColumns.add(metricColumn);
+            }
+            return AggregationPushdownPlan.Output.metric(kind, metricIndex);
+        }
+
+        /**
+         * Returns the {@link IndexContext} of the SAI index on the given column, or {@code null} if the column has
+         * no (non-excluded) SAI index.
+         */
+        private static IndexContext saiIndexContextFor(ColumnMetadata column, IndexRegistry indexRegistry, IndexHints indexHints)
+        {
+            for (Index index : indexRegistry.listNotExcludedIndexes(indexHints))
+            {
+                if (index instanceof StorageAttachedIndex && index.dependsOn(column))
+                    return ((StorageAttachedIndex) index).getIndexContext();
+            }
+            return null;
+        }
+
+        /**
          * Creates the {@code AggregationSpecification.Factory} used to make the aggregates.
          *
          * @param metadata the table metadata
@@ -2452,6 +2617,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             if (aggregationPushdown != null)
                 return AggregationSpecification.aggregateByIndexedColumnPushdownFactory(indexedGroupByColumn,
+                                                                                        aggregationPushdown.metricColumns(),
                                                                                         aggregationPushdown.maxGroups(),
                                                                                         aggregationPushdown.exactStaleness(),
                                                                                         aggregationPushdown.maxConflictRows());

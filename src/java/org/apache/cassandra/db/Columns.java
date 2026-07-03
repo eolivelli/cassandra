@@ -558,8 +558,17 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
                     boolean isScore = name.equals(ColumnMetadata.SYNTHETIC_SCORE_ID.bytes);
                     boolean isGroupCount = name.equals(ColumnMetadata.SYNTHETIC_GROUP_COUNT_ID.bytes);
                     boolean isFacetOrdinal = name.equals(ColumnMetadata.SYNTHETIC_FACET_ORDINAL_ID.bytes);
+                    // The group-metrics synthetic columns carry the ordinal of their metric column in their name:
+                    // +:!group_metrics_<i> (see ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX)
+                    int groupMetricsOrdinal = -1;
                     if (!isScore && !isGroupCount && !isFacetOrdinal)
-                        throw new IllegalStateException("Unknown synthetic column " + UTF8Type.instance.getString(name));
+                    {
+                        String nameString = UTF8Type.instance.getString(name);
+                        if (nameString.startsWith(ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX))
+                            groupMetricsOrdinal = Integer.parseInt(nameString.substring(ColumnMetadata.SYNTHETIC_GROUP_METRICS_PREFIX.length()));
+                        else
+                            throw new IllegalStateException("Unknown synthetic column " + nameString);
+                    }
 
                     ColumnMetadata sourceColumn = metadata.getColumn(sourceColumnName);
                     if (sourceColumn == null)
@@ -572,7 +581,9 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
 
                     ColumnMetadata column = isScore ? ColumnMetadata.syntheticScoreColumn(sourceColumn, type)
                                                     : isFacetOrdinal ? ColumnMetadata.syntheticFacetOrdinalColumn(sourceColumn, type)
-                                                                     : ColumnMetadata.syntheticGroupCountColumn(sourceColumn, type);
+                                                                     : groupMetricsOrdinal >= 0
+                                                                       ? ColumnMetadata.syntheticGroupMetricsColumn(sourceColumn, type, groupMetricsOrdinal)
+                                                                       : ColumnMetadata.syntheticGroupCountColumn(sourceColumn, type);
                     builder.add(column);
                 }
 

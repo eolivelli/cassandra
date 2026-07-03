@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,7 @@ import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
+import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.BTreeRow;
@@ -65,6 +67,9 @@ import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.TermsIterator;
+import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.ColumnValuesReader;
 import org.apache.cassandra.index.sai.disk.v1.InvertedIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v1.Segment;
 import org.apache.cassandra.index.sai.memory.MemoryIndex;
@@ -141,6 +146,12 @@ public class GroupScanExecutor
         "Index-computed aggregations are only supported for partition range queries";
     public static final String UNSUPPORTED_INDEX_ERROR =
         "Index-computed aggregations require a non-analyzed literal SAI index on the grouped column";
+    public static final String METRIC_INDEX_REQUIRED_ERROR =
+        "Index-computed aggregates over column %s require a SAI index on that column";
+    public static final String METRIC_COLUMN_VALUES_REQUIRED_ERROR =
+        "Index-computed aggregates over column %s require every index segment to carry the COLUMN_VALUES forward " +
+        "index, which is only written at SAI version '%s' (Version.AGGREGATION_EARLIEST) or later; rebuild the " +
+        "index at a supporting version or use aggregation_options mode 'rows'";
     public static final String STALENESS_TRIPWIRE_WARNING =
         "Index-computed aggregation (aggregation_options mode 'index') is reading from %s. With staleness " +
         "'assume_immutable' the per-group counts may over-count if any row was ever updated, deleted or expired; " +
@@ -162,6 +173,13 @@ public class GroupScanExecutor
      * mode 'rows'.
      */
     public static final long MARKER_MAX_CONFLICT_ROWS_EXCEEDED = 8;
+    /**
+     * Marker bit: a metric column's index has segments without the {@code COLUMN_VALUES} forward index (written
+     * before {@link Version#AGGREGATION_EARLIEST}), so the metric aggregates cannot be computed from the index.
+     * The coordinator fails the query with a clear error naming the requirement (a replica-side exception would
+     * surface as an opaque read failure through the distributed read path).
+     */
+    public static final long MARKER_METRIC_COLUMN_VALUES_MISSING = 16;
 
     /** Number of exact-staleness scans that were proven clean and used pure index math (no row was read). */
     private static final LongAdder exactCleanScans = new LongAdder();
@@ -241,12 +259,15 @@ public class GroupScanExecutor
         AbstractBounds<PartitionPosition> keyRange = ((PartitionRangeReadCommand) command).dataRange().keyRange();
         boolean unrestricted = keyRange.left.isMinimum() && keyRange.right.isMinimum();
         int maxGroups = spec.maxGroups() > 0 ? spec.maxGroups() : AggregationOptions.DEFAULT_MAX_GROUPS;
+        int maxConflictRows = spec.maxConflictRows() > 0 ? spec.maxConflictRows()
+                                                         : AggregationOptions.DEFAULT_MAX_CONFLICT_ROWS;
+        List<ColumnMetadata> metricColumns = spec.metricColumns();
 
         QueryView view = controller.getQueryView(context);
         StalenessDetector.Analysis analysis = StalenessDetector.analyze(view);
 
         long riskBits = 0;
-        ConflictSink conflicts = null;
+        ConflictSink stalenessSink = null;
         if (spec.exactStaleness())
         {
             // Exact mode: when the view is provably clean, pure index math is exact and nothing else is needed.
@@ -258,9 +279,7 @@ public class GroupScanExecutor
             else
             {
                 exactConflictScans.increment();
-                int maxConflictRows = spec.maxConflictRows() > 0 ? spec.maxConflictRows()
-                                                                 : AggregationOptions.DEFAULT_MAX_CONFLICT_ROWS;
-                conflicts = new ConflictSink(maxConflictRows);
+                stalenessSink = new ConflictSink(maxConflictRows);
             }
         }
         else
@@ -268,6 +287,33 @@ public class GroupScanExecutor
             // assume_immutable: no verification, only the tripwire warning
             riskBits = analysis.riskBits();
         }
+
+        // Metric aggregation over other columns (sum/avg/min/max/count): join the postings against the metric
+        // columns' COLUMN_VALUES forward indexes for sstable rows. Memtables have no COLUMN_VALUES, so all memtable
+        // postings are diverted to the reconciled-row resolution path instead (the simplest correct choice: the
+        // memtable is in-memory and small, and the resolution path reads the newest value of every column).
+        MetricJoin metricJoin = null;
+        if (!metricColumns.isEmpty())
+        {
+            try
+            {
+                metricJoin = new MetricJoin(controller, metricColumns);
+            }
+            catch (MissingColumnValuesException e)
+            {
+                // Ship the failure as a marker row: the coordinator renders the clear validation error (a
+                // replica-side exception would surface as an opaque read failure through the distributed read path)
+                return buildPartitions(command, context, metricColumns, Collections.emptyList(),
+                                       riskBits | MARKER_METRIC_COLUMN_VALUES_MISSING);
+            }
+        }
+        ConflictSink memtableDivert = null;
+        if (metricJoin != null && view.memtableIndexes.stream().anyMatch(index -> !index.isEmpty()))
+            memtableDivert = stalenessSink != null ? stalenessSink : new ConflictSink(maxConflictRows);
+
+        // All diverted keys (possibly-stale postings and, in metric scans, memtable postings) end up in a single
+        // sink: they are deduplicated and resolved through the reconciling read path exactly once each.
+        ConflictSink conflicts = stalenessSink != null ? stalenessSink : memtableDivert;
 
         List<CloseableIterator<TermCount>> sources = new ArrayList<>();
         List<TermCount> groups;
@@ -277,7 +323,7 @@ public class GroupScanExecutor
             {
                 if (!memtableIndex.isEmpty())
                     sources.add(new MemtableTermCountIterator(memtableIndex, keyRange, unrestricted, queryContext,
-                                                              analysis, conflicts));
+                                                              analysis, stalenessSink, memtableDivert));
             }
 
             for (SSTableIndex sstableIndex : view.sstableIndexes)
@@ -286,7 +332,8 @@ public class GroupScanExecutor
                 {
                     if (segment.intersects(keyRange))
                         sources.add(new SegmentTermCountIterator(sstableIndex, segment, keyRange, unrestricted,
-                                                                 queryContext, analysis, conflicts));
+                                                                 queryContext, analysis, stalenessSink,
+                                                                 metricJoin, metricColumns));
                 }
             }
 
@@ -295,6 +342,7 @@ public class GroupScanExecutor
         finally
         {
             FileUtils.closeQuietly(sources);
+            FileUtils.closeQuietly(metricJoin);
         }
 
         if (groups.size() > maxGroups)
@@ -314,7 +362,7 @@ public class GroupScanExecutor
         else if (conflicts != null && !conflicts.keys.isEmpty())
         {
             groups = resolveConflicts(controller, command, queryContext, executionController, context,
-                                      conflicts.keys, groups);
+                                      metricColumns, conflicts.keys, groups);
             if (groups.size() > maxGroups)
             {
                 groups = Collections.emptyList();
@@ -322,7 +370,101 @@ public class GroupScanExecutor
             }
         }
 
-        return buildPartitions(command, context, groups, riskBits);
+        return buildPartitions(command, context, metricColumns, groups, riskBits);
+    }
+
+    /**
+     * Resolves, per metric column, the per-sstable {@code COLUMN_VALUES} forward indexes used to join group
+     * postings (sstable row ids) with the metric column values of the same sstable. The metric columns' index
+     * files are reached through their own {@link IndexContext} (via {@link QueryController#indexContextFor}) and
+     * {@link QueryView}, exactly like the facet scans reach the bucket columns' indexes.
+     */
+    static final class MetricJoin implements java.io.Closeable
+    {
+        private final List<ColumnMetadata> columns;
+        /** Per metric column, the metric index segments of each sstable of the metric column's query view. */
+        private final List<Map<Object, List<Segment>>> segmentsPerColumn;
+        /** Lazily opened forward-index readers, keyed by metric index segment. */
+        private final Map<Segment, ColumnValuesReader> readers = new HashMap<>();
+
+        MetricJoin(QueryController controller, List<ColumnMetadata> columns)
+        {
+            this.columns = columns;
+            this.segmentsPerColumn = new ArrayList<>(columns.size());
+            for (ColumnMetadata column : columns)
+            {
+                IndexContext metricContext = controller.indexContextFor(column);
+                if (metricContext == null)
+                    throw new InvalidRequestException(String.format(METRIC_INDEX_REQUIRED_ERROR,
+                                                                    column.name.toCQLString()));
+
+                QueryView metricView = controller.getQueryView(metricContext);
+                Map<Object, List<Segment>> segments = new HashMap<>();
+                for (SSTableIndex index : metricView.sstableIndexes)
+                {
+                    // Eager validation: every segment of the metric index must carry the COLUMN_VALUES component
+                    // (only written at Version.AGGREGATION_EARLIEST or later), otherwise the sstable rows cannot
+                    // be aggregated without materialization and the query must use mode 'rows'.
+                    for (Segment segment : index.getSegments())
+                    {
+                        if (segment.metadata.componentMetadatas.getOptional(IndexComponentType.COLUMN_VALUES) == null)
+                            throw new MissingColumnValuesException();
+                    }
+                    segments.put(index.getSSTable(), index.getSegments());
+                }
+                segmentsPerColumn.add(segments);
+            }
+        }
+
+        /**
+         * Returns the raw serialized value of the given metric column for the given sstable row, or {@code null}
+         * if the row has no value for the column (a null cell, or a row not covered by the metric index).
+         */
+        @javax.annotation.Nullable
+        ByteBuffer rawValue(int metricIndex, Object sstable, long sstableRowId) throws IOException
+        {
+            List<Segment> segments = segmentsPerColumn.get(metricIndex).get(sstable);
+            if (segments == null)
+                return null; // the metric column has no indexed values in this sstable: all its values are null there
+
+            for (Segment segment : segments)
+            {
+                if (sstableRowId < segment.metadata.minSSTableRowId || sstableRowId > segment.metadata.maxSSTableRowId)
+                    continue;
+
+                ColumnValuesReader reader = readers.get(segment);
+                if (reader == null)
+                {
+                    reader = ColumnValuesReader.open(segment.indexFiles, segment.metadata);
+                    if (reader == null) // validated eagerly in the constructor, keep a defensive check
+                        throw new MissingColumnValuesException();
+                    readers.put(segment, reader);
+                }
+
+                int segmentRowId = segment.metadata.toSegmentRowId(sstableRowId);
+                return reader.hasValue(segmentRowId)
+                       ? ColumnValuesReader.toRawValue(reader.get(segmentRowId), columns.get(metricIndex).type)
+                       : null;
+            }
+            return null; // rowId not covered by any metric segment: the row has no value for the metric column
+        }
+
+        @Override
+        public void close()
+        {
+            for (ColumnValuesReader reader : readers.values())
+                FileUtils.closeQuietly(reader);
+            readers.clear();
+        }
+    }
+
+    /**
+     * Internal signal that a metric column's index segments lack the {@code COLUMN_VALUES} component; converted
+     * into the {@link #MARKER_METRIC_COLUMN_VALUES_MISSING} marker so the coordinator can fail the query with a
+     * clear error naming the requirement.
+     */
+    private static final class MissingColumnValuesException extends RuntimeException
+    {
     }
 
     /**
@@ -341,9 +483,36 @@ public class GroupScanExecutor
                                                     NavigableSet<PrimaryKey> conflictedKeys,
                                                     List<TermCount> indexGroups)
     {
-        TreeMap<ByteBuffer, long[]> groups = new TreeMap<>(ByteBufferUtil::compareUnsigned);
+        return resolveConflicts(controller, command, queryContext, executionController, context,
+                                Collections.emptyList(), conflictedKeys, indexGroups);
+    }
+
+    /**
+     * Variant of {@link #resolveConflicts(QueryController, ReadCommand, QueryContext, ReadExecutionController,
+     * IndexContext, NavigableSet, List)} that also aggregates the given metric columns from the materialized rows
+     * (the reconciled row carries the newest value of every column, so exactness is preserved for the metrics too).
+     */
+    public static List<TermCount> resolveConflicts(QueryController controller,
+                                                    ReadCommand command,
+                                                    QueryContext queryContext,
+                                                    ReadExecutionController executionController,
+                                                    IndexContext context,
+                                                    List<ColumnMetadata> metricColumns,
+                                                    NavigableSet<PrimaryKey> conflictedKeys,
+                                                    List<TermCount> indexGroups)
+    {
+        TreeMap<ByteBuffer, GroupAccumulator> groups = new TreeMap<>(ByteBufferUtil::compareUnsigned);
         for (TermCount group : indexGroups)
-            groups.put(group.term, new long[]{ group.count });
+        {
+            GroupAccumulator accumulator = new GroupAccumulator(metricColumns);
+            accumulator.count = group.count;
+            if (group.metrics != null)
+            {
+                for (int m = 0; m < accumulator.metrics.length; m++)
+                    accumulator.metrics[m].merge(group.metrics[m]);
+            }
+            groups.put(group.term, accumulator);
+        }
 
         ColumnMetadata groupedColumn = context.getDefinition();
         List<PrimaryKey> batch = new ArrayList<>();
@@ -352,7 +521,7 @@ public class GroupScanExecutor
         {
             if (currentPartition != null && !currentPartition.equals(key.partitionKey()))
             {
-                aggregateReconciledRows(controller, queryContext, executionController, groupedColumn,
+                aggregateReconciledRows(controller, queryContext, executionController, groupedColumn, metricColumns,
                                         command.nowInSec(), batch, groups);
                 batch.clear();
             }
@@ -360,32 +529,46 @@ public class GroupScanExecutor
             batch.add(key);
         }
         if (!batch.isEmpty())
-            aggregateReconciledRows(controller, queryContext, executionController, groupedColumn,
+            aggregateReconciledRows(controller, queryContext, executionController, groupedColumn, metricColumns,
                                     command.nowInSec(), batch, groups);
 
         conflictRowsResolved.add(conflictedKeys.size());
 
         List<TermCount> merged = new ArrayList<>(groups.size());
-        for (Map.Entry<ByteBuffer, long[]> group : groups.entrySet())
+        for (Map.Entry<ByteBuffer, GroupAccumulator> group : groups.entrySet())
         {
-            if (group.getValue()[0] > 0)
-                merged.add(new TermCount(group.getKey(), group.getValue()[0]));
+            if (group.getValue().count > 0)
+                merged.add(new TermCount(group.getKey(), group.getValue().count,
+                                         metricColumns.isEmpty() ? null : group.getValue().metrics));
         }
         return merged;
+    }
+
+    /** A per-group accumulator used while merging index partials with reconciled-row contributions. */
+    private static final class GroupAccumulator
+    {
+        long count;
+        final GroupMetrics.Partial[] metrics;
+
+        GroupAccumulator(List<ColumnMetadata> metricColumns)
+        {
+            this.metrics = GroupMetrics.newPartials(metricColumns);
+        }
     }
 
     /**
      * Reads the given primary keys (all of the same partition) through the reconciling read path and adds one count
      * per row that is live at the command's {@code nowInSec} and has a value in the grouped column, under that
-     * (current) value.
+     * (current) value, along with the row's live metric column values.
      */
     private static void aggregateReconciledRows(QueryController controller,
                                                 QueryContext queryContext,
                                                 ReadExecutionController executionController,
                                                 ColumnMetadata groupedColumn,
+                                                List<ColumnMetadata> metricColumns,
                                                 long nowInSec,
                                                 List<PrimaryKey> keys,
-                                                TreeMap<ByteBuffer, long[]> groups)
+                                                TreeMap<ByteBuffer, GroupAccumulator> groups)
     {
         queryContext.checkpoint();
         try (UnfilteredRowIterator partition = controller.getPartition(keys, executionController);
@@ -399,7 +582,14 @@ public class GroupScanExecutor
                     continue;
                 // Copy the value: the returned buffer may reference memtable/sstable-backed memory
                 ByteBuffer value = ByteBufferUtil.clone(cell.buffer());
-                groups.computeIfAbsent(value, k -> new long[1])[0]++;
+                GroupAccumulator accumulator = groups.computeIfAbsent(value, k -> new GroupAccumulator(metricColumns));
+                accumulator.count++;
+                for (int m = 0; m < metricColumns.size(); m++)
+                {
+                    Cell<?> metricCell = row.getCell(metricColumns.get(m));
+                    if (metricCell != null)
+                        accumulator.metrics[m].addRaw(ByteBufferUtil.clone(metricCell.buffer()));
+                }
             }
         }
     }
@@ -462,18 +652,32 @@ public class GroupScanExecutor
         {
             private ByteBuffer term;
             private long count;
+            private GroupMetrics.Partial[] metrics;
 
             @Override
             public void reduce(int idx, TermCount current)
             {
                 term = current.term;
                 count += current.count;
+                if (current.metrics != null)
+                {
+                    // Per-source partials are freshly built per term, so the first one can be adopted and mutated
+                    if (metrics == null)
+                    {
+                        metrics = current.metrics;
+                    }
+                    else
+                    {
+                        for (int m = 0; m < metrics.length; m++)
+                            metrics[m].merge(current.metrics[m]);
+                    }
+                }
             }
 
             @Override
             public TermCount getReduced()
             {
-                return new TermCount(term, count);
+                return new TermCount(term, count, metrics);
             }
 
             @Override
@@ -481,6 +685,7 @@ public class GroupScanExecutor
             {
                 term = null;
                 count = 0;
+                metrics = null;
             }
         };
 
@@ -494,13 +699,23 @@ public class GroupScanExecutor
      * row carries the risk bits in the count column and no group value. Partitions are returned in partition key
      * (token) order.
      */
-    private static UnfilteredPartitionIterator buildPartitions(ReadCommand command, IndexContext context, List<TermCount> groups, long riskBits)
+    private static UnfilteredPartitionIterator buildPartitions(ReadCommand command,
+                                                               IndexContext context,
+                                                               List<ColumnMetadata> metricColumns,
+                                                               List<TermCount> groups,
+                                                               long riskBits)
     {
         TableMetadata metadata = command.metadata();
         ColumnMetadata groupedColumn = context.getDefinition();
         ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(groupedColumn, LongType.instance);
         RegularAndStaticColumns columns = RegularAndStaticColumns.of(groupedColumn)
                                                                  .mergeTo(RegularAndStaticColumns.of(countColumn));
+        ColumnMetadata[] metricsColumns = new ColumnMetadata[metricColumns.size()];
+        for (int m = 0; m < metricsColumns.length; m++)
+        {
+            metricsColumns[m] = ColumnMetadata.syntheticGroupMetricsColumn(metricColumns.get(m), BytesType.instance, m);
+            columns = columns.mergeTo(RegularAndStaticColumns.of(metricsColumns[m]));
+        }
 
         Clustering<?> clustering;
         int clusteringSize = metadata.comparator.size();
@@ -529,6 +744,13 @@ public class GroupScanExecutor
             builder.newRow(clustering);
             builder.addCell(BufferCell.live(groupedColumn, 0L, group.term));
             builder.addCell(BufferCell.live(countColumn, 0L, LongType.instance.decompose(group.count)));
+            for (int m = 0; m < metricsColumns.length; m++)
+            {
+                GroupMetrics.Partial partial = group.metrics != null
+                                               ? group.metrics[m]
+                                               : new GroupMetrics.Partial(metricColumns.get(m).type);
+                builder.addCell(BufferCell.live(metricsColumns[m], 0L, partial.serialize()));
+            }
             partitions.put(fabricateKey(metadata, scanId, ordinal++), builder.build());
         }
 
@@ -552,16 +774,27 @@ public class GroupScanExecutor
         return metadata.partitioner.decorateKey(keyBytes);
     }
 
-    /** A per-term partial: the raw term (= grouped column value) bytes and the number of matching rows. */
+    /**
+     * A per-term partial: the raw term (= grouped column value) bytes, the number of matching rows and, for metric
+     * scans, the per-metric-column partial aggregates of those rows ({@code null} when no metrics are computed).
+     */
     public static final class TermCount
     {
         public final ByteBuffer term;
         public final long count;
+        @javax.annotation.Nullable
+        public final GroupMetrics.Partial[] metrics;
 
         public TermCount(ByteBuffer term, long count)
         {
+            this(term, count, null);
+        }
+
+        public TermCount(ByteBuffer term, long count, GroupMetrics.Partial[] metrics)
+        {
             this.term = term;
             this.count = count;
+            this.metrics = metrics;
         }
     }
 
@@ -586,10 +819,13 @@ public class GroupScanExecutor
         private final AbstractBounds<PartitionPosition> keyRange;
         private final boolean unrestricted;
         private final boolean fastPath;
+        private final boolean needsKeys;
         private final boolean perKeyConflictChecks;
         private final Object sourceOwner;
         private final StalenessDetector.Analysis analysis;
         private final ConflictSink conflicts;
+        private final MetricJoin metricJoin;
+        private final List<ColumnMetadata> metricColumns;
         private final long segmentRowIdOffset;
         private final TermsIterator terms;
         private final PrimaryKeyMap primaryKeyMap;
@@ -603,6 +839,20 @@ public class GroupScanExecutor
                                  StalenessDetector.Analysis analysis,
                                  ConflictSink conflicts)
         {
+            this(sstableIndex, segment, keyRange, unrestricted, queryContext, analysis, conflicts,
+                 null, Collections.emptyList());
+        }
+
+        public SegmentTermCountIterator(SSTableIndex sstableIndex,
+                                 Segment segment,
+                                 AbstractBounds<PartitionPosition> keyRange,
+                                 boolean unrestricted,
+                                 QueryContext queryContext,
+                                 StalenessDetector.Analysis analysis,
+                                 ConflictSink conflicts,
+                                 MetricJoin metricJoin,
+                                 List<ColumnMetadata> metricColumns)
+        {
             if (!(segment.getIndexSearcher() instanceof InvertedIndexSearcher))
                 throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
 
@@ -613,6 +863,8 @@ public class GroupScanExecutor
             this.sourceOwner = sstableIndex.getSSTable();
             this.analysis = analysis;
             this.conflicts = conflicts;
+            this.metricJoin = metricJoin;
+            this.metricColumns = metricColumns;
             // A segment is fully contained in the queried range when both its min and max keys are; in that case the
             // per-term counts are just the postings sizes. Token-boundary cases conservatively use the slow path.
             boolean fullyContained = unrestricted
@@ -622,8 +874,11 @@ public class GroupScanExecutor
             // to primary keys and classified one by one. Conflict analysis is per sstable, not per segment: a row
             // exists in exactly one segment of its sstable.
             this.perKeyConflictChecks = conflicts != null && analysis.needsPerKeyChecks(sourceOwner);
-            this.fastPath = fullyContained && !perKeyConflictChecks;
-            this.primaryKeyMap = fastPath ? null : segment.sstableContext.primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
+            this.needsKeys = !fullyContained || perKeyConflictChecks;
+            // Metric scans must walk the postings to join every row id against the metric forward indexes, but a
+            // fully contained, conflict-free segment still avoids resolving row ids to primary keys.
+            this.fastPath = !needsKeys && metricJoin == null;
+            this.primaryKeyMap = needsKeys ? segment.sstableContext.primaryKeyMapFactory.newPerSSTablePrimaryKeyMap() : null;
             this.terms = ((InvertedIndexSearcher) segment.getIndexSearcher()).allTerms();
         }
 
@@ -637,6 +892,7 @@ public class GroupScanExecutor
                     queryContext.checkpoint();
                     ByteComparable term = terms.next();
                     long count = 0;
+                    GroupMetrics.Partial[] partials = null;
                     try (PostingList postings = terms.postings())
                     {
                         if (fastPath)
@@ -647,21 +903,38 @@ public class GroupScanExecutor
                         }
                         else
                         {
+                            if (metricJoin != null)
+                                partials = GroupMetrics.newPartials(metricColumns);
                             int rowId;
                             while ((rowId = postings.nextPosting()) != PostingList.END_OF_STREAM)
                             {
-                                PrimaryKey primaryKey = primaryKeyMap.primaryKeyFromRowId(segmentRowIdOffset + rowId);
-                                if (!unrestricted && !keyRange.contains(primaryKey.partitionKey()))
-                                    continue;
-                                if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, primaryKey.partitionKey()))
-                                    conflicts.add(primaryKey);
-                                else
-                                    count++;
+                                long sstableRowId = segmentRowIdOffset + rowId;
+                                if (needsKeys)
+                                {
+                                    PrimaryKey primaryKey = primaryKeyMap.primaryKeyFromRowId(sstableRowId);
+                                    if (!unrestricted && !keyRange.contains(primaryKey.partitionKey()))
+                                        continue;
+                                    if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, primaryKey.partitionKey()))
+                                    {
+                                        conflicts.add(primaryKey);
+                                        continue;
+                                    }
+                                }
+                                count++;
+                                if (partials != null)
+                                {
+                                    for (int m = 0; m < partials.length; m++)
+                                    {
+                                        ByteBuffer raw = metricJoin.rawValue(m, sourceOwner, sstableRowId);
+                                        if (raw != null)
+                                            partials[m].addRaw(raw);
+                                    }
+                                }
                             }
                         }
                     }
                     if (count > 0)
-                        return new TermCount(decodeTerm(term), count);
+                        return new TermCount(decodeTerm(term), count, partials);
                 }
                 return endOfData();
             }
@@ -692,6 +965,7 @@ public class GroupScanExecutor
         private final Object sourceOwner;
         private final StalenessDetector.Analysis analysis;
         private final ConflictSink conflicts;
+        private final ConflictSink divertAll;
         private final QueryContext queryContext;
         private final Iterator<Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>>> terms;
 
@@ -702,12 +976,29 @@ public class GroupScanExecutor
                                   StalenessDetector.Analysis analysis,
                                   ConflictSink conflicts)
         {
+            this(memtableIndex, keyRange, unrestricted, queryContext, analysis, conflicts, null);
+        }
+
+        /**
+         * @param divertAll when non-null, every in-range posting primary key of the memtable is diverted into this
+         * sink for reconciled-row resolution instead of being counted (used by metric scans: memtables have no
+         * {@code COLUMN_VALUES} forward index, so the metric values must be read from the rows)
+         */
+        public MemtableTermCountIterator(MemtableIndex memtableIndex,
+                                  AbstractBounds<PartitionPosition> keyRange,
+                                  boolean unrestricted,
+                                  QueryContext queryContext,
+                                  StalenessDetector.Analysis analysis,
+                                  ConflictSink conflicts,
+                                  ConflictSink divertAll)
+        {
             this.keyRange = keyRange;
             this.unrestricted = unrestricted;
             this.queryContext = queryContext;
             this.sourceOwner = memtableIndex.getMemtable();
             this.analysis = analysis;
             this.conflicts = conflicts;
+            this.divertAll = divertAll;
             this.perKeyConflictChecks = conflicts != null && analysis.needsPerKeyChecks(sourceOwner);
             this.terms = memtableIndex.iterator(null, null);
         }
@@ -724,7 +1015,9 @@ public class GroupScanExecutor
                 {
                     if (!unrestricted && !keyRange.contains(pk.pk.partitionKey()))
                         continue;
-                    if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, pk.pk.partitionKey()))
+                    if (divertAll != null)
+                        divertAll.add(pk.pk);
+                    else if (perKeyConflictChecks && analysis.isConflicted(sourceOwner, pk.pk.partitionKey()))
                         conflicts.add(pk.pk);
                     else
                         count++;
