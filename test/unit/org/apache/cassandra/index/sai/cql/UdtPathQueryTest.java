@@ -481,6 +481,61 @@ public class UdtPathQueryTest extends SAITester
         }
     }
 
+    @Test
+    public void testFieldPathOnPrimaryKeyColumnsRejected()
+    {
+        String type = createAddressType();
+
+        // clustering column: must be a clean InvalidRequest, not an UnsupportedOperationException from
+        // UdtFieldRestriction.appendTo (nor a silently-dropped restriction)
+        createTable("CREATE TABLE %s (k int, c frozen<" + type + ">, v int, PRIMARY KEY (k, c))");
+        execute("INSERT INTO %s (k, c, v) VALUES (1, {city: 'Paris', zip: '75001'}, 10)");
+        for (String query : new String[]{ "SELECT * FROM %s WHERE k = 1 AND c.city = 'Paris'",
+                                          "SELECT * FROM %s WHERE k = 1 AND c.city = 'Paris' ALLOW FILTERING",
+                                          "SELECT * FROM %s WHERE k = 1 AND c.city > 'A' ALLOW FILTERING" })
+        {
+            assertInvalidThrowMessage("regular and static columns",
+                                      InvalidRequestException.class,
+                                      query);
+        }
+
+        // partition key
+        createTable("CREATE TABLE %s (pk frozen<" + type + "> PRIMARY KEY, v int)");
+        execute("INSERT INTO %s (pk, v) VALUES ({city: 'Paris', zip: '75001'}, 10)");
+        for (String query : new String[]{ "SELECT * FROM %s WHERE pk.city = 'Paris'",
+                                          "SELECT * FROM %s WHERE pk.city = 'Paris' ALLOW FILTERING" })
+        {
+            assertInvalidThrowMessage("regular and static columns",
+                                      InvalidRequestException.class,
+                                      query);
+        }
+    }
+
+    @Test
+    public void testWholeColumnAndFieldPathConjunctsBothOrders()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, addr frozen<" + type + ">)");
+        execute("INSERT INTO %s (k, addr) VALUES (1, {city: 'Paris', zip: '75001'})");
+        execute("INSERT INTO %s (k, addr) VALUES (2, {city: 'Paris', zip: '75002'})");
+        execute("INSERT INTO %s (k, addr) VALUES (3, {city: 'London', zip: 'SW1A'})");
+
+        // whole-column EQ + field EQ on the same column are independent conjuncts, in both orders
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr = {city: 'Paris', zip: '75001'} AND addr.city = 'Paris' ALLOW FILTERING"),
+                                row(1));
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.city = 'Paris' AND addr = {city: 'Paris', zip: '75001'} ALLOW FILTERING"),
+                                row(1));
+        // contradictory conjuncts return no rows rather than erroring out
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr = {city: 'Paris', zip: '75001'} AND addr.city = 'London' ALLOW FILTERING"));
+
+        // whole-column slice + field slice, both orders: no ClassCastException, both conjuncts filter
+        // (the whole-column slice excludes row 3, the field slice excludes row 2)
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr > {city: 'M', zip: ''} AND addr.zip < '75002' ALLOW FILTERING"),
+                                row(1));
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE addr.zip < '75002' AND addr > {city: 'M', zip: ''} ALLOW FILTERING"),
+                                row(1));
+    }
+
     private static Set<Integer> keys(UntypedResultSet rs)
     {
         Set<Integer> result = new HashSet<>();

@@ -281,6 +281,28 @@ public class UdtPathIndexDdlTest extends SAITester
     }
 
     @Test
+    public void testPrimaryKeyColumnPathTargetsRejected()
+    {
+        String type = createAddressType();
+        // composite partition key: indexing a single partition-key component is otherwise allowed, so the
+        // field-path target reaches SAI validation rather than the generic single-pk-column rejection
+        createTable("CREATE TABLE %s (pk frozen<" + type + ">, pk2 int, c frozen<" + type + ">, v int, PRIMARY KEY ((pk, pk2), c))");
+
+        // field-path targets on partition-key and clustering columns are rejected: the corresponding
+        // field-path relations are not supported on primary-key columns, so such an index could never be queried
+        assertInvalidThrowMessage("partition key or clustering columns",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(pk.city) USING 'StorageAttachedIndex'");
+        assertInvalidThrowMessage("partition key or clustering columns",
+                                  InvalidRequestException.class,
+                                  "CREATE CUSTOM INDEX ON %s(c.city) USING 'StorageAttachedIndex'");
+
+        // indexes on regular columns of the same table are unaffected
+        createIndex("CREATE CUSTOM INDEX idx_v_whole ON %s(v) USING 'StorageAttachedIndex'");
+        assertTrue(currentTableMetadata().indexes.has("idx_v_whole"));
+    }
+
+    @Test
     public void testAmbiguousPathTargetRejected()
     {
         String type = createAddressType();

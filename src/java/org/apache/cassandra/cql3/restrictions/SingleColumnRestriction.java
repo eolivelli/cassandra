@@ -1974,6 +1974,12 @@ public abstract class SingleColumnRestriction implements SingleRestriction
             super(columnDef);
             assert path != null && !path.isEmpty();
             this.path = path;
+            // Field restrictions are evaluated by the row filter; they cannot be turned into partition key
+            // bounds or clusterings, so reject them on primary key columns with a clean error rather than
+            // letting the key/clustering restriction machinery hit appendTo (which throws) or silently drop them.
+            checkFalse(columnDef.isPrimaryKeyColumn(),
+                       "UDT field-path restrictions are only supported on regular and static columns: %s",
+                       pathAsString());
             this.fieldPositions = IndexTarget.resolvePathPositions(columnDef.type, path, columnDef.name);
             this.fieldType = IndexTarget.resolvePathType(columnDef.type, path, columnDef.name);
         }

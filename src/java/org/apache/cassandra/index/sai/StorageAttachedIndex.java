@@ -320,6 +320,15 @@ public class StorageAttachedIndex implements Index
             throw new InvalidRequestException("Failed to retrieve target column for: " + targetColumn);
         }
 
+        // Field-path relations are only supported on regular and static columns (they are evaluated by the row
+        // filter and cannot become partition-key bounds or clusterings), so a field-path index on a primary key
+        // column could never serve a query. Reject it at creation time.
+        if (target.hasPath() && target.column.isPrimaryKeyColumn())
+        {
+            throw new InvalidRequestException(String.format("Field path indexes are not supported on partition key " +
+                                                            "or clustering columns: %s", targetColumn));
+        }
+
         // Check for duplicate indexes considering both target and analyzer configuration
         boolean isAnalyzed = AbstractAnalyzer.isAnalyzed(options);
         long duplicateCount = metadata.indexes.stream()

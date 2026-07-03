@@ -431,8 +431,12 @@ public abstract class RestrictionSet implements Restrictions
                 // restriction (per column), UNLESS one is ORDER BY BM25 and the other is MATCH.
                 for (var existing : existingRestrictions)
                 {
-                    // shouldMerge exists for the BM25/MATCH case
-                    if (existing.shouldMerge(restriction))
+                    // shouldMerge exists for restrictions that must stay independent conjuncts on the same
+                    // column (BM25 vs MATCH, UDT field paths, CONTAINS ELEMENT groups). The decision must be
+                    // symmetric, otherwise the outcome depends on the order the relations appear in the query
+                    // (e.g. a whole-column restriction followed by a field-path restriction would merge, while
+                    // the reverse order would not).
+                    if (existing.shouldMerge(restriction) && restriction.shouldMerge(existing))
                     {
                         var merged = existing.mergeWith(restriction);
                         addRestrictionForColumns(merged.getColumnDefs(), merged, Set.of(existing));
