@@ -308,6 +308,7 @@ facetClause returns [FacetSpec.Raw spec]
 facetFunctionArg returns [FacetSpec.RawArg arg]
     : c=cident   { $arg = FacetSpec.RawArg.column(c); }
     | t=INTEGER  { $arg = FacetSpec.RawArg.literal($t.text); }
+    | f=FLOAT    { $arg = FacetSpec.RawArg.literal($f.text); }
     ;
 
 selectClause returns [boolean isDistinct, List<RawSelector> selectors]

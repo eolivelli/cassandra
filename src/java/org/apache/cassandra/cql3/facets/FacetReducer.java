@@ -102,10 +102,11 @@ public class FacetReducer
     {
         FacetReducer reducer = new FacetReducer(plan);
 
-        // Both synthetic columns are derived from the first facet's bucket column, matching the replica encoding
+        // The synthetic columns are derived from the first facet's bucket column, matching the replica encoding
         ColumnMetadata sourceColumn = plan.facet(0).bucketColumn;
         ColumnMetadata ordinalColumn = ColumnMetadata.syntheticFacetOrdinalColumn(sourceColumn, Int32Type.instance);
         ColumnMetadata countColumn = ColumnMetadata.syntheticGroupCountColumn(sourceColumn, LongType.instance);
+        ColumnMetadata facetKeyColumn = ColumnMetadata.syntheticFacetKeyColumn(sourceColumn, LongType.instance);
 
         while (partitions.hasNext())
         {
@@ -127,7 +128,10 @@ public class FacetReducer
 
                     int ordinalValue = Int32Type.instance.compose(ordinalCell.buffer());
                     int facet = ordinalValue / FacetScanExecutor.KINDS_PER_FACET;
-                    Cell<?> keyCell = row.getCell(plan.facet(facet).bucketColumn);
+                    // Terms facets carry the bucket key in the bucket column itself; numeric bucket facets carry
+                    // the 8-byte bucket id in the synthetic facet key column (see FacetScanExecutor#buildPartitions)
+                    Cell<?> keyCell = row.getCell(plan.facet(facet).isTerms() ? plan.facet(facet).bucketColumn
+                                                                              : facetKeyColumn);
                     reducer.accumulate(ordinalValue, keyCell == null ? null : keyCell.buffer(), count);
                 }
             }
@@ -228,12 +232,32 @@ public class FacetReducer
             root.add(plan.rootMaxFacet() >= 0 ? states[plan.rootMaxFacet()].max : null);
         rows.add(root);
 
-        // One block per facet, in declaration order: the true top-N after the merge, ranked by descending count
-        // with ascending key (the text type order of the raw bytes) as the deterministic tie-break
+        // One block per facet, in declaration order. Terms facets render the true top-N after the merge, ranked by
+        // descending count with ascending key (the text type order of the raw bytes) as the deterministic
+        // tie-break. Numeric bucket facets (histogram/range) render every merged non-empty bucket in ascending
+        // key order (the documented difference from the terms count-desc ranking; there is no top-N, the bucket
+        // count is bounded by max_buckets), with the bucket lower bound rendered as the text key.
         for (int facet = 0; facet < states.length; facet++)
         {
             FacetSpec spec = plan.facet(facet);
             FacetState state = states[facet];
+
+            if (!spec.isTerms())
+            {
+                for (Map.Entry<ByteBuffer, long[]> bucket : state.buckets.entrySet()) // unsigned asc = bucket id asc
+                {
+                    List<ByteBuffer> bucketRow = new ArrayList<>();
+                    bucketRow.add(ByteBufferUtil.bytes(spec.name));
+                    bucketRow.add(ByteBufferUtil.bytes(spec.renderBucketKey(bucket.getKey())));
+                    bucketRow.add(LongType.instance.decompose(bucket.getValue()[0]));
+                    if (hasMin)
+                        bucketRow.add(null);
+                    if (hasMax)
+                        bucketRow.add(null);
+                    rows.add(bucketRow);
+                }
+                continue;
+            }
 
             List<Map.Entry<ByteBuffer, long[]>> ranked = new ArrayList<>(state.buckets.entrySet());
             // The map iterates in ascending key order, so a stable sort by descending count alone realizes the

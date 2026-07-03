@@ -558,7 +558,8 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
                     boolean isScore = name.equals(ColumnMetadata.SYNTHETIC_SCORE_ID.bytes);
                     boolean isGroupCount = name.equals(ColumnMetadata.SYNTHETIC_GROUP_COUNT_ID.bytes);
                     boolean isFacetOrdinal = name.equals(ColumnMetadata.SYNTHETIC_FACET_ORDINAL_ID.bytes);
-                    if (!isScore && !isGroupCount && !isFacetOrdinal)
+                    boolean isFacetKey = name.equals(ColumnMetadata.SYNTHETIC_FACET_KEY_ID.bytes);
+                    if (!isScore && !isGroupCount && !isFacetOrdinal && !isFacetKey)
                         throw new IllegalStateException("Unknown synthetic column " + UTF8Type.instance.getString(name));
 
                     ColumnMetadata sourceColumn = metadata.getColumn(sourceColumnName);
@@ -572,7 +573,8 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
 
                     ColumnMetadata column = isScore ? ColumnMetadata.syntheticScoreColumn(sourceColumn, type)
                                                     : isFacetOrdinal ? ColumnMetadata.syntheticFacetOrdinalColumn(sourceColumn, type)
-                                                                     : ColumnMetadata.syntheticGroupCountColumn(sourceColumn, type);
+                                                    : isFacetKey ? ColumnMetadata.syntheticFacetKeyColumn(sourceColumn, type)
+                                                                 : ColumnMetadata.syntheticGroupCountColumn(sourceColumn, type);
                     builder.add(column);
                 }
 

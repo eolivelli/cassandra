@@ -115,6 +115,15 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static final ColumnIdentifier SYNTHETIC_FACET_ORDINAL_ID = ColumnIdentifier.getInterned("+:!facet_ordinal", true);
 
     /**
+     * Identifier of the synthetic column used by SAI numeric bucket facets ({@code histogram}/{@code range}) to
+     * ship the bucket key (an 8-byte order-preserving bucket id; see
+     * {@code org.apache.cassandra.index.sai.aggregation.facets.NumericFacetFunction#keyBytes}) from the replicas to
+     * the coordinator. Terms facets ship their (variable-length text) bucket keys in the bucket column itself;
+     * numeric bucket columns cannot carry the id because their fixed value length may differ from 8.
+     */
+    public static final ColumnIdentifier SYNTHETIC_FACET_KEY_ID = ColumnIdentifier.getInterned("+:!facet_key", true);
+
+    /**
      * Whether this is a dropped column.
      */
     private final boolean isDropped;
@@ -238,6 +247,19 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
     public static ColumnMetadata syntheticFacetOrdinalColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
     {
         return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_FACET_ORDINAL_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
+    }
+
+    /**
+     * Creates the synthetic column carrying the bucket keys of SAI numeric bucket facets
+     * ({@code histogram}/{@code range}: an 8-byte order-preserving bucket id per bucket partial row).
+     *
+     * @param sourceColumn the source column used for serialization plumbing (by convention the first facet's
+     * bucket column; the same source must be used by the coordinator and the replicas)
+     * @param type the type of the key values (a {@code bigint}-compatible, 8-byte fixed-length type)
+     */
+    public static ColumnMetadata syntheticFacetKeyColumn(ColumnMetadata sourceColumn, AbstractType<?> type)
+    {
+        return new ColumnMetadata(sourceColumn.ksName, sourceColumn.cfName, SYNTHETIC_FACET_KEY_ID, type, NO_POSITION, Kind.SYNTHETIC, null, false, sourceColumn.name);
     }
 
     /**

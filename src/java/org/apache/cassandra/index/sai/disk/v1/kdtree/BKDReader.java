@@ -747,6 +747,194 @@ public class BKDReader extends TraversingBKDReader implements Closeable
         }
     }
 
+    /** Maps a packed point value to a bucket id; ids must ascend with values. See {@link #countBuckets}. */
+    public interface BucketFunction
+    {
+        long bucketOf(byte[] packedValue, int offset);
+    }
+
+    /**
+     * Consumes per-bucket point counts. Bucket ids arrive in non-decreasing order; the same id may be delivered
+     * several times (once per contributing tree node/leaf run) and the counts must be summed by the consumer.
+     * The consumer may abort the traversal by throwing an unchecked exception.
+     */
+    public interface BucketConsumer
+    {
+        void accept(long bucket, long count);
+    }
+
+    /**
+     * Counts the points of every bucket of the given bucketing function in a single in-order tree traversal,
+     * without reading any posting list (the "filter rewrite" optimization of OpenSearch range/histogram
+     * aggregations): a subtree whose value cell falls entirely inside one bucket contributes its cardinality by
+     * summing the point counts of its leaf headers (a single VInt read per leaf), and only the leaves whose cell
+     * crosses a bucket boundary have their packed values read and bucketed individually. RowIds are never resolved,
+     * so this is only usable when every point of the segment is known to qualify (the segment is fully contained in
+     * the queried key range and needs no per-key staleness checks); otherwise use {@link #iteratorState} and bucket
+     * the (value, rowId) pairs individually.
+     *
+     * @param function the bucketing function (1-dimensional trees only)
+     * @param consumer the per-bucket count consumer (see {@link BucketConsumer} for the delivery contract)
+     * @param context checked for timeouts during the traversal
+     * @return the total number of points visited
+     */
+    public long countBuckets(BucketFunction function, BucketConsumer consumer, QueryContext context) throws IOException
+    {
+        Preconditions.checkState(numDims == 1, "Bucket counting is only supported for 1-dimensional kd-trees");
+
+        try (IndexInput bkdInput = IndexFileUtils.instance().openInput(indexFile))
+        {
+            BucketCounting counting = new BucketCounting(bkdInput, function, consumer, context);
+            return counting.count(new PackedIndexTree(), minPackedValue, maxPackedValue);
+        }
+    }
+
+    /**
+     * The state of one {@link #countBuckets} traversal. Structured like {@link FilteringIntersection} (recursion
+     * over the packed index tree maintaining the cell min/max bounds), but accumulating counts instead of postings.
+     */
+    private class BucketCounting
+    {
+        private final IndexInput bkdInput;
+        private final BucketFunction function;
+        private final BucketConsumer consumer;
+        private final QueryContext context;
+        private final int[] commonPrefixLengths = new int[numDims];
+        private final byte[] scratchPackedValue = new byte[packedBytesLength];
+        private final short[] origIndex = new short[maxPointsInLeafNode];
+
+        // reused byte arrays for the decompression of leaf values
+        private final BytesRef uncompBytes = new BytesRef(new byte[16]);
+        private final BytesRef compBytes = new BytesRef(new byte[16]);
+
+        BucketCounting(IndexInput bkdInput, BucketFunction function, BucketConsumer consumer, QueryContext context)
+        {
+            this.bkdInput = bkdInput;
+            this.function = function;
+            this.consumer = consumer;
+            this.context = context;
+        }
+
+        long count(IndexTree index, byte[] cellMinPacked, byte[] cellMaxPacked) throws IOException
+        {
+            context.checkpoint();
+
+            long minBucket = function.bucketOf(cellMinPacked, 0);
+            long maxBucket = function.bucketOf(cellMaxPacked, 0);
+            if (minBucket == maxBucket)
+            {
+                // The whole cell falls in one bucket: its cardinality is the sum of its leaf headers, no values read
+                long cellCount = leafCounts(index);
+                if (cellCount > 0)
+                    consumer.accept(minBucket, cellCount);
+                return cellCount;
+            }
+
+            if (index.isLeafNode())
+            {
+                return index.nodeExists() ? bucketLeafValues(index) : 0;
+            }
+
+            // The cell crosses a bucket boundary: recurse like FilteringIntersection#visitNode
+            int splitDim = index.getSplitDim();
+            byte[] splitPackedValue = index.getSplitPackedValue();
+            BytesRef splitDimValue = index.getSplitDimValue();
+
+            long count = 0;
+
+            System.arraycopy(cellMaxPacked, 0, splitPackedValue, 0, packedBytesLength);
+            System.arraycopy(splitDimValue.bytes, splitDimValue.offset, splitPackedValue, splitDim * bytesPerDim, bytesPerDim);
+            index.pushLeft();
+            count += count(index, cellMinPacked, splitPackedValue);
+            index.pop();
+
+            // Restore the split dim value since it may have been overwritten while recursing:
+            System.arraycopy(splitPackedValue, splitDim * bytesPerDim, splitDimValue.bytes, splitDimValue.offset, bytesPerDim);
+            System.arraycopy(cellMinPacked, 0, splitPackedValue, 0, packedBytesLength);
+            System.arraycopy(splitDimValue.bytes, splitDimValue.offset, splitPackedValue, splitDim * bytesPerDim, bytesPerDim);
+            index.pushRight();
+            count += count(index, splitPackedValue, cellMaxPacked);
+            index.pop();
+
+            return count;
+        }
+
+        /** Sums the point counts of the subtree's leaf headers (one VInt read per leaf, no values, no postings). */
+        private long leafCounts(IndexTree index) throws IOException
+        {
+            if (index.isLeafNode())
+            {
+                if (!index.nodeExists())
+                    return 0;
+                bkdInput.seek(index.getLeafBlockFP());
+                return bkdInput.readVInt();
+            }
+
+            long count = 0;
+            index.pushLeft();
+            count += leafCounts(index);
+            index.pop();
+            index.pushRight();
+            count += leafCounts(index);
+            index.pop();
+            return count;
+        }
+
+        /**
+         * Reads the packed values of a bucket-boundary-crossing leaf (in ascending value order, the 1-dim leaf
+         * storage order) and buckets them individually, run-length-accumulating consecutive equal buckets.
+         */
+        private long bucketLeafValues(IndexTree index) throws IOException
+        {
+            bkdInput.seek(index.getLeafBlockFP());
+            int count = bkdInput.readVInt();
+            int orderMapLength = bkdInput.readVInt();
+            long orderMapPointer = bkdInput.getFilePointer();
+
+            // seek beyond the ordermap; the leaf value order is the value-ascending order already
+            bkdInput.seek(orderMapPointer + orderMapLength);
+
+            IndexInput leafInput = bkdInput;
+            if (compressor != null)
+                leafInput = CryptoUtils.uncompress(bkdInput, compressor, compBytes, uncompBytes);
+
+            BucketingVisitor visitor = new BucketingVisitor();
+            visitDocValues(commonPrefixLengths, scratchPackedValue, leafInput, count, visitor, null, origIndex);
+            visitor.flush();
+            return count;
+        }
+
+        private class BucketingVisitor implements IntersectVisitor
+        {
+            private long currentBucket;
+            private long currentCount;
+
+            @Override
+            public boolean visit(byte[] packedValue)
+            {
+                long bucket = function.bucketOf(packedValue, 0);
+                if (currentCount > 0 && bucket != currentBucket)
+                    flush();
+                currentBucket = bucket;
+                currentCount++;
+                return true;
+            }
+
+            void flush()
+            {
+                if (currentCount > 0)
+                    consumer.accept(currentBucket, currentCount);
+                currentCount = 0;
+            }
+
+            @Override
+            public Relation compare(byte[] minPackedValue, byte[] maxPackedValue)
+            {
+                return Relation.CELL_CROSSES_QUERY;
+            }
+        }
+    }
+
     public int getNumDimensions()
     {
         return numDims;

@@ -725,8 +725,14 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         RegularAndStaticColumns queried = columnFilter.queriedColumns();
         queried = queried.mergeTo(RegularAndStaticColumns.of(ColumnMetadata.syntheticFacetOrdinalColumn(sourceColumn, Int32Type.instance)));
         queried = queried.mergeTo(RegularAndStaticColumns.of(ColumnMetadata.syntheticGroupCountColumn(sourceColumn, LongType.instance)));
-        for (ColumnMetadata bucketColumn : facetPlan.bucketColumns())
-            queried = queried.mergeTo(RegularAndStaticColumns.of(bucketColumn));
+        for (FacetSpec facet : facetPlan.facets())
+        {
+            // Numeric bucket facets (histogram/range) ship their bucket keys in the synthetic facet key column
+            // instead of the (fixed-length numeric) bucket column; see FacetScanExecutor#buildPartitions
+            queried = queried.mergeTo(RegularAndStaticColumns.of(
+                facet.isTerms() ? facet.bucketColumn
+                                : ColumnMetadata.syntheticFacetKeyColumn(sourceColumn, LongType.instance)));
+        }
         return ColumnFilter.selection(queried);
     }
 
@@ -2064,10 +2070,18 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             List<ColumnMetadata> columns = facetPlan.bucketColumns();
             int[] shardSizes = new int[columns.size()];
+            int[] functions = new int[columns.size()];
+            List<List<String>> bucketArgs = new ArrayList<>(columns.size());
             for (int i = 0; i < shardSizes.length; i++)
+            {
                 shardSizes[i] = facetPlan.facet(i).shardSize;
+                functions[i] = facetPlan.facet(i).functionCode();
+                bucketArgs.add(facetPlan.facet(i).bucketArgs);
+            }
             return AggregationSpecification.facetsFactory(columns,
                                                           shardSizes,
+                                                          functions,
+                                                          bucketArgs,
                                                           facetPlan.maxBuckets(),
                                                           facetPlan.exactStaleness(),
                                                           facetPlan.maxConflictRows());
