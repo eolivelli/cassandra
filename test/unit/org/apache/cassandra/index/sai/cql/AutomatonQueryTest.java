@@ -302,6 +302,68 @@ public class AutomatonQueryTest extends SAITester
     }
 
     @Test
+    public void testNullAndUnsetBindValues()
+    {
+        createTableWithIndex();
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "quick");
+
+        // The bound pattern is validated BEFORE the FUZZY value framing and the eager automaton compile: a null
+        // bind used to NPE (in encodeFuzzy or in the compile-cache key), and an unset fuzzy bind used to lose
+        // the unset sentinel to encodeFuzzy's re-allocation and silently execute as fuzzy(''). Both must fail
+        // with the same clean invalid-request messages as RowFilter.SimpleExpression#validate().
+        for (String query : new String[]{ "SELECT pk FROM %s WHERE v : fuzzy(?)",
+                                          "SELECT pk FROM %s WHERE v : fuzzy(?, 1)",
+                                          "SELECT pk FROM %s WHERE v : regexp(?)",
+                                          "SELECT pk FROM %s WHERE v : wildcard(?)" })
+        {
+            assertInvalidMessage("Unsupported null value for column v", query, (Object) null);
+            assertInvalidMessage("Unsupported unset value for column v", query, unset());
+        }
+    }
+
+    @Test
+    public void testLikeComplexityGuard()
+    {
+        createTableWithIndex();
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "abc");
+
+        // A generic LIKE pattern ('a%a%a%...a', LIKE_MATCHES) whose NFA-to-DFA determinization exceeds the
+        // Lucene work limit: like the regexp/wildcard/fuzzy pseudo-functions (testRegexpComplexityGuard), it
+        // must fail at the coordinator with a clear invalid-request "Invalid pattern" error from the eager
+        // compile in LikeRestriction#addToRowFilter. Before that eager compile the first compile happened on
+        // the replicas, mid-read, and surfaced as a generic read failure with an UNKNOWN failure reason.
+        StringBuilder pattern = new StringBuilder();
+        for (int i = 0; i < 1000; i++)
+            pattern.append("a%");
+        pattern.append('a');
+        assertThatThrownBy(() -> execute("SELECT pk FROM %s WHERE v LIKE ?", pattern.toString()))
+            .hasMessageContaining("Invalid pattern");
+
+        // ... while reasonable generic patterns keep working
+        assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'a%%c'"), row(1));
+    }
+
+    @Test
+    public void testEmptyLanguageAndSingleTermEstimates() throws Throwable
+    {
+        createTableWithIndex();
+        for (int pk = 0; pk < 100; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, "term" + pk);
+
+        beforeAndAfterFlush(() -> {
+            // '#' is the Lucene RegExp empty-language operator: the compiled automaton has type NONE and the
+            // search path short-circuits to an empty iterator, so the cost model must estimate 0 rows. It used
+            // to estimate the whole segment/index (the maximum!) because a NONE automaton has no common prefix.
+            assertThatPlanFor("SELECT pk FROM %s WHERE v : regexp('#')", 0)
+                .hasEstimatedRowsCountBetween(0.0, 0.0);
+            // A single-term automaton (a pattern with no operators left after simplification) estimates like an
+            // exact match of that term, mirroring the search path's exact lookup.
+            assertThatPlanFor("SELECT pk FROM %s WHERE v : regexp('term11')", 1)
+                .hasEstimatedRowsCountBetween(0.0, 10.0);
+        });
+    }
+
+    @Test
     public void testExpansionCapError()
     {
         createTableWithIndex();

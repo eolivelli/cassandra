@@ -738,7 +738,27 @@ public class TrieMemoryIndex extends MemoryIndex
      */
     private long estimateNumRowsMatchingAutomaton(Expression expression)
     {
-        byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(expression.getAutomaton());
+        CompiledAutomaton automaton = expression.getAutomaton();
+        switch (automaton.type)
+        {
+            case NONE:
+                // An empty-language automaton (e.g. regexp '#') matches nothing and automatonMatch
+                // short-circuits to an empty iterator; without this it would fall through to the
+                // no-common-prefix maximum below.
+                return 0;
+            case SINGLE:
+            {
+                // A single-term automaton matches exactly one term; mirror automatonMatch's exact lookup.
+                byte[] termBytes = new byte[automaton.term.length];
+                System.arraycopy(automaton.term.bytes, automaton.term.offset, termBytes, 0, automaton.term.length);
+                PrimaryKeys primaryKeys = data.get(asByteComparable(ByteBuffer.wrap(termBytes)));
+                return primaryKeys == null ? 0 : primaryKeys.size();
+            }
+            default:
+                break;
+        }
+
+        byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(automaton);
         if (commonPrefix.length == 0)
             return indexedRows;
         byte[] upperBytes = AutomatonQueries.prefixUpperBound(commonPrefix);

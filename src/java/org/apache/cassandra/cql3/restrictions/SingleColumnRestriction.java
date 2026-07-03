@@ -36,6 +36,7 @@ import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.Terms;
 import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.statements.Bound;
+import org.apache.cassandra.cql3.statements.RequestValidations;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.MultiClusteringBuilder;
@@ -44,6 +45,7 @@ import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.PhraseQueries;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -1038,6 +1040,7 @@ public abstract class SingleColumnRestriction implements SingleRestriction
 
             // there must be a suitable INDEX for LIKE_XXX expressions
             RowFilter.SimpleExpression expression = filter.add(columnDef, operation.left, operation.right);
+            Index index =
             indexRegistry.getBestIndexFor(expression, indexHints)
                          .orElseThrow(() -> {
                              // If the column has an index that only supports prefix LIKE restrictions (e.g. SAI),
@@ -1047,6 +1050,24 @@ public abstract class SingleColumnRestriction implements SingleRestriction
                                  return invalidRequest(INDEX_ONLY_SUPPORTS_PREFIX_LIKE_MESSAGE, columnDef.name);
                              return invalidRequest("%s is only supported on properly indexed columns", expression);
                          });
+
+            // SAI serves the suffix/contains/matches LIKE variants through a compiled automaton (LIKE_PREFIX
+            // keeps its dedicated bounded range scan). Compile (and cache) the automaton eagerly, mirroring
+            // PatternFunctionRestriction, so a pattern that is too complex to determinize fails here, at the
+            // coordinator, with a clear InvalidRequestException instead of first compiling on the replicas and
+            // surfacing as a generic read failure. Gated on the selected index being SAI: a custom index
+            // implementation may serve LIKE with its own pattern semantics and must not be subjected to the
+            // automaton engine's determinization limit.
+            if (index instanceof StorageAttachedIndex && isAutomatonServedLike(operation.left))
+                AutomatonQueries.forPatternOperator(operation.left, operation.right, columnDef.name);
+        }
+
+        /** The LIKE variants the SAI automaton engine serves (see {@code Expression.Op#valueOf}). */
+        private static boolean isAutomatonServedLike(Operator operator)
+        {
+            return operator == Operator.LIKE_SUFFIX
+                   || operator == Operator.LIKE_CONTAINS
+                   || operator == Operator.LIKE_MATCHES;
         }
 
         @Override
@@ -1889,6 +1910,13 @@ public abstract class SingleColumnRestriction implements SingleRestriction
             for (Pattern pattern : patterns)
             {
                 ByteBuffer value = pattern.value.bindAndGet(options);
+                // Validate the bound value BEFORE touching it (with the same messages as the generic
+                // RowFilter.SimpleExpression#validate(), which only runs after filter.add()): encodeFuzzy and
+                // forPatternOperator below dereference the buffer, so a null bind would NPE, and encodeFuzzy
+                // re-allocates it, so an UNSET bind would lose the sentinel identity checkBindValueSet relies on
+                // and silently execute as fuzzy('').
+                RequestValidations.checkNotNull(value, "Unsupported null value for column %s", columnDef.name);
+                checkBindValueSet(value, "Unsupported unset value for column %s", columnDef.name);
                 if (pattern.operator == Operator.FUZZY)
                     value = AutomatonQueries.encodeFuzzy(value, pattern.maxEdits);
                 // Compile (and cache) the automaton eagerly so that syntactically invalid or too-complex patterns
