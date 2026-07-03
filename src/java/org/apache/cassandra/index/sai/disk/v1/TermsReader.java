@@ -258,8 +258,10 @@ public class TermsReader implements Closeable
      * against the automaton's {@link ByteRunAutomaton}.
      *
      * @param automaton the compiled byte-level automaton to intersect with the dictionary
-     * @param maxVisitedTerms cap on the number of dictionary terms the scan may visit before failing with
-     *        {@link AutomatonTermsExceededException}
+     * @param maxVisitedTerms cap on the number of dictionary terms this scan may visit before failing with
+     *        {@link AutomatonTermsExceededException}; a fresh per-call budget — the query path shares a single
+     *        per-query budget instead, see {@link #intersect(CompiledAutomaton, AutomatonQueries.ExpansionsBudget,
+     *        QueryEventListener.TrieIndexEventListener, QueryContext)}
      * @param perQueryEventListener the event listener
      * @param context the query context
      * @return the union of the posting lists of all matching terms, possibly {@link PostingList#EMPTY}
@@ -267,6 +269,22 @@ public class TermsReader implements Closeable
      */
     public PostingList intersect(CompiledAutomaton automaton,
                                  int maxVisitedTerms,
+                                 QueryEventListener.TrieIndexEventListener perQueryEventListener,
+                                 QueryContext context)
+    {
+        return intersect(automaton, new AutomatonQueries.ExpansionsBudget(maxVisitedTerms), perQueryEventListener, context);
+    }
+
+    /**
+     * Same as {@link #intersect(CompiledAutomaton, int, QueryEventListener.TrieIndexEventListener, QueryContext)},
+     * consuming the given visited-terms budget. The query path passes the query's shared budget
+     * ({@code QueryContext#automatonExpansionsBudget()}), making the expansions cap a PER-QUERY bound across all
+     * segments (and memtable shards) rather than a per-segment one.
+     *
+     * @throws AutomatonTermsExceededException if the budget is exhausted, carrying the budget's total limit
+     */
+    public PostingList intersect(CompiledAutomaton automaton,
+                                 AutomatonQueries.ExpansionsBudget budget,
                                  QueryEventListener.TrieIndexEventListener perQueryEventListener,
                                  QueryContext context)
     {
@@ -286,7 +304,7 @@ public class TermsReader implements Closeable
             case ALL:
             case NORMAL:
                 perQueryEventListener.onSegmentHit();
-                return new AutomatonIntersection(automaton, maxVisitedTerms, perQueryEventListener, context).execute();
+                return new AutomatonIntersection(automaton, budget, perQueryEventListener, context).execute();
             default:
                 throw new AssertionError("Unknown automaton type: " + automaton.type);
         }
@@ -313,8 +331,18 @@ public class TermsReader implements Closeable
         TermQuery(ByteComparable term, QueryEventListener.TrieIndexEventListener listener, QueryContext context)
         {
             this.listener = listener;
+            // If the second open throws, the constructor exits before the caller could clean up: close the first
+            // input on the way out instead of leaking it.
             postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            try
+            {
+                postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(postingsInput);
+                throw t;
+            }
             this.term = term;
             lookupStartTime = nanoTime();
             this.context = context;
@@ -476,23 +504,45 @@ public class TermsReader implements Closeable
             assert reader.hasNext();
             ArrayList<PostingList> postingLists = new ArrayList<>();
 
-            // index inputs will be closed with the onClose method of the returned merged posting list
+            // index inputs will be closed with the onClose method of the returned merged posting list;
+            // if the second open throws, the first must be closed here instead of leaking
             IndexInput postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            IndexInput postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
-
-            do
+            IndexInput postingsSummaryInput;
+            try
             {
-                long postingsOffset = reader.nextAsLong();
-                if (excludedPostingsOffset != TrieTermsDictionaryReader.NOT_FOUND && excludedPostingsOffset == postingsOffset)
-                    continue;
+                postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(postingsInput);
+                throw t;
+            }
 
-                var currentReader = currentReader(postingsInput, postingsSummaryInput, postingsOffset);
+            try
+            {
+                do
+                {
+                    long postingsOffset = reader.nextAsLong();
+                    if (excludedPostingsOffset != TrieTermsDictionaryReader.NOT_FOUND && excludedPostingsOffset == postingsOffset)
+                        continue;
 
-                if (!currentReader.isEmpty())
-                    postingLists.add(currentReader);
-                else
-                    FileUtils.close(currentReader);
-            } while (reader.hasNext());
+                    var currentReader = currentReader(postingsInput, postingsSummaryInput, postingsOffset);
+
+                    if (!currentReader.isEmpty())
+                        postingLists.add(currentReader);
+                    else
+                        FileUtils.close(currentReader);
+                } while (reader.hasNext());
+            }
+            catch (Throwable e)
+            {
+                // a mid-scan failure exits before the merged posting list (whose onClose owns the resources)
+                // could be built: release the collected postings and both inputs
+                FileUtils.closeQuietly(postingLists);
+                FileUtils.closeQuietly(postingsInput);
+                FileUtils.closeQuietly(postingsSummaryInput);
+                throw e;
+            }
 
             return MergePostingList.merge(postingLists)
                                    .onClose(() -> FileUtils.close(postingsInput, postingsSummaryInput));
@@ -509,27 +559,49 @@ public class TermsReader implements Closeable
             assert reader.hasNext();
             ArrayList<PostingList> postingLists = new ArrayList<>();
 
-            // index inputs will be closed with the onClose method of the returned merged posting list
+            // index inputs will be closed with the onClose method of the returned merged posting list;
+            // if the second open throws, the first must be closed here instead of leaking
             IndexInput postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            IndexInput postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
-
-            do
+            IndexInput postingsSummaryInput;
+            try
             {
-                Pair<ByteComparable, Long> nextTriePair = reader.next();
-                ByteSource mapEntry = nextTriePair.left.asComparableBytes(termDictionaryFileEncodingVersion);
-                long postingsOffset = nextTriePair.right;
-                byte[] nextBytes = ByteSourceInverse.readBytes(mapEntry);
+                postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(postingsInput);
+                throw t;
+            }
 
-                if (exp.isSatisfiedBy(ByteBuffer.wrap(nextBytes)))
+            try
+            {
+                do
                 {
-                    var currentReader = currentReader(postingsInput, postingsSummaryInput, postingsOffset);
+                    Pair<ByteComparable, Long> nextTriePair = reader.next();
+                    ByteSource mapEntry = nextTriePair.left.asComparableBytes(termDictionaryFileEncodingVersion);
+                    long postingsOffset = nextTriePair.right;
+                    byte[] nextBytes = ByteSourceInverse.readBytes(mapEntry);
 
-                    if (!currentReader.isEmpty())
-                        postingLists.add(currentReader);
-                    else
-                        FileUtils.close(currentReader);
-                }
-            } while (reader.hasNext());
+                    if (exp.isSatisfiedBy(ByteBuffer.wrap(nextBytes)))
+                    {
+                        var currentReader = currentReader(postingsInput, postingsSummaryInput, postingsOffset);
+
+                        if (!currentReader.isEmpty())
+                            postingLists.add(currentReader);
+                        else
+                            FileUtils.close(currentReader);
+                    }
+                } while (reader.hasNext());
+            }
+            catch (Throwable e)
+            {
+                // a mid-scan failure exits before the merged posting list (whose onClose owns the resources)
+                // could be built: release the collected postings and both inputs
+                FileUtils.closeQuietly(postingLists);
+                FileUtils.closeQuietly(postingsInput);
+                FileUtils.closeQuietly(postingsSummaryInput);
+                throw e;
+            }
 
             return MergePostingList.merge(postingLists)
                                    .onClose(() -> FileUtils.close(postingsInput, postingsSummaryInput));
@@ -563,16 +635,16 @@ public class TermsReader implements Closeable
         private final QueryContext context;
 
         private final CompiledAutomaton automaton;
-        private final int maxVisitedTerms;
+        private final AutomatonQueries.ExpansionsBudget budget;
 
         AutomatonIntersection(CompiledAutomaton automaton,
-                              int maxVisitedTerms,
+                              AutomatonQueries.ExpansionsBudget budget,
                               QueryEventListener.TrieIndexEventListener listener,
                               QueryContext context)
         {
             this.listener = listener;
             this.automaton = automaton;
-            this.maxVisitedTerms = maxVisitedTerms;
+            this.budget = budget;
             this.lookupStartTime = Clock.Global.nanoTime();
             this.context = context;
         }
@@ -632,13 +704,22 @@ public class TermsReader implements Closeable
             assert reader.hasNext();
             ArrayList<PostingList> postingLists = new ArrayList<>();
 
-            // index inputs will be closed with the onClose method of the returned merged posting list
+            // index inputs will be closed with the onClose method of the returned merged posting list;
+            // if the second open throws, the first must be closed here instead of leaking
             IndexInput postingsInput = IndexFileUtils.instance().openInput(postingsFile);
-            IndexInput postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            IndexInput postingsSummaryInput;
+            try
+            {
+                postingsSummaryInput = IndexFileUtils.instance().openInput(postingsFile);
+            }
+            catch (Throwable t)
+            {
+                FileUtils.closeQuietly(postingsInput);
+                throw t;
+            }
 
             try
             {
-                int visitedTerms = 0;
                 do
                 {
                     Pair<ByteComparable, Long> entry = reader.next();
@@ -649,8 +730,7 @@ public class TermsReader implements Closeable
                     if (upperBytes != null && Arrays.equals(termBytes, upperBytes))
                         break;
 
-                    if (++visitedTerms > maxVisitedTerms)
-                        throw new AutomatonTermsExceededException(maxVisitedTerms);
+                    budget.consumeVisitedTerm();
 
                     if (runAutomaton != null && !runAutomaton.run(termBytes, 0, termBytes.length))
                         continue;

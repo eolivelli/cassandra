@@ -296,10 +296,12 @@ public class InvertedIndexSearcher extends IndexSearcher
             // Automaton-served pattern matching (non-prefix LIKE variants and the fuzzy/regexp/wildcard
             // pseudo-functions, opensearch-catchup W3-T8): intersect the segment's terms dictionary with the
             // expression's compiled automaton and union the posting lists of the accepted terms. Only supported
-            // on non-composite literal indexes (guarded by IndexContext#supports at the CQL layer).
+            // on non-composite literal indexes (guarded by IndexContext#supports at the CQL layer). The
+            // visited-terms budget is the query's shared one: the expansions cap is a per-query total across all
+            // segments and memtable shards, not a per-segment allowance.
             try
             {
-                return searchAutomatonPostings(exp.getAutomaton(), AutomatonQueries.maxAutomatonExpansions(), context);
+                return searchAutomatonPostings(exp.getAutomaton(), context.automatonExpansionsBudget(), context);
             }
             catch (AutomatonTermsExceededException e)
             {
@@ -405,11 +407,14 @@ public class InvertedIndexSearcher extends IndexSearcher
      * Automaton-driven term matching entry point (wildcard/regexp/fuzzy, see
      * {@link org.apache.cassandra.index.sai.utils.AutomatonQueries}): intersects the segment's terms dictionary
      * with the given byte-level automaton and returns the primary keys of the union of the posting lists of all
-     * matching terms, using the default {@link AutomatonQueries#DEFAULT_MAX_VISITED_TERMS} cap on visited terms.
+     * matching terms, using a fresh per-call budget of {@link AutomatonQueries#DEFAULT_MAX_VISITED_TERMS} visited
+     * terms.
      * <p>
      * The CQL surface (non-prefix LIKE variants and the fuzzy/regexp/wildcard pseudo-functions,
      * opensearch-catchup W3-T8) reaches this engine through the {@code Expression.Op.AUTOMATON} branch of
-     * {@code searchPosting}, which uses the configurable {@link AutomatonQueries#maxAutomatonExpansions()} cap.
+     * {@code searchPosting}, which instead consumes the query's shared per-query budget
+     * ({@code QueryContext#automatonExpansionsBudget()}, initialized from the configurable
+     * {@link AutomatonQueries#maxAutomatonExpansions()} cap).
      *
      * @throws org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException if the dictionary scan visits
      *         more terms than the cap
@@ -420,20 +425,22 @@ public class InvertedIndexSearcher extends IndexSearcher
     }
 
     /**
-     * Same as {@link #searchAutomaton(CompiledAutomaton, QueryContext)} with an explicit cap on the number of
-     * dictionary terms the intersection may visit.
+     * Same as {@link #searchAutomaton(CompiledAutomaton, QueryContext)} with an explicit per-call cap on the
+     * number of dictionary terms the intersection may visit.
      */
     public KeyRangeIterator searchAutomaton(CompiledAutomaton automaton, int maxVisitedTerms, QueryContext context) throws IOException
     {
-        return toPrimaryKeyIterator(searchAutomatonPostings(automaton, maxVisitedTerms, context), context);
+        return toPrimaryKeyIterator(searchAutomatonPostings(automaton, new AutomatonQueries.ExpansionsBudget(maxVisitedTerms), context), context);
     }
 
     /**
      * Posting-list-level variant of {@link #searchAutomaton(CompiledAutomaton, QueryContext)}, returning the union
      * of the posting lists of all terms in this segment matching the automaton (consistent with what
-     * {@code searchPosting} returns for {@code Expression.Op.RANGE}).
+     * {@code searchPosting} returns for {@code Expression.Op.RANGE}). The scan consumes the given visited-terms
+     * budget; the CQL query path passes the query's shared budget ({@code QueryContext#automatonExpansionsBudget()}),
+     * so the configured expansions cap bounds the whole query, not each segment.
      */
-    public PostingList searchAutomatonPostings(CompiledAutomaton automaton, int maxVisitedTerms, QueryContext context)
+    public PostingList searchAutomatonPostings(CompiledAutomaton automaton, AutomatonQueries.ExpansionsBudget budget, QueryContext context)
     {
         // Automaton intersection runs directly over the stored term bytes, which only line up with the raw value
         // bytes for non-composite literal types (see OnDiskFormat#encodeForTrie).
@@ -441,7 +448,7 @@ public class InvertedIndexSearcher extends IndexSearcher
             throw new IllegalStateException(indexContext.logMessage("Automaton matching is only supported on non-composite literal indexes"));
 
         QueryEventListener.TrieIndexEventListener listener = MulticastQueryEventListeners.of(context, perColumnEventListener);
-        return reader.intersect(automaton, maxVisitedTerms, listener, context);
+        return reader.intersect(automaton, budget, listener, context);
     }
 
     /**

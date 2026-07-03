@@ -23,9 +23,11 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
 
 /**
  * Thrown when an automaton intersection with a SAI terms dictionary (see {@code TermsReader#intersect} and
- * {@code TrieMemoryIndex#automatonMatch}) visits more dictionary terms than the caller-supplied cap. The cap
- * bounds the work done by a single wildcard/regexp/fuzzy query over a dictionary segment; callers may either
- * surface the failure to the client or fall back to a post-filtering strategy.
+ * {@code TrieMemoryIndex#automatonMatch}) exhausts the caller-supplied visited-terms budget
+ * ({@link AutomatonQueries.ExpansionsBudget}). On the query path the budget is shared per query across all
+ * sstable segments and memtable shards ({@code QueryContext#automatonExpansionsBudget()}), so the cap bounds the
+ * total work done by a single wildcard/regexp/fuzzy query; callers may either surface the failure to the client
+ * or fall back to a post-filtering strategy.
  * <p>
  * As an {@link InternalRequestExecutionException}, this failure is reported to clients with
  * {@link RequestFailureReason#SAI_AUTOMATON_EXPANSIONS_EXCEEDED}, following the
@@ -38,7 +40,7 @@ public class AutomatonTermsExceededException extends RuntimeException implements
 
     public AutomatonTermsExceededException(int maxVisitedTerms)
     {
-        super(String.format("Automaton query visited more than the maximum allowed %d terms in an index segment", maxVisitedTerms));
+        super(String.format("Automaton query visited more than the maximum allowed %d terms", maxVisitedTerms));
         this.maxVisitedTerms = maxVisitedTerms;
     }
 

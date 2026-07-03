@@ -337,6 +337,61 @@ public class AutomatonQueryTest extends SAITester
         }
     }
 
+    /**
+     * The expansions cap is a PER-QUERY budget shared across all sstable segments and memtable shards
+     * (docs/sai-parity/text-queries.md Area 3 guardrails: "cap automaton-visited terms per query"), not a
+     * per-segment allowance: a query whose every individual segment scan is under the cap must still fail when
+     * its aggregate visited-terms count exceeds it. Otherwise the worst case scales with the segment count and
+     * the same query on the same data succeeds before compaction and fails after it (or vice versa).
+     */
+    @Test
+    public void testExpansionCapIsPerQueryAcrossSegments()
+    {
+        createTableWithIndex();
+
+        // 3 flushed sstables with 4 terms each, plus 4 memtable-only terms; '*a' has no common prefix, so every
+        // scan visits every term of its segment/shard: 4 per segment, 16 for the whole query.
+        int pk = 0;
+        for (int sstable = 0; sstable < 3; sstable++)
+        {
+            for (int i = 0; i < 4; i++, pk++)
+                execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("term%02da", pk));
+            flush();
+        }
+        for (int i = 0; i < 4; i++, pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("term%02da", pk));
+        int totalRows = pk;
+
+        String previous = CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString("8");
+        try
+        {
+            // Every single segment visits only 4 terms - under the cap - but the aggregate exceeds it: with the
+            // old per-segment interpretation of the cap this query (wrongly) succeeded.
+            assertThatThrownBy(() -> execute("SELECT pk FROM %s WHERE v : wildcard('*a')"))
+                .hasMessageContaining(RequestFailureReason.SAI_AUTOMATON_EXPANSIONS_EXCEEDED.name());
+            assertThatThrownBy(() -> execute("SELECT pk FROM %s WHERE v LIKE '%%a'"))
+                .hasMessageContaining(RequestFailureReason.SAI_AUTOMATON_EXPANSIONS_EXCEEDED.name());
+
+            // The mirror case: over the very same many-segment layout, an aggregate within the budget succeeds.
+            CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString("16");
+            Object[][] allRows = new Object[totalRows][];
+            for (int k = 0; k < totalRows; k++)
+                allRows[k] = row(k);
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v : wildcard('*a')"), allRows);
+
+            // and a selective, prefix-bounded pattern stays well under the budget
+            CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString("8");
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v : wildcard('term01a*')"), row(1));
+        }
+        finally
+        {
+            if (previous == null)
+                System.clearProperty(CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.getKey());
+            else
+                CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString(previous);
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------------------
     // Applicability matrix and rejections.
     // ---------------------------------------------------------------------------------------------------------

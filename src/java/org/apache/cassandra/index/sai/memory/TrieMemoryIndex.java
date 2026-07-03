@@ -61,6 +61,7 @@ import org.apache.cassandra.db.tries.Trie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v6.TermsDistribution;
@@ -434,7 +435,7 @@ public class TrieMemoryIndex extends MemoryIndex
     }
 
     @Override
-    public KeyRangeIterator search(Expression expression, AbstractBounds<PartitionPosition> keyRange)
+    public KeyRangeIterator search(QueryContext queryContext, Expression expression, AbstractBounds<PartitionPosition> keyRange)
     {
         if (logger.isTraceEnabled())
             logger.trace("Searching memtable index on expression '{}'...", expression);
@@ -454,10 +455,12 @@ public class TrieMemoryIndex extends MemoryIndex
                 return prefixMatch(expression, keyRange);
             case AUTOMATON:
                 // Automaton-served pattern matching (non-prefix LIKE variants and the fuzzy/regexp/wildcard
-                // pseudo-functions, opensearch-catchup W3-T8), with the configurable expansions cap.
+                // pseudo-functions, opensearch-catchup W3-T8). The visited-terms budget is the query's shared
+                // one: the configured expansions cap is a per-query total across all memtable shards and sstable
+                // segments, not a per-shard allowance.
                 try
                 {
-                    return automatonMatch(expression.getAutomaton(), AutomatonQueries.maxAutomatonExpansions(), keyRange);
+                    return automatonMatch(expression.getAutomaton(), queryContext.automatonExpansionsBudget(), keyRange);
                 }
                 catch (AutomatonTermsExceededException e)
                 {
@@ -539,9 +542,11 @@ public class TrieMemoryIndex extends MemoryIndex
      * <p>
      * The CQL surface (non-prefix LIKE variants and the fuzzy/regexp/wildcard pseudo-functions,
      * opensearch-catchup W3-T8) reaches this engine through the {@code Expression.Op.AUTOMATON} branch of
-     * {@link #search}, which uses the configurable {@link AutomatonQueries#maxAutomatonExpansions()} cap.
+     * {@link #search}, which instead consumes the query's shared per-query budget
+     * ({@code QueryContext#automatonExpansionsBudget()}, initialized from the configurable
+     * {@link AutomatonQueries#maxAutomatonExpansions()} cap).
      *
-     * @throws AutomatonTermsExceededException if the subtrie scan visits more terms than the cap
+     * @throws AutomatonTermsExceededException if the subtrie scan exhausts the visited-terms budget
      */
     public KeyRangeIterator automatonMatch(CompiledAutomaton automaton, AbstractBounds<PartitionPosition> keyRange)
     {
@@ -549,10 +554,19 @@ public class TrieMemoryIndex extends MemoryIndex
     }
 
     /**
-     * Same as {@link #automatonMatch(CompiledAutomaton, AbstractBounds)} with an explicit cap on the number of
-     * trie terms the scan may visit.
+     * Same as {@link #automatonMatch(CompiledAutomaton, AbstractBounds)} with an explicit per-call cap on the
+     * number of trie terms the scan may visit.
      */
     public KeyRangeIterator automatonMatch(CompiledAutomaton automaton, int maxVisitedTerms, AbstractBounds<PartitionPosition> keyRange)
+    {
+        return automatonMatch(automaton, new AutomatonQueries.ExpansionsBudget(maxVisitedTerms), keyRange);
+    }
+
+    /**
+     * Same as {@link #automatonMatch(CompiledAutomaton, AbstractBounds)}, consuming the given visited-terms
+     * budget (the query path passes the query's shared budget, making the expansions cap a per-query bound).
+     */
+    public KeyRangeIterator automatonMatch(CompiledAutomaton automaton, AutomatonQueries.ExpansionsBudget budget, AbstractBounds<PartitionPosition> keyRange)
     {
         if (!TypeUtil.isLiteral(indexContext.getValidator()) || TypeUtil.isComposite(indexContext.getValidator()))
             throw new IllegalStateException("Automaton matching is only supported on non-composite literal indexes");
@@ -594,11 +608,9 @@ public class TrieMemoryIndex extends MemoryIndex
         var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
         lastQueueSize.set(mergingIteratorBuilder.size());
 
-        int visitedTerms = 0;
         for (Map.Entry<ByteComparable.Preencoded, PrimaryKeys> entry : subtrie.entrySet())
         {
-            if (++visitedTerms > maxVisitedTerms)
-                throw new AutomatonTermsExceededException(maxVisitedTerms);
+            budget.consumeVisitedTerm();
 
             if (runAutomaton != null)
             {

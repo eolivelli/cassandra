@@ -149,6 +149,32 @@ public class TrieMemoryIndexAutomatonTest
     }
 
     @Test
+    public void shouldConsumeSharedBudgetAcrossScans()
+    {
+        TrieMemoryIndex index = newIndex(UTF8Type.instance);
+        String[] values = new String[10];
+        for (int i = 0; i < values.length; i++)
+            values[i] = String.format("a%02d", i);
+        Map<Integer, String> rows = indexRows(index, values);
+
+        CompiledAutomaton broad = AutomatonQueries.fromLuceneWildcard("a*");
+        AbstractBounds<PartitionPosition> keyRange = AbstractBounds.unbounded(Murmur3Partitioner.instance);
+
+        // The query path shares one budget per query (QueryContext#automatonExpansionsBudget) across every
+        // memtable shard scan and sstable segment intersection: a budget covering one 10-term scan but not two
+        // is exhausted by the second scan, and the failure carries the budget's total limit.
+        AutomatonQueries.ExpansionsBudget budget = new AutomatonQueries.ExpansionsBudget(15);
+        index.automatonMatch(broad, budget, keyRange);
+        AutomatonTermsExceededException e =
+            assertThrows(AutomatonTermsExceededException.class, () -> index.automatonMatch(broad, budget, keyRange));
+        assertEquals(15, e.maxVisitedTerms());
+
+        // fresh per-call budgets (the engine-level int-cap overload) are unaffected by earlier scans
+        assertEquals(rows.keySet(), search(index, broad, 10));
+        assertEquals(rows.keySet(), search(index, broad, 10));
+    }
+
+    @Test
     public void shouldServeSingleAndNoneAutomatons()
     {
         TrieMemoryIndex index = newIndex(UTF8Type.instance);

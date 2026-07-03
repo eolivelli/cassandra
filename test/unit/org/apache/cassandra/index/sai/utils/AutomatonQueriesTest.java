@@ -17,11 +17,13 @@
  */
 package org.apache.cassandra.index.sai.utils;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 import org.junit.Test;
 
+import org.apache.cassandra.cql3.Operator;
 import org.apache.lucene.util.automaton.Automata;
 import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.apache.lucene.util.automaton.TooComplexToDeterminizeException;
@@ -29,7 +31,9 @@ import org.apache.lucene.util.automaton.TooComplexToDeterminizeException;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -301,6 +305,33 @@ public class AutomatonQueriesTest
         assertTrue(Arrays.compareUnsigned(prefix, upper) < 0);
         assertTrue(Arrays.compareUnsigned(utf8("ab￿￿"), upper) < 0);
         assertTrue(Arrays.compareUnsigned(utf8("ac"), upper) >= 0);
+    }
+
+    @Test
+    public void expansionsBudgetIsASharedCountdown()
+    {
+        AutomatonQueries.ExpansionsBudget budget = new AutomatonQueries.ExpansionsBudget(3);
+        assertEquals(3, budget.limit());
+        // consumable from multiple scans (as the per-query budget is, across segments and memtable shards)
+        budget.consumeVisitedTerm();
+        budget.consumeVisitedTerm();
+        budget.consumeVisitedTerm();
+        AutomatonTermsExceededException e = assertThrows(AutomatonTermsExceededException.class, budget::consumeVisitedTerm);
+        // the exception carries the budget's total limit, not the count of any single scan
+        assertEquals(3, e.maxVisitedTerms());
+    }
+
+    @Test
+    public void forPatternOperatorCachesCompiledAutomata()
+    {
+        // Post-filtering calls forPatternOperator once per candidate row: equal (operator, pattern bytes) keys
+        // must hit the shared compile cache and return the same instance, also for a different buffer holding
+        // the same content (the probe is content-keyed and copies nothing).
+        ByteBuffer pattern = ByteBuffer.wrap(utf8("cache*test"));
+        CompiledAutomaton first = AutomatonQueries.forPatternOperator(Operator.WILDCARD, pattern, "c");
+        assertSame(first, AutomatonQueries.forPatternOperator(Operator.WILDCARD, ByteBuffer.wrap(utf8("cache*test")), "c"));
+        // the operator is part of the key: same bytes under another operator compile independently
+        assertNotSame(first, AutomatonQueries.forPatternOperator(Operator.LIKE_MATCHES, ByteBuffer.wrap(utf8("cache*test")), "c"));
     }
 
     private static void assertAccepts(CompiledAutomaton automaton, String... candidates)

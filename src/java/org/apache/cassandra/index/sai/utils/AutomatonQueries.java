@@ -22,9 +22,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.Operator;
@@ -79,7 +80,7 @@ public final class AutomatonQueries
 
     /** Client-facing message when an automaton query visits more dictionary terms than the configured cap. */
     public static final String EXPANSIONS_EXCEEDED_MESSAGE =
-        "The %s restriction on column %s matched too many indexed terms (more than %d in a single index segment). " +
+        "The %s restriction on column %s visited too many indexed terms (more than %d across the whole query). " +
         "Use a more selective pattern, or raise the " +
         CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.getKey() + " system property.";
 
@@ -90,33 +91,74 @@ public final class AutomatonQueries
      * A small bounded compile cache for pattern automatons, keyed by (operator, pattern bytes). Post-filtering
      * ({@link Operator#isSatisfiedBy}) evaluates the same pattern against every candidate row, so caching the
      * compiled automaton makes replica filtering protection and index post-filtering O(1) per row instead of
-     * recompiling per row. Access-ordered LRU, synchronized (compilation is idempotent, so a lost race only costs
-     * a recompile).
+     * recompiling per row. The cache is a bounded lock-free Caffeine cache: lookups run per candidate row from
+     * concurrent queries, so they must not contend on a shared monitor (compilation is idempotent, so a lost
+     * insertion race only costs a recompile).
+     * <p>
+     * Thread-safety of the cached values: the {@link CompiledAutomaton} instances are shared across queries and
+     * threads. All operations used on them here are read-only and safe to share ({@code runAutomaton.run},
+     * {@code term} comparisons, common-prefix extraction), but {@code CompiledAutomaton#floor()} must NEVER be
+     * called on a shared instance: it mutates a private {@code Transition} scratch field and is not thread-safe.
+     * This matters if a future seek-driven dictionary intersection lands.
      */
     private static final int COMPILE_CACHE_MAX_ENTRIES = 128;
-    private static final Map<CacheKey, CompiledAutomaton> COMPILE_CACHE =
-        new LinkedHashMap<>(32, 0.75f, true)
-        {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<CacheKey, CompiledAutomaton> eldest)
-            {
-                return size() > COMPILE_CACHE_MAX_ENTRIES;
-            }
-        };
+    private static final Cache<CacheKey, CompiledAutomaton> COMPILE_CACHE =
+        Caffeine.newBuilder().maximumSize(COMPILE_CACHE_MAX_ENTRIES).build();
 
     private AutomatonQueries()
     {
     }
 
     /**
-     * The configured cap on the number of dictionary terms an automaton query may visit in a single index segment
-     * (or memtable index shard), read at query time from the
+     * The configured cap on the number of dictionary/trie terms an automaton query may visit, in total, across
+     * all sstable index segments and memtable index shards it touches (see {@code
+     * QueryContext#automatonExpansionsBudget}), read at query time from the
      * {@link CassandraRelevantProperties#SAI_MAX_AUTOMATON_EXPANSIONS} system property (default
      * {@value #DEFAULT_MAX_VISITED_TERMS}).
      */
     public static int maxAutomatonExpansions()
     {
         return CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.getInt();
+    }
+
+    /**
+     * A countdown of the number of dictionary/trie terms automaton intersections may visit before failing with
+     * {@link AutomatonTermsExceededException}. The query path shares a single budget per query (created lazily by
+     * {@code QueryContext#automatonExpansionsBudget()} from {@link #maxAutomatonExpansions()}), consumed by every
+     * sstable segment intersection ({@code TermsReader#intersect}) and memtable shard scan
+     * ({@code TrieMemoryIndex#automatonMatch}) the query performs, so the guardrail does not scale with segment
+     * count or depend on compaction state. Engine-level entry points may instead pass a fresh per-call budget.
+     * <p>
+     * Not thread-safe: like {@code QueryContext}, a budget is only ever consumed by the single thread running the
+     * query it belongs to.
+     */
+    public static final class ExpansionsBudget
+    {
+        private final int limit;
+        private int remaining;
+
+        public ExpansionsBudget(int limit)
+        {
+            this.limit = limit;
+            this.remaining = limit;
+        }
+
+        /** The total number of visited terms this budget allowed when it was created. */
+        public int limit()
+        {
+            return limit;
+        }
+
+        /**
+         * Consumes one visited term from the budget.
+         *
+         * @throws AutomatonTermsExceededException carrying the budget's total limit, when the budget is exhausted
+         */
+        public void consumeVisitedTerm()
+        {
+            if (remaining-- <= 0)
+                throw new AutomatonTermsExceededException(limit);
+        }
     }
 
     /**
@@ -368,13 +410,12 @@ public final class AutomatonQueries
      */
     public static CompiledAutomaton forPatternOperator(Operator operator, ByteBuffer value, Object column)
     {
-        CacheKey key = new CacheKey(operator, ByteBufferUtil.getArray(value));
-        synchronized (COMPILE_CACHE)
-        {
-            CompiledAutomaton cached = COMPILE_CACHE.get(key);
-            if (cached != null)
-                return cached;
-        }
+        // Zero-copy, lock-free probe: this runs per candidate row from the Operator#isSatisfiedBy post-filters,
+        // so it must neither copy the pattern buffer nor contend on a shared monitor. ByteBuffer#equals/hashCode
+        // compare content, so the caller's buffer can key the lookup directly.
+        CompiledAutomaton cached = COMPILE_CACHE.getIfPresent(new CacheKey(operator, value));
+        if (cached != null)
+            return cached;
 
         CompiledAutomaton automaton;
         try
@@ -386,10 +427,10 @@ public final class AutomatonQueries
             throw new InvalidRequestException(String.format(INVALID_PATTERN_MESSAGE, operator, column, e.getMessage()));
         }
 
-        synchronized (COMPILE_CACHE)
-        {
-            COMPILE_CACHE.putIfAbsent(key, automaton);
-        }
+        // Store under a defensive copy of the pattern bytes: the static cache must not retain (and potentially
+        // pin) a buffer owned by the caller. A concurrent compile of the same pattern just replaces the entry
+        // with an equivalent value.
+        COMPILE_CACHE.put(new CacheKey(operator, ByteBufferUtil.clone(value)), automaton);
         return automaton;
     }
 
@@ -425,17 +466,21 @@ public final class AutomatonQueries
         return StandardCharsets.UTF_8.decode(value.duplicate()).toString();
     }
 
+    /**
+     * Compile-cache key: (operator, pattern buffer), compared and hashed by buffer content.
+     * {@link ByteBuffer#equals}/{@link ByteBuffer#hashCode} are content-based over the remaining bytes, so lookup
+     * keys can wrap the caller's buffer without copying it; only keys actually stored in the cache hold a
+     * defensive copy (see {@link #forPatternOperator}).
+     */
     private static final class CacheKey
     {
         private final Operator operator;
-        private final byte[] value;
-        private final int hash;
+        private final ByteBuffer value;
 
-        CacheKey(Operator operator, byte[] value)
+        CacheKey(Operator operator, ByteBuffer value)
         {
             this.operator = operator;
             this.value = value;
-            this.hash = 31 * operator.hashCode() + Arrays.hashCode(value);
         }
 
         @Override
@@ -444,13 +489,13 @@ public final class AutomatonQueries
             if (!(o instanceof CacheKey))
                 return false;
             CacheKey other = (CacheKey) o;
-            return operator == other.operator && Arrays.equals(value, other.value);
+            return operator == other.operator && value.equals(other.value);
         }
 
         @Override
         public int hashCode()
         {
-            return hash;
+            return 31 * operator.hashCode() + value.hashCode();
         }
     }
 }

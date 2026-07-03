@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import org.junit.Before;
@@ -43,6 +44,8 @@ import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.disk.MemtableTermsIterator;
 import org.apache.cassandra.index.sai.disk.PostingList;
+import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
+import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
@@ -58,6 +61,7 @@ import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -256,6 +260,129 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
     }
 
     @Test
+    public void testSharedBudgetSpansMultipleIntersections() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        int rowId = 0;
+        for (int i = 0; i < 10; i++)
+            dictionary.computeIfAbsent(String.format("a%02d", i), k -> new TreeSet<>()).add(rowId++);
+
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton broad = AutomatonQueries.fromLuceneWildcard("a*");
+
+            // The query path shares one budget per query (QueryContext#automatonExpansionsBudget) across every
+            // segment intersection: a budget covering one 10-term scan but not two is exhausted by the second
+            // scan (as it would be by the second segment of the same query), and the failure carries the
+            // budget's total limit, not the per-scan count.
+            AutomatonQueries.ExpansionsBudget budget = new AutomatonQueries.ExpansionsBudget(15);
+            assertEquals(expectedRowIds(dictionary, broad), intersect(fixture, broad, budget));
+            try
+            {
+                intersect(fixture, broad, budget);
+                fail("the second intersection must exhaust the shared budget");
+            }
+            catch (AutomatonTermsExceededException e)
+            {
+                assertEquals(15, e.maxVisitedTerms());
+            }
+
+            // fresh per-call budgets (the engine-level int-cap overloads) are unaffected by earlier scans
+            assertEquals(expectedRowIds(dictionary, broad), intersect(fixture, broad, 10));
+            assertEquals(expectedRowIds(dictionary, broad), intersect(fixture, broad, 10));
+        });
+    }
+
+    /**
+     * If the second postings input open fails, the first one must be closed on the way out instead of leaking
+     * (TermsReader used to open both before the try block whose catch closes them). Exercised for all the
+     * two-open scan paths: the automaton intersection ({@code scanFilterAndMergePostings}), the exact term
+     * lookup ({@code TermQuery}'s constructor) and the range scan merge ({@code readAndMergePostings}).
+     */
+    @Test
+    public void testFirstPostingsInputClosedWhenSecondOpenFails() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = dictionary("alpha", "alps", "beta", "gamma");
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton automaton = AutomatonQueries.fromLuceneWildcard("al*");
+            assertEquals(CompiledAutomaton.AUTOMATON_TYPE.NORMAL, automaton.type);
+
+            // automaton intersection: scanFilterAndMergePostings
+            expectInjectedOpenFailure(() -> intersect(fixture, automaton, NO_CAP));
+
+            // exact match: the two opens in TermQuery's constructor
+            ByteComparable term = version.onDiskFormat().encodeForTrie(UTF8Type.instance.decompose("alpha"), UTF8Type.instance);
+            expectInjectedOpenFailure(() -> fixture.reader.exactMatch(term,
+                                                                      (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
+                                                                      new QueryContext()));
+
+            // unfiltered range scan: readAndMergePostings
+            expectInjectedOpenFailure(() -> fixture.reader.rangeMatch(null, null, null,
+                                                                      (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
+                                                                      new QueryContext()));
+        });
+    }
+
+    /**
+     * Runs the given scan with an {@link IndexFileUtils} override failing the second {@code openInput} and
+     * asserts that the scan fails with the injected error and that the input opened before the failure is closed.
+     */
+    private static void expectInjectedOpenFailure(FailingScan scan) throws IOException
+    {
+        FailingIndexFileUtils tracking = new FailingIndexFileUtils(2);
+        IndexFileUtils.setOverrideInstance(tracking);
+        try
+        {
+            scan.run();
+            fail("expected the injected openInput failure to propagate");
+        }
+        catch (RuntimeException e)
+        {
+            assertEquals("injected openInput failure", e.getMessage());
+        }
+        finally
+        {
+            IndexFileUtils.setOverrideInstance(null);
+        }
+        assertEquals("exactly one input must have been opened before the injected failure", 1, tracking.closedFlags.size());
+        assertTrue("the input opened before the injected failure must be closed, not leaked", tracking.closedFlags.get(0).get());
+    }
+
+    private interface FailingScan
+    {
+        Object run() throws IOException;
+    }
+
+    /**
+     * An {@link IndexFileUtils} override that tracks the close state of every input it opens and fails the n-th
+     * open (mirroring the fault-injection seam of {@code AggregationPushdownTest}).
+     */
+    private static class FailingIndexFileUtils extends IndexFileUtils
+    {
+        final List<AtomicBoolean> closedFlags = new ArrayList<>();
+        private final int failOnNthOpen;
+        private int opens = 0;
+
+        FailingIndexFileUtils(int failOnNthOpen)
+        {
+            super(IndexFileUtils.DEFAULT_WRITER_OPTION);
+            this.failOnNthOpen = failOnNthOpen;
+        }
+
+        @Override
+        public IndexInputReader openInput(FileHandle handle)
+        {
+            if (++opens == failOnNthOpen)
+                throw new RuntimeException("injected openInput failure");
+            RandomAccessReader reader = handle.createReader();
+            AtomicBoolean closed = new AtomicBoolean();
+            closedFlags.add(closed);
+            return IndexInputReader.create(reader, () -> closed.set(true));
+        }
+    }
+
+    @Test
     public void testUnionAcrossManyMatchingTerms() throws IOException
     {
         Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
@@ -436,9 +563,15 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
     /** Runs the engine and collects the resulting row ids. */
     private TreeSet<Integer> intersect(Fixture fixture, CompiledAutomaton automaton, int maxVisitedTerms) throws IOException
     {
+        return intersect(fixture, automaton, new AutomatonQueries.ExpansionsBudget(maxVisitedTerms));
+    }
+
+    /** Same as {@link #intersect(Fixture, CompiledAutomaton, int)}, consuming the given (possibly shared) budget. */
+    private TreeSet<Integer> intersect(Fixture fixture, CompiledAutomaton automaton, AutomatonQueries.ExpansionsBudget budget) throws IOException
+    {
         TreeSet<Integer> results = new TreeSet<>();
         try (PostingList postings = fixture.reader.intersect(automaton,
-                                                             maxVisitedTerms,
+                                                             budget,
                                                              (QueryEventListener.TrieIndexEventListener) NO_OP_TRIE_LISTENER,
                                                              new QueryContext()))
         {
