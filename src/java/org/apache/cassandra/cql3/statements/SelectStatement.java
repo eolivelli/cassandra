@@ -742,11 +742,15 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         queried = queried.mergeTo(RegularAndStaticColumns.of(ColumnMetadata.syntheticGroupCountColumn(sourceColumn, LongType.instance)));
         for (FacetSpec facet : facetPlan.facets())
         {
-            // Numeric bucket facets (histogram/range) ship their bucket keys in the synthetic facet key column
-            // instead of the (fixed-length numeric) bucket column; see FacetScanExecutor#buildPartitions
-            queried = queried.mergeTo(RegularAndStaticColumns.of(
-                facet.isTerms() ? facet.bucketColumn
-                                : ColumnMetadata.syntheticFacetKeyColumn(sourceColumn, LongType.instance)));
+            // The real bucket column must always be part of the filter: terms facets ship their bucket keys in it,
+            // and exact-staleness conflict resolution re-reads it from the reconciled rows for every facet kind
+            // (see NumericFacetScan#bucketReconciledRows, which fetches rows with the command's column filter)
+            queried = queried.mergeTo(RegularAndStaticColumns.of(facet.bucketColumn));
+            // Numeric bucket facets (histogram/range) additionally ship their bucket keys in the synthetic facet
+            // key column instead of the (fixed-length numeric) bucket column; see FacetScanExecutor#buildPartitions
+            if (!facet.isTerms())
+                queried = queried.mergeTo(RegularAndStaticColumns.of(
+                    ColumnMetadata.syntheticFacetKeyColumn(sourceColumn, LongType.instance)));
         }
         return ColumnFilter.selection(queried);
     }

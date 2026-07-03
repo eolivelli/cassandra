@@ -356,6 +356,38 @@ public class NumericFacetQueryTest extends SAITester
     }
 
     @Test
+    public void testExactStalenessNumericFacetAfterTermsFacet()
+    {
+        // Regression test: exact-staleness conflict resolution re-reads the real bucket column of NUMERIC facets
+        // from the reconciled rows, so the column must be part of the command's column filter even when the facet
+        // is not facet 0 (facet 0's column is always fetched as the internal ordering column, which masked this).
+        createTableAndIndexes();
+        execute("INSERT INTO %s (pk, ck, price, brand) VALUES (1, 1, 50, 'apple')");   // bucket 0
+        execute("INSERT INTO %s (pk, ck, price, brand) VALUES (2, 1, 150, 'banana')"); // bucket 100
+        flush();
+
+        // Move pk=1 from bucket 0 to bucket 300 in a second sstable: the first kd-tree still lists pk=1 under 50,
+        // so the histogram scan must resolve pk=1 through the reconciling read path and re-bucket it from its
+        // live price
+        execute("INSERT INTO %s (pk, ck, price, brand) VALUES (1, 1, 350, 'apple')");
+        flush();
+
+        String query = "SELECT count(*) FROM %s " +
+                       "FACET brands  AS terms(brand, 10) AGGREGATE (count(*)) " +
+                       "FACET price_h AS histogram(price, 100) AGGREGATE (count(*)) " +
+                       "FACET tiers   AS range(price, 0, 200) AGGREGATE (count(*)) " +
+                       "WITH aggregation_options = {'staleness':'exact'}";
+        assertRows(execute(query),
+                   row("", null, 2L),
+                   row("brands", "apple", 1L),
+                   row("brands", "banana", 1L),
+                   row("price_h", "100", 1L),
+                   row("price_h", "300", 1L),
+                   row("tiers", "0", 1L),
+                   row("tiers", "200", 1L));
+    }
+
+    @Test
     public void testCombinedTermsHistogramAndRangeFacets()
     {
         createTableAndIndexes();

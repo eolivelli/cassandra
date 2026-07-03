@@ -1040,12 +1040,28 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     @Nullable
     public IndexContext indexContextFor(ColumnMetadata column)
     {
+        return indexContextFor(column, context -> true);
+    }
+
+    /**
+     * Returns the {@link IndexContext} of an SAI index on the given column that satisfies the given eligibility
+     * predicate, or {@code null} if the column has no eligible SAI index. A column may carry several SAI indexes
+     * (e.g. a non-analyzed and an analyzed one), so callers with per-index-kind requirements must pass them here
+     * instead of validating whatever index happens to be listed first. When the query's planned ordering index is
+     * on the given column and eligible, it is preferred, keeping the scan aligned with the planned index.
+     */
+    @Nullable
+    public IndexContext indexContextFor(ColumnMetadata column, java.util.function.Predicate<IndexContext> eligible)
+    {
+        if (orderer != null && column.equals(orderer.context.getDefinition()) && eligible.test(orderer.context))
+            return orderer.context;
+
         for (Index index : cfs.indexManager.listIndexes())
         {
             if (index instanceof StorageAttachedIndex)
             {
                 IndexContext context = ((StorageAttachedIndex) index).getIndexContext();
-                if (column.equals(context.getDefinition()))
+                if (column.equals(context.getDefinition()) && eligible.test(context))
                     return context;
             }
         }

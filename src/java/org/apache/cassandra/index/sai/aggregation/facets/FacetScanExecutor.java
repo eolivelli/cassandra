@@ -163,6 +163,18 @@ public class FacetScanExecutor
     public static final String UNSUPPORTED_NUMERIC_INDEX_ERROR =
         "Facet queries require a numeric (kd-tree) SAI index on every histogram/range facet bucket column";
 
+    /** Whether the given index can execute a terms facet scan: literal, non-analyzed, non-composite. */
+    public static boolean supportsTermsFacet(IndexContext context)
+    {
+        return context.isLiteral() && !context.isAnalyzed() && !TypeUtil.isComposite(context.getValidator());
+    }
+
+    /** Whether the given index can execute a histogram/range facet scan: a supported numeric kd-tree index. */
+    public static boolean supportsNumericFacet(IndexContext context)
+    {
+        return !context.isLiteral() && NumericFacetFunction.isSupported(context.getValidator());
+    }
+
     /**
      * Computes the per-facet partials for the given facet query command.
      *
@@ -195,18 +207,13 @@ public class FacetScanExecutor
         for (int facet = 0; facet < spec.columns().size(); facet++)
         {
             ColumnMetadata column = spec.columns().get(facet);
-            IndexContext context = controller.indexContextFor(column);
             boolean isTerms = spec.isTerms(facet);
-            if (isTerms)
-            {
-                if (context == null || !context.isLiteral() || context.isAnalyzed() || TypeUtil.isComposite(context.getValidator()))
-                    throw new InvalidRequestException(UNSUPPORTED_INDEX_ERROR);
-            }
-            else
-            {
-                if (context == null || context.isLiteral() || !NumericFacetFunction.isSupported(context.getValidator()))
-                    throw new InvalidRequestException(UNSUPPORTED_NUMERIC_INDEX_ERROR);
-            }
+            // A column may carry several SAI indexes (e.g. a non-analyzed and an analyzed one), so pick a
+            // supporting one instead of validating whichever index is listed first
+            IndexContext context = controller.indexContextFor(column, isTerms ? FacetScanExecutor::supportsTermsFacet
+                                                                              : FacetScanExecutor::supportsNumericFacet);
+            if (context == null)
+                throw new InvalidRequestException(isTerms ? UNSUPPORTED_INDEX_ERROR : UNSUPPORTED_NUMERIC_INDEX_ERROR);
 
             QueryView view = controller.getQueryView(context);
             StalenessDetector.Analysis analysis = StalenessDetector.analyze(view);

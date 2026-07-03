@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.junit.Test;
 
@@ -44,8 +45,11 @@ import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.aggregation.AggregationOptions;
 import org.apache.cassandra.index.sai.aggregation.GroupScanExecutor;
 import org.apache.cassandra.index.sai.aggregation.facets.FacetScanExecutor;
@@ -680,6 +684,92 @@ public class FacetQueryTest extends SAITester
         // ... and a facet named 'facet' over a column named 'facet' parses too
         assertRows(execute("SELECT count(*) FROM %s FACET facet AS terms(facet, 5) AGGREGATE (count(*))"),
                    row("", null, 2L), row("facet", "x", 2L));
+    }
+
+    @Test
+    public void testTermsFacetWithAnalyzedAndUnanalyzedIndexesOnSameColumn()
+    {
+        // A column may legally carry both a non-analyzed and an analyzed SAI index. The replica must resolve the
+        // facet bucket column to a SUPPORTING (non-analyzed) index, not to whichever index happens to be listed
+        // first, regardless of index creation order.
+        String nonAnalyzed = "CREATE CUSTOM INDEX ON %s(brand) USING 'StorageAttachedIndex'";
+        String analyzed = "CREATE CUSTOM INDEX ON %s(brand) USING 'StorageAttachedIndex' " +
+                          "WITH OPTIONS = {'index_analyzer': 'standard', 'equals_behaviour_when_analyzed': 'unsupported'}";
+        for (boolean analyzedFirst : new boolean[]{ false, true })
+        {
+            createTable("CREATE TABLE %s (pk int, ck int, brand text, PRIMARY KEY (pk, ck))");
+            createIndex(analyzedFirst ? analyzed : nonAnalyzed);
+            createIndex(analyzedFirst ? nonAnalyzed : analyzed);
+
+            execute("INSERT INTO %s (pk, ck, brand) VALUES (1, 1, 'apple')");
+            execute("INSERT INTO %s (pk, ck, brand) VALUES (2, 1, 'apple')");
+            execute("INSERT INTO %s (pk, ck, brand) VALUES (3, 1, 'banana')");
+            flush();
+
+            assertRows(execute(BRANDS_QUERY),
+                       row("", null, 3L),
+                       row("brands", "apple", 2L),
+                       row("brands", "banana", 1L));
+
+            // Deterministic predicate-level check (the CQL result above is only order-dependent evidence, as the
+            // index listing order is an implementation detail): among the two contexts on the column, exactly the
+            // non-analyzed one is eligible for terms facet scans
+            List<IndexContext> contexts = new ArrayList<>();
+            for (Index index : getCurrentColumnFamilyStore().indexManager.listIndexes())
+            {
+                if (index instanceof StorageAttachedIndex)
+                    contexts.add(((StorageAttachedIndex) index).getIndexContext());
+            }
+            assertThat(contexts).hasSize(2);
+            List<IndexContext> eligible = contexts.stream().filter(FacetScanExecutor::supportsTermsFacet).collect(Collectors.toList());
+            assertThat(eligible).hasSize(1);
+            assertThat(eligible.get(0).isAnalyzed()).isFalse();
+        }
+    }
+
+    @Test
+    public void testDuplicateRootAggregatesRejected()
+    {
+        // The result set renders a single root facet row, so a second count-bearing/min/max selectable would
+        // silently shadow the first (last-wins): it must be rejected instead
+        createTableAndIndexes();
+        List<TestRow> rows = new ArrayList<>();
+        insert(rows, 1, 1, "apple", "v1");
+        insert(rows, 2, 1, "banana", "v2");
+
+        String facets = " FROM %s FACET brands AS terms(brand, 5) AGGREGATE (count(*)) " +
+                        "FACET vendors AS terms(vendor, 5) AGGREGATE (count(*))";
+
+        // Duplicate count-bearing selectables, including count(*) combined with count(col)
+        for (String selection : new String[]{ "count(*), count(brand)", "count(brand), count(*)",
+                                              "count(brand), count(vendor)", "count(*), count(*)" })
+        {
+            assertThatThrownBy(() -> execute("SELECT " + selection + facets))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("at most one count aggregate");
+        }
+
+        // Duplicate min/max selectables, over the same and over different faceted columns
+        assertThatThrownBy(() -> execute("SELECT count(*), min(brand), min(vendor)" + facets))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("at most one min aggregate");
+        assertThatThrownBy(() -> execute("SELECT count(*), min(brand), min(brand)" + facets))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("at most one min aggregate");
+        assertThatThrownBy(() -> execute("SELECT count(*), max(brand), max(vendor)" + facets))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("at most one max aggregate");
+        assertThatThrownBy(() -> execute("SELECT count(*), max(vendor), max(vendor)" + facets))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("at most one max aggregate");
+
+        // A single count-bearing selectable plus single min and max keep working
+        assertRows(execute("SELECT count(vendor), min(brand), max(vendor)" + facets),
+                   row("", null, 2L, "apple", "v2"),
+                   row("brands", "apple", 1L, null, null),
+                   row("brands", "banana", 1L, null, null),
+                   row("vendors", "v1", 1L, null, null),
+                   row("vendors", "v2", 1L, null, null));
     }
 
     /** Builds a single-terms-facet {@link FacetQueryPlan} against the current table for reducer-level tests. */

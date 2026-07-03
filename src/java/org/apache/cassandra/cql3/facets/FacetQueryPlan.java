@@ -71,6 +71,9 @@ public class FacetQueryPlan
         "(they become the implicit root facet row): count(*), min(<faceted column>) and max(<faceted column>); " +
         "'%s' is not supported";
     public static final String DUPLICATE_NAME_ERROR = "Duplicate facet name '%s'";
+    public static final String DUPLICATE_ROOT_AGGREGATE_ERROR =
+        "A SELECT with FACET clauses supports at most one %s aggregate in its selection (the result set renders a " +
+        "single root facet row); remove the duplicate '%s'";
     public static final String MAX_BUCKETS_PREPARE_ERROR =
         "The FACET clauses of this query may produce up to %d buckets per replica (the sum of the per-facet " +
         "shard_size = N * 1.5 + 10 over-fetches), more than allowed by max_buckets = %d; lower the facet sizes or " +
@@ -172,10 +175,18 @@ public class FacetQueryPlan
         int rootCountFacet = 0;
         int rootMinFacet = -1;
         int rootMaxFacet = -1;
+        // The result set renders a single root facet row, so a second count-bearing/min/max selectable would
+        // silently shadow the first: reject duplicates instead.
+        boolean countSeen = false;
         for (Selectable selectable : selectables)
         {
             if (FacetSpec.isCountRows(selectable))
-                continue; // count(*) is the first facet's scan total, always shipped/rendered
+            {
+                // count(*) is the first facet's scan total, always shipped/rendered
+                checkFalse(countSeen, DUPLICATE_ROOT_AGGREGATE_ERROR, "count", selectable);
+                countSeen = true;
+                continue;
+            }
             int countFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "count"), false);
             // Root min/max come from a terms facet's global term bounds; numeric facet scans do not ship them
             // (their raw min/max terms would not render in the text-typed result columns), so min/max over a
@@ -183,11 +194,21 @@ public class FacetQueryPlan
             int minFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "min"), true);
             int maxFacet = facetForColumn(facets, FacetSpec.singleColumnAggregate(selectable, "max"), true);
             if (countFacet >= 0)
+            {
+                checkFalse(countSeen, DUPLICATE_ROOT_AGGREGATE_ERROR, "count", selectable);
+                countSeen = true;
                 rootCountFacet = countFacet;
+            }
             else if (minFacet >= 0)
+            {
+                checkFalse(rootMinFacet >= 0, DUPLICATE_ROOT_AGGREGATE_ERROR, "min", selectable);
                 rootMinFacet = minFacet;
+            }
             else if (maxFacet >= 0)
+            {
+                checkFalse(rootMaxFacet >= 0, DUPLICATE_ROOT_AGGREGATE_ERROR, "max", selectable);
                 rootMaxFacet = maxFacet;
+            }
             else
                 throw invalidRequest(UNSUPPORTED_SELECTION_ERROR, selectable);
         }
