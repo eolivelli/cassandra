@@ -5,8 +5,9 @@ branch): for each OpenSearch feature it gives the equivalent Cassandra schema (t
 equivalent CQL query, with the **actual results of both engines shown side by side**. Every case in this document
 is backed by a runnable parity test that loads the exact documented corpus into a **real OpenSearch**
 (`opensearchproject/opensearch:3.6.0`, via Docker/Testcontainers) and into **Cassandra with SAI** (in-JVM), runs
-both documented queries, and asserts both engines return exactly the documented ids. If a claim in this document
-stopped being true, its test would fail.
+both documented queries, and asserts both engines return exactly the documented ids. If a documented query,
+result or rejection stopped being true, its test would fail; the few prose side notes not asserted by the parity
+suites themselves link the pre-existing test that pins them.
 
 ## Running the parity tests
 
@@ -35,8 +36,8 @@ Test infrastructure (reusable by further parity suites):
   minimal REST helper (create index, index doc / bulk with `?refresh=true`, `_search`, delete index) returning
   Jackson `JsonNode`.
 - [`OpenSearchParityTester`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchParityTester.java)
-  — base class extending `SAITester`, wiring the fixture and the `assertParity(documentedIds, osHits, cqlRows)`
-  assertion used throughout.
+  — base class extending `SAITester`, wiring the fixture and the
+  `assertParity(documentedIds, osHits, cqlRows, idColumn)` assertion used throughout.
 
 ## The translation model
 
@@ -169,7 +170,8 @@ OpenSearch `wildcard` patterns using only `*` map 1:1 onto CQL `LIKE` (`*` ↔ `
 
 Caveats: OpenSearch `?` (single character) has no `LIKE` equivalent — use the `wildcard()` function
 ([below](#wildcard-queries-with-single-character-)). In Cassandra `LIKE`, `_` is a **literal** underscore, not a
-single-character wildcard, and there are no escapes.
+single-character wildcard, and there are no escapes — pinned by
+[`AutomatonQueriesTest#likeUnderscoreAndRegexpMetacharsAreLiterals`](../../test/unit/org/apache/cassandra/index/sai/utils/AutomatonQueriesTest.java).
 
 ### Full-text match: OR vs AND
 
@@ -262,7 +264,9 @@ Honest list of differences discovered while building the parity tests — each i
 3. **Scoring** — OpenSearch returns the top-10 hits ranked by `_score`; a CQL `WHERE` is an unordered,
    unbounded filter. These tests compare complete id sets; for ranked retrieval use SAI's BM25
    `ORDER BY col : '...' LIMIT n`.
-4. **`LIKE` metacharacters** — only `%`; `_` is literal, no escape syntax. Use `wildcard()` for `?` patterns.
+4. **`LIKE` metacharacters** — only `%`; `_` is literal, no escape syntax (pinned by
+   [`AutomatonQueriesTest#likeUnderscoreAndRegexpMetacharsAreLiterals`](../../test/unit/org/apache/cassandra/index/sai/utils/AutomatonQueriesTest.java)).
+   Use `wildcard()` for `?` patterns.
 5. **Term-level functions and analyzers** — in OpenSearch, `fuzzy`/`wildcard`/`regexp`/`prefix` on a `text`
    field run against individual analyzed tokens (and are usually recommended on `keyword` fields instead). The
    parity cases here pin the `keyword` ↔ non-analyzed-SAI translation, where terms are whole values on both
@@ -462,14 +466,15 @@ Both engines return exactly (the parity test asserts both CQL modes against the 
 Notes:
 
 - **Bucket order**: OpenSearch `terms` buckets are ordered by descending `doc_count` with ascending key on ties
-  (`games`, `books`, `music` here — pinned by the test); CQL `GROUP BY` rows are ordered by the grouped key.
-  Compare by key, or re-sort client-side.
+  (`games`, `books`, `music` here — pinned by the test); CQL `GROUP BY` rows are ordered by the grouped key
+  (`books`, `games`, `music` — pinned by the test in both modes). Compare by key, or re-sort client-side.
 - **avg type semantics**: OpenSearch `avg` always returns a double, even over an `integer` field. CQL `avg(col)`
   returns the column's type — over an `int` column it **truncates** (integer division, e.g. `avg(10, 25) = 17`).
   Use a `double` price column (as here) for OpenSearch-identical averages, or expect truncation.
 - **mode 'index' restrictions**: grouped column must be a non-analyzed text SAI index; metric columns must be
-  fixed-width numeric SAI-indexed columns; requires the GA index format (`COLUMN_VALUES`), CL `ONE`/`LOCAL_ONE`,
-  no aliases and no WHERE besides token ranges. `mode 'rows'` (the default) has none of these restrictions.
+  fixed-width numeric SAI-indexed columns; requires the GA index format (`COLUMN_VALUES`), CL
+  `ONE`/`LOCAL_ONE`/`NODE_LOCAL`, no aliases and no WHERE besides token ranges. `mode 'rows'` (the default) has
+  none of these restrictions.
 
 ### Count-only terms aggregation ↔ FACET terms
 
@@ -536,7 +541,7 @@ Semantic deltas (each pinned by an assertion in the test):
 5. Histogram/range facets currently support `count(*)`/`count(col)` metrics only (no metric sub-aggregations —
    the GROUP BY translation above covers that shape when the bucket key is a category).
 
-Facet queries run at CL `ONE`/`LOCAL_ONE`; `WITH aggregation_options = {'staleness':'exact'}` adds per-key
+Facet queries run at CL `ONE`/`LOCAL_ONE`/`NODE_LOCAL`; `WITH aggregation_options = {'staleness':'exact'}` adds per-key
 conflict-verified exactness — see [NumericFacetQueryTest](../../test/unit/org/apache/cassandra/index/sai/cql/NumericFacetQueryTest.java)
 for the full lifecycle and edge-case matrix.
 
@@ -554,7 +559,7 @@ where a plausible CQL syntax exists but is rejected, the test asserts the clean 
 | `match_phrase_prefix` | `"quick bro"` → docs starting a phrase with it | no phrase-prefix syntax | `body : phrase(...)` for the exact-phrase part; W3 roadmap item |
 | `match_phrase` with `slop` | `{"query": "quick fox", "slop": 1}` | `body : phrase('quick fox', 1)` → `Sloppy phrase matching is not supported yet ...` (slop 0 works and matches) | reformulate as `:`/`all()` term AND when order doesn't matter; W3 roadmap item |
 | `minimum_should_match` (N-of-M) | `{"match": {"body": {"query": "...", "minimum_should_match": 2}}}` | `body : any('...', 2)` → `minimum_should_match > 1 is not supported yet ...` (`any(text)` / `any(text, 1)` = OR works) | OR of pairwise ANDs (blows up combinatorially); W3 roadmap item |
-| sub-aggregations / `top_hits` | `terms` + nested `terms` + `top_hits` per bucket | `FACET` has no sub-facets or top_hits (`FACET a AS terms(x,5) / terms(y,5)` is not valid syntax) | one sibling `FACET` per level (no cross-product), then per-bucket follow-up `SELECT ... WHERE key = ... LIMIT n` for top_hits |
+| sub-aggregations / `top_hits` | `terms` + nested `terms` + `top_hits` per bucket | `FACET` has no sub-facets or top_hits: `FACET a AS terms(x,5) / terms(y,5)` → `mismatched input '/' expecting K_AGGREGATE` | one sibling `FACET` per level (no cross-product), then per-bucket follow-up `SELECT ... WHERE key = ... LIMIT n` for top_hits |
 | `exists` query | `{"exists": {"field": "note"}}` → docs with the field | CQL has no `IS (NOT) NULL` row predicate (deliberately deferred — see [text-queries.md](text-queries.md) Area 5) | model presence explicitly (boolean flag column, indexed) |
 | `join` field, `has_child`/`has_parent`, `inner_hits` | parent/child docs, `has_child` returns parents with answers inlined | no equivalent | denormalize (embed children as a `list<frozen<udt>>`, query with `CONTAINS ELEMENT`) or join application-side |
 | `intervals` / span queries | proximity/ordering DSL | not planned on this branch | `phrase()` covers the adjacency subset |

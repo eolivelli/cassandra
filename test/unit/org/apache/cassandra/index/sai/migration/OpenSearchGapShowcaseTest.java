@@ -27,6 +27,7 @@ import org.junit.Test;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.SyntaxException;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
@@ -295,9 +296,13 @@ public class OpenSearchGapShowcaseTest extends OpenSearchParityTester
                              "music:3 acme:1 globex:1 initech:1 top=9"),
                      buckets);
 
-        // Cassandra: FACET has no sub-facets and no top_hits — `FACET a AS terms(x, 5) / terms(y, 5)` is not
-        // valid syntax (nothing to assert); multiple sibling FACET clauses are the closest primitive.
-        // MIGRATION.md documents the workarounds (one facet per level + per-bucket follow-up queries).
+        // Cassandra: FACET has no sub-facets and no top_hits — the plausible nesting syntax is rejected by the
+        // grammar (after `terms(category,5)` the parser expects AGGREGATE, not '/'); multiple sibling FACET
+        // clauses are the closest primitive. MIGRATION.md documents the workarounds (one facet per level +
+        // per-bucket follow-up queries).
+        assertThatThrownBy(() -> execute("SELECT count(*) FROM %s FACET a AS terms(category,5) / terms(brand,5) AGGREGATE (count(*))"))
+            .isInstanceOf(SyntaxException.class)
+            .hasMessageContaining("mismatched input '/' expecting K_AGGREGATE");
     }
 
     // ------------------------------------------------------------------------------------------------

@@ -147,16 +147,16 @@ public final class OpenSearchFixture
         return hitIds(search(index, queryJson));
     }
 
-    /** {@code DELETE /<index>}; a missing index is not an error. */
+    /** {@code DELETE /<index>}; a missing index (status 404) is not an error. */
     public void deleteIndex(String index)
     {
         try
         {
             request("DELETE", '/' + index, null);
         }
-        catch (AssertionError e)
+        catch (HttpError e)
         {
-            if (!e.getMessage().contains("404"))
+            if (e.status != 404)
                 throw e;
         }
     }
@@ -170,7 +170,19 @@ public final class OpenSearchFixture
         return ids;
     }
 
-    /** Raw REST call; fails on any non-2xx status. Body may be null (e.g. DELETE). */
+    /** Thrown by {@link #request} on a non-2xx response; exposes the HTTP status code. */
+    public static final class HttpError extends AssertionError
+    {
+        public final int status;
+
+        HttpError(int status, String message)
+        {
+            super(message);
+            this.status = status;
+        }
+    }
+
+    /** Raw REST call; fails with {@link HttpError} on any non-2xx status. Body may be null (e.g. DELETE). */
     public JsonNode request(String method, String path, String body)
     {
         try
@@ -184,8 +196,9 @@ public final class OpenSearchFixture
             HttpResponse<String> response = http.send(builder.method(method, publisher).build(),
                                                       HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300)
-                throw new AssertionError(String.format("OpenSearch %s %s failed with status %d: %s",
-                                                       method, path, response.statusCode(), response.body()));
+                throw new HttpError(response.statusCode(),
+                                    String.format("OpenSearch %s %s failed with status %d: %s",
+                                                  method, path, response.statusCode(), response.body()));
             return response.body().isEmpty() ? MAPPER.createObjectNode() : MAPPER.readTree(response.body());
         }
         catch (IOException e)

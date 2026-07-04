@@ -66,6 +66,9 @@ public class OpenSearchTextQueryParityTest extends OpenSearchParityTester
         "{ \"settings\": { \"number_of_shards\": 1 }," +
         "  \"mappings\": { \"properties\": { \"%s\": { \"type\": \"text\", \"analyzer\": \"standard\" } } } }";
 
+    /** OpenSearch index shared by {@link #testMatchPhrase()} and its {@link #checkPhrase()} helper. */
+    private static final String PHRASE_INDEX = "parity_quotes_phrase";
+
     // ------------------------------------------------------------------------------------------------
     // Corpus setup: same docs into an OpenSearch index and a Cassandra table + SAI index
     // ------------------------------------------------------------------------------------------------
@@ -181,8 +184,7 @@ public class OpenSearchTextQueryParityTest extends OpenSearchParityTester
     @Test
     public void testMatchPhrase() throws Throwable
     {
-        String index = "parity_quotes_phrase";
-        loadCorpus(index, TEXT_MAPPING, "body",
+        loadCorpus(PHRASE_INDEX, TEXT_MAPPING, "body",
                    " WITH OPTIONS = { 'index_analyzer': 'standard', 'index_positions': 'true' }", QUOTES);
 
         // memtable + position-less segments use the re-analysis fallback (also correct); flush+compact
@@ -194,15 +196,14 @@ public class OpenSearchTextQueryParityTest extends OpenSearchParityTester
 
     private void checkPhrase() throws Throwable
     {
-        String index = "parity_quotes_phrase";
         // "quick brown foxes" (2) does not match: standard analyzer does not stem foxes -> fox;
         // "brown quick fox" (6) does not match: same terms, wrong order.
         assertParity(ids("1"),
-                     opensearch.searchIds(index, "{ \"query\": { \"match_phrase\": { \"body\": \"quick brown fox\" } } }"),
+                     opensearch.searchIds(PHRASE_INDEX, "{ \"query\": { \"match_phrase\": { \"body\": \"quick brown fox\" } } }"),
                      execute("SELECT id FROM %s WHERE body : phrase('quick brown fox')"), "id");
         // "lazy dogs bark" (5) does not match: dogs != dog
         assertParity(ids("1"),
-                     opensearch.searchIds(index, "{ \"query\": { \"match_phrase\": { \"body\": \"lazy dog\" } } }"),
+                     opensearch.searchIds(PHRASE_INDEX, "{ \"query\": { \"match_phrase\": { \"body\": \"lazy dog\" } } }"),
                      execute("SELECT id FROM %s WHERE body : phrase('lazy dog')"), "id");
     }
 

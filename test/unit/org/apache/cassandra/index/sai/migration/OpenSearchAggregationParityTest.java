@@ -157,12 +157,23 @@ public class OpenSearchAggregationParityTest extends OpenSearchParityTester
                     String count = rows.metadata().get(1).name.toString();
                     String[] metrics = { rows.metadata().get(2).name.toString(), rows.metadata().get(3).name.toString(),
                                          rows.metadata().get(4).name.toString(), rows.metadata().get(5).name.toString() };
+                    List<String> keyOrder = new ArrayList<>();
                     Map<String, double[]> cqlMetrics = new TreeMap<>();
                     for (UntypedResultSet.Row row : rows)
+                    {
+                        keyOrder.add(row.getString(category));
                         cqlMetrics.put(row.getString(category),
                                        new double[]{ row.getLong(count), row.getDouble(metrics[0]), row.getDouble(metrics[1]),
                                                      row.getDouble(metrics[2]), row.getDouble(metrics[3]) });
+                    }
                     assertCategoryMetrics(cqlMetrics, "CQL" + mode);
+                    // Both modes guarantee ascending grouped-key row order (vs the OS doc_count-desc bucket order
+                    // pinned above): mode 'rows' streams the matching rows to the coordinator fold in grouped-column
+                    // (index term) order (AggregationSpecification.AggregateByIndexedColumn), and mode 'index'
+                    // renders the reduced partials in group value order (TreeMap in
+                    // SelectStatement#processPushdownAggregation) — this backs the MIGRATION.md bucket-order note.
+                    assertEquals("CQL" + mode + ": grouped-key row order",
+                                 List.of("books", "games", "music"), keyOrder);
                 }
             });
         }
@@ -242,6 +253,21 @@ public class OpenSearchAggregationParityTest extends OpenSearchParityTester
             assertRows(execute("SELECT count(*) FROM %s FACET tiers AS range(price, 0, 100, 500) AGGREGATE (count(*))"),
                        row("", null, 10L),
                        row("tiers", "0.0", 9L),
+                       row("tiers", "100.0", 1L));
+
+            // Values BELOW the first range bound land in no bucket on either engine: with bounds starting at 10,
+            // rows 8 and 10 (prices 5.0 and 8.0) vanish from the buckets (7 + 1 = 8 of 10 docs) ...
+            JsonNode osAbove = opensearch.search(index,
+                "{ \"size\": 0, \"aggs\": { \"tiers\": { \"range\": { \"field\": \"price\", \"ranges\": [" +
+                "{ \"from\": 10, \"to\": 100 }, { \"from\": 100, \"to\": 500 }, { \"from\": 500 } ] } } } }");
+            List<String> osAboveTiers = new ArrayList<>();
+            for (JsonNode bucket : osAbove.path("aggregations").path("tiers").path("buckets"))
+                osAboveTiers.add(bucket.path("from").asText() + ':' + bucket.path("doc_count").asLong());
+            assertEquals(List.of("10.0:7", "100.0:1", "500.0:0"), osAboveTiers);
+            // ... while Cassandra's root row still counts the whole scan (10)
+            assertRows(execute("SELECT count(*) FROM %s FACET tiers AS range(price, 10, 100, 500) AGGREGATE (count(*))"),
+                       row("", null, 10L),
+                       row("tiers", "10.0", 7L),
                        row("tiers", "100.0", 1L));
         });
     }
