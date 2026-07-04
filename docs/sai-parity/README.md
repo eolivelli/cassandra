@@ -118,6 +118,13 @@ relations), `index/sai/IndexContext.java` (supports() gates, path field, options
   fuzzy/regexp CQL.
 - **Wave 4**: W1 Stage 2 FACET engine, W2 N3b ordinal intersection, polish/guardrails/virtual tables/docs.
 
+## Migration guide
+
+**[MIGRATION.md](MIGRATION.md)** — the OpenSearch → Cassandra application-migration guide: per-query-case
+translations (mapping ↔ schema, query DSL ↔ CQL) where every documented case is backed by a runnable parity test
+against a real OpenSearch container (`OpenSearchTextQueryParityTest` et al. in
+`test/unit/org/apache/cassandra/index/sai/migration/`).
+
 ## Verification
 
 - **Ground-truth equivalence is the master test pattern** (established in `index/sai/cql` suites): randomized
