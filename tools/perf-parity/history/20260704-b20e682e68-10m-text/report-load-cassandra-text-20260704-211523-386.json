@@ -1,0 +1,37 @@
+{
+  "tool" : "perf-parity",
+  "phase" : "load",
+  "engine" : "cassandra",
+  "workload" : "text",
+  "timestampUtc" : "2026-07-04T21:15:23.388392593Z",
+  "coordinatedOmissionNote" : "Latencies are service times: the rate-limiter acquire happens outside the timed section, so queueing delay near saturation is not attributed to operations (coordinated omission understates high percentiles).",
+  "config" : {
+    "rows" : "10000000",
+    "rate" : "5000.0",
+    "threads" : "8",
+    "seed" : "42"
+  },
+  "measuredSeconds" : 2000.0,
+  "warmupOps" : 0,
+  "totalOps" : 10000000,
+  "totalErrors" : 0,
+  "errorRate" : 0.0,
+  "ops" : {
+    "write" : {
+      "count" : 10000000,
+      "errors" : 0,
+      "opsPerSec" : 5000.0,
+      "latencyMs" : {
+        "mean" : 0.276,
+        "p50" : 0.239,
+        "p75" : 0.267,
+        "p90" : 0.291,
+        "p95" : 0.319,
+        "p99" : 0.803,
+        "p99_9" : 4.075,
+        "p99_99" : 74.303,
+        "max" : 123.135
+      }
+    }
+  }
+}

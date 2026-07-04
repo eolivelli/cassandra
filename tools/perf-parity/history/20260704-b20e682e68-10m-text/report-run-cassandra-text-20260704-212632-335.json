@@ -1,0 +1,187 @@
+{
+  "tool" : "perf-parity",
+  "phase" : "run",
+  "engine" : "cassandra",
+  "workload" : "text",
+  "timestampUtc" : "2026-07-04T21:26:32.337362793Z",
+  "coordinatedOmissionNote" : "Latencies are service times: the rate-limiter acquire happens outside the timed section, so queueing delay near saturation is not attributed to operations (coordinated omission understates high percentiles).",
+  "config" : {
+    "rows" : "10000000",
+    "mix" : "writes=40,reads=40,searches=20",
+    "rate" : "300.0",
+    "threads" : "16",
+    "duration" : "600",
+    "warmup" : "60",
+    "seed" : "42",
+    "cassandraAggregationMode" : "rows"
+  },
+  "measuredSeconds" : 603.422,
+  "warmupOps" : 4602,
+  "totalOps" : 45010,
+  "totalErrors" : 0,
+  "errorRate" : 0.0,
+  "ops" : {
+    "write" : {
+      "count" : 17960,
+      "errors" : 0,
+      "opsPerSec" : 29.764,
+      "latencyMs" : {
+        "mean" : 1.142,
+        "p50" : 0.813,
+        "p75" : 0.99,
+        "p90" : 1.336,
+        "p95" : 2.395,
+        "p99" : 5.327,
+        "p99_9" : 44.895,
+        "p99_99" : 61.183,
+        "max" : 61.727
+      }
+    },
+    "read" : {
+      "count" : 18022,
+      "errors" : 0,
+      "opsPerSec" : 29.866,
+      "latencyMs" : {
+        "mean" : 1.068,
+        "p50" : 0.745,
+        "p75" : 0.894,
+        "p90" : 1.203,
+        "p95" : 2.257,
+        "p99" : 5.071,
+        "p99_9" : 44.703,
+        "p99_99" : 66.943,
+        "max" : 79.871
+      }
+    },
+    "search" : {
+      "count" : 9028,
+      "errors" : 0,
+      "opsPerSec" : 14.961,
+      "latencyMs" : {
+        "mean" : 1053.872,
+        "p50" : 28.175,
+        "p75" : 107.519,
+        "p90" : 6995.967,
+        "p95" : 7147.519,
+        "p99" : 7376.895,
+        "p99_9" : 7626.751,
+        "p99_99" : 7909.375,
+        "max" : 7909.375
+      },
+      "shapes" : {
+        "fuzzy" : {
+          "count" : 1290,
+          "errors" : 0,
+          "opsPerSec" : 2.138,
+          "latencyMs" : {
+            "mean" : 21.088,
+            "p50" : 17.823,
+            "p75" : 22.831,
+            "p90" : 31.167,
+            "p95" : 46.815,
+            "p99" : 64.671,
+            "p99_9" : 85.695,
+            "p99_99" : 86.335,
+            "max" : 86.335
+          }
+        },
+        "like-contains" : {
+          "count" : 1289,
+          "errors" : 0,
+          "opsPerSec" : 2.136,
+          "latencyMs" : {
+            "mean" : 7084.5,
+            "p50" : 7086.079,
+            "p75" : 7204.863,
+            "p90" : 7335.935,
+            "p95" : 7417.855,
+            "p99" : 7618.559,
+            "p99_9" : 7819.263,
+            "p99_99" : 7909.375,
+            "max" : 7909.375
+          }
+        },
+        "like-prefix" : {
+          "count" : 1290,
+          "errors" : 0,
+          "opsPerSec" : 2.138,
+          "latencyMs" : {
+            "mean" : 91.148,
+            "p50" : 75.071,
+            "p75" : 108.671,
+            "p90" : 129.279,
+            "p95" : 151.807,
+            "p99" : 198.271,
+            "p99_9" : 321.791,
+            "p99_99" : 336.895,
+            "max" : 336.895
+          }
+        },
+        "match-and" : {
+          "count" : 1290,
+          "errors" : 0,
+          "opsPerSec" : 2.138,
+          "latencyMs" : {
+            "mean" : 20.765,
+            "p50" : 17.247,
+            "p75" : 22.255,
+            "p90" : 31.103,
+            "p95" : 49.183,
+            "p99" : 62.879,
+            "p99_9" : 85.119,
+            "p99_99" : 107.903,
+            "max" : 107.903
+          }
+        },
+        "match-any" : {
+          "count" : 1289,
+          "errors" : 0,
+          "opsPerSec" : 2.136,
+          "latencyMs" : {
+            "mean" : 19.089,
+            "p50" : 15.895,
+            "p75" : 20.959,
+            "p90" : 29.679,
+            "p95" : 42.527,
+            "p99" : 58.815,
+            "p99_9" : 91.711,
+            "p99_99" : 95.487,
+            "max" : 95.487
+          }
+        },
+        "phrase" : {
+          "count" : 1290,
+          "errors" : 0,
+          "opsPerSec" : 2.138,
+          "latencyMs" : {
+            "mean" : 20.237,
+            "p50" : 16.943,
+            "p75" : 21.567,
+            "p90" : 29.359,
+            "p95" : 48.863,
+            "p99" : 65.599,
+            "p99_9" : 97.407,
+            "p99_99" : 111.871,
+            "max" : 111.871
+          }
+        },
+        "string-range" : {
+          "count" : 1290,
+          "errors" : 0,
+          "opsPerSec" : 2.138,
+          "latencyMs" : {
+            "mean" : 124.15,
+            "p50" : 105.919,
+            "p75" : 137.343,
+            "p90" : 168.191,
+            "p95" : 204.543,
+            "p99" : 279.551,
+            "p99_9" : 375.807,
+            "p99_99" : 378.879,
+            "max" : 378.879
+          }
+        }
+      }
+    }
+  }
+}
