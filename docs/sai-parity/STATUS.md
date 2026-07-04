@@ -68,3 +68,10 @@ mismatch-degrade with deterministic e2e repro, iterator-assembly leak cleanup, o
 - FACET slice 1: partials ride the Stage-1 synthetic-row transport instead of the spec's dedicated verb pair (transport already proven; verb deferred to a later slice). Root `count(*)` is computed from the first facet's index scan, so rows with a null value in that column are not counted (no index entry). WHERE limited to token ranges; terms bucket columns limited to non-analyzed text/ascii SAI-indexed columns; CL ONE/LOCAL_ONE only; facet result metadata replaces the selection's metadata for the prepared statement.
 - FACET slice 2 (histogram/range): numeric bucket columns limited to int/bigint/timestamp/float/double (varint/decimal excluded: lossy index encodings); only `count(*)`/`count(col)` metrics; histogram `max_buckets` pre-validation is a conservative worst-case *span* check from min/max metadata (sparse data over a wide range is rejected even if its non-empty bucket count would fit); range bounds/intervals are numeric literals only (no timestamp literals — use epoch millis); bucket keys render as text lower bounds (`Double.toString` for float/double, epoch millis for timestamps).
 - Tests must run under JDK 22 (fork's build.xml lacks JDK 17 test-JVM args).
+
+## Performance benchmark
+- `PERF-1` (d9c5185eb8 + review-fix 363574b832): `tools/perf-parity` harness — single-node Cassandra
+  (this branch) vs OpenSearch 3.6.0 (Docker), rate-limited mixed workloads (writes / point reads /
+  branch search shapes), HdrHistogram latencies, human + JSON reports, built-in state reset.
+- `PERF-2`: 10M-row benchmark executed across the text / aggregation / nested workloads —
+  results, aggregation-failure post-mortem, and analysis in **[PERF-10M-REPORT.md](PERF-10M-REPORT.md)**.
