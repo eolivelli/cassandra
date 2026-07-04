@@ -545,6 +545,13 @@ public class TrieMemoryIndex extends MemoryIndex
      * {@link #search}, which instead consumes the query's shared per-query budget
      * ({@code QueryContext#automatonExpansionsBudget()}, initialized from the configurable
      * {@link AutomatonQueries#maxAutomatonExpansions()} cap).
+     * <p>
+     * Unlike the on-disk dictionaries (whose {@code TermsReader} intersection is automaton-guided and
+     * seek-skipping since opensearch-catchup PERF-FU1), this remains a bounded sequential scan of the
+     * common-prefix subtrie: {@link Trie} views expose no stateful ceiling/skip-to primitive over a live
+     * {@code InMemoryTrie} (only whole {@code subtrie} views, whose re-creation per rejected term would cost a
+     * root-down descent each time), and memtable tries are small enough that scanning the subtrie is not a
+     * bottleneck.
      *
      * @throws AutomatonTermsExceededException if the subtrie scan exhausts the visited-terms budget
      */

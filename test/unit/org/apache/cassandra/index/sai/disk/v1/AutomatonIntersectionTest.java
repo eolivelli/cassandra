@@ -259,6 +259,71 @@ public class AutomatonIntersectionTest extends SaiRandomizedTest
         });
     }
 
+    /**
+     * Pins the seek-skipping optimization (opensearch-catchup PERF-FU1), not just its correctness: over a
+     * dictionary whose scanned range is much larger than the set of viable candidates, the automaton-guided
+     * intersection must visit materially fewer terms than the range contains. The bounded scan this replaced
+     * visited every term of the range (26 * 400 here).
+     */
+    @Test
+    public void testSeekSkippingVisitsMateriallyFewerTerms() throws IOException
+    {
+        // 26 letter blocks x 400 numbered terms; "?0100*" accepts exactly one term per block, and the automaton
+        // has no common prefix, so the scanned range is the whole 10_400-term dictionary
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        int rowId = 0;
+        for (char letter = 'a'; letter <= 'z'; letter++)
+            for (int i = 0; i < 400; i++)
+                dictionary.computeIfAbsent(letter + String.format("%04d", i), k -> new TreeSet<>()).add(rowId++);
+
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton automaton = AutomatonQueries.fromLuceneWildcard("?0100*");
+            assertEquals(CompiledAutomaton.AUTOMATON_TYPE.NORMAL, automaton.type);
+
+            AutomatonQueries.ExpansionsBudget budget = new AutomatonQueries.ExpansionsBudget(NO_CAP);
+            TreeSet<Integer> results = intersect(fixture, automaton, budget);
+
+            // correctness first (and a guard against a vacuous comparison: exactly one match per letter block)
+            assertEquals(expectedRowIds(dictionary, automaton), results);
+            assertEquals(26, results.size());
+
+            // the pin: the guided walk must visit far fewer terms than the scanned range size
+            int visited = budget.visitedTerms();
+            assertTrue("expected at least the 26 accepted terms to be visited, but visited only " + visited,
+                       visited >= 26);
+            assertTrue("seek-skipping regressed: visited " + visited + " of " + dictionary.size() +
+                       " terms in the scanned range (expected at most " + dictionary.size() / 20 + ')',
+                       visited <= dictionary.size() / 20);
+        });
+    }
+
+    /**
+     * The seek-skipping walk must degrade to (budget-guarded) sequential scanning for automatons that cannot
+     * skip, and its visited-term accounting must equal the bounded-scan behaviour there: a suffix pattern
+     * ({@code LIKE '%zzz'}) puts every term of an {@code a}-block dictionary inside a linear (loop) stretch,
+     * so every term is visited exactly once.
+     */
+    @Test
+    public void testNonSkippablePatternStillVisitsEveryTerm() throws IOException
+    {
+        Map<String, TreeSet<Integer>> dictionary = new TreeMap<>();
+        int rowId = 0;
+        for (int i = 0; i < 200; i++)
+            dictionary.computeIfAbsent(String.format("a%03d", i), k -> new TreeSet<>()).add(rowId++);
+        dictionary.computeIfAbsent("a042zzz", k -> new TreeSet<>()).add(rowId++);
+
+        withIndex(dictionary, fixture ->
+        {
+            CompiledAutomaton suffix = AutomatonQueries.suffixAutomaton("zzz");
+            assertEquals(CompiledAutomaton.AUTOMATON_TYPE.NORMAL, suffix.type);
+
+            AutomatonQueries.ExpansionsBudget budget = new AutomatonQueries.ExpansionsBudget(NO_CAP);
+            assertEquals(expectedRowIds(dictionary, suffix), intersect(fixture, suffix, budget));
+            assertEquals(dictionary.size(), budget.visitedTerms());
+        });
+    }
+
     @Test
     public void testSharedBudgetSpansMultipleIntersections() throws IOException
     {

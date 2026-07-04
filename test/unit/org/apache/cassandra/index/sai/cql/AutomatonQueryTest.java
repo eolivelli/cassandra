@@ -611,6 +611,22 @@ public class AutomatonQueryTest extends SAITester
 
         compact();
         verifyRandomizedPatterns(rows);
+
+        // Overwrites and deletes: memtable entries shadowing flushed values (the index still lists the old terms
+        // in the sstable segments, so the automaton engine must agree with post-filtering under shadowed
+        // postings), verified again after flushing the shadows and after compacting them away.
+        overwriteAndDeleteRandomRows(rows);
+        verifyRandomizedPatterns(rows);
+
+        flush();
+        overwriteAndDeleteRandomRows(rows);
+        verifyRandomizedPatterns(rows);
+
+        flush();
+        verifyRandomizedPatterns(rows);
+
+        compact();
+        verifyRandomizedPatterns(rows);
     }
 
     private void insertRandomRows(Map<Integer, String> rows, int from, int to)
@@ -620,6 +636,26 @@ public class AutomatonQueryTest extends SAITester
             String value = randomString(VALUE_ALPHABET, 1, 6);
             rows.put(pk, value);
             execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, value);
+        }
+    }
+
+    /** Overwrites about a third of the surviving rows with fresh values and deletes about a tenth. */
+    private void overwriteAndDeleteRandomRows(Map<Integer, String> rows)
+    {
+        for (Integer pk : new ArrayList<>(rows.keySet()))
+        {
+            int action = random.nextInt(10);
+            if (action < 3)
+            {
+                String value = randomString(VALUE_ALPHABET, 1, 6);
+                rows.put(pk, value);
+                execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, value);
+            }
+            else if (action == 9)
+            {
+                rows.remove(pk);
+                execute("DELETE FROM %s WHERE pk = ?", pk);
+            }
         }
     }
 

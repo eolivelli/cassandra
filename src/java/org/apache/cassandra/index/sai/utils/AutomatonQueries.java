@@ -99,7 +99,9 @@ public final class AutomatonQueries
      * threads. All operations used on them here are read-only and safe to share ({@code runAutomaton.run},
      * {@code term} comparisons, common-prefix extraction), but {@code CompiledAutomaton#floor()} must NEVER be
      * called on a shared instance: it mutates a private {@code Transition} scratch field and is not thread-safe.
-     * This matters if a future seek-driven dictionary intersection lands.
+     * The seek-driven dictionary intersection ({@link AutomatonSeeker}, opensearch-catchup PERF-FU1) honours
+     * this: it walks the automaton through its own per-query {@code Transition} scratch and never calls
+     * {@code floor()}.
      */
     private static final int COMPILE_CACHE_MAX_ENTRIES = 128;
     private static final Cache<CacheKey, CompiledAutomaton> COMPILE_CACHE =
@@ -147,6 +149,17 @@ public final class AutomatonQueries
         public int limit()
         {
             return limit;
+        }
+
+        /**
+         * The number of visited terms consumed from this budget so far. With the automaton-guided seek-skipping
+         * intersection (opensearch-catchup PERF-FU1) this counts the terms actually visited <em>after</em>
+         * skipping, which tests use to pin the optimization (materially fewer visited terms than the scanned
+         * dictionary range).
+         */
+        public int visitedTerms()
+        {
+            return limit - Math.max(remaining, 0);
         }
 
         /**
