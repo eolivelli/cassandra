@@ -19,6 +19,9 @@
 package org.apache.cassandra.perfparity.run;
 
 import java.util.EnumMap;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -27,7 +30,10 @@ import org.HdrHistogram.Recorder;
 
 /**
  * One HdrHistogram {@link Recorder} (up to 60 s, 3 significant digits, microsecond units) plus success/error
- * counters per {@link OpType}.
+ * counters per {@link OpType}. SEARCH ops are additionally recorded per query shape (the workload's
+ * {@code searchName}): the aggregate SEARCH histogram mixes shapes with very different cost profiles
+ * (e.g. facet-histogram vs facet-terms) and is multimodal — the per-shape histograms are the
+ * interpretable ones.
  *
  * <p>Latencies are SERVICE TIMES measured around the request itself; the rate-limiter acquire happens outside
  * the timed section. This understates latency under coordinated omission (queueing delay when the engine can't
@@ -57,6 +63,7 @@ public final class Metrics
     }
 
     private final EnumMap<OpType, PerOp> ops = new EnumMap<>(OpType.class);
+    private final ConcurrentHashMap<String, PerOp> searchShapes = new ConcurrentHashMap<>();
     private final AtomicInteger loggedErrors = new AtomicInteger();
 
     public Metrics()
@@ -72,26 +79,63 @@ public final class Metrics
 
     public void record(OpType type, long latencyNanos)
     {
-        PerOp op = ops.get(type);
+        record(type, null, latencyNanos);
+    }
+
+    /** records the op; for SEARCH also records under the per-shape recorder for {@code searchShape} (if non-null) */
+    public void record(OpType type, String searchShape, long latencyNanos)
+    {
         long micros = Math.min(Math.max(latencyNanos / 1000L, 1L), MAX_TRACKABLE_MICROS);
+        PerOp op = ops.get(type);
         op.recorder.recordValue(micros);
         op.count.increment();
+        if (searchShape != null)
+        {
+            PerOp shape = shapeOf(searchShape);
+            shape.recorder.recordValue(micros);
+            shape.count.increment();
+        }
     }
 
     public void error(OpType type, Throwable t)
     {
+        error(type, null, t);
+    }
+
+    public void error(OpType type, String searchShape, Throwable t)
+    {
         ops.get(type).errors.increment();
+        if (searchShape != null)
+            shapeOf(searchShape).errors.increment();
         if (loggedErrors.incrementAndGet() <= MAX_LOGGED_ERRORS)
         {
-            System.err.println("perf-parity: " + type.label + " operation failed: " + t);
+            System.err.println("perf-parity: " + type.label +
+                               (searchShape == null ? "" : " (" + searchShape + ')') + " operation failed: " + t);
             t.printStackTrace(System.err);
         }
+    }
+
+    public PerOp shapeOf(String searchShape)
+    {
+        return searchShapes.computeIfAbsent(searchShape, s -> new PerOp());
+    }
+
+    /** the search shapes seen so far, sorted by name (deterministic report order) */
+    public Set<String> searchShapeNames()
+    {
+        return new TreeMap<>(searchShapes).keySet();
     }
 
     /** Drains and returns everything recorded for the op type since the last snapshot (microsecond values). */
     public Histogram snapshot(OpType type)
     {
         return ops.get(type).recorder.getIntervalHistogram();
+    }
+
+    /** Drains and returns everything recorded for the search shape since the last snapshot (microsecond values). */
+    public Histogram snapshotShape(String searchShape)
+    {
+        return shapeOf(searchShape).recorder.getIntervalHistogram();
     }
 
     public long totalCount()

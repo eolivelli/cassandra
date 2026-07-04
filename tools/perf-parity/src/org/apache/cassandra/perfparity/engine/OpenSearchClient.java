@@ -28,6 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.SplittableRandom;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.apache.cassandra.perfparity.workload.Workload;
 
 /**
@@ -85,7 +87,9 @@ public final class OpenSearchClient implements EngineClient
     @Override
     public boolean readById(long id)
     {
-        int status = request("GET", '/' + workload.index() + "/_doc/" + id, null);
+        // ?_source=false: existence-check parity with the Cassandra client's `SELECT id ... WHERE id = ?` —
+        // neither point-read path returns the document payload (see the README request-parity caveat).
+        int status = request("GET", '/' + workload.index() + "/_doc/" + id + "?_source=false", null);
         if (status == 200)
             return true;
         if (status == 404) // a miss, not an error (Cassandra returns an empty result for a missing id too)
@@ -105,6 +109,34 @@ public final class OpenSearchClient implements EngineClient
         expect2xx("POST", '/' + workload.index() + "/_refresh", null);
     }
 
+    /**
+     * Cheap corpus sanity check before a mixed run: {@code GET /index/_count} must report at least
+     * {@code expectedRows} searchable documents ({@code load} ends with an explicit {@code _refresh}, so a
+     * completed load is fully visible). More documents than {@code expectedRows} are fine — earlier mixed
+     * runs append ids beyond the loaded corpus.
+     */
+    @Override
+    public void verifyCorpus(long expectedRows)
+    {
+        HttpResponse<String> response = send("GET", '/' + workload.index() + "/_count", null);
+        if (response.statusCode() != 200)
+            throw new IllegalStateException("GET " + workload.index() + "/_count failed with status " +
+                                            response.statusCode() + " — was the corpus loaded? (perf-parity load --engine opensearch ...)");
+        long count;
+        try
+        {
+            count = new ObjectMapper().readTree(response.body()).get("count").asLong();
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException("unparseable _count response: " + response.body(), e);
+        }
+        if (count < expectedRows)
+            throw new IllegalStateException("index " + workload.index() + " holds " + count + " documents but --rows is " +
+                                            expectedRows + " — load the corpus first (perf-parity load --engine opensearch --rows " +
+                                            expectedRows + " ...) or pass the loaded row count");
+    }
+
     @Override
     public void close()
     {
@@ -121,6 +153,11 @@ public final class OpenSearchClient implements EngineClient
     /** Raw REST call; returns the HTTP status. The body is consumed (and discarded) so latency includes it. */
     private int request(String method, String path, String body)
     {
+        return send(method, path, body).statusCode();
+    }
+
+    private HttpResponse<String> send(String method, String path, String body)
+    {
         try
         {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
@@ -129,9 +166,8 @@ public final class OpenSearchClient implements EngineClient
             HttpRequest.BodyPublisher publisher = body == null
                                                   ? HttpRequest.BodyPublishers.noBody()
                                                   : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8);
-            HttpResponse<String> response = http.send(builder.method(method, publisher).build(),
-                                                      HttpResponse.BodyHandlers.ofString());
-            return response.statusCode();
+            return http.send(builder.method(method, publisher).build(),
+                             HttpResponse.BodyHandlers.ofString());
         }
         catch (IOException e)
         {

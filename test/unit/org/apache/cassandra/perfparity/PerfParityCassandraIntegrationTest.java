@@ -44,6 +44,7 @@ import org.apache.cassandra.perfparity.workload.Workload;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Drives the perf-parity load and mixed phases programmatically (the tool's runner classes, not the shell)
@@ -99,6 +100,17 @@ public class PerfParityCassandraIntegrationTest extends CQLTester
             assertTrue(client.readById(0));
             assertTrue(client.readById(ROWS - 1));
 
+            // the pre-run corpus sanity check passes for the loaded size and fails loudly for a larger one
+            client.verifyCorpus(ROWS);
+            try
+            {
+                client.verifyCorpus(ROWS * 1000);
+                fail("verifyCorpus must reject --rows larger than the loaded corpus");
+            }
+            catch (IllegalStateException expected)
+            {
+            }
+
             RunResult run = MixedRunner.run(client, workload, ROWS, MixScheduler.parse("writes=20,reads=40,searches=40"),
                                             1000.0, 4, 0, OPS, 0, 42, sink);
             assertEquals("mixed phase reported errors", 0, run.totalErrors());
@@ -107,16 +119,16 @@ public class PerfParityCassandraIntegrationTest extends CQLTester
             assertTrue(run.counts.get(OpType.SEARCH) > 0);
             assertTrue(run.totalOps() >= OPS);
 
-            assertReport(run, workloadName);
+            assertReport(run, workload);
         }
     }
 
-    private static void assertReport(RunResult run, String workloadName) throws Exception
+    private static void assertReport(RunResult run, Workload workload) throws Exception
     {
         Path dir = Files.createTempDirectory("perf-parity-it");
         try
         {
-            Report report = new Report("run", "cassandra", workloadName, new LinkedHashMap<>(), run);
+            Report report = new Report("run", "cassandra", workload.name(), new LinkedHashMap<>(), run);
             Path json = report.write(dir);
             assertTrue(Files.exists(json));
             JsonNode node = new ObjectMapper().readTree(json.toFile());
@@ -130,9 +142,16 @@ public class PerfParityCassandraIntegrationTest extends CQLTester
                 assertTrue("plausible latency for " + t.label + ": " + p50, p50 > 0 && p50 < 60_000);
                 assertTrue(max >= p50);
             }
+            // per-shape SEARCH breakdown: every shape saw round-robin traffic and is reported
+            JsonNode shapes = node.get("ops").get("search").get("shapes");
+            assertEquals(workload.searchCount(), shapes.size());
+            for (int i = 0; i < workload.searchCount(); i++)
+                assertTrue("missing shape " + workload.searchName(i),
+                           shapes.get(workload.searchName(i)).get("count").asLong() > 0);
             try (Stream<Path> files = Files.list(dir))
             {
-                assertEquals(OpType.values().length,
+                // one .hgrm per op type plus one per search shape
+                assertEquals(OpType.values().length + workload.searchCount(),
                              files.filter(p -> p.getFileName().toString().endsWith(".hgrm")).count());
             }
         }

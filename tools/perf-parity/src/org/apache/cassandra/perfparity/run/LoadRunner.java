@@ -31,9 +31,15 @@ import org.apache.cassandra.perfparity.engine.EngineClient;
 /**
  * Populates rows [0, rows) at a bounded rate: a Guava {@link RateLimiter} is shared by all worker threads,
  * and acquired OUTSIDE the timed section (see {@link Metrics} for the coordinated-omission caveat).
+ *
+ * <p>Fail-fast: {@value #MAX_CONSECUTIVE_ERRORS} consecutive write failures across all threads (an
+ * unreachable/dead engine fails every op) abort the load instead of grinding through the remaining rows
+ * at the error rate.
  */
 public final class LoadRunner
 {
+    static final int MAX_CONSECUTIVE_ERRORS = 25;
+
     private LoadRunner()
     {
     }
@@ -44,6 +50,7 @@ public final class LoadRunner
         Metrics metrics = new Metrics();
         RateLimiter limiter = RateLimiter.create(rate);
         AtomicLong next = new AtomicLong();
+        AtomicLong consecutiveErrors = new AtomicLong();
         AtomicReference<Throwable> fatal = new AtomicReference<>();
 
         long startNanos = System.nanoTime();
@@ -63,10 +70,15 @@ public final class LoadRunner
                     {
                         client.write(id);
                         metrics.record(OpType.WRITE, System.nanoTime() - t0);
+                        consecutiveErrors.set(0);
                     }
                     catch (Throwable e)
                     {
                         metrics.error(OpType.WRITE, e);
+                        if (consecutiveErrors.incrementAndGet() >= MAX_CONSECUTIVE_ERRORS)
+                            fatal.compareAndSet(null, new IllegalStateException(
+                                MAX_CONSECUTIVE_ERRORS + " consecutive write failures — engine down/unreachable?" +
+                                " Aborting the load. Last failure: " + e, e));
                     }
                 }
             }, "perf-parity-load-" + w);
@@ -80,8 +92,10 @@ public final class LoadRunner
         if (fatal.get() != null)
             throw new RuntimeException(fatal.get());
 
-        client.finishLoad();
+        // throughput window ends before finishLoad(): its one-off cost (the OpenSearch _refresh; a no-op on
+        // Cassandra) must not dilute the write throughput denominator
         double seconds = (System.nanoTime() - startNanos) / 1e9;
+        client.finishLoad();
         return new RunResult(metrics, seconds, 0);
     }
 }

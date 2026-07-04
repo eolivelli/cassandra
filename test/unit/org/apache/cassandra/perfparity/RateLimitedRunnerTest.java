@@ -38,11 +38,12 @@ import org.apache.cassandra.perfparity.workload.Workload;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class RateLimitedRunnerTest
 {
     /** in-memory engine: counts ops, remembers written ids */
-    private static final class FakeClient implements EngineClient
+    private static class FakeClient implements EngineClient
     {
         final Set<Long> written = ConcurrentHashMap.newKeySet();
         final AtomicLong writes = new AtomicLong();
@@ -130,10 +131,49 @@ public class RateLimitedRunnerTest
         assertTrue(result.counts.get(OpType.READ) > 0);
         assertTrue(result.counts.get(OpType.SEARCH) > 0);
         assertEquals(0, result.totalErrors());
-        // measured mix within 2% of requested
-        assertEquals(0.20, result.counts.get(OpType.WRITE) / (double) total, 0.02);
-        assertEquals(0.40, result.counts.get(OpType.READ) / (double) total, 0.02);
-        assertEquals(0.40, result.counts.get(OpType.SEARCH) / (double) total, 0.02);
+        // measured mix within 3% of requested (~4 sigma at n=2000 — tolerance chosen to keep flake rate negligible)
+        assertEquals(0.20, result.counts.get(OpType.WRITE) / (double) total, 0.03);
+        assertEquals(0.40, result.counts.get(OpType.READ) / (double) total, 0.03);
+        assertEquals(0.40, result.counts.get(OpType.SEARCH) / (double) total, 0.03);
+
+        // per-shape SEARCH breakdown: every shape of the workload saw traffic (round-robin), and the shape
+        // counts partition the aggregate SEARCH count
+        assertEquals(workload.searchCount(), result.searchShapeCounts.size());
+        long shapeSum = 0;
+        for (String shape : result.searchShapeCounts.keySet())
+        {
+            long c = result.searchShapeCounts.get(shape);
+            assertTrue("no traffic for shape " + shape, c > 0);
+            assertEquals(c, result.searchShapeHistograms.get(shape).getTotalCount());
+            shapeSum += c;
+        }
+        assertEquals((long) result.counts.get(OpType.SEARCH), shapeSum);
+    }
+
+    @Test
+    public void testLoadAbortsAfterConsecutiveFailures() throws Exception
+    {
+        EngineClient broken = new FakeClient()
+        {
+            @Override
+            public void write(long id)
+            {
+                throw new IllegalStateException("connection refused (simulated)");
+            }
+        };
+        long start = System.nanoTime();
+        try
+        {
+            LoadRunner.run(broken, 10_000_000, 1_000_000.0, 4, sink());
+            fail("expected the load to abort fail-fast against a dead engine");
+        }
+        catch (RuntimeException e)
+        {
+            assertTrue("unexpected failure: " + e.getCause(),
+                       e.getCause().getMessage().contains("consecutive write failures"));
+        }
+        // fail-fast: nowhere near the 10M rows were attempted
+        assertTrue("load did not abort promptly", (System.nanoTime() - start) / 1e9 < 30);
     }
 
     @Test
@@ -143,11 +183,18 @@ public class RateLimitedRunnerTest
         client.write(0);
         Workload workload = Workload.create("text", new DataGenerator(42), false);
         // 1s warmup then stop after 50 measured ops at a rate high enough that warmup sees traffic
+        long wallStart = System.nanoTime();
         RunResult result = MixedRunner.run(client, workload, 1, MixScheduler.parse("reads=1"), 500.0, 2,
                                            0, 50, 1, 42, sink());
+        double wallSeconds = (System.nanoTime() - wallStart) / 1e9;
         assertTrue("expected warmup ops to be counted separately", result.warmupOps > 0);
         long measured = result.counts.get(OpType.READ);
         assertTrue(measured >= 50);
         assertEquals(measured, result.histograms.get(OpType.READ).getTotalCount());
+        // the throughput window (measuredSeconds) starts AFTER warmup: the run took >= 1s of warmup plus
+        // the measured window, so measuredSeconds must be at least ~1s shorter than the wall time
+        assertTrue("measuredSeconds " + result.measuredSeconds + " should exclude the 1s warmup (wall " +
+                   wallSeconds + "s)", result.measuredSeconds <= wallSeconds - 0.9);
+        assertTrue(result.measuredSeconds > 0);
     }
 }

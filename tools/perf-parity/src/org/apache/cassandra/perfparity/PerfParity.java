@@ -203,6 +203,12 @@ public final class PerfParity
         double rate = o.getDouble("rate", DEFAULT_LOAD_RATE);
         int threads = o.getInt("threads", DEFAULT_THREADS);
         long seed = o.getLong("seed", DEFAULT_SEED);
+        if (rows <= 0)
+            throw new IllegalArgumentException("--rows must be > 0 (got " + rows + ')');
+        if (threads <= 0)
+            throw new IllegalArgumentException("--threads must be > 0 (got " + threads + ')');
+        if (rate <= 0)
+            throw new IllegalArgumentException("--rate must be > 0 (got " + rate + ')');
         Workload workload = workload(o);
 
         Map<String, Object> config = new LinkedHashMap<>();
@@ -239,6 +245,18 @@ public final class PerfParity
         long seed = o.getLong("seed", DEFAULT_SEED);
         if (o.has("duration") && o.has("ops"))
             throw new IllegalArgumentException("--duration and --ops are mutually exclusive");
+        if (rows <= 0)
+            throw new IllegalArgumentException("--rows must be > 0 (got " + rows + ')');
+        if (threads <= 0)
+            throw new IllegalArgumentException("--threads must be > 0 (got " + threads + ')');
+        if (rate <= 0)
+            throw new IllegalArgumentException("--rate must be > 0 (got " + rate + ')');
+        if (warmup < 0)
+            throw new IllegalArgumentException("--warmup must be >= 0 (got " + warmup + ')');
+        if (o.has("ops") && ops <= 0)
+            throw new IllegalArgumentException("--ops must be > 0 (got " + ops + ')');
+        if (!o.has("ops") && duration <= 0)
+            throw new IllegalArgumentException("--duration must be > 0 (got " + duration + ')');
         Workload workload = workload(o);
 
         Map<String, Object> config = new LinkedHashMap<>();
@@ -254,6 +272,8 @@ public final class PerfParity
         try (EngineClient client = client(o, engine, workload))
         {
             client.setupSchema();
+            // fail loudly before benchmarking an unloaded corpus (reads/searches would report all-empty "successes")
+            client.verifyCorpus(rows);
             System.out.printf("perf-parity: mixed run on %s (%s workload): mix=%s rate=%.1f ops/s threads=%d %s warmup=%ds%n",
                               engine, workload.name(), o.get("mix", DEFAULT_MIX), rate, threads,
                               ops > 0 ? ("ops=" + ops) : ("duration=" + duration + 's'), warmup);

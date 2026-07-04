@@ -90,11 +90,15 @@ public final class MixedRunner
                     limiter.acquire();
 
                     OpType op = mix.pick(rnd);
+                    int queryIndex = op == OpType.SEARCH
+                                     ? (int) (searchRoundRobin.getAndIncrement() % workload.searchCount())
+                                     : -1;
+                    String shape = queryIndex >= 0 ? workload.searchName(queryIndex) : null;
                     boolean warm = System.nanoTime() < warmupEndNanos;
                     long t0 = System.nanoTime();
                     try
                     {
-                        execute(client, workload, op, rnd, rows, nextNewId, searchRoundRobin);
+                        execute(client, op, rnd, rows, nextNewId, queryIndex);
                         long latency = System.nanoTime() - t0;
                         if (warm)
                         {
@@ -102,7 +106,7 @@ public final class MixedRunner
                         }
                         else
                         {
-                            metrics.record(op, latency);
+                            metrics.record(op, shape, latency);
                             measured.incrementAndGet();
                         }
                     }
@@ -114,7 +118,7 @@ public final class MixedRunner
                         }
                         else
                         {
-                            metrics.error(op, e);
+                            metrics.error(op, shape, e);
                             measured.incrementAndGet(); // failed attempts count towards --ops so errors can't hang the run
                         }
                     }
@@ -134,12 +138,11 @@ public final class MixedRunner
     }
 
     private static void execute(EngineClient client,
-                                Workload workload,
                                 OpType op,
                                 SplittableRandom rnd,
                                 long rows,
                                 AtomicLong nextNewId,
-                                AtomicLong searchRoundRobin)
+                                int queryIndex)
         throws Exception
     {
         switch (op)
@@ -157,8 +160,7 @@ public final class MixedRunner
             }
             case SEARCH:
             {
-                int i = (int) (searchRoundRobin.getAndIncrement() % workload.searchCount());
-                client.search(i, rnd);
+                client.search(queryIndex, rnd);
                 break;
             }
             default:

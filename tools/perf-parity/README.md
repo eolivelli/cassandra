@@ -1,9 +1,13 @@
 # perf-parity — Cassandra (this branch) vs OpenSearch benchmark harness
 
-`perf-parity` runs identical, deterministic workloads against **(a)** a single-node Cassandra launched
-from this checkout's build (the `opensearch-catchup` branch, with its SAI text/nested/aggregation query
-extensions) and **(b)** a single-node OpenSearch (`opensearchproject/opensearch:3.6.0`) in Docker, and
-reports latency histograms (HdrHistogram) and throughput in both human-readable and JSON form.
+`perf-parity` benchmarks **(a)** a single-node Cassandra launched from this checkout's build (the
+`opensearch-catchup` branch, with its SAI text/nested/aggregation query extensions) against **(b)** a
+single-node OpenSearch (`opensearchproject/opensearch:3.6.0`) in Docker, and reports latency histograms
+(HdrHistogram) and throughput in both human-readable and JSON form. The **load** phase writes an
+identical seeded corpus into both engines; the **mixed** phase runs identically *distributed* operation
+streams — the op mix, id distributions and search-shape rotation match statistically, but thread
+interleaving (a shared append-id counter, round-robin shape index) makes the exact op sequences
+non-deterministic, so per-engine runs are comparable in aggregate, not byte-identical.
 
 The paired query shapes are exactly the ones documented and parity-tested in
 [docs/sai-parity/MIGRATION.md](../../docs/sai-parity/MIGRATION.md).
@@ -72,10 +76,16 @@ perf-parity run  --engine ... --workload ... --rows N [--mix writes=20,reads=40,
   `stop` = `docker stop`; `reset` = `docker rm -f -v`.
 - **load** truncates (unless `--keep-data true`) and writes rows `0..N-1`. Both engines get identical rows
   from the seeded generator (row id = sequential long; small vocabularies so searches stay selective at
-  ~0.1–1% of rows). Reports write throughput + latency histogram.
+  ~0.1–1% of rows). Reports write throughput + latency histogram; the throughput window closes before the
+  final OpenSearch `_refresh`, so its one-off cost does not dilute ops/s. 25 consecutive write failures
+  (engine down/unreachable) abort the load instead of grinding through the remaining rows.
 - **run** is the mixed phase: writes (50% overwrite a random existing id, 50% append a new id), point
-  reads by random id (Cassandra `SELECT ... WHERE id = ?` vs OpenSearch `GET /<index>/_doc/<id>`), and
-  searches drawn round-robin from the workload's query set. `--rows N` must match the loaded id space.
+  reads by random id (Cassandra `SELECT id ... WHERE id = ?` vs OpenSearch
+  `GET /<index>/_doc/<id>?_source=false`), and searches drawn round-robin from the workload's query set.
+  `--rows N` must match the loaded id space; a corpus sanity check runs first and fails loudly if the
+  engine was not loaded (Cassandra: point reads of sampled ids including `rows-1` — a full `COUNT(*)`
+  would be slow at 10M+ rows; OpenSearch: `GET /<index>/_count >= rows` — more documents than `--rows`
+  are tolerated because earlier mixed runs append ids beyond the loaded corpus).
 
 ## Workloads and their query sets
 
@@ -95,12 +105,16 @@ metric columns (see MIGRATION.md), so it is opt-in: `--cassandra-aggregation-mod
 ## Output
 
 Every phase prints a 10-second interval progress line, then a final aligned table (per op type: count,
-achieved ops/s, errors, p50/p90/p99/p99.9/max ms) and writes to `--report` (default
-`perf-parity-reports/`):
+achieved ops/s, errors, p50/p90/p99/p99.9/max ms; mixed runs additionally break the `search` row down
+into one `search/<shape>` row per query shape — the aggregate SEARCH histogram mixes shapes with very
+different cost profiles and is multimodal, so compare engines per shape) and writes to `--report`
+(default `perf-parity-reports/`):
 
-- `report-<engine>-<workload>-<timestamp>.json` — config echo + per-op stats + percentile list
-  (p50/p75/p90/p95/p99/p99.9/p99.99/max);
-- `report-...-<op>.hgrm` — the raw HdrHistogram percentile distribution per op type (milliseconds).
+- `report-<phase>-<engine>-<workload>-<timestamp-millis>.json` — config echo + per-op stats + percentile
+  list (p50/p75/p90/p95/p99/p99.9/p99.99/max); mixed runs carry the same stats per search shape under
+  `ops.search.shapes.<shape>`. A name collision appends `-1`/`-2`/... instead of overwriting.
+- `report-...-<op>.hgrm` — the raw HdrHistogram percentile distribution per op type (milliseconds), plus
+  `report-...-search-<shape>.hgrm` per search shape in mixed runs.
 
 The process exits non-zero (2) if the measured error rate exceeds 1%; the first 5 exceptions are printed.
 
@@ -120,6 +134,13 @@ The process exits non-zero (2) if the measured error rate exceeds 1%; the first 
   the mixed phase does not, which is each engine's natural operating mode.
 - **Request-text parsing**: point reads are prepared (CQL) / GET (OS); writes and searches are sent as
   fresh statement/JSON text per request on both engines, so both pay per-request parsing.
+- **Timeouts and retries are aligned**: the CQL driver runs with a 60 s read timeout and
+  `FallthroughRetryPolicy` (no transparent retries), matching the OS HTTP client's 60 s request timeout
+  with no retries — a stall in the 12–60 s range is an error sample on both engines, not an error on one
+  and a driver-absorbed retry/success on the other.
+- **Point reads carry no payload on either side**: CQL `SELECT id ... WHERE id = ?` vs OS
+  `GET /_doc/<id>?_source=false` — both are existence checks, so neither engine is charged for
+  serializing the document body.
 - OpenSearch `GET /_doc/<id>` 404s (reads racing appends) count as misses, not errors — same as an empty
   CQL result.
 

@@ -43,6 +43,7 @@ import org.apache.cassandra.perfparity.workload.Workload;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Drives the perf-parity load and mixed phases programmatically against the shared
@@ -94,6 +95,17 @@ public class PerfParityOpenSearchIntegrationTest
             // and point reads see it
             assertTrue(client.readById(0));
             assertTrue(client.readById(ROWS - 1));
+
+            // the pre-run corpus sanity check passes for the loaded size and fails loudly for a larger one
+            client.verifyCorpus(ROWS);
+            try
+            {
+                client.verifyCorpus(ROWS + 1);
+                fail("verifyCorpus must reject --rows larger than the loaded corpus");
+            }
+            catch (IllegalStateException expected)
+            {
+            }
 
             RunResult run = MixedRunner.run(client, workload, ROWS, MixScheduler.parse("writes=20,reads=40,searches=40"),
                                             1000.0, 4, 0, OPS, 0, 42, sink);

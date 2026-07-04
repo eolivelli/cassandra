@@ -19,15 +19,24 @@
 package org.apache.cassandra.perfparity.run;
 
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.HdrHistogram.Histogram;
 
-/** Outcome of a load or mixed phase: per-op-type counts/errors/histograms over the measured window. */
+/**
+ * Outcome of a load or mixed phase: per-op-type counts/errors/histograms over the measured window, plus —
+ * for mixed phases — the same triple per SEARCH query shape (keyed by the workload's {@code searchName},
+ * sorted; the aggregate SEARCH histogram is multimodal across shapes).
+ */
 public final class RunResult
 {
     public final EnumMap<OpType, Histogram> histograms = new EnumMap<>(OpType.class);
     public final EnumMap<OpType, Long> counts = new EnumMap<>(OpType.class);
     public final EnumMap<OpType, Long> errors = new EnumMap<>(OpType.class);
+    public final Map<String, Histogram> searchShapeHistograms = new LinkedHashMap<>();
+    public final Map<String, Long> searchShapeCounts = new LinkedHashMap<>();
+    public final Map<String, Long> searchShapeErrors = new LinkedHashMap<>();
     public final double measuredSeconds;
     public final long warmupOps;
 
@@ -40,6 +49,12 @@ public final class RunResult
             histograms.put(t, metrics.snapshot(t));
             counts.put(t, metrics.of(t).count());
             errors.put(t, metrics.of(t).errors());
+        }
+        for (String shape : metrics.searchShapeNames())
+        {
+            searchShapeHistograms.put(shape, metrics.snapshotShape(shape));
+            searchShapeCounts.put(shape, metrics.shapeOf(shape).count());
+            searchShapeErrors.put(shape, metrics.shapeOf(shape).errors());
         }
     }
 

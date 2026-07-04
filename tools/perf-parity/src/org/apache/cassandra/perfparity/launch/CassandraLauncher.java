@@ -256,11 +256,29 @@ public final class CassandraLauncher
         System.out.println("perf-parity: starting Cassandra from " + home + " (workdir " + workdir +
                            ", heap " + maxHeap + ", JAVA_HOME " + javaHome + ')');
         Process p = pb.start();
-        p.waitFor(); // bin/cassandra daemonizes and exits
+        int rc = p.waitFor(); // bin/cassandra daemonizes and exits
+        if (rc != 0)
+            throw new IllegalStateException("bin/cassandra exited with status " + rc +
+                                            " before daemonizing — tail of " + startupLog + ":\n" +
+                                            tail(startupLog, 30));
 
         waitForCql(waitSeconds, startupLog);
         System.out.println("perf-parity: Cassandra ready on 127.0.0.1:" + CQL_PORT + " (pid " +
                            runningPid().map(String::valueOf).orElse("?") + ", logs under " + workdir.resolve("logs") + ')');
+    }
+
+    /** last {@code lines} lines of a (possibly missing) log file, for error messages */
+    private static String tail(Path log, int lines)
+    {
+        try
+        {
+            List<String> all = Files.readAllLines(log, StandardCharsets.UTF_8);
+            return String.join("\n", all.subList(Math.max(0, all.size() - lines), all.size()));
+        }
+        catch (IOException e)
+        {
+            return "(could not read " + log + ": " + e + ')';
+        }
     }
 
     private boolean hasServerJar() throws IOException
@@ -294,6 +312,8 @@ public final class CassandraLauncher
 
     public void stop() throws Exception
     {
+        // PID-reuse hazard: if Cassandra died and the OS recycled its pid, this destroys an unrelated
+        // process — accepted for a local benchmark tool (the pidfile lives in our private workdir).
         Optional<Long> pid = runningPid();
         if (!pid.isPresent())
         {

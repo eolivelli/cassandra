@@ -49,6 +49,15 @@ public interface EngineClient extends AutoCloseable
      */
     void finishLoad() throws Exception;
 
+    /**
+     * Cheap sanity check that the corpus loaded earlier matches {@code expectedRows}, run before a mixed
+     * phase: throws (fails the run loudly) on a gross mismatch instead of benchmarking an unloaded engine,
+     * where reads/searches would return all-empty "successes". Default no-op for in-memory test fakes.
+     */
+    default void verifyCorpus(long expectedRows) throws Exception
+    {
+    }
+
     @Override
     void close();
 }

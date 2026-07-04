@@ -26,6 +26,8 @@ import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.Session;
+import com.datastax.driver.core.SocketOptions;
+import com.datastax.driver.core.policies.FallthroughRetryPolicy;
 import org.apache.cassandra.perfparity.workload.Workload;
 
 /**
@@ -34,9 +36,18 @@ import org.apache.cassandra.perfparity.workload.Workload;
  *
  * <p>Point reads are prepared; writes and searches are unprepared statement strings, mirroring
  * OpenSearch's per-request JSON bodies (both engines parse the request text on every write/search).
+ *
+ * <p>Timeout/retry budgets match {@link OpenSearchClient}: a 60 s driver read timeout (instead of the
+ * driver default 12 s) equals the HTTP client's 60 s request timeout, and {@link FallthroughRetryPolicy}
+ * disables the driver's default transparent retries (the HTTP client never retries) — a stalled request
+ * becomes an error sample at the same threshold on both engines instead of an error on one and a
+ * silently retried success on the other.
  */
 public final class CassandraClient implements EngineClient
 {
+    /** same budget as OpenSearchClient's per-request HTTP timeout */
+    static final int READ_TIMEOUT_MILLIS = 60_000;
+
     private final Cluster cluster;
     private final Session session;
     private final Workload workload;
@@ -48,6 +59,8 @@ public final class CassandraClient implements EngineClient
         this.cluster = Cluster.builder()
                               .addContactPoint(host)
                               .withPort(port)
+                              .withSocketOptions(new SocketOptions().setReadTimeoutMillis(READ_TIMEOUT_MILLIS))
+                              .withRetryPolicy(FallthroughRetryPolicy.INSTANCE)
                               .withoutJMXReporting()
                               .build();
         this.session = cluster.connect();
@@ -126,6 +139,25 @@ public final class CassandraClient implements EngineClient
     public void finishLoad()
     {
         // Cassandra writes are immediately queryable (memtable index) — nothing to do.
+    }
+
+    /**
+     * Cheap corpus sanity check before a mixed run: point-read a few sampled ids including the last one.
+     * A full {@code COUNT(*)} can take minutes at 10M+ rows, and a load that completed rows {@code [0, N)}
+     * necessarily wrote these samples — their absence means the corpus was never loaded (or loaded with a
+     * smaller {@code --rows}).
+     */
+    @Override
+    public void verifyCorpus(long expectedRows) throws Exception
+    {
+        for (long id : new long[]{ 0L, expectedRows / 2, expectedRows - 1 })
+        {
+            if (!readById(id))
+                throw new IllegalStateException("row id " + id + " not found in " + workload.qualifiedTable() +
+                                                " but --rows is " + expectedRows +
+                                                " — load the corpus first (perf-parity load --engine cassandra --rows " +
+                                                expectedRows + " ...) or pass the loaded row count");
+        }
     }
 
     @Override
