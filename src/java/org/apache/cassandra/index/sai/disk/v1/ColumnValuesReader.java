@@ -28,6 +28,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
 import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
+import org.apache.cassandra.index.sai.disk.v1.bitpack.AbstractBlockPackedReader;
 import org.apache.cassandra.index.sai.disk.v1.bitpack.BlockPackedReader;
 import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesMeta;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
@@ -47,7 +48,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 public class ColumnValuesReader implements Closeable
 {
     private final FileHandle file;
-    private final LongArray values;
+    private final AbstractBlockPackedReader values;
     private final IndexInputReader bitmapInput;
     private final long bitmapOffset;
     private final long valueCount;
@@ -137,6 +138,74 @@ public class ColumnValuesReader implements Closeable
             return 0;
 
         return values.get(segmentRowId);
+    }
+
+    /**
+     * Opens a scan cursor over this reader: a batched access path optimized for (mostly) ascending rowId
+     * streams, such as the per-term posting lists the metric-aggregation fold consumes (opensearch-catchup
+     * PERF-FU2). Any access order is <em>correct</em>, but clustered/ascending access is what the caching is
+     * designed for:
+     * <ul>
+     *   <li>the presence bitmap is read in cached 64-bit words — one {@code seek+readLong} per 64 consecutive
+     *       rowIds instead of one per rowId (see {@link #hasValue});</li>
+     *   <li>the packed values are read through a block-caching view of the block-packed store: the block decoder
+     *       state is resolved once per block and every rowId inside the block is served through it (see
+     *       {@link AbstractBlockPackedReader#blockCachingReader()}). Values are decoded on demand rather than
+     *       eagerly buffered per block: eager whole-block buffering measured strictly slower at every access
+     *       density (the per-block decoder is itself buffer-backed), see the PERF-FU2 microbenchmark.</li>
+     * </ul>
+     * The cursor shares the reader's inputs (the reader is {@link NotThreadSafe} as a whole) and holds no
+     * resources of its own; it must simply not outlive the reader. The random-access {@link #hasValue(int)} /
+     * {@link #get(int)} methods are untouched and can be interleaved freely (both seek before every read).
+     */
+    public Cursor cursor()
+    {
+        return new Cursor();
+    }
+
+    /** See {@link #cursor()}. */
+    @NotThreadSafe
+    public final class Cursor
+    {
+        /** Index of the cached presence-bitmap word, or -1 if none is cached. */
+        private long cachedWordIndex = -1;
+        private long cachedWord;
+
+        private final AbstractBlockPackedReader.BlockCachingReader blockValues = values.blockCachingReader();
+
+        private Cursor()
+        {
+        }
+
+        /**
+         * Same as {@link ColumnValuesReader#hasValue(int)}, reading the presence bitmap through the cursor's
+         * cached word.
+         */
+        public boolean hasValue(int segmentRowId) throws IOException
+        {
+            if (segmentRowId < 0 || segmentRowId >= valueCount)
+                return false;
+
+            long wordIndex = segmentRowId >>> 6;
+            if (wordIndex != cachedWordIndex)
+            {
+                bitmapInput.seek(bitmapOffset + wordIndex * 8L);
+                cachedWord = bitmapInput.readLong();
+                cachedWordIndex = wordIndex;
+            }
+            return (cachedWord & (1L << (segmentRowId & 63))) != 0;
+        }
+
+        /**
+         * Same as {@link ColumnValuesReader#get(int)}, reading the value through the cursor's block-caching view.
+         */
+        public long get(int segmentRowId)
+        {
+            if (segmentRowId < 0 || segmentRowId >= valueCount)
+                return 0;
+
+            return blockValues.get(segmentRowId);
+        }
     }
 
     /**

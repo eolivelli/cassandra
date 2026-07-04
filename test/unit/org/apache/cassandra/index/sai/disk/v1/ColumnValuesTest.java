@@ -231,6 +231,186 @@ public class ColumnValuesTest extends SaiRandomizedTest
         }
     }
 
+    /**
+     * The scan cursor (opensearch-catchup PERF-FU2) must agree with the random-access {@code hasValue}/{@code get}
+     * over every access shape the metric fold produces: a full ascending pass, a sparse ascending pass (postings
+     * subsets), and per-term restarts (each term's postings restart at a lower rowId), including null rows and
+     * out-of-range rowIds.
+     */
+    @Test
+    public void testCursorMatchesRandomAccess() throws Exception
+    {
+        int numRows = randomIntBetween(2_000, 6_000);
+        Map<Integer, Long> expected = new HashMap<>();
+        for (int rowId = 0; rowId < numRows; rowId++)
+        {
+            if (randomIntBetween(0, 4) == 0)
+                continue; // missing value
+            expected.put(rowId, randomLong());
+        }
+        expected.put(numRows - 1, -42L); // deterministic valueCount
+
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), LongType.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
+        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, numRows - 1, null))
+        {
+            assertNotNull(writer);
+            byte[] buffer = new byte[TypeUtil.fixedSizeOf(LongType.instance)];
+            for (Map.Entry<Integer, Long> entry : expected.entrySet())
+            {
+                TypeUtil.toComparableBytes(LongType.instance.decompose(entry.getValue()), LongType.instance, buffer);
+                writer.add(entry.getKey(), buffer, buffer.length);
+            }
+            writer.complete(metadataMap);
+        }
+
+        FileHandle file = components.get(IndexComponentType.COLUMN_VALUES).createFileHandle();
+        try (ColumnValuesReader reader = new ColumnValuesReader(file, metadataMap.get(IndexComponentType.COLUMN_VALUES)))
+        {
+            // full ascending pass
+            ColumnValuesReader.Cursor cursor = reader.cursor();
+            for (int rowId = 0; rowId < numRows; rowId++)
+            {
+                assertEquals("hasValue(" + rowId + ')', reader.hasValue(rowId), cursor.hasValue(rowId));
+                assertEquals("get(" + rowId + ')', reader.get(rowId), cursor.get(rowId));
+            }
+
+            // sparse ascending pass (a random postings-like subset), fresh cursor
+            cursor = reader.cursor();
+            for (int rowId = nextInt(50); rowId < numRows; rowId += 1 + nextInt(500))
+            {
+                assertEquals("sparse hasValue(" + rowId + ')', reader.hasValue(rowId), cursor.hasValue(rowId));
+                assertEquals("sparse get(" + rowId + ')', reader.get(rowId), cursor.get(rowId));
+            }
+
+            // per-term restarts: several ascending runs, each restarting at a random (possibly lower) rowId,
+            // on the same cursor - correctness must not depend on global monotonicity
+            cursor = reader.cursor();
+            for (int run = 0; run < 10; run++)
+            {
+                int rowId = nextInt(numRows);
+                for (int step = 0; step < 100 && rowId < numRows; step++, rowId += 1 + nextInt(3))
+                {
+                    assertEquals("restart hasValue(" + rowId + ')', reader.hasValue(rowId), cursor.hasValue(rowId));
+                    assertEquals("restart get(" + rowId + ')', reader.get(rowId), cursor.get(rowId));
+                }
+            }
+
+            // out-of-range rowIds behave like the random-access methods
+            assertFalse(cursor.hasValue(-1));
+            assertFalse(cursor.hasValue(numRows));
+            assertEquals(0, cursor.get(-1));
+            assertEquals(0, cursor.get(numRows));
+        }
+    }
+
+    /**
+     * Pins the I/O reduction of the cursor (opensearch-catchup PERF-FU2), not just its correctness: a full
+     * ascending presence pass over the bitmap must perform exactly one 64-bit word read per 64 rowIds, counted by
+     * a wrapper on the underlying input (the random-access {@code hasValue} performs one read per rowId).
+     */
+    @Test
+    public void testCursorReadsOneBitmapWordPer64Rows() throws Exception
+    {
+        int numRows = 4_096 + randomIntBetween(1, 63); // deliberately not word-aligned
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = SAITester.createIndexContext(newIndex(), Int32Type.instance);
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+
+        SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
+        byte[] buffer = new byte[TypeUtil.fixedSizeOf(Int32Type.instance)];
+        try (ColumnValuesWriter writer = ColumnValuesWriter.createIfExpected(components, numRows - 1, null))
+        {
+            assertNotNull(writer);
+            for (int rowId = 0; rowId < numRows; rowId++)
+            {
+                if (rowId % 3 == 0 && rowId != numRows - 1)
+                    continue; // some nulls, so the pass exercises both bit values
+                TypeUtil.toComparableBytes(Int32Type.instance.decompose(rowId), Int32Type.instance, buffer);
+                writer.add(rowId, buffer, buffer.length);
+            }
+            writer.complete(metadataMap);
+        }
+
+        FileHandle file = components.get(IndexComponentType.COLUMN_VALUES).createFileHandle();
+        CountingIndexFileUtils counting = new CountingIndexFileUtils(file);
+        IndexFileUtils.setOverrideInstance(counting);
+        try (ColumnValuesReader reader = new ColumnValuesReader(file, metadataMap.get(IndexComponentType.COLUMN_VALUES)))
+        {
+            // the reader constructor opens the values input first and the presence bitmap input second
+            assertEquals(2, counting.inputs.size());
+            CountingIndexFileUtils.CountingInput bitmapInput = counting.inputs.get(1);
+
+            long before = bitmapInput.readLongs;
+            ColumnValuesReader.Cursor cursor = reader.cursor();
+            int present = 0;
+            for (int rowId = 0; rowId < numRows; rowId++)
+                present += cursor.hasValue(rowId) ? 1 : 0;
+            assertTrue("the pass must have observed both present and missing rows",
+                       present > 0 && present < numRows);
+
+            long wordReads = bitmapInput.readLongs - before;
+            assertEquals("sequential presence access must read exactly one bitmap word per 64 rowIds",
+                         (numRows + 63) / 64, wordReads);
+
+            // reference: the random-access path reads one word per rowId
+            before = bitmapInput.readLongs;
+            for (int rowId = 0; rowId < numRows; rowId++)
+                reader.hasValue(rowId);
+            assertEquals(numRows, bitmapInput.readLongs - before);
+        }
+        finally
+        {
+            IndexFileUtils.setOverrideInstance(null);
+        }
+    }
+
+    /**
+     * An {@link IndexFileUtils} override that counts the {@code readLong} calls of every input it opens over a
+     * target file handle, pinning the cursor's I/O pattern.
+     */
+    private static class CountingIndexFileUtils extends IndexFileUtils
+    {
+        private final FileHandle target;
+        private final List<CountingInput> inputs = new ArrayList<>();
+
+        CountingIndexFileUtils(FileHandle target)
+        {
+            super(IndexFileUtils.DEFAULT_WRITER_OPTION);
+            this.target = target;
+        }
+
+        @Override
+        public IndexInputReader openInput(FileHandle handle)
+        {
+            if (handle != target)
+                return super.openInput(handle);
+            CountingInput input = new CountingInput(handle.createReader());
+            inputs.add(input);
+            return input;
+        }
+
+        static class CountingInput extends IndexInputReader
+        {
+            long readLongs;
+
+            CountingInput(RandomAccessReader reader)
+            {
+                super(reader, () -> {});
+            }
+
+            @Override
+            public long readLong() throws java.io.IOException
+            {
+                readLongs++;
+                return super.readLong();
+            }
+        }
+    }
+
     @Test
     public void testEncodeDecodeRoundTripPerType()
     {
