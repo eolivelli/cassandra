@@ -99,7 +99,7 @@ public class BlockPackedReader implements LongArray.Factory
 
     @VisibleForTesting
     @Override
-    public LongArray open()
+    public AbstractBlockPackedReader open()
     {
         var indexInput = IndexFileUtils.instance().openInput(file);
         return new AbstractBlockPackedReader(indexInput, blockBitsPerValue, blockShift, blockMask, 0, valueCount)

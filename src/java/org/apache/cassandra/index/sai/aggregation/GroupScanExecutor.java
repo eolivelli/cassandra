@@ -590,6 +590,12 @@ public class GroupScanExecutor
         private final Set<Descriptor> uncovered = new HashSet<>();
         /** Lazily opened forward-index readers, keyed by metric index segment. */
         private final Map<Segment, ColumnValuesReader> readers = new HashMap<>();
+        /**
+         * Lazily created scan cursors over {@link #readers}, keyed by metric index segment: the batched
+         * sequential access path of the metric fold (opensearch-catchup PERF-FU2). Cursors hold no resources
+         * (closing {@link #readers} is enough).
+         */
+        private final Map<Segment, ColumnValuesReader.Cursor> cursors = new HashMap<>();
 
         MetricJoin(QueryController controller, List<ColumnMetadata> columns, QueryView groupView)
         {
@@ -647,7 +653,7 @@ public class GroupScanExecutor
 
         /**
          * Whether the given group-view sstable is covered by every metric column's view. Postings of an uncovered
-         * sstable must be diverted to the reconciled-row resolution path: {@link #rawValue} has no forward index
+         * sstable must be diverted to the reconciled-row resolution path: {@link #aggregateValues} has no forward index
          * to read their metric values from.
          */
         boolean covers(SSTableReader sstable)
@@ -661,41 +667,62 @@ public class GroupScanExecutor
         }
 
         /**
-         * Returns the raw serialized value of the given metric column for the given sstable row, or {@code null}
-         * if the row has no value for the column (a null cell, or a row not covered by the metric index).
+         * Folds the metric values of a batch of sstable rows into the given partial, reading the forward index
+         * through per-segment scan cursors ({@link ColumnValuesReader#cursor()}) instead of a random-access
+         * seek+read pair per row (opensearch-catchup PERF-FU2). The batch is the group scan's surviving posting
+         * rowIds, in posting (ascending) order, so the cursor reads the presence bitmap one cached word per 64
+         * rows and decodes each packed-value block once. Per row the semantics are unchanged: resolve the single
+         * segment containing the row (a row not covered by any metric segment, or whose sstable has no indexed
+         * values for the column, contributes null), read the presence bit, decode the value; rows without a
+         * value contribute nothing (null), and the {@code partial.addRaw} fold order is the batch order, so the
+         * results (including compensated float sums) are byte-identical to the per-row path this replaced.
          */
-        @javax.annotation.Nullable
-        ByteBuffer rawValue(int metricIndex, SSTableReader sstable, long sstableRowId) throws IOException
+        void aggregateValues(int metricIndex, SSTableReader sstable, long[] sstableRowIds, int count, GroupMetrics.Partial partial) throws IOException
         {
             List<Segment> segments = segmentsPerColumn.get(metricIndex).get(sstable.descriptor);
             if (segments == null)
-                return null; // the metric column has no indexed values in this sstable: all its values are null there
+                return; // the metric column has no indexed values in this sstable: all its values are null there
 
-            for (Segment segment : segments)
+            for (int i = 0; i < count; i++)
             {
-                if (sstableRowId < segment.metadata.minSSTableRowId || sstableRowId > segment.metadata.maxSSTableRowId)
-                    continue;
-
-                ColumnValuesReader reader = readers.get(segment);
-                if (reader == null)
+                long sstableRowId = sstableRowIds[i];
+                for (Segment segment : segments)
                 {
-                    reader = ColumnValuesReader.open(segment.indexFiles, segment.metadata);
-                    if (reader == null) // validated eagerly in the constructor, keep a defensive check
-                        throw new MissingColumnValuesException();
-                    readers.put(segment, reader);
-                }
+                    if (sstableRowId < segment.metadata.minSSTableRowId || sstableRowId > segment.metadata.maxSSTableRowId)
+                        continue;
 
-                int segmentRowId = segment.metadata.toSegmentRowId(sstableRowId);
-                return reader.hasValue(segmentRowId)
-                       ? ColumnValuesReader.toRawValue(reader.get(segmentRowId), columns.get(metricIndex).type)
-                       : null;
+                    int segmentRowId = segment.metadata.toSegmentRowId(sstableRowId);
+                    ColumnValuesReader.Cursor cursor = cursors.get(segment);
+                    if (cursor == null)
+                    {
+                        cursor = readerFor(segment).cursor();
+                        cursors.put(segment, cursor);
+                    }
+                    if (cursor.hasValue(segmentRowId))
+                        partial.addRaw(ColumnValuesReader.toRawValue(cursor.get(segmentRowId), columns.get(metricIndex).type));
+                    break; // a row exists in exactly one segment of its sstable
+                }
             }
-            return null; // rowId not covered by any metric segment: the row has no value for the metric column
+        }
+
+        /** Returns the (lazily opened) forward-index reader of the given metric index segment. */
+        private ColumnValuesReader readerFor(Segment segment) throws IOException
+        {
+            ColumnValuesReader reader = readers.get(segment);
+            if (reader == null)
+            {
+                reader = ColumnValuesReader.open(segment.indexFiles, segment.metadata);
+                if (reader == null) // validated eagerly in the constructor, keep a defensive check
+                    throw new MissingColumnValuesException();
+                readers.put(segment, reader);
+            }
+            return reader;
         }
 
         @Override
         public void close()
         {
+            cursors.clear(); // cursors hold no resources of their own; they must just not outlive the readers
             for (ColumnValuesReader reader : readers.values())
                 FileUtils.closeQuietly(reader);
             readers.clear();
@@ -1081,6 +1108,14 @@ public class GroupScanExecutor
      */
     public static final class SegmentTermCountIterator extends AbstractIterator<TermCount> implements CloseableIterator<TermCount>
     {
+        /**
+         * Number of surviving posting rowIds buffered before being folded into the metric partials in one batch
+         * (opensearch-catchup PERF-FU2): batching drives the {@link ColumnValuesReader.Cursor} sequential access
+         * path per (segment x metric column) instead of interleaving per-posting random accesses across columns.
+         */
+        @VisibleForTesting
+        static final int METRIC_BATCH_SIZE = 1024;
+
         private final AbstractBounds<PartitionPosition> keyRange;
         private final boolean unrestricted;
         private final boolean fastPath;
@@ -1096,6 +1131,8 @@ public class GroupScanExecutor
         private final TermsIterator terms;
         private final PrimaryKeyMap primaryKeyMap;
         private final QueryContext queryContext;
+        /** Batch buffer of surviving posting sstableRowIds for the metric fold, or {@code null} on non-metric scans. */
+        private final long[] metricBatch;
 
         public SegmentTermCountIterator(SSTableIndex sstableIndex,
                                  Segment segment,
@@ -1151,6 +1188,7 @@ public class GroupScanExecutor
             // Metric scans must walk the postings to join every row id against the metric forward indexes, but a
             // fully contained, conflict-free segment still avoids resolving row ids to primary keys.
             this.fastPath = !needsKeys && metricJoin == null;
+            this.metricBatch = metricJoin != null && divertAll == null ? new long[METRIC_BATCH_SIZE] : null;
             // Resource acquisition: a failure here throws out of the constructor before the caller could register
             // the iterator for closing, so anything acquired earlier must be released on the way out (the
             // PrimaryKeyMap holds resources over the sstable's per-SSTable components). The terms scanner (the
@@ -1202,6 +1240,7 @@ public class GroupScanExecutor
                         {
                             if (metricJoin != null && divertAll == null)
                                 partials = GroupMetrics.newPartials(metricColumns);
+                            int batched = 0;
                             int rowId;
                             while ((rowId = postings.nextPosting()) != PostingList.END_OF_STREAM)
                             {
@@ -1233,14 +1272,21 @@ public class GroupScanExecutor
                                 count++;
                                 if (partials != null)
                                 {
-                                    for (int m = 0; m < partials.length; m++)
+                                    // Buffer the surviving rowId (postings deliver them in ascending order) and
+                                    // fold the batch per metric column through the sequential cursors, instead
+                                    // of a per-posting random access per column (opensearch-catchup PERF-FU2).
+                                    // Per metric partial, the fold order is the posting order either way, so
+                                    // results (including compensated float sums) are identical.
+                                    metricBatch[batched++] = sstableRowId;
+                                    if (batched == metricBatch.length)
                                     {
-                                        ByteBuffer raw = metricJoin.rawValue(m, sourceOwner, sstableRowId);
-                                        if (raw != null)
-                                            partials[m].addRaw(raw);
+                                        foldMetricBatch(partials, batched);
+                                        batched = 0;
                                     }
                                 }
                             }
+                            if (partials != null && batched > 0)
+                                foldMetricBatch(partials, batched);
                         }
                     }
                     if (count > 0)
@@ -1252,6 +1298,13 @@ public class GroupScanExecutor
             {
                 throw new UncheckedIOException(e);
             }
+        }
+
+        /** Folds the buffered batch of surviving posting rowIds into every metric column's partial, in order. */
+        private void foldMetricBatch(GroupMetrics.Partial[] partials, int count) throws IOException
+        {
+            for (int m = 0; m < partials.length; m++)
+                metricJoin.aggregateValues(m, sourceOwner, metricBatch, count, partials[m]);
         }
 
         @Override

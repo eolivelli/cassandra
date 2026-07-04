@@ -378,6 +378,127 @@ public class AggregationPushdownMetricsTest extends SAITester
     }
 
     /**
+     * Randomized ground-truth equivalence for the batched sequential COLUMN_VALUES scan (opensearch-catchup
+     * PERF-FU2): {@code mode:'index'} (exact staleness) must agree byte-for-byte with {@code mode:'rows'} AND
+     * with per-group {@code ALLOW FILTERING} native aggregates, over a corpus with null-bearing metric cells,
+     * across memtable/flushed/multi-sstable/compacted states, with overwrites and deletes forcing the
+     * conflict-diversion paths. Each group holds well over {@code SegmentTermCountIterator#METRIC_BATCH_SIZE}
+     * rows, so the per-term metric fold crosses batch boundaries.
+     */
+    @Test
+    public void testRandomizedEquivalenceIntMetric()
+    {
+        randomizedEquivalence("int",
+                              random -> Integer.toString(random.nextInt(200_001) - 100_000));
+    }
+
+    @Test
+    public void testRandomizedEquivalenceDoubleMetric()
+    {
+        // multiples of 0.25 stay exactly representable, so the compensated partial sums must match the native
+        // fold bit-for-bit (see the class javadoc of GroupMetrics on float summation)
+        randomizedEquivalence("double",
+                              random -> Double.toString((random.nextInt(4_001) - 2_000) / 4.0));
+    }
+
+    private void randomizedEquivalence(String priceType, java.util.function.Function<java.util.Random, String> priceGenerator)
+    {
+        long seed = System.nanoTime();
+        java.util.Random random = new java.util.Random(seed);
+        createTableAndIndexes(priceType);
+
+        String[] categories = { "a", "b", "c" };
+        int numRows = 4_000; // > 3 * METRIC_BATCH_SIZE, so per-group folds cross batch boundaries
+
+        // phase 1: memtable only
+        for (int pk = 0; pk < numRows / 2; pk++)
+            insertRandomRow(random, pk, categories, priceGenerator);
+        assertAllPathsAgree(categories, seed);
+
+        // phase 2: flushed + fresh memtable rows
+        flush();
+        for (int pk = numRows / 2; pk < numRows; pk++)
+            insertRandomRow(random, pk, categories, priceGenerator);
+        assertAllPathsAgree(categories, seed);
+
+        // phase 3: two sstables with overwrites (group and metric changes) and deletes across the boundary
+        flush();
+        for (int pk = 0; pk < numRows; pk++)
+        {
+            int action = random.nextInt(10);
+            if (action < 2)
+                insertRandomRow(random, pk, categories, priceGenerator); // overwrite
+            else if (action == 9)
+                execute("DELETE FROM %s WHERE pk = ? AND ck = 1", pk);
+        }
+        assertAllPathsAgree(categories, seed);
+
+        // phase 4: the overwrites/deletes flushed (stale postings and values in older sstables)
+        flush();
+        assertAllPathsAgree(categories, seed);
+
+        // phase 5: compacted back to a single clean sstable
+        compact();
+        assertAllPathsAgree(categories, seed);
+    }
+
+    private void insertRandomRow(java.util.Random random, int pk, String[] categories, java.util.function.Function<java.util.Random, String> priceGenerator)
+    {
+        String category = categories[random.nextInt(categories.length)];
+        if (random.nextInt(100) < 15)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, 1, ?)", pk, category); // null metric cell
+        else
+            execute("INSERT INTO %s (pk, ck, category, price) VALUES (?, 1, ?, " + priceGenerator.apply(random) + ')', pk, category);
+    }
+
+    /**
+     * Asserts that {@code mode:'index'} agrees byte-for-byte with {@code mode:'rows'} and, per group, with the
+     * native aggregates computed by a plain {@code ALLOW FILTERING} query (a path with no Mode P machinery at
+     * all).
+     */
+    private void assertAllPathsAgree(String[] categories, long seed)
+    {
+        assertAgreesWithModeRows(METRIC_SELECTION);
+
+        UntypedResultSet pushdown = execute(METRIC_SELECTION + " GROUP BY category" + MODE_EXACT);
+        List<List<ByteBuffer>> pushdownRows = materialize(pushdown);
+        java.util.Set<String> seenCategories = new java.util.HashSet<>();
+        for (UntypedResultSet.Row row : pushdown)
+            seenCategories.add(row.getString("category"));
+
+        for (String category : categories)
+        {
+            UntypedResultSet filtering = execute(
+                "SELECT count(*), count(price), sum(price), avg(price), min(price), max(price) FROM %s" +
+                " WHERE category = ? ALLOW FILTERING", category);
+            List<ByteBuffer> filteringRow = materialize(filtering).get(0);
+            long filteringCount = org.apache.cassandra.db.marshal.LongType.instance.compose(filteringRow.get(0));
+
+            if (!seenCategories.contains(category))
+            {
+                assertThat(filteringCount).as("seed %d: group '%s' missing from pushdown", seed, category).isEqualTo(0L);
+                continue;
+            }
+
+            List<ByteBuffer> pushdownRow = null;
+            for (List<ByteBuffer> candidate : pushdownRows)
+            {
+                if (org.apache.cassandra.db.marshal.UTF8Type.instance.compose(candidate.get(0)).equals(category))
+                {
+                    pushdownRow = candidate;
+                    break;
+                }
+            }
+            assertThat(pushdownRow).as("seed %d: group '%s'", seed, category).isNotNull();
+            // pushdown row: [category, count(*), count(price), sum, avg, min, max]; filtering row: the same
+            // aggregates without the leading category column
+            assertThat(pushdownRow.subList(1, pushdownRow.size()))
+                .as("seed %d: mode 'index' vs ALLOW FILTERING for group '%s'", seed, category)
+                .isEqualTo(filteringRow);
+        }
+    }
+
+    /**
      * Metrics under {@code staleness:'assume_immutable'}: allowed, exact for append-only data, and subject to the
      * same documented over-count caveat as the counts when the assertion is violated (stale sstable postings are
      * aggregated with their stale COLUMN_VALUES values).

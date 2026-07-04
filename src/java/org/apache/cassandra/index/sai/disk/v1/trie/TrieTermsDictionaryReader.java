@@ -120,6 +120,21 @@ public class TrieTermsDictionaryReader extends ValueIterator<TrieTermsDictionary
         return nextAsLong();
     }
 
+    /**
+     * Repositions the iteration at the least term greater than or equal to the given key, without consuming it:
+     * the entry is returned by the following {@link #next()}/{@link #nextAsLong()} call (or {@link #hasNext()}
+     * returns false when no such term exists within the reader's bounds). This is the primitive behind
+     * {@link #ceiling} and shares its statefulness contract: the trie is traversed statefully, so it only
+     * behaves correctly when called for increasing keys, interleaved with forward iteration that has not moved
+     * past the key. Skipping to a key at or before the current position is a no-op. Requires a collecting reader.
+     * Used by the automaton-guided intersection ({@code TermsReader}) to skip runs of non-matching terms
+     * (opensearch-catchup PERF-FU1).
+     */
+    public void skipTo(ByteComparable key)
+    {
+        skipTo(key, LeftBoundTreatment.ADMIT_EXACT);
+    }
+
     public long nextAsLong()
     {
         return nextValueAsLong(this::getCurrentPayload, NOT_FOUND);

@@ -49,6 +49,7 @@ import org.apache.cassandra.index.sai.metrics.QueryEventListener;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
+import org.apache.cassandra.index.sai.utils.AutomatonSeeker;
 import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.FileHandle;
@@ -253,9 +254,13 @@ public class TermsReader implements Closeable
      * terms in exactly the unsigned-byte order the automaton bounds assume, and the automaton can be run directly
      * over the stored bytes. Callers are responsible for that guard.
      * <p>
-     * The intersection is implemented as a bounded scan: the dictionary range is restricted to
-     * {@code [commonPrefix(automaton), nextOf(commonPrefix(automaton)))} and each term in the range is tested
-     * against the automaton's {@link ByteRunAutomaton}.
+     * The intersection restricts the dictionary range to
+     * {@code [commonPrefix(automaton), nextOf(commonPrefix(automaton)))} and, for {@code NORMAL} automatons,
+     * walks it guided by the automaton (Lucene's {@code AutomatonTermsEnum} strategy, see
+     * {@link AutomatonSeeker}): each visited term is tested against the automaton's {@link ByteRunAutomaton},
+     * and on a rejection the walk seeks the dictionary to the next byte string that could possibly match instead
+     * of visiting every term in between (opensearch-catchup PERF-FU1). Match-all ({@code ALL}) automatons scan
+     * the range sequentially, accepting every term.
      *
      * @param automaton the compiled byte-level automaton to intersect with the dictionary
      * @param maxVisitedTerms cap on the number of dictionary terms this scan may visit before failing with
@@ -624,9 +629,15 @@ public class TermsReader implements Closeable
     }
 
     /**
-     * Bounded-scan automaton intersection over the terms dictionary: restricts the dictionary to the range implied
-     * by the automaton's common byte prefix and filters the visited terms with the automaton's
-     * {@link ByteRunAutomaton}. The posting lists of the accepted terms are merged into a single posting list.
+     * Automaton intersection over the terms dictionary: restricts the dictionary to the range implied by the
+     * automaton's common byte prefix and walks it guided by the automaton — accepted terms are collected, and on
+     * a rejected term the walk seeks the dictionary ({@link TrieTermsDictionaryReader#skipTo}) to the next
+     * possibly-matching byte string computed by the {@link AutomatonSeeker} instead of visiting every term
+     * (opensearch-catchup PERF-FU1; match-all automatons keep the plain bounded scan, every term is accepted).
+     * The seek targets are computed in the same raw byte space the trie is sorted by: this intersection is only
+     * used for non-composite literal indexes, whose tries store the raw unterminated term bytes (see
+     * {@link TermsReader#intersect}), so the automaton's byte order and the trie order coincide. The posting
+     * lists of the accepted terms are merged into a single posting list.
      */
     private class AutomatonIntersection
     {
@@ -656,6 +667,24 @@ public class TermsReader implements Closeable
                                             ? null
                                             : automaton.runAutomaton;
 
+            // NORMAL automatons drive a seek-skipping walk; a match-all (ALL) automaton accepts every term of
+            // the scanned range, so there is nothing to skip and no seeker is needed.
+            AutomatonSeeker seeker = automaton.type == CompiledAutomaton.AUTOMATON_TYPE.NORMAL
+                                     ? new AutomatonSeeker(automaton)
+                                     : null;
+
+            // The initial seek target: the least byte string that does not put the automaton into a reject
+            // state. It always shares the automaton's common byte prefix with every acceptable string (or is a
+            // prefix of it), so the common-prefix range below already contains it; it only tightens the start
+            // of the walk (see the skipTo below).
+            byte[] initialTarget = null;
+            if (seeker != null)
+            {
+                initialTarget = seeker.nextSeekTerm(null);
+                if (initialTarget == null)
+                    return PostingList.EMPTY;
+            }
+
             // The scan is restricted to [commonPrefix, nextOf(commonPrefix)). The end bound of the trie scan is
             // inclusive, so a term exactly equal to nextOf(commonPrefix) is explicitly skipped by the scan below
             // (it does not start with the common prefix, so it can never be accepted by the automaton).
@@ -676,11 +705,16 @@ public class TermsReader implements Closeable
                                                                                   true,
                                                                                   termDictionaryFileEncodingVersion))
             {
+                // Tighten the start of the walk to the initial seek target when it is past the common prefix
+                // (a strictly increasing key, satisfying skipTo's statefulness contract).
+                if (initialTarget != null && Arrays.compareUnsigned(initialTarget, commonPrefix) > 0)
+                    reader.skipTo(ByteComparable.preencoded(termDictionaryFileEncodingVersion, initialTarget));
+
                 if (!reader.hasNext())
                     return PostingList.EMPTY;
 
                 context.checkpoint();
-                PostingList postings = scanFilterAndMergePostings(reader, runAutomaton, upperBytes);
+                PostingList postings = scanFilterAndMergePostings(reader, runAutomaton, seeker, upperBytes);
 
                 listener.onTraversalComplete(Clock.Global.nanoTime() - lookupStartTime, TimeUnit.NANOSECONDS);
 
@@ -696,10 +730,16 @@ public class TermsReader implements Closeable
         }
 
         /**
-         * Scans the bounded dictionary range, keeps the terms accepted by the automaton and merges their posting
-         * lists into a single (sorted, deduplicated) posting list.
+         * Walks the bounded dictionary range, keeps the terms accepted by the automaton and merges their posting
+         * lists into a single (sorted, deduplicated) posting list. With a seeker (NORMAL automatons) the walk is
+         * seek-skipping: whenever the seeker classifies a visited term as {@code *_AND_SEEK}, the dictionary is
+         * repositioned at the seeker's next possibly-matching string instead of advancing term by term. The
+         * visited-terms budget counts the terms actually visited (post-skip).
          */
-        private PostingList scanFilterAndMergePostings(TrieTermsDictionaryReader reader, ByteRunAutomaton runAutomaton, byte[] upperBytes) throws IOException
+        private PostingList scanFilterAndMergePostings(TrieTermsDictionaryReader reader,
+                                                       ByteRunAutomaton runAutomaton,
+                                                       @Nullable AutomatonSeeker seeker,
+                                                       byte[] upperBytes) throws IOException
         {
             assert reader.hasNext();
             ArrayList<PostingList> postingLists = new ArrayList<>();
@@ -732,16 +772,55 @@ public class TermsReader implements Closeable
 
                     budget.consumeVisitedTerm();
 
-                    if (runAutomaton != null && !runAutomaton.run(termBytes, 0, termBytes.length))
-                        continue;
-
-                    var summary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
-                    var currentReader = new PostingsReader(postingsInput, summary, readFrequencies(), readOrdinals(), listener.postingListEventListener(), PostingsReader.InputCloser.NOOP);
-
-                    if (!currentReader.isEmpty())
-                        postingLists.add(currentReader);
+                    boolean accepted;
+                    boolean seek = false;
+                    if (seeker != null)
+                    {
+                        switch (seeker.accept(termBytes))
+                        {
+                            case YES:
+                                accepted = true;
+                                break;
+                            case YES_AND_SEEK:
+                                accepted = true;
+                                seek = true;
+                                break;
+                            case NO_AND_SEEK:
+                                accepted = false;
+                                seek = true;
+                                break;
+                            case NO:
+                            default:
+                                accepted = false;
+                                break;
+                        }
+                    }
                     else
-                        FileUtils.close(currentReader);
+                    {
+                        accepted = runAutomaton == null || runAutomaton.run(termBytes, 0, termBytes.length);
+                    }
+
+                    if (accepted)
+                    {
+                        var summary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
+                        var currentReader = new PostingsReader(postingsInput, summary, readFrequencies(), readOrdinals(), listener.postingListEventListener(), PostingsReader.InputCloser.NOOP);
+
+                        if (!currentReader.isEmpty())
+                            postingLists.add(currentReader);
+                        else
+                            FileUtils.close(currentReader);
+                    }
+
+                    if (seek)
+                    {
+                        // Seek targets are strictly increasing (the seeker computes the next string after the
+                        // visited term), satisfying skipTo's statefulness contract; the reader's end bound keeps
+                        // applying, so a target beyond the range simply exhausts the walk.
+                        byte[] target = seeker.nextSeekTerm(termBytes);
+                        if (target == null)
+                            break; // no string after this term can possibly match
+                        reader.skipTo(ByteComparable.preencoded(termDictionaryFileEncodingVersion, target));
+                    }
                 } while (reader.hasNext());
             }
             catch (Throwable e)

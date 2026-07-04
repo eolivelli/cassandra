@@ -77,6 +77,44 @@ public abstract class AbstractBlockPackedReader implements LongArray
         return reader;
     }
 
+    /**
+     * Opens a stateful view of this array optimized for clustered (typically ascending) point lookups: the block
+     * decoder state is resolved once per block and kept until a lookup leaves the block, avoiding the per-call
+     * bounds check and block-decoder hash lookup of {@link #get} (opensearch-catchup PERF-FU2). Any access order
+     * is correct. The view shares this reader's input (same single-threaded constraints) and holds no resources.
+     */
+    public BlockCachingReader blockCachingReader()
+    {
+        return new BlockCachingReader();
+    }
+
+    /** See {@link #blockCachingReader()}. */
+    public final class BlockCachingReader
+    {
+        private int block = -1;
+        private LongValues blockReader;
+
+        private BlockCachingReader()
+        {
+        }
+
+        /** Same contract as {@link AbstractBlockPackedReader#get}. */
+        public long get(long index)
+        {
+            if (index < 0 || index >= valueCount)
+                throw new IndexOutOfBoundsException(String.format("Index should be between [0, %d), but was %d.", valueCount, index));
+
+            int b = (int) (index >>> blockShift);
+            if (b != block)
+            {
+                blockReader = getReader(b);
+                block = b;
+            }
+            int idx = (int) (index & blockMask);
+            return delta(b, idx) + blockReader.get(idx);
+        }
+    }
+
     @Override
     public long ceilingIndex(long targetValue)
     {
