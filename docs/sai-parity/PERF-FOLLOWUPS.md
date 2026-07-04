@@ -1,7 +1,17 @@
 # Performance follow-ups from the 10M-row benchmark
 
 > **Status**: FU-1 implemented in `c154308165`, FU-2 in `dbfa1b471f` — both patch-reviewer APPROVED
-> on iteration 1 (details in [STATUS.md](STATUS.md)). Benchmark re-run pending. FU-3/FU-4 remain future work.
+> on iteration 1 (details in [STATUS.md](STATUS.md)). FU-3/FU-4 remain future work.
+>
+> **Validated at 10M rows on `b20e682e68`** (history entries `tools/perf-parity/history/20260704-b20e682e68-10m-{text,agg-index}/`):
+> - **FU-2 confirmed**: group-by-metrics p50 2 109 → 1 838 ms (−13%), p99 −17.5%, achieved rate +15%.
+>   Remaining gap vs OS (170 ms) is the per-rowid fold itself → needs columnar/vectorized folding (next candidate).
+> - **FU-1 does not move `like-contains`** (7.0 s, unchanged; text run still saturated ~75/300 ops/s):
+>   a leading-`%` pattern compiles to a leading-`.*` automaton that never rejects a prefix, so the
+>   seeker runs in linear mode ≡ full scan — the data-dependence acknowledged in FU-1's design. Shapes
+>   with rejecting prefixes benefit (fuzzy p50 −12%, indicative under saturation). Closing the infix
+>   gap needs cheaper per-term visits (e.g. n-gram/trigram acceleration à la OS `wildcard` field, or
+>   FU-4 admission control), not more seeking.
 
 Engineering work items derived from **[PERF-10M-REPORT.md](PERF-10M-REPORT.md)**. FU-1 and FU-2 are
 in scope for implementation now; FU-3 and FU-4 are documented for later. Same methodology as every
