@@ -75,3 +75,14 @@ mismatch-degrade with deterministic e2e repro, iterator-assembly leak cleanup, o
   branch search shapes), HdrHistogram latencies, human + JSON reports, built-in state reset.
 - `PERF-2`: 10M-row benchmark executed across the text / aggregation / nested workloads —
   results, aggregation-failure post-mortem, and analysis in **[PERF-10M-REPORT.md](PERF-10M-REPORT.md)**.
+- `PERF-FU0` (eb87e47c87): follow-ups document **[PERF-FOLLOWUPS.md](PERF-FOLLOWUPS.md)** (FU-1/FU-2
+  in scope, FU-3/FU-4 future).
+- `PERF-FU1` (c154308165, review: APPROVED iter 1): automaton-guided seek-skipping in the trie terms
+  dictionary — `AutomatonSeeker` (Lucene 9.8 `AutomatonTermsEnum` port) + guided walk in
+  `TermsReader.intersect`; memtable keeps the bounded scan (small, no skip-to primitive). Also fixes a
+  latent signed-byte comparison bug in `io/tries/ValueIterator.skipTo` (reachable via `ceiling()`)
+  exposed by the new multi-byte tests. Expansion budget still bounds *visited* terms.
+- `PERF-FU2` (dbfa1b471f, review: APPROVED iter 1): batched sequential COLUMN_VALUES scan for metric
+  pushdown — `ColumnValuesReader.cursor()` (cached bitmap words, block-caching value view) driven in
+  1024-rowId chunks from `GroupScanExecutor`; byte-identical results (fold order, Kahan, nulls,
+  diversion untouched). JMH: 2.28× dense / 1.46× selective vs per-rowid fold. Benchmark re-run deferred.

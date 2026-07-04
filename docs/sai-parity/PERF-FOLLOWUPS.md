@@ -1,5 +1,8 @@
 # Performance follow-ups from the 10M-row benchmark
 
+> **Status**: FU-1 implemented in `c154308165`, FU-2 in `dbfa1b471f` — both patch-reviewer APPROVED
+> on iteration 1 (details in [STATUS.md](STATUS.md)). Benchmark re-run pending. FU-3/FU-4 remain future work.
+
 Engineering work items derived from **[PERF-10M-REPORT.md](PERF-10M-REPORT.md)**. FU-1 and FU-2 are
 in scope for implementation now; FU-3 and FU-4 are documented for later. Same methodology as every
 task on this branch: unit + integration tests in the same commit, patch-reviewer review with up to
