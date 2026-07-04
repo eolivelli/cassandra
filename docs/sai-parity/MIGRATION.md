@@ -19,9 +19,14 @@ the ant build. Note: docker-java 3.4.0 speaks Docker API 1.32 by default, which 
 ```bash
 # classpath smoke test (no Docker needed)
 ant test -Dtest.name=TestcontainersClasspathSmokeTest
-# text-query parity suite (starts one shared OpenSearch container, ~10 s)
+# parity suites (each starts one shared OpenSearch container, ~10 s) — run one at a time
 ant test -Dtest.name=OpenSearchTextQueryParityTest
+ant test -Dtest.name=OpenSearchNestedParityTest
+ant test -Dtest.name=OpenSearchAggregationParityTest
+ant test -Dtest.name=OpenSearchGapShowcaseTest
 ```
+
+The full suite-to-section map is in the [Test index](#test-index) at the end of this guide.
 
 Test infrastructure (reusable by further parity suites):
 
@@ -267,14 +272,309 @@ Honest list of differences discovered while building the parity tests — each i
 
 ## Nested data
 
-*Placeholder — covered by part 2 of this guide (per-element matching with `CONTAINS ELEMENT`, UDT field paths,
-`values(col).field` indexes vs OpenSearch `object`/`nested` mappings).*
+OpenSearch has two ways to map sub-documents, with famously different semantics:
+
+| OpenSearch mapping | Semantics | Cassandra concept |
+|---|---|---|
+| `object` (the default `properties` mapping) | sub-fields are **flattened** into dotted paths; with arrays, values from *different* elements mix | a UDT column, SAI **field-path indexes** (`CREATE CUSTOM INDEX ... ON t(addr.city)`), dotted paths in `WHERE` |
+| `nested` | each array element is matched **as a unit**: a `nested` query only matches if *one* element satisfies the whole inner query | `list/set/map<frozen<udt>>` column, `values(col).field` SAI indexes, `WHERE col CONTAINS ELEMENT (a = ... AND b > ...)` |
+
+### Corpus D — `contacts` (single object per document)
+
+```jsonc
+// PUT /contacts
+{ "settings": { "number_of_shards": 1 },
+  "mappings": { "properties": { "address": { "properties": {
+    "city": { "type": "keyword" }, "zip": { "type": "keyword" },
+    "geo": { "properties": { "lat": { "type": "double" } } } } } } } }
+```
+
+```sql
+CREATE TYPE geo (lat double, lon double);
+CREATE TYPE address (city text, zip text, geo frozen<geo>);
+CREATE TABLE contacts (id int PRIMARY KEY, addr address);        -- non-frozen UDT column
+CREATE CUSTOM INDEX ON contacts(addr.city)    USING 'StorageAttachedIndex';
+CREATE CUSTOM INDEX ON contacts(addr.geo.lat) USING 'StorageAttachedIndex';
+```
+
+| id | city | zip | geo.lat |
+|---|---|---|---|
+| 1 | `Paris` | `75001` | 48.85 |
+| 2 | `Paris` | `75002` | 48.87 |
+| 3 | `London` | `SW1A` | 51.5 |
+| 4 | `Lyon` | `69001` | 45.76 |
+
+### Corpus E — `families` (a LIST of sub-documents per document)
+
+```jsonc
+// PUT /families — the same values are mapped twice, so the nested-vs-object contrast runs on identical data
+{ "settings": { "number_of_shards": 1 },
+  "mappings": { "properties": {
+    "people":     { "type": "nested", "properties": {
+      "city": { "type": "keyword" }, "zip": { "type": "keyword" }, "age": { "type": "integer" } } },
+    "people_obj": { "properties": {
+      "city": { "type": "keyword" }, "zip": { "type": "keyword" }, "age": { "type": "integer" } } } } } }
+```
+
+```sql
+CREATE TYPE person (city text, zip text, age int);
+CREATE TABLE families (id int PRIMARY KEY, people list<frozen<person>>);
+CREATE CUSTOM INDEX ON families(values(people).city) USING 'StorageAttachedIndex';
+CREATE CUSTOM INDEX ON families(values(people).zip)  USING 'StorageAttachedIndex';
+CREATE CUSTOM INDEX ON families(values(people).age)  USING 'StorageAttachedIndex';
+```
+
+| id | people |
+|---|---|
+| 1 | `[{city: Paris, zip: 75001, age: 30}]` |
+| 2 | `[{city: Paris, zip: 11111, age: 25}, {city: Lyon, zip: 75001, age: 40}]` — **the cross-element trap** |
+| 3 | `[{city: Paris, zip: 75002, age: 35}, {city: London, zip: SW1A, age: 20}]` |
+
+---
+
+### Object fields as UDT field paths
+
+Corpus D. Test: [`OpenSearchNestedParityTest#testObjectFieldQueries`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchNestedParityTest.java)
+
+An OpenSearch `object` field is a naming convention over flattened dotted paths; the Cassandra translation is a
+UDT column with one SAI index per queried field path — the dotted path appears verbatim in DDL and `WHERE`.
+
+| | OpenSearch (`contacts`) | Cassandra | result (`_id` / `id`) |
+|---|---|---|---|
+| term on a path | `{"query": {"term": {"address.city": "Paris"}}}` | `SELECT id FROM contacts WHERE addr.city = 'Paris'` | **1, 2** |
+| range on a nested path | `{"query": {"range": {"address.geo.lat": {"gte": 48}}}}` | `... WHERE addr.geo.lat >= 48.0` | **1, 2, 3** |
+| prefix on a path | `{"query": {"prefix": {"address.city": "P"}}}` | `... WHERE addr.city LIKE 'P%'` | **1, 2** |
+
+The UDT column may be frozen or non-frozen (non-frozen shown; per-field `UPDATE ... SET addr.city = ...` keeps
+the indexes consistent — see [UdtPathQueryTest](../../test/unit/org/apache/cassandra/index/sai/cql/UdtPathQueryTest.java)).
+
+### Nested fields: same-element matching (and the object-mapping trap)
+
+Corpus E. Test: [`OpenSearchNestedParityTest#testNestedSameElement`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchNestedParityTest.java)
+
+The flagship translation: OpenSearch `nested` queries and Cassandra `CONTAINS ELEMENT (...)` groups both mean
+*"ONE element satisfies ALL of these predicates"*. Document 2 is the classic trap — it has `Paris` and `75001`
+in **different** elements:
+
+| | OpenSearch (`families`) | Cassandra | result |
+|---|---|---|---|
+| same-element AND | `{"query": {"nested": {"path": "people", "query": {"bool": {"must": [{"term": {"people.city": "Paris"}}, {"term": {"people.zip": "75001"}}]}}}}}` | `SELECT id FROM families WHERE people CONTAINS ELEMENT (city = 'Paris' AND zip = '75001')` | **1** only — the trap doc 2 is correctly rejected on both engines |
+| the trap doc's real elements | same query with `zip = '11111'` (or `city = 'Lyon'`, `zip = '75001'`) | `... CONTAINS ELEMENT (city = 'Paris' AND zip = '11111')` | **2** |
+
+**The contrast** — the same data under an `object` mapping (`people_obj`) flattens all elements into two
+multi-valued dotted fields, so the naive bool-must matches the trap document too:
+
+| | OpenSearch (`families`) | Cassandra | result |
+|---|---|---|---|
+| flattened AND (the pitfall) | `{"query": {"bool": {"must": [{"term": {"people_obj.city": "Paris"}}, {"term": {"people_obj.zip": "75001"}}]}}}` | `SELECT id FROM families WHERE people CONTAINS ELEMENT (city = 'Paris') AND people CONTAINS ELEMENT (zip = '75001')` | **1, 2** — cross-element match on both engines |
+
+So both cross-element behaviours are *expressible* in Cassandra, explicitly: one `CONTAINS ELEMENT (...)` group
+per element-level condition set. When migrating an OpenSearch query on `object`-mapped array fields, decide which
+semantics the application actually wanted — most bug reports about OpenSearch "wrong matches" on arrays are this
+exact flattening, and the `nested`-equivalent single group is usually the intent.
+
+### Nested fields: numeric per-element ranges
+
+Corpus E. Test: [`OpenSearchNestedParityTest#testNestedNumericRange`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchNestedParityTest.java)
+
+Range sub-predicates work inside the element group exactly like `range` clauses inside a `nested` query:
+
+| | OpenSearch (`families`) | Cassandra | result |
+|---|---|---|---|
+| term + range | `nested` + `bool must [term city=Paris, range age gte 30]` | `... WHERE people CONTAINS ELEMENT (city = 'Paris' AND age >= 30)` | **1, 3** |
+| cross-element numeric trap | same with `age gte 40` (doc 2: Paris is age 25, age 40 is Lyon) | `... CONTAINS ELEMENT (city = 'Paris' AND age >= 40)` | **∅** on both engines |
+| range only | `nested` + `range age gte 40` | `... CONTAINS ELEMENT (age >= 40)` | **2** |
+
+Implementation note (accepted design, invisible in results): Cassandra intersects **string** sub-predicates
+per-element index-side (element-ordinal postings, GA format); **numeric** sub-predicates intersect row-level
+index-side and the per-element check is restored by the row post-filter — exactness is guaranteed either way,
+only the candidate set width differs. See
+[NestedElementQueryTest](../../test/unit/org/apache/cassandra/index/sai/cql/NestedElementQueryTest.java) for the
+full CQL-side semantics matrix (sets, maps, partial indexes, `ALLOW FILTERING` ground truth).
 
 ## Aggregations
 
-*Placeholder — covered by part 2 of this guide (OpenSearch aggs vs SAI-pushed `count/min/max/sum/avg`,
-`GROUP BY` on indexed columns, and the `FACET` engine: `terms`, `histogram`, `range`).*
+OpenSearch aggregations (`"size": 0` + `aggs`) translate to two CQL shapes on this branch:
 
-## Feature gaps
+| OpenSearch | Cassandra |
+|---|---|
+| `terms` agg **with metric sub-aggs** (`sum`/`avg`/`min`/`max`) | `SELECT <key>, count(*), sum(x), ... FROM t GROUP BY <indexed col>` — optionally index-pushed via `WITH aggregation_options = {'mode':'index', 'staleness':'exact'}` |
+| `terms` agg, **count only** (facet navigation) | `SELECT count(*) FROM t FACET <name> AS terms(<col>, N) AGGREGATE (count(*))` |
+| `histogram` agg | `FACET <name> AS histogram(<col>, <interval>)` |
+| `range` agg | `FACET <name> AS range(<col>, b0, b1, ...)` |
 
-*Placeholder — part 2 will list OpenSearch features with no current CQL translation on this branch.*
+### Corpus F — `sales`
+
+```jsonc
+// PUT /sales
+{ "settings": { "number_of_shards": 1 },
+  "mappings": { "properties": { "category": { "type": "keyword" },
+    "brand": { "type": "keyword" }, "price": { "type": "double" } } } }
+```
+
+```sql
+CREATE TABLE sales (id int PRIMARY KEY, category text, brand text, price double);
+CREATE CUSTOM INDEX ON sales(category) USING 'StorageAttachedIndex';
+CREATE CUSTOM INDEX ON sales(brand)    USING 'StorageAttachedIndex';
+CREATE CUSTOM INDEX ON sales(price)    USING 'StorageAttachedIndex';
+```
+
+| id | category | brand | price | | id | category | brand | price |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `books` | `acme` | 10.0 | | 6 | `games` | `initech` | 60.0 |
+| 2 | `books` | `acme` | 15.0 | | 7 | `games` | `globex` | 45.0 |
+| 3 | `books` | `globex` | 20.0 | | 8 | `music` | `acme` | 5.0 |
+| 4 | `games` | `acme` | 50.0 | | 9 | `music` | `globex` | 350.0 |
+| 5 | `games` | `initech` | 55.0 | | 10 | `music` | `initech` | 8.0 |
+
+All prices are exactly-representable doubles, so sums and averages are bit-identical across engines.
+
+---
+
+### Terms aggregation with metric sub-aggregations ↔ GROUP BY
+
+Corpus F. Test: [`OpenSearchAggregationParityTest#testGroupByTermsAgg`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchAggregationParityTest.java)
+
+```jsonc
+// POST /sales/_search
+{ "size": 0, "aggs": { "by_category": { "terms": { "field": "category", "size": 10 },
+  "aggs": { "total":    { "sum": { "field": "price" } },
+            "average":  { "avg": { "field": "price" } },
+            "cheapest": { "min": { "field": "price" } },
+            "priciest": { "max": { "field": "price" } } } } } }
+```
+
+```sql
+SELECT category, count(*), sum(price), avg(price), min(price), max(price)
+FROM sales GROUP BY category;                                            -- mode 'rows' (default, always exact)
+-- same query, index-pushed partial aggregation (Mode P), verified exact:
+... GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'exact'};
+```
+
+Both engines return exactly (the parity test asserts both CQL modes against the same values):
+
+| category | count | sum | avg | min | max |
+|---|---|---|---|---|---|
+| `books` | 3 | 45.0 | 15.0 | 10.0 | 20.0 |
+| `games` | 4 | 210.0 | 52.5 | 45.0 | 60.0 |
+| `music` | 3 | 363.0 | 121.0 | 5.0 | 350.0 |
+
+Notes:
+
+- **Bucket order**: OpenSearch `terms` buckets are ordered by descending `doc_count` with ascending key on ties
+  (`games`, `books`, `music` here — pinned by the test); CQL `GROUP BY` rows are ordered by the grouped key.
+  Compare by key, or re-sort client-side.
+- **avg type semantics**: OpenSearch `avg` always returns a double, even over an `integer` field. CQL `avg(col)`
+  returns the column's type — over an `int` column it **truncates** (integer division, e.g. `avg(10, 25) = 17`).
+  Use a `double` price column (as here) for OpenSearch-identical averages, or expect truncation.
+- **mode 'index' restrictions**: grouped column must be a non-analyzed text SAI index; metric columns must be
+  fixed-width numeric SAI-indexed columns; requires the GA index format (`COLUMN_VALUES`), CL `ONE`/`LOCAL_ONE`,
+  no aliases and no WHERE besides token ranges. `mode 'rows'` (the default) has none of these restrictions.
+
+### Count-only terms aggregation ↔ FACET terms
+
+Corpus F. Test: [`OpenSearchAggregationParityTest#testFacetTerms`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchAggregationParityTest.java)
+
+```jsonc
+// POST /sales/_search
+{ "size": 0, "aggs": { "brands": { "terms":
+  { "field": "brand", "size": 10, "order": { "_count": "desc" } } } } }
+```
+
+```sql
+SELECT count(*) FROM sales FACET brands AS terms(brand, 10) AGGREGATE (count(*));
+```
+
+| OpenSearch buckets (in order) | Cassandra rows (`facet, key, count`, in order) |
+|---|---|
+| — | `'', null, 10` (the implicit root facet row: the plain selection over the whole scan) |
+| `acme: 4` | `'brands', 'acme', 4` |
+| `globex: 3` | `'brands', 'globex', 3` |
+| `initech: 3` | `'brands', 'initech', 3` |
+
+Ordering conventions **match**: both sides rank by descending count with ascending key as the tie-break (pinned
+by the `globex`/`initech` tie). `terms(brand, 10)` is OpenSearch's `"size": 10` (top-N with the same
+`shard_size` over-fetch approach and a `doc_count_error_upper_bound` analog — see
+[FacetQueryTest](../../test/unit/org/apache/cassandra/index/sai/cql/FacetQueryTest.java)).
+
+### Histogram and range aggregations ↔ FACET histogram/range
+
+Corpus F. Test: [`OpenSearchAggregationParityTest#testFacetHistogramRange`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchAggregationParityTest.java)
+
+```jsonc
+// POST /sales/_search — NOTE min_doc_count (see below)
+{ "size": 0, "aggs": { "price_h": { "histogram":
+  { "field": "price", "interval": 100, "min_doc_count": 1 } } } }
+{ "size": 0, "aggs": { "tiers": { "range": { "field": "price", "ranges":
+  [ { "from": 0, "to": 100 }, { "from": 100, "to": 500 }, { "from": 500 } ] } } } }
+```
+
+```sql
+SELECT count(*) FROM sales FACET price_h AS histogram(price, 100) AGGREGATE (count(*));
+SELECT count(*) FROM sales FACET tiers   AS range(price, 0, 100, 500) AGGREGATE (count(*));
+```
+
+| | OpenSearch buckets | Cassandra rows |
+|---|---|---|
+| histogram | `0.0: 9`, `300.0: 1` | `'', null, 10` then `'price_h', '0.0', 9` · `'price_h', '300.0', 1` |
+| range | `0.0: 9`, `100.0: 1`, `500.0: 0` | `'', null, 10` then `'tiers', '0.0', 9` · `'tiers', '100.0', 1` |
+
+Semantic deltas (each pinned by an assertion in the test):
+
+1. **Empty histogram buckets** — OpenSearch `histogram` defaults to `min_doc_count: 0`, padding the whole key
+   range with empty buckets (`100.0: 0`, `200.0: 0` here). Cassandra renders **non-empty buckets only**. Set
+   `"min_doc_count": 1` on the OpenSearch side when comparing — that is the migration-note flag.
+2. **Empty range buckets** — an OpenSearch `range` agg returns *every requested bucket* including zero-count ones
+   (`500.0: 0` here); Cassandra omits zero-count buckets.
+3. **Bound conventions match**: histogram buckets are `[floor(v/interval)*interval, +interval)` (true floor for
+   negatives) and range buckets are `[from, to)` with the last bound opening an unbounded `[bn, ∞)` bucket —
+   identical on both sides. Values below the first range bound land in no bucket (but do count in the root row's
+   scan total).
+4. **Key rendering** — Cassandra facet keys are *text* lower bounds: `Double.toString` for float/double columns
+   (`'0.0'`, matching OpenSearch's numeric `0.0` keys), plain integers for int/bigint columns (`'0'` — OpenSearch
+   renders `0.0` even for integer fields), epoch millis for timestamps.
+5. Histogram/range facets currently support `count(*)`/`count(col)` metrics only (no metric sub-aggregations —
+   the GROUP BY translation above covers that shape when the bucket key is a category).
+
+Facet queries run at CL `ONE`/`LOCAL_ONE`; `WITH aggregation_options = {'staleness':'exact'}` adds per-key
+conflict-verified exactness — see [NumericFacetQueryTest](../../test/unit/org/apache/cassandra/index/sai/cql/NumericFacetQueryTest.java)
+for the full lifecycle and edge-case matrix.
+
+## What does NOT translate (yet)
+
+Honest inventory. Every "works" claim in the OpenSearch column is executed live by
+[`OpenSearchGapShowcaseTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchGapShowcaseTest.java);
+where a plausible CQL syntax exists but is rejected, the test asserts the clean error message.
+
+| OpenSearch feature | OS example (verified live) | Cassandra status | Workaround / alternative |
+|---|---|---|---|
+| `cardinality` agg | `{"cardinality": {"field": "brand"}}` → 3 | no facet function: `FACET n AS cardinality(brand)` → `Unknown facet function 'cardinality' ...; supported ... terms/histogram/range` | app-side distinct count; exact `count(*)` over `GROUP BY col` subquery is not expressible; HLL facet function is spec'd (W1 Stage 2 remainder) |
+| `percentiles` agg | `{"percentiles": {"field": "price", "percents": [50, 95]}}` → 45.0 / 350.0 | no facet function: same clean rejection | app-side; t-digest facet function is spec'd |
+| `date_histogram`, calendar units | `{"calendar_interval": "month"}` → month buckets snapped to the 1st | calendar units unsupported | **fixed intervals translate exactly**: OpenSearch `fixed_interval` buckets are epoch-anchored `floor(ts/interval)*interval`, the same rule as `FACET x AS histogram(ts_col, <ms>)` — the test proves `"fixed_interval": "30d"` ≡ `histogram(ts, 2592000000)` with identical epoch-millis keys |
+| `match_phrase_prefix` | `"quick bro"` → docs starting a phrase with it | no phrase-prefix syntax | `body : phrase(...)` for the exact-phrase part; W3 roadmap item |
+| `match_phrase` with `slop` | `{"query": "quick fox", "slop": 1}` | `body : phrase('quick fox', 1)` → `Sloppy phrase matching is not supported yet ...` (slop 0 works and matches) | reformulate as `:`/`all()` term AND when order doesn't matter; W3 roadmap item |
+| `minimum_should_match` (N-of-M) | `{"match": {"body": {"query": "...", "minimum_should_match": 2}}}` | `body : any('...', 2)` → `minimum_should_match > 1 is not supported yet ...` (`any(text)` / `any(text, 1)` = OR works) | OR of pairwise ANDs (blows up combinatorially); W3 roadmap item |
+| sub-aggregations / `top_hits` | `terms` + nested `terms` + `top_hits` per bucket | `FACET` has no sub-facets or top_hits (`FACET a AS terms(x,5) / terms(y,5)` is not valid syntax) | one sibling `FACET` per level (no cross-product), then per-bucket follow-up `SELECT ... WHERE key = ... LIMIT n` for top_hits |
+| `exists` query | `{"exists": {"field": "note"}}` → docs with the field | CQL has no `IS (NOT) NULL` row predicate (deliberately deferred — see [text-queries.md](text-queries.md) Area 5) | model presence explicitly (boolean flag column, indexed) |
+| `join` field, `has_child`/`has_parent`, `inner_hits` | parent/child docs, `has_child` returns parents with answers inlined | no equivalent | denormalize (embed children as a `list<frozen<udt>>`, query with `CONTAINS ELEMENT`) or join application-side |
+| `intervals` / span queries | proximity/ordering DSL | not planned on this branch | `phrase()` covers the adjacency subset |
+| `function_score` / scripted scoring | custom relevance | no custom scoring; SAI BM25 `ORDER BY col : '...' LIMIT n` covers text relevance | pre-compute scoring signals into columns, filter/sort on them |
+| `query_string` / `simple_query_string` | user-facing query syntax | no mini-language; CQL is the language | translate in the application to `WHERE` clauses (this guide is the mapping table) |
+| `search_as_you_type` / completion suggester | auto-generated edge-ngram subfields, suggest API | no analog | `LIKE 'prefix%'` on a non-analyzed SAI index covers plain prefix-typing; no ngram analyzers |
+| multi-fields (`fields`) / `copy_to` | one JSON field indexed several ways (`body` + `body.raw`) | no automatic multi-indexing of one column | **create several SAI indexes on the same column** with different options (analyzed + non-analyzed, etc.) — the manual equivalent; see [MultipleColumnIndexTest](../../test/unit/org/apache/cassandra/index/sai/cql/MultipleColumnIndexTest.java) |
+| k-NN vector search | needs the `k-NN` plugin + HNSW index in OpenSearch | **Cassandra advantage**: native ANN, `CREATE CUSTOM INDEX` on a `vector<float, n>` column + `ORDER BY vec ANN OF [q1, ...] LIMIT n` — no plugin | (nothing to work around) |
+
+## Test index
+
+Every case above is backed by a test method; the four suites, one `ant` fork each (each fork starts or reuses
+its own singleton OpenSearch container and stops it on JVM exit):
+
+| Suite | Covers | Run |
+|---|---|---|
+| [`OpenSearchTextQueryParityTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchTextQueryParityTest.java) | § Text queries (8 cases) | `ant test -Dtest.name=OpenSearchTextQueryParityTest` |
+| [`OpenSearchNestedParityTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchNestedParityTest.java) | § Nested data (3 cases) | `ant test -Dtest.name=OpenSearchNestedParityTest` |
+| [`OpenSearchAggregationParityTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchAggregationParityTest.java) | § Aggregations (3 cases) | `ant test -Dtest.name=OpenSearchAggregationParityTest` |
+| [`OpenSearchGapShowcaseTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchGapShowcaseTest.java) | § What does NOT translate (8 cases) | `ant test -Dtest.name=OpenSearchGapShowcaseTest` |
+
+Tests must run under JDK 22 (this fork's `build.xml` lacks JDK 17 test-JVM args) and need a local Docker daemon
+with the pinned `opensearchproject/opensearch:3.6.0` image present.
