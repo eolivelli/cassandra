@@ -759,6 +759,28 @@
     </target>
 
     <!--
+        perf-parity build file (tools/perf-parity; tests live in test/unit/org/apache/cassandra/perfparity)
+        -->
+    <property name="perfparity.build.src" value="${basedir}/tools/perf-parity/src" />
+    <property name="perfparity.build.classes" value="${build.classes}/perf-parity" />
+
+    <target name="perf-parity-build" depends="build" description="build perf-parity tool">
+        <antcall target="_perf-parity_build"/>
+    </target>
+
+    <target name="_perf-parity_build">
+        <mkdir dir="${perfparity.build.classes}" />
+        <javac compiler="modern" debug="true" debuglevel="${debuglevel}"
+               source="${ant.java.version}" target="${ant.java.version}"
+               encoding="utf-8" destdir="${perfparity.build.classes}" includeantruntime="true">
+            <src path="${perfparity.build.src}" />
+            <classpath>
+                <path refid="cassandra.classpath" />
+            </classpath>
+        </javac>
+    </target>
+
+    <!--
         simulator asm build file
         -->
     <property name="simulator-asm.build.src" value="${test.simulator-asm.src}" />
@@ -1238,7 +1260,7 @@
     <antcall target="build-test" inheritRefs="true"/>
   </target>
 
-  <target name="build-test" depends="_main-jar,stress-build-test,fqltool-build,resolver-dist-lib,simulator-jars"
+  <target name="build-test" depends="_main-jar,stress-build-test,fqltool-build,perf-parity-build,resolver-dist-lib,simulator-jars"
           description="Compile test classes">
     <antcall target="_build-test"/>
     <antcall target="_check-test-names"/>
@@ -1257,6 +1279,7 @@
      <classpath>
         <path refid="cassandra.classpath.test"/>
         <pathelement location="${fqltool.build.classes}"/>
+        <pathelement location="${perfparity.build.classes}"/>
      </classpath>
      <compilerarg value="-XDignore.symbol.file"/>
      <!-- needed to compile org.apache.cassandra.utils.memory.BufferPoolTest -->
@@ -1296,6 +1319,7 @@
                     <path refid="cassandra.classpath.test"/>
                     <pathelement location="${fqltool.build.classes}"/>
                     <pathelement location="${stress.build.classes}"/>
+                    <pathelement location="${perfparity.build.classes}"/>
                     <pathelement location="${test.classes}"/>
                     <pathelement location="${fqltool.test.classes}"/>
                     <pathelement location="${stress.test.classes}"/>
@@ -1435,6 +1459,7 @@
           <pathelement path="${java.class.path}"/>
           <pathelement location="${stress.build.classes}"/>
           <pathelement location="${fqltool.build.classes}"/>
+          <pathelement location="${perfparity.build.classes}"/>
           <pathelement location="${test.classes}"/>
           <path refid="cassandra.classpath.test" />
           <pathelement location="${stress.test.classes}"/>
