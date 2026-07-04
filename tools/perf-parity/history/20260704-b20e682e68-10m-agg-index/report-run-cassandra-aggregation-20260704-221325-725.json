@@ -1,0 +1,107 @@
+{
+  "tool" : "perf-parity",
+  "phase" : "run",
+  "engine" : "cassandra",
+  "workload" : "aggregation",
+  "timestampUtc" : "2026-07-04T22:13:25.727659258Z",
+  "coordinatedOmissionNote" : "Latencies are service times: the rate-limiter acquire happens outside the timed section, so queueing delay near saturation is not attributed to operations (coordinated omission understates high percentiles).",
+  "config" : {
+    "rows" : "10000000",
+    "mix" : "searches=100",
+    "rate" : "20.0",
+    "threads" : "8",
+    "duration" : "600",
+    "warmup" : "60",
+    "seed" : "42",
+    "cassandraAggregationMode" : "index"
+  },
+  "measuredSeconds" : 601.41,
+  "warmupOps" : 1029,
+  "totalOps" : 10364,
+  "totalErrors" : 0,
+  "errorRate" : 0.0,
+  "ops" : {
+    "search" : {
+      "count" : 10364,
+      "errors" : 0,
+      "opsPerSec" : 17.233,
+      "latencyMs" : {
+        "mean" : 463.038,
+        "p50" : 4.451,
+        "p75" : 13.159,
+        "p90" : 1849.343,
+        "p95" : 1876.991,
+        "p99" : 1941.503,
+        "p99_9" : 2105.343,
+        "p99_99" : 2269.183,
+        "max" : 2330.623
+      },
+      "shapes" : {
+        "facet-histogram" : {
+          "count" : 2591,
+          "errors" : 0,
+          "opsPerSec" : 4.308,
+          "latencyMs" : {
+            "mean" : 4.91,
+            "p50" : 4.847,
+            "p75" : 5.475,
+            "p90" : 5.995,
+            "p95" : 6.271,
+            "p99" : 6.935,
+            "p99_9" : 12.583,
+            "p99_99" : 12.847,
+            "max" : 12.847
+          }
+        },
+        "facet-range" : {
+          "count" : 2591,
+          "errors" : 0,
+          "opsPerSec" : 4.308,
+          "latencyMs" : {
+            "mean" : 4.28,
+            "p50" : 4.259,
+            "p75" : 4.763,
+            "p90" : 5.267,
+            "p95" : 5.491,
+            "p99" : 9.871,
+            "p99_9" : 12.599,
+            "p99_99" : 13.159,
+            "max" : 13.159
+          }
+        },
+        "facet-terms" : {
+          "count" : 2591,
+          "errors" : 0,
+          "opsPerSec" : 4.308,
+          "latencyMs" : {
+            "mean" : 1.926,
+            "p50" : 1.761,
+            "p75" : 2.163,
+            "p90" : 2.499,
+            "p95" : 2.679,
+            "p99" : 3.157,
+            "p99_9" : 9.775,
+            "p99_99" : 10.207,
+            "max" : 10.207
+          }
+        },
+        "group-by-metrics" : {
+          "count" : 2591,
+          "errors" : 0,
+          "opsPerSec" : 4.308,
+          "latencyMs" : {
+            "mean" : 1841.038,
+            "p50" : 1838.079,
+            "p75" : 1868.799,
+            "p90" : 1903.615,
+            "p95" : 1931.263,
+            "p99" : 2026.495,
+            "p99_9" : 2211.839,
+            "p99_99" : 2330.623,
+            "max" : 2330.623
+          }
+        }
+      }
+    }
+  }
+}
