@@ -167,6 +167,20 @@ public class Expression
         }
     }
 
+    /**
+     * How an expression participates in query execution (opensearch-catchup PERF-FU6): normally it is both
+     * planned as an index scan and re-evaluated by the {@link FilterTree} row post-filter, but the
+     * ngram-sibling rewrite of infix pattern expressions ({@link NgramSiblingRewrite}) splits those duties: the
+     * pattern expression stays as the row post-filter only (its automaton dictionary scan is what the rewrite
+     * avoids), while the synthesized gram-intersection expressions are planned only (they are candidate
+     * generators whose false positives the pattern post-filter removes; re-evaluating each gram against every
+     * candidate row would be redundant work).
+     */
+    public enum Routing
+    {
+        PLAN_AND_FILTER, FILTER_ONLY, PLAN_ONLY
+    }
+
     public final AbstractAnalyzer.AnalyzerFactory analyzerFactory;
 
     public final IndexContext context;
@@ -174,6 +188,8 @@ public class Expression
 
     @VisibleForTesting
     protected Op operation;
+
+    private Routing routing = Routing.PLAN_AND_FILTER;
 
     public Bound lower, upper;
 
@@ -686,6 +702,25 @@ public class Expression
     public Op getOp()
     {
         return operation;
+    }
+
+    /** Sets how this expression participates in query execution (see {@link Routing}). */
+    public Expression routing(Routing routing)
+    {
+        this.routing = routing;
+        return this;
+    }
+
+    /** Whether this expression contributes an index scan to the query plan (see {@link Routing}). */
+    public boolean plannable()
+    {
+        return routing != Routing.FILTER_ONLY;
+    }
+
+    /** Whether this expression is re-evaluated by the {@link FilterTree} row post-filter (see {@link Routing}). */
+    public boolean filterable()
+    {
+        return routing != Routing.PLAN_ONLY;
     }
 
     /**

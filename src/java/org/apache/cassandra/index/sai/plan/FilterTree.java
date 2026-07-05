@@ -130,6 +130,12 @@ public class FilterTree
             {
                 Expression filter = filterIterator.previous();
 
+                // PLAN_ONLY expressions (the gram candidate generators of the ngram-sibling infix rewrite,
+                // opensearch-catchup PERF-FU6) are not row filters: their false positives are removed by the
+                // FILTER_ONLY pattern expression of the same group.
+                if (!filter.filterable())
+                    continue;
+
                 if (multiValued)
                 {
                     Iterator<ByteBuffer> valueIterator = filter.context.getValuesOf(row, now);

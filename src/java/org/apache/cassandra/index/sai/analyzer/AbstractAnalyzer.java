@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
@@ -132,6 +133,17 @@ public abstract class AbstractAnalyzer implements Iterator<ByteBuffer>
             return false;
         }
 
+        /**
+         * @return the parsed custom (Lucene) analyzer configuration behind this factory, or {@code null} for
+         * non-Lucene analyzers and built-in Lucene analyzers. Used by the ngram-sibling infix rewrite
+         * (opensearch-catchup PERF-FU6) to introspect the tokenizer/filter shape and gram sizes.
+         */
+        @Nullable
+        default LuceneCustomAnalyzerConfig luceneAnalyzerConfig()
+        {
+            return null;
+        }
+
         @Override
         default void close()
         {
@@ -176,6 +188,12 @@ public abstract class AbstractAnalyzer implements Iterator<ByteBuffer>
                 public boolean isNGram()
                 {
                     return isNGram;
+                }
+
+                @Override
+                public LuceneCustomAnalyzerConfig luceneAnalyzerConfig()
+                {
+                    return analyzerAndConfig.right;
                 }
 
                 @Override

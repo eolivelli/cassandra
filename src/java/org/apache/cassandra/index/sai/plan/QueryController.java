@@ -877,6 +877,12 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
         for (Expression expression : expressions)
         {
+            // FILTER_ONLY expressions (the pattern post-filter of the ngram-sibling infix rewrite,
+            // opensearch-catchup PERF-FU6) contribute no index scan: their candidate generation is served by
+            // the PLAN_ONLY gram expressions of the same group.
+            if (!expression.plannable())
+                continue;
+
             if (expression.context.isIndexed())
             {
                 // Skip the expressions using indexes that are excluded by the user-provided hints
@@ -1186,6 +1192,29 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             }
         }
         return null;
+    }
+
+    /**
+     * Resolves an ngram-analyzed sibling SAI index of the given column that is eligible to serve as the
+     * candidate generator for an infix pattern expression whose primary index is {@code primary}
+     * (opensearch-catchup PERF-FU6, see {@link NgramSiblingRewrite}): a different index on the same column,
+     * analyzed with an ngram tokenizer whose shape and {@code max_term_size} headroom provably rule out false
+     * negatives ({@link NgramSiblingRewrite#eligibleSibling}), queryable on this node (an incomplete initial
+     * build would silently miss rows) and not excluded by the query's index hints.
+     *
+     * @return the sibling's context, or {@code null} if the column has no eligible sibling
+     */
+    @Nullable
+    public IndexContext ngramSiblingContextFor(ColumnMetadata column, IndexContext primary)
+    {
+        IndexHints hints = command.rowFilter().indexHints;
+        return indexContextFor(column, context -> context != primary
+                                                  && context.isAnalyzed()
+                                                  && !context.isCollection()
+                                                  && context.getAnalyzerFactory().isNGram()
+                                                  && !hints.excludes(context.getIndexName())
+                                                  && isIndexQueryable(context)
+                                                  && NgramSiblingRewrite.eligibleSibling(primary, context));
     }
 
     // Note: This method assumes that the selects method has already been called for the

@@ -239,6 +239,7 @@ public class Operation
 
                 if (isMultiExpression)
                 {
+                    int before = perColumn.size();
                     if (!analyzer.hasNext())
                     {
                         perColumn.add(new Expression(indexContext).add(e.operator(), ByteBuffer.allocate(0)));
@@ -252,6 +253,23 @@ public class Operation
                             perColumn.add(new Expression(indexContext).add(e.operator(), token.duplicate()));
                         }
                         while (analyzer.hasNext());
+                    }
+
+                    // Ngram-sibling-accelerated infix pattern matching (opensearch-catchup PERF-FU6): when an
+                    // eligible ngram sibling index exists, candidate generation moves to the intersection of the
+                    // pattern's literal-run gram postings (PLAN_ONLY expressions on the sibling), and the
+                    // pattern expression itself stays as the row post-filter only (FILTER_ONLY) instead of
+                    // linearly scanning the primary's terms dictionary. See NgramSiblingRewrite for the
+                    // eligibility restrictions and the no-false-negatives argument.
+                    if (NgramSiblingRewrite.applies(e.operator()) && perColumn.size() == before + 1
+                        && perColumn.get(before).getOp() == Expression.Op.AUTOMATON)
+                    {
+                        List<Expression> grams = NgramSiblingRewrite.tryRewrite(controller, e, indexContext);
+                        if (grams != null)
+                        {
+                            perColumn.get(before).routing(Expression.Routing.FILTER_ONLY);
+                            perColumn.addAll(grams);
+                        }
                     }
                 }
                 else if (e instanceof RowFilter.GeoDistanceExpression)
@@ -452,7 +470,14 @@ public class Operation
                 return node;
             }
             else if (isDisjunction && (expression.operator() == Operator.ANALYZER_MATCHES ||
-                                       expression.operator() == Operator.EQ && controller.getContext(expression).isAnalyzed()))
+                                       expression.operator() == Operator.EQ && controller.getContext(expression).isAnalyzed() ||
+                                       // The ngram-sibling infix rewrite (opensearch-catchup PERF-FU6, see
+                                       // NgramSiblingRewrite) may split a pattern expression into a post-filter
+                                       // plus several gram expressions that must be INTERSECTED, so under an OR
+                                       // the pattern gets its own AND node (exactly like the tokenizing
+                                       // ANALYZER_MATCHES case above; a non-rewritten single expression is
+                                       // collapsed by Plan.Factory#intersection()).
+                                       NgramSiblingRewrite.applies(expression.operator())))
             {
                 // In case of having a tokenizing query_analyzer (such as NGram) with OR, we need to split the
                 // expression into multiple expressions and intersect them.
