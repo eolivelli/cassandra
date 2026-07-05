@@ -67,12 +67,17 @@ final class TextWorkload extends Workload
             // opensearch-catchup PERF-FU6b: ngram-analyzed sibling index on sku so the like-contains shape
             // (LIKE '%cNNN-%', a 5-character literal run - productive for trigrams) exercises the FU-6
             // gram-intersection rewrite instead of a linear terms-dictionary scan. Trigram-only keeps the index
-            // small; max_term_size grants the headroom the rewrite requires to rule out dropped grams
-            // (> 4 x 8KiB primary cap x 3). The OpenSearch mapping is deliberately NOT changed (plain keyword +
-            // wildcard query): switching OS to its wildcard field type is a fairness follow-up, see README.
+            // small; max_term_size grants the headroom the rewrite requires to rule out dropped grams. The
+            // eligibility bound is 4 x primaryCap x sum(minGram..maxGram): with the primary's effective
+            // max_term_size at its 8KiB default (-Dcassandra.sai.max_string_term_size_kb=8) that is
+            // 4 x 8KiB x 3 = 96KiB for 3..3 grams. 1MiB keeps the sibling eligible even if the rig raises the
+            // property several-fold (a tighter cap like 200KiB would flip like-contains back to the silent
+            // automaton fallback already at ~2x). The OpenSearch mapping is deliberately NOT changed (plain
+            // keyword + wildcard query): switching OS to its wildcard field type is a fairness follow-up, see
+            // README.
             "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_sku_ngram_idx ON " + qualifiedTable() + " (sku) USING 'StorageAttachedIndex'" +
             " WITH OPTIONS = { 'index_analyzer': '{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"3\",\"maxGramSize\":\"3\"}}}'," +
-            " 'max_term_size': '200KiB' }",
+            " 'max_term_size': '1MiB' }",
             "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_word_idx ON " + qualifiedTable() + " (word) USING 'StorageAttachedIndex'",
             "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_body_idx ON " + qualifiedTable() + " (body) USING 'StorageAttachedIndex'" +
             " WITH OPTIONS = { 'index_analyzer': 'standard', 'index_positions': 'true' }");

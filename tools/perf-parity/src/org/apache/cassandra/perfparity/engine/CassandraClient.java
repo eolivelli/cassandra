@@ -18,8 +18,15 @@
 
 package org.apache.cassandra.perfparity.engine;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.datastax.driver.core.Cluster;
 import com.datastax.driver.core.PreparedStatement;
@@ -47,6 +54,18 @@ public final class CassandraClient implements EngineClient
 {
     /** same budget as OpenSearchClient's per-request HTTP timeout */
     static final int READ_TIMEOUT_MILLIS = 60_000;
+
+    /**
+     * Hard cap on waiting for initial index builds in {@link #setupSchema}: an ASYNC initial build over a large
+     * pre-loaded corpus (e.g. a new sibling index added to a workload after the corpus was loaded) legitimately
+     * takes minutes at 10M+ rows.
+     */
+    static final long INDEX_BUILD_WAIT_SECONDS = 1800;
+
+    /** matches {@code CREATE CUSTOM INDEX [IF NOT EXISTS] <name> ON ...} (perf-parity workloads name every index) */
+    private static final Pattern CREATE_INDEX =
+        Pattern.compile("^\\s*CREATE\\s+CUSTOM\\s+INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(\"[^\"]+\"|\\w+)\\s+ON\\s",
+                        Pattern.CASE_INSENSITIVE);
 
     private final Cluster cluster;
     private final Session session;
@@ -80,7 +99,73 @@ public final class CassandraClient implements EngineClient
         for (String ddl : workload.cassandraSchema())
             session.execute(ddl);
         read = session.prepare("SELECT id FROM " + workload.qualifiedTable() + " WHERE id = ?");
+        awaitIndexesBuilt();
         awaitSearchable();
+    }
+
+    /**
+     * Blocks until every index the workload's DDL creates reports as BUILT. {@code CREATE CUSTOM INDEX IF NOT
+     * EXISTS} over a table that already holds data (a corpus loaded before the index was added to the workload,
+     * e.g. the FU-6b ngram sibling on a pre-FU6b corpus) triggers an ASYNC initial build, and until it completes
+     * the index is not queryable — but the query shapes it accelerates transparently fall back to another index
+     * on the column, so {@link #awaitSearchable} succeeds immediately and a run started too early would silently
+     * measure the wrong path. {@code system."IndexInfo"} lists the BUILT indexes per keyspace (its
+     * {@code table_name} column holds the keyspace name — see {@code SystemKeyspace.BuiltIndexes}).
+     */
+    private void awaitIndexesBuilt() throws Exception
+    {
+        List<String> expected = indexNames(workload.cassandraSchema());
+        if (expected.isEmpty())
+            return;
+        String query = "SELECT index_name FROM system.\"IndexInfo\" WHERE table_name = '" + Workload.KEYSPACE + '\'';
+        long start = System.nanoTime();
+        long deadline = start + TimeUnit.SECONDS.toNanos(INDEX_BUILD_WAIT_SECONDS);
+        long nextProgress = start + TimeUnit.SECONDS.toNanos(10);
+        while (true)
+        {
+            Set<String> built = new HashSet<>();
+            for (Row row : session.execute(query))
+                built.add(row.getString("index_name"));
+            List<String> missing = new ArrayList<>();
+            for (String name : expected)
+                if (!built.contains(name))
+                    missing.add(name);
+            if (missing.isEmpty())
+                return;
+            long now = System.nanoTime();
+            if (now > deadline)
+                throw new IllegalStateException("indexes " + missing + " still not built after " +
+                                                INDEX_BUILD_WAIT_SECONDS + "s — the initial index build is either " +
+                                                "very large or stuck; check the server logs / nodetool compactionstats");
+            if (now >= nextProgress)
+            {
+                System.out.println("perf-parity: waiting for initial index build (" +
+                                   TimeUnit.NANOSECONDS.toSeconds(now - start) + "s elapsed): missing " + missing);
+                nextProgress = now + TimeUnit.SECONDS.toNanos(10);
+            }
+            Thread.sleep(500);
+        }
+    }
+
+    /**
+     * The index names a workload's DDL creates: the {@code <name>} of every
+     * {@code CREATE CUSTOM INDEX [IF NOT EXISTS] <name> ON ...} statement. Unquoted CQL identifiers are
+     * server-side lowercase, so unquoted names are lowercased to match {@code system."IndexInfo"} content;
+     * quoted names keep their exact spelling.
+     */
+    public static List<String> indexNames(List<String> ddlStatements)
+    {
+        List<String> names = new ArrayList<>();
+        for (String ddl : ddlStatements)
+        {
+            Matcher m = CREATE_INDEX.matcher(ddl);
+            if (!m.find())
+                continue;
+            String name = m.group(1);
+            names.add(name.startsWith("\"") ? name.substring(1, name.length() - 1)
+                                            : name.toLowerCase(Locale.ROOT));
+        }
+        return names;
     }
 
     /** Newly created SAI indexes may briefly report as unavailable; retry every search shape until they serve. */
