@@ -94,6 +94,7 @@ All searches are bounded (CQL `LIMIT 100` / OS `"size": 100`; aggregations retur
 | workload | Cassandra search set | OpenSearch twin |
 |---|---|---|
 | `text` | `LIKE 'p%'`, `LIKE '%mid%'`, `: any(...)` (OR), `: '...'` (AND), `: phrase(...)`, `: fuzzy(t, 1)`, string range | `prefix`, `wildcard`, `match` (OR), `match` operator=and, `match_phrase`, `fuzzy` fuzziness=1, `range` on keyword |
+| | *the Cassandra `text` schema also carries a trigram (`ngram` 3..3) sibling SAI index on `sku`, so `like-contains` runs through the FU-6 gram-intersection rewrite instead of a linear terms-dictionary scan — an **asymmetry**: OpenSearch keeps its plain `keyword` field + `wildcard` query with no extra index; switching OS to its `wildcard` field type (its own ngram-accelerated equivalent) is a fairness follow-up for the benchmark, not done here* | |
 | `nested` | UDT path `addr.city = ...`, UDT path `addr.lat` range, `people CONTAINS ELEMENT (city = ... AND age >= ...)` | `term`/`range` on dotted object paths, `nested` + bool-must (same-element semantics) |
 | `aggregation` | `GROUP BY category` with count/sum/avg/min/max, `FACET terms(brand, 10)`, `FACET histogram(price, 50)`, `FACET range(price, 0, 100, 250)` | `terms` agg + metric sub-aggs, count-only `terms` agg, `histogram` agg (`min_doc_count: 1`), `range` agg |
 

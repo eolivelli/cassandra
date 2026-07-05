@@ -64,6 +64,15 @@ final class TextWorkload extends Workload
         return Arrays.asList(
             "CREATE TABLE IF NOT EXISTS " + qualifiedTable() + " (id bigint PRIMARY KEY, sku text, word text, body text)",
             "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_sku_idx ON " + qualifiedTable() + " (sku) USING 'StorageAttachedIndex'",
+            // opensearch-catchup PERF-FU6b: ngram-analyzed sibling index on sku so the like-contains shape
+            // (LIKE '%cNNN-%', a 5-character literal run - productive for trigrams) exercises the FU-6
+            // gram-intersection rewrite instead of a linear terms-dictionary scan. Trigram-only keeps the index
+            // small; max_term_size grants the headroom the rewrite requires to rule out dropped grams
+            // (> 4 x 8KiB primary cap x 3). The OpenSearch mapping is deliberately NOT changed (plain keyword +
+            // wildcard query): switching OS to its wildcard field type is a fairness follow-up, see README.
+            "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_sku_ngram_idx ON " + qualifiedTable() + " (sku) USING 'StorageAttachedIndex'" +
+            " WITH OPTIONS = { 'index_analyzer': '{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"3\",\"maxGramSize\":\"3\"}}}'," +
+            " 'max_term_size': '200KiB' }",
             "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_word_idx ON " + qualifiedTable() + " (word) USING 'StorageAttachedIndex'",
             "CREATE CUSTOM INDEX IF NOT EXISTS text_docs_body_idx ON " + qualifiedTable() + " (body) USING 'StorageAttachedIndex'" +
             " WITH OPTIONS = { 'index_analyzer': 'standard', 'index_positions': 'true' }");
