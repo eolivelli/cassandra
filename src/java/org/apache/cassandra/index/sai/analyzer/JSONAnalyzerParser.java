@@ -19,6 +19,7 @@
 package org.apache.cassandra.index.sai.analyzer;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
@@ -87,7 +88,11 @@ public class JSONAnalyzerParser
             Map<String, String> args = analyzerModel.getTokenizer().getArgs();
             try
             {
-                builder.withTokenizer(name, applyTokenizerDefaults(name, args));
+                // Pass a defensive copy: Lucene factory constructors CONSUME their args map (a remove() per
+                // consumed key), which would leave the parsed analyzerModel with empty args. The model's args
+                // (including the defaults applied above) must survive parsing, e.g. for the ngram-sibling
+                // rewrite's gram-size introspection (opensearch-catchup PERF-FU6).
+                builder.withTokenizer(name, new HashMap<>(applyTokenizerDefaults(name, args)));
             }
             catch (IllegalArgumentException e)
             {
@@ -113,7 +118,8 @@ public class JSONAnalyzerParser
 
             try
             {
-                builder.addTokenFilter(filter.getName(), filter.getArgs());
+                // defensive copy: see the withTokenizer call above
+                builder.addTokenFilter(filter.getName(), new HashMap<>(filter.getArgs()));
             }
             catch (IllegalArgumentException e)
             {
@@ -140,7 +146,8 @@ public class JSONAnalyzerParser
 
             try
             {
-                builder.addCharFilter(charFilter.getName(), charFilter.getArgs());
+                // defensive copy: see the withTokenizer call above
+                builder.addCharFilter(charFilter.getName(), new HashMap<>(charFilter.getArgs()));
             }
             catch (IllegalArgumentException e)
             {

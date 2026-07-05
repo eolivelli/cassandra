@@ -334,6 +334,45 @@ public class NgramSiblingInfixTest extends SAITester
         assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%c042-%%'"), row(42));
     }
 
+    /**
+     * Headroom math with the branch-default gram sizes (3..7, applied by JSONAnalyzerParser when the ngram args
+     * are omitted): sum(3..7) = 25, so the required headroom is 4 x 8KiB (primary cap) x 25 = 800KiB. A 150KiB
+     * cap sits between the sum(1..2) = 3 bound (96KiB) that a drained-args bug would compute and the real
+     * bound - regression test for the PERF-FU6 review fix (Lucene factory constructors consume the parsed args
+     * map; the parser must hand Lucene defensive copies so the gram sizes stay observable, and the eligibility
+     * check must fail closed when they are not). The same shape with a 1MiB cap clears the real bound and must
+     * be eligible.
+     */
+    @Test
+    public void testDefaultGramSizesHeadroomMath()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        for (int pk = 0; pk < 64; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("sku-c%03d-x", pk));
+        flush();
+
+        String previous = CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString("4");
+        try
+        {
+            // 150KiB < 800KiB: ineligible, automaton path (and its clamped-budget failure) must remain
+            createIndex("CREATE CUSTOM INDEX ngram_150 ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = " +
+                        "{'index_analyzer': '{\"tokenizer\":{\"name\":\"ngram\"}}', 'max_term_size': '150KiB'}");
+            assertThatThrownBy(() -> execute("SELECT pk FROM %s WHERE v LIKE '%%c042-%%'"))
+                .hasMessageContaining(RequestFailureReason.SAI_AUTOMATON_EXPANSIONS_EXCEEDED.name());
+
+            // 1MiB > 800KiB: eligible, the sibling serves the candidates and the query succeeds
+            dropIndex("DROP INDEX %s.ngram_150");
+            createIndex("CREATE CUSTOM INDEX ngram_1m ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = " +
+                        "{'index_analyzer': '{\"tokenizer\":{\"name\":\"ngram\"}}', 'max_term_size': '1MiB'}");
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%c042-%%'"), row(42));
+        }
+        finally
+        {
+            restoreExpansionsCap(previous);
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------------------
     // Normalization matrix.
     // ---------------------------------------------------------------------------------------------------------

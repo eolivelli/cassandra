@@ -76,8 +76,11 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  *       the primary indexed has at most {@code primary.maxTermSize} bytes, each of its bytes appears in at most
  *       {@code g} grams of size {@code g}, and the whitelisted per-code-point filters can grow a gram by at most
  *       4x in UTF-8 bytes, so the cumulative gram bytes provably stay under the sibling's cap and no drop can
- *       have occurred. Values too large for the <em>primary</em> index are invisible to the automaton path too,
- *       so results remain identical with and without the sibling.</li>
+ *       have occurred. Values too large for the <em>primary</em> index are invisible to the automaton path,
+ *       while their (small, per-gram-validated) grams may still be indexed by the sibling: for such oversize
+ *       values the gram path can return strictly MORE true matches than the automaton path it replaces - a
+ *       superset of the automaton path's results and a subset of the ground truth, never a false negative
+ *       relative to either.</li>
  *   <li><b>Normalization cannot hide matches.</b> The rewrite requires the primary index to be non-analyzed
  *       (raw, case-sensitive pattern semantics; {@code wildcard()} only exists on non-analyzed indexes, and LIKE
  *       on a normalizing index has case-insensitive semantics that a differently-normalized sibling could break,
@@ -221,14 +224,19 @@ public final class NgramSiblingRewrite
                 return false;
         }
 
-        // JSONAnalyzerParser fills the branch defaults (3/7) into the args at parse time; be defensive about
-        // absent/invalid values anyway (Lucene's own defaults are 1/2).
+        // JSONAnalyzerParser fills the branch defaults (3/7) into the args at parse time and (since PERF-FU6's
+        // review round) passes Lucene DEFENSIVE COPIES of the args - Lucene factory constructors consume their
+        // maps, which used to leave the parsed model's args empty here. FAIL CLOSED if the sizes are not
+        // observable: assuming any gram shape would corrupt the headroom bound below, and an unknown bound is an
+        // unknown false-negative risk.
         Map<String, String> args = tokenizer.getArgs();
+        if (!args.containsKey("minGramSize") || !args.containsKey("maxGramSize"))
+            return false;
         long minGram, maxGram;
         try
         {
-            minGram = args.containsKey("minGramSize") ? Long.parseLong(args.get("minGramSize")) : 1;
-            maxGram = args.containsKey("maxGramSize") ? Long.parseLong(args.get("maxGramSize")) : 2;
+            minGram = Long.parseLong(args.get("minGramSize"));
+            maxGram = Long.parseLong(args.get("maxGramSize"));
         }
         catch (NumberFormatException ex)
         {

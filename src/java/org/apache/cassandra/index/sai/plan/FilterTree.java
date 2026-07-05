@@ -189,7 +189,14 @@ public class FilterTree
     private void sstableIndexes(Set<SSTableIndex> indexes)
     {
         for (Expression expression : expressions.values())
+        {
+            // FILTER_ONLY expressions (the pattern post-filter of the ngram-sibling infix rewrite,
+            // opensearch-catchup PERF-FU6) contribute no index scan, so counting their index's sstables would
+            // overstate the referenced-indexes guardrail by the unscanned primary.
+            if (!expression.plannable())
+                continue;
             indexes.addAll(expression.context.getView().getIndexes());
+        }
         for (FilterTree child : children)
             child.sstableIndexes(indexes);
     }
