@@ -249,10 +249,24 @@ public final class NgramSiblingRewrite
         // before token filters (each byte is covered by at most g grams of size g), times the filters' bounded
         // UTF-8 growth. If that provably stays under the sibling's cap for every value the primary can hold
         // (B <= primary.maxTermSize), ByteLimitedMaterializer can never have returned the all-or-nothing EMPTY
-        // for an indexed row.
-        long gramSizeSum = (minGram + maxGram) * (maxGram - minGram + 1) / 2;
-        long worstCumulativeGramBytes = FILTER_BYTE_GROWTH_FACTOR * (long) primary.getMaxTermSize() * gramSizeSum;
-        return sibling.getMaxTermSize() > worstCumulativeGramBytes;
+        // for an indexed row. Computed overflow-checked and FAIL CLOSED: absurd-but-creatable gram configs
+        // (e.g. maxGramSize in the tens of millions) push the product past Long.MAX_VALUE, and a silent
+        // wrap-around to negative would grant eligibility to a sibling that provably CAN have dropped grams -
+        // exactly the false-negative risk this bound exists to rule out. A bound too large to represent is a
+        // fortiori larger than any real max_term_size, so overflow means ineligible.
+        try
+        {
+            long gramSizeSum = Math.multiplyExact(Math.addExact(minGram, maxGram),
+                                                  Math.addExact(Math.subtractExact(maxGram, minGram), 1)) / 2;
+            long worstCumulativeGramBytes = Math.multiplyExact(Math.multiplyExact((long) FILTER_BYTE_GROWTH_FACTOR,
+                                                                                  primary.getMaxTermSize()),
+                                                               gramSizeSum);
+            return sibling.getMaxTermSize() > worstCumulativeGramBytes;
+        }
+        catch (ArithmeticException overflow)
+        {
+            return false;
+        }
     }
 
     /**

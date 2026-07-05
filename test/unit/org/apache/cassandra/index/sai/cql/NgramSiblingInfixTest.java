@@ -373,6 +373,45 @@ public class NgramSiblingInfixTest extends SAITester
         }
     }
 
+    /**
+     * Overflow guard on the headroom bound: with an absurd-but-creatable {@code maxGramSize} the eligibility
+     * product {@code 4 x primaryCap x sum(minGram..maxGram)} exceeds {@code Long.MAX_VALUE} (24000000 grams:
+     * sum ~ 2.9e14, x 4 x 8KiB ~ 9.4e18), and a silent wrap-around to negative would grant eligibility to a
+     * sibling that provably CAN have dropped grams — the false-negative risk the bound exists to rule out. The
+     * check must fail closed: the sibling stays ineligible, infix queries keep the automaton path (pinned by
+     * the same clamped-budget failure as above) and succeed through it without the clamp — regression test for
+     * the PERF-FU6 re-review overflow finding.
+     */
+    @Test
+    public void testHeadroomBoundOverflowFailsClosed()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ngram_huge ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = " +
+                    "{'index_analyzer': '{\"tokenizer\":{\"name\":\"ngram\"," +
+                    "\"args\":{\"minGramSize\":\"3\",\"maxGramSize\":\"24000000\"}}}', 'max_term_size': '1MiB'}");
+
+        for (int pk = 0; pk < 64; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("sku-c%03d-x", pk));
+        flush();
+
+        String previous = CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString("4");
+        try
+        {
+            assertThatThrownBy(() -> execute("SELECT pk FROM %s WHERE v LIKE '%%c042-%%'"))
+                .hasMessageContaining(RequestFailureReason.SAI_AUTOMATON_EXPANSIONS_EXCEEDED.name());
+            assertThatThrownBy(() -> execute("SELECT pk FROM %s WHERE v : wildcard('*c042-*')"))
+                .hasMessageContaining(RequestFailureReason.SAI_AUTOMATON_EXPANSIONS_EXCEEDED.name());
+        }
+        finally
+        {
+            restoreExpansionsCap(previous);
+        }
+
+        // and without the budget clamp the query works (automaton path), the ineligible sibling notwithstanding
+        assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%c042-%%'"), row(42));
+    }
+
     // ---------------------------------------------------------------------------------------------------------
     // Normalization matrix.
     // ---------------------------------------------------------------------------------------------------------
