@@ -96,6 +96,77 @@ reads Lucene doc-values as sequential block-decoded columns.
 - Microbench (JMH under `test/microbench`, consistent with existing SAI benches) comparing
   per-rowid vs batched fold on a large segment — numbers recorded in the commit message.
 
+## FU-5 — Primitive-space metric fold (finishes FU-2)
+
+**Evidence**: after FU-2, index-mode `group-by-metrics` improved 2 109 → 1 838 ms p50 but remains
+~11× off OpenSearch (170 ms). With the COLUMN_VALUES I/O batched, the fold dominates: per rowid the
+current path resolves the covering segment, gates on `hasValue`, decodes the packed long to a
+**freshly allocated ByteBuffer** (`ColumnValuesReader.toRawValue`), and calls
+`GroupMetrics.Partial.addRaw(ByteBuffer)` (`aggregation/GroupMetrics.java:153`) which does
+type-dispatched deserialization plus `type.compare` on ByteBuffers for min/max — per-row allocation,
+virtual dispatch, and boxing for 10M rows × metric columns.
+
+**Approach**: fold in primitive space, allocation-free per row.
+- Add a primitive accumulation path to `Partial` (e.g. `addEncoded(long)` specialized per column
+  type at fold setup): decode the packed long directly to the primitive domain (long or double),
+  accumulate count/sum (integer sum or the existing Kahan-compensated double — **same accumulation
+  order and algorithm**, so results stay byte-identical), and track min/max as primitives,
+  serializing to ByteBuffers only when the partial is emitted. Primitive min/max comparison must
+  provably match `type.compare` for the eligible fixed-width types (int/bigint/timestamp: two's
+  complement — matches; float/double: must mirror the type comparator's total order incl. NaN/-0.0
+  semantics — verify against the existing comparator and the d101d07dca NaN handling, and keep
+  ByteBuffer comparison for any type where primitive order does not provably match).
+- Hoist per-batch work out of the per-row loop: segment resolution per contiguous rowId range
+  instead of per rowid; presence-bitmap word tests inlined over the batch.
+- The row-fed/diversion paths (reconciled reads, memtables) keep `addRaw` — the primitive path is
+  the sstable-cursor fast path only.
+- Update `ColumnValuesScanBench` to measure the end-to-end fold (cursor + accumulate), and record
+  before/after numbers in the commit message.
+
+**Acceptance**: existing ground-truth equivalence suites (`mode:'index'` ≡ `mode:'rows'` ≡
+`ALLOW FILTERING`, incl. float/double with NaN/-0.0/±Infinity values, nulls, diversion) stay green;
+a unit test pinning primitive-vs-addRaw equivalence per eligible type over randomized values
+including the IEEE edge cases; JMH delta in the commit message.
+
+## FU-6 — N-gram–accelerated infix matching (the real fix for FU-1's target)
+
+**Evidence**: `LIKE '%c042-%'` is unchanged by FU-1 (7.0 s p50 at 10M rows vs OpenSearch 212 ms):
+a leading-`%` pattern compiles to a leading-`.*` automaton that never rejects a prefix, so the
+seeker's linear mode ≡ full dictionary scan. OpenSearch's own answer to this class of query is the
+`wildcard` field type: an n-gram index provides candidates, verified against the stored value.
+
+**Approach** (no on-disk format change — planner rewrite over a sibling index): multiple
+differently-configured SAI indexes per column are already legal, and an ngram-analyzed index
+(`index_analyzer` with an `ngram` tokenizer) is already expressible. Make the query side use it
+automatically:
+- At planning time (`plan/Expression`/`Operation`, index resolution in `IndexContext`/queryability
+  checks), when a `LIKE '%x%'` / `LIKE 'a%b'` / `wildcard()` expression targets a column that also
+  has a queryable SAI index whose analyzer is an ngram tokenizer: extract the pattern's literal
+  runs, analyze them **with the sibling index's own analyzer** (so gram length and normalization
+  match by construction; a literal run shorter than the min gram yields no grams), and build the
+  candidate set as the intersection (AND) of the gram postings from the sibling index.
+- Correctness backbone unchanged: the existing row post-filter (`Operator.isSatisfiedBy`
+  re-evaluating the LIKE/wildcard on the merged row) removes false positives — the ngram index is
+  a candidate generator only. False negatives are impossible when every gram of a matching value
+  is indexed: assert the sibling index covers the same column with no `max_term_size`-style
+  truncation that could drop grams; if it can truncate, exclude it from the rewrite.
+- Fallback: no ngram sibling, no extractable gram, or the sibling not queryable in some sstable →
+  current automaton path (FU-1) untouched. `fuzzy`/`regexp` stay on the automaton engine (out of
+  scope).
+- Memtables come free: the sibling index has its own memtable index, queried the same way.
+- Perf-parity: add the ngram sibling index on `sku` to the text workload's Cassandra schema in a
+  **separate tool-only commit**, and disclose the asymmetry in reports (OpenSearch keeps its plain
+  `keyword` + `wildcard` query; switching OS to its `wildcard` field type is a fairness follow-up
+  for the benchmark, not this task).
+
+**Acceptance**: ground-truth equivalence for LIKE/wildcard shapes with and without the ngram
+sibling present (results must be identical either way), across memtable/flushed/compacted with
+overwrites/deletes; normalization tests (case-insensitive ngram analyzer with a case-sensitive
+pattern must not create false negatives — verify the analyzed-gram path matches the post-filter's
+semantics, or restrict the rewrite to compatible configurations); a pinning test that with the
+sibling present the terms dictionary of the primary index is NOT range-scanned (event-listener /
+visited-terms counter ≈ 0) while results still match `ALLOW FILTERING`.
+
 ## FU-3 — Candidate-materialization overhead for prefix / string-range (future)
 
 `like-prefix` 77 ms and `string-range` 105 ms vs OpenSearch ~8.4 ms (report §4) despite the trie
