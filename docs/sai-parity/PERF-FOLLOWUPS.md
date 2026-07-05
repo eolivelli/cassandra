@@ -2,6 +2,9 @@
 
 > **Status**: FU-1 implemented in `c154308165`, FU-2 in `dbfa1b471f` — both patch-reviewer APPROVED
 > on iteration 1 (details in [STATUS.md](STATUS.md)). FU-3/FU-4 remain future work.
+> **FU-5** implemented in `a48f63be3c` (+`308fb54976`) and **FU-6** in `a4c9893158`
+> (+`d118379def`, `2bcbe38005`), perf-parity schema in `68718b2c7a` (+`c90f75b545`) — all
+> patch-reviewer APPROVED within 3 iterations. Validation run pending.
 >
 > **Validated at 10M rows on `b20e682e68`** (history entries `tools/perf-parity/history/20260704-b20e682e68-10m-{text,agg-index}/`):
 > - **FU-2 confirmed**: group-by-metrics p50 2 109 → 1 838 ms (−13%), p99 −17.5%, achieved rate +15%.

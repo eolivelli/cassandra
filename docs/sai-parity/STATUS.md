@@ -86,3 +86,21 @@ mismatch-degrade with deterministic e2e repro, iterator-assembly leak cleanup, o
   pushdown — `ColumnValuesReader.cursor()` (cached bitmap words, block-caching value view) driven in
   1024-rowId chunks from `GroupScanExecutor`; byte-identical results (fold order, Kahan, nulls,
   diversion untouched). JMH: 2.28× dense / 1.46× selective vs per-rowid fold. Benchmark re-run deferred.
+- 10M validation of FU-1/FU-2 on b20e682e68 (history `tools/perf-parity/history/20260704-*`): FU-2
+  confirmed (group-by-metrics p50 −13%, p99 −17.5%); FU-1 does not move leading-`%` patterns (linear
+  automaton mode ≡ full scan) → FU-5/FU-6 specced in PERF-FOLLOWUPS.md (d1a4b47bca).
+- `PERF-FU5` (a48f63be3c + fix 308fb54976, review: APPROVED iter 2): primitive-space metric fold —
+  `GroupMetrics.Partial.addEncoded(long)` (exact primitive min/max matching the type comparator incl.
+  IEEE edge cases, same Kahan/overflow algebra), per-batch segment-run hoisting in `GroupScanExecutor`;
+  diversion/row-fed paths keep `addRaw`. JMH end-to-end fold: 4.16× dense / 2.83× selective.
+- `PERF-FU6` (a4c9893158 + fixes d118379def, 2bcbe38005; review: APPROVED iter 3): ngram-sibling
+  infix acceleration — `plan/NgramSiblingRewrite` turns infix LIKE/wildcard into an AND of sibling
+  gram postings (candidate generation only; row post-filter unchanged). Eligibility fail-closed:
+  non-analyzed primary, pure ngram tokenizer + whitelisted filters (lowercase/asciifolding),
+  overflow-proof `max_term_size` headroom bound (4 × primaryCap × Σ grams); ineligible → FU-1
+  automaton path. Fixed en route: JSONAnalyzerParser handing Lucene its only copy of analyzer args
+  (drained maps broke config introspection). LIKE_SUFFIX + fuzzy/regexp stay on the automaton path.
+- `PERF-FU6b` (68718b2c7a + fix c90f75b545, review: APPROVED iter 2): perf-parity text workload gains
+  the ngram sibling on `sku` (OS mapping unchanged — disclosed asymmetry incl. load write/storage
+  cost); `setupSchema` now waits for `system."IndexInfo"` build completion of every workload index
+  before benchmarking (closes silent automaton-fallback measurement on pre-existing corpora).
