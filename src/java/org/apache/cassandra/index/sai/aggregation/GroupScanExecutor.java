@@ -48,6 +48,7 @@ import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
+import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
@@ -671,11 +672,15 @@ public class GroupScanExecutor
          * through per-segment scan cursors ({@link ColumnValuesReader#cursor()}) instead of a random-access
          * seek+read pair per row (opensearch-catchup PERF-FU2). The batch is the group scan's surviving posting
          * rowIds, in posting (ascending) order, so the cursor reads the presence bitmap one cached word per 64
-         * rows and decodes each packed-value block once. Per row the semantics are unchanged: resolve the single
-         * segment containing the row (a row not covered by any metric segment, or whose sstable has no indexed
-         * values for the column, contributes null), read the presence bit, decode the value; rows without a
-         * value contribute nothing (null), and the {@code partial.addRaw} fold order is the batch order, so the
-         * results (including compensated float sums) are byte-identical to the per-row path this replaced.
+         * rows and decodes each packed-value block once, and the segment/cursor resolution (a hash lookup per
+         * row before opensearch-catchup PERF-FU5) is hoisted to once per contiguous run of rowIds inside one
+         * segment. Per row the semantics are unchanged: resolve the single segment containing the row (a row
+         * not covered by any metric segment, or whose sstable has no indexed values for the column, contributes
+         * null), read the presence bit, decode the value; rows without a value contribute nothing (null), and
+         * the fold order is the batch order. Values fold through the allocation-free primitive path
+         * ({@link GroupMetrics.Partial#addEncoded}) when the column type has one (PERF-FU5), falling back to the
+         * ByteBuffer {@code addRaw} path otherwise; both are byte-identical in outcome (see
+         * {@code GroupMetrics.EncodedForm}), including compensated float sums (same accumulation, same order).
          */
         void aggregateValues(int metricIndex, SSTableReader sstable, long[] sstableRowIds, int count, GroupMetrics.Partial partial) throws IOException
         {
@@ -683,24 +688,48 @@ public class GroupScanExecutor
             if (segments == null)
                 return; // the metric column has no indexed values in this sstable: all its values are null there
 
+            AbstractType<?> type = columns.get(metricIndex).type;
+            boolean encodedFold = partial.supportsAddEncoded();
+
+            Segment segment = null;
+            ColumnValuesReader.Cursor cursor = null;
+            long segmentMin = 0, segmentMax = -1;
+
             for (int i = 0; i < count; i++)
             {
                 long sstableRowId = sstableRowIds[i];
-                for (Segment segment : segments)
+                if (segment == null || sstableRowId < segmentMin || sstableRowId > segmentMax)
                 {
-                    if (sstableRowId < segment.metadata.minSSTableRowId || sstableRowId > segment.metadata.maxSSTableRowId)
-                        continue;
-
-                    int segmentRowId = segment.metadata.toSegmentRowId(sstableRowId);
-                    ColumnValuesReader.Cursor cursor = cursors.get(segment);
+                    // Re-resolve the covering segment (and its cursor) only when the rowId run leaves the current
+                    // one; the batch is ascending, so this is once per (segment x batch) in practice.
+                    segment = null;
+                    for (Segment candidate : segments)
+                    {
+                        if (sstableRowId >= candidate.metadata.minSSTableRowId && sstableRowId <= candidate.metadata.maxSSTableRowId)
+                        {
+                            segment = candidate;
+                            break; // a row exists in exactly one segment of its sstable
+                        }
+                    }
+                    if (segment == null)
+                        continue; // not covered by any metric segment: null contribution
+                    segmentMin = segment.metadata.minSSTableRowId;
+                    segmentMax = segment.metadata.maxSSTableRowId;
+                    cursor = cursors.get(segment);
                     if (cursor == null)
                     {
                         cursor = readerFor(segment).cursor();
                         cursors.put(segment, cursor);
                     }
-                    if (cursor.hasValue(segmentRowId))
-                        partial.addRaw(ColumnValuesReader.toRawValue(cursor.get(segmentRowId), columns.get(metricIndex).type));
-                    break; // a row exists in exactly one segment of its sstable
+                }
+
+                int segmentRowId = segment.metadata.toSegmentRowId(sstableRowId);
+                if (cursor.hasValue(segmentRowId))
+                {
+                    if (encodedFold)
+                        partial.addEncoded(cursor.get(segmentRowId));
+                    else
+                        partial.addRaw(ColumnValuesReader.toRawValue(cursor.get(segmentRowId), type));
                 }
             }
         }

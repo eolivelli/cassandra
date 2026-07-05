@@ -26,12 +26,16 @@ import java.util.List;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.BooleanType;
 import org.apache.cassandra.db.marshal.ByteType;
 import org.apache.cassandra.db.marshal.DoubleType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.ShortType;
+import org.apache.cassandra.db.marshal.TimestampType;
+import org.apache.cassandra.index.sai.disk.v1.ColumnValuesReader;
+import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -109,6 +113,80 @@ public final class GroupMetrics
     }
 
     /**
+     * How the {@code COLUMN_VALUES} encoded long of a metric column (the fixed-width byte-comparable index
+     * encoding of the value, zero-extended to a long, see {@code ColumnValuesWriter#encode}) maps to a primitive
+     * domain whose comparison <em>provably</em> matches the column type's comparator, enabling the
+     * allocation-free {@link Partial#addEncoded(long)} fold of the sstable-cursor fast path
+     * (opensearch-catchup PERF-FU5). The equivalence argument, per form (the oracle being the path this
+     * replaces: {@code addRaw(ColumnValuesReader.toRawValue(encoded, type))}):
+     * <ul>
+     *   <li>{@link #SIGNED} (int/bigint/timestamp): the index encoding is
+     *       {@code ByteSource.SignedFixedLengthNumber} - the w-byte two's-complement value with the sign bit of
+     *       the first byte flipped. Decoding (flip the sign bit back, sign-extend from w bytes) is a bijection to
+     *       the signed numeric value, and the type comparators (first byte compared signed, remaining bytes
+     *       unsigned; {@code LongType.compareLongs} for bigint/timestamp) are exactly signed numeric order, so
+     *       {@code Long.compare} of the decoded values equals {@code type.compare} of the raw values for
+     *       <em>every</em> pair of encoded longs, and distinct encodings never compare equal (no tie-breaking
+     *       divergence is possible);</li>
+     *   <li>{@link #UNSIGNED} (boolean): the index encoding canonicalizes to a single 0/1 byte
+     *       ({@code BooleanType.asComparableBytes}), and the comparator's false-before-true order is unsigned
+     *       byte order of the canonical byte, i.e. {@code Long.compareUnsigned} of the zero-extended encodings.
+     *       The equivalence holds over the writer's image (the canonical 0/1 encodings; the writer canonicalizes
+     *       on both the flush and compaction paths), where distinct encodings are distinct values;</li>
+     *   <li>{@link #FLOAT32}/{@link #FLOAT64} (float/double): comparison happens on the <em>decoded</em>
+     *       primitive via {@link Float#compare}/{@link Double#compare} - never on the encoded long. The type
+     *       comparators are {@code Float.compare}/{@code Double.compare} of the composed values
+     *       ({@code NumberType.compareComposed}), which canonicalize every NaN bit pattern through
+     *       {@code floatToIntBits}: all NaNs compare equal (and above +Infinity), while the byte-comparable
+     *       encoding keeps distinct NaN payloads distinct and sorts sign-bit-set NaN patterns below -Infinity
+     *       (see the d101d07dca histogram fix for the same trap). Decoding inverts
+     *       {@code ByteSource.SignedFixedLengthFloat} bit-exactly, so {@code Float.compare}/{@code Double.compare}
+     *       of the decoded primitives equals {@code type.compare} of the raw values for every pair of encoded
+     *       longs, including NaN payloads, -0.0 vs 0.0 (distinct bit patterns, ordered by the comparator) and
+     *       ±Infinity. On ties (equal-comparing but byte-distinct NaN payloads) both paths keep the
+     *       first-encountered value: {@code addRaw} updates min/max only on strict inequality, and
+     *       {@link Partial#addEncoded} does the same in the decoded domain, so the emitted min/max raw bytes
+     *       (the encoding is a bijection, {@code toRawValue} reproduces the exact original bytes) are identical
+     *       to the addRaw fold's.</li>
+     * </ul>
+     * Types without a form here (or reversed types, whose {@code type.compare} inverts the order) keep the
+     * {@link Partial#addRaw} ByteBuffer path. Note that the whitelist below only names
+     * {@code COLUMN_VALUES}-eligible types ({@code V9OnDiskFormat#supportsColumnValues}: fixed index encoding of
+     * at most 8 bytes; tinyint/smallint/date/time fall to {@code TypeUtil.DEFAULT_FIXED_LENGTH} = 16 bytes and
+     * are not eligible, so no encoded fold can ever be asked of them).
+     */
+    enum EncodedForm
+    {
+        SIGNED, UNSIGNED, FLOAT32, FLOAT64;
+
+        /**
+         * The form of the given metric column type, or {@code null} if the type has no provably-equivalent
+         * primitive fold (its rows must go through {@link Partial#addRaw}).
+         */
+        @Nullable
+        static EncodedForm of(AbstractType<?> type)
+        {
+            // A reversed type's compare() inverts the order of the unwrapped type; the primitive comparisons
+            // below mirror the unwrapped comparators only, so reversed metric columns keep the addRaw path.
+            if (type.unwrap() != type)
+                return null;
+            // Defensive mirror of the COLUMN_VALUES eligibility bound: an encoding wider than a long cannot
+            // have been packed into an encoded long in the first place.
+            if (TypeUtil.fixedSizeOf(type) > Long.BYTES)
+                return null;
+            if (type instanceof Int32Type || type instanceof LongType || type instanceof TimestampType)
+                return SIGNED;
+            if (type instanceof BooleanType)
+                return UNSIGNED;
+            if (type instanceof FloatType)
+                return FLOAT32;
+            if (type instanceof DoubleType)
+                return FLOAT64;
+            return null;
+        }
+    }
+
+    /**
      * The partial aggregate of one metric column over (a subset of the rows of) one group: non-null count, sum
      * (exact integer or Kahan-compensated double) and min/max raw values.
      */
@@ -135,10 +213,35 @@ public final class GroupMetrics
         @Nullable
         private ByteBuffer max;
 
+        // Primitive-space fold state of the sstable-cursor fast path (opensearch-catchup PERF-FU5): min/max
+        // tracked as COLUMN_VALUES encoded longs, compared in the primitive domain of the column's EncodedForm,
+        // and lazily materialized into the ByteBuffer min/max above (flushEncodedMinMax) whenever a ByteBuffer
+        // consumer needs them. Sequential-fold semantics are preserved under arbitrary addRaw/addEncoded
+        // interleavings: addRaw flushes first, and the flush folds the encoded min/max into the buffer min/max
+        // with the same strict-inequality (keep-first-on-tie) rule every add uses.
+        @Nullable
+        private final EncodedForm encodedForm;
+        /** Bit width of the encoded value (fixedSizeOf * 8); high bits above it are masked off on decode. */
+        private final int encodedBits;
+        private boolean hasEncodedMinMax;
+        private long minEncoded;
+        private long maxEncoded;
+
         public Partial(AbstractType<?> type)
         {
             this.type = type;
             this.kind = Kind.of(type);
+            this.encodedForm = EncodedForm.of(type);
+            this.encodedBits = encodedForm == null ? 0 : TypeUtil.fixedSizeOf(type) * Byte.SIZE;
+        }
+
+        /**
+         * Whether this partial accepts {@link #addEncoded(long)}: the column type has a primitive fold that
+         * provably matches the ByteBuffer path (see {@link EncodedForm}).
+         */
+        public boolean supportsAddEncoded()
+        {
+            return encodedForm != null;
         }
 
         public long nonNullCount()
@@ -152,6 +255,7 @@ public final class GroupMetrics
          */
         public void addRaw(ByteBuffer raw)
         {
+            flushEncodedMinMax();
             nonNullCount++;
 
             if (min == null || type.compare(raw, min) < 0)
@@ -170,6 +274,119 @@ public final class GroupMetrics
                 default:
                     break;
             }
+        }
+
+        /**
+         * Folds one non-null {@code COLUMN_VALUES}-encoded value of the metric column into this partial, entirely
+         * in primitive space (no per-row ByteBuffer allocation, deserialization or comparator dispatch): the
+         * allocation-free equivalent of {@code addRaw(ColumnValuesReader.toRawValue(encoded, type))}, byte-identical
+         * in outcome for every input sequence (see {@link EncodedForm} for the per-type equivalence argument;
+         * count and sums go through the exact same {@link #addLong}/{@link #addDouble} accumulation in the same
+         * order, so integer overflow wrapping and the Kahan-compensated double sums are bit-identical too).
+         * Callers must check {@link #supportsAddEncoded()}.
+         */
+        public void addEncoded(long encoded)
+        {
+            assert encodedForm != null : "addEncoded on a type without a primitive fold: " + type.asCQL3Type();
+            nonNullCount++;
+
+            if (!hasEncodedMinMax)
+            {
+                minEncoded = encoded;
+                maxEncoded = encoded;
+                hasEncodedMinMax = true;
+            }
+            else
+            {
+                // strict inequality: on ties (possible only for equal-comparing, byte-distinct float/double NaN
+                // payloads) the first-encountered value is kept, exactly like addRaw
+                if (compareEncoded(encoded, minEncoded) < 0)
+                    minEncoded = encoded;
+                if (compareEncoded(encoded, maxEncoded) > 0)
+                    maxEncoded = encoded;
+            }
+
+            switch (kind)
+            {
+                case INTEGER:
+                    addLong(decodeSigned(encoded));
+                    break;
+                case FLOAT:
+                    // float widens to double exactly like Number.doubleValue() on the composed Float
+                    addDouble(encodedForm == EncodedForm.FLOAT32 ? decodeFloat(encoded) : decodeDouble(encoded));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        /**
+         * Compares two encoded values in the primitive domain of the column's {@link EncodedForm}; provably
+         * equivalent to {@code type.compare} of the corresponding raw values (see {@link EncodedForm}).
+         */
+        private int compareEncoded(long a, long b)
+        {
+            switch (encodedForm)
+            {
+                case SIGNED:
+                    return Long.compare(decodeSigned(a), decodeSigned(b));
+                case UNSIGNED:
+                    long mask = encodedBits == Long.SIZE ? -1L : (1L << encodedBits) - 1;
+                    return Long.compareUnsigned(a & mask, b & mask);
+                case FLOAT32:
+                    return Float.compare(decodeFloat(a), decodeFloat(b));
+                default:
+                    return Double.compare(decodeDouble(a), decodeDouble(b));
+            }
+        }
+
+        /**
+         * Decodes a {@code SIGNED}-form encoded value ({@code ByteSource.SignedFixedLengthNumber}: the w-byte
+         * two's-complement value with the sign bit flipped) back to the signed numeric value: flip the sign bit,
+         * sign-extend from w bytes (masking any junk above the encoding width).
+         */
+        private long decodeSigned(long encoded)
+        {
+            int shift = Long.SIZE - encodedBits;
+            return ((encoded ^ (1L << (encodedBits - 1))) << shift) >> shift;
+        }
+
+        /**
+         * Decodes a {@code FLOAT32}-form encoded value ({@code ByteSource.SignedFixedLengthFloat}: sign bit
+         * flipped for non-negative IEEE bit patterns, all bits inverted for sign-set ones) back to the float.
+         */
+        private static float decodeFloat(long encoded)
+        {
+            int e = (int) encoded;
+            int bits = (e & 0x80000000) != 0 ? e ^ 0x80000000 : ~e;
+            return Float.intBitsToFloat(bits);
+        }
+
+        /** The 64-bit analog of {@link #decodeFloat}. */
+        private static double decodeDouble(long encoded)
+        {
+            long bits = encoded < 0 ? encoded ^ Long.MIN_VALUE : ~encoded;
+            return Double.longBitsToDouble(bits);
+        }
+
+        /**
+         * Materializes the pending encoded min/max (if any) into the ByteBuffer min/max, with the same
+         * strict-inequality rule as every add: values folded before the last flush win ties. Called before any
+         * ByteBuffer consumer of min/max ({@link #addRaw}, {@link #merge}, {@link #renderMin}/{@link #renderMax},
+         * {@link #serialize}), so the encoded state never escapes half-merged.
+         */
+        private void flushEncodedMinMax()
+        {
+            if (!hasEncodedMinMax)
+                return;
+            hasEncodedMinMax = false;
+
+            ByteBuffer rawMin = ColumnValuesReader.toRawValue(minEncoded, type);
+            if (min == null || type.compare(rawMin, min) < 0)
+                min = rawMin;
+            ByteBuffer rawMax = maxEncoded == minEncoded ? rawMin : ColumnValuesReader.toRawValue(maxEncoded, type);
+            if (max == null || type.compare(rawMax, max) > 0)
+                max = rawMax;
         }
 
         /** Exact integer sum accumulation: long with overflow fallback to BigInteger (AvgAggregate's algorithm). */
@@ -222,6 +439,8 @@ public final class GroupMetrics
         /** Merges another partial of the same metric column into this one. */
         public void merge(Partial other)
         {
+            flushEncodedMinMax();
+            other.flushEncodedMinMax();
             nonNullCount += other.nonNullCount;
 
             if (other.min != null && (min == null || type.compare(other.min, min) < 0))
@@ -309,6 +528,7 @@ public final class GroupMetrics
         @Nullable
         public ByteBuffer renderMin()
         {
+            flushEncodedMinMax();
             return min;
         }
 
@@ -316,6 +536,7 @@ public final class GroupMetrics
         @Nullable
         public ByteBuffer renderMax()
         {
+            flushEncodedMinMax();
             return max;
         }
 
@@ -348,6 +569,7 @@ public final class GroupMetrics
          */
         public ByteBuffer serialize()
         {
+            flushEncodedMinMax();
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
                 out.writeUnsignedVInt(nonNullCount);

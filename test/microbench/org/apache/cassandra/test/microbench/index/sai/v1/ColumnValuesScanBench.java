@@ -28,6 +28,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.index.sai.aggregation.GroupMetrics;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
@@ -61,8 +62,12 @@ import org.openjdk.jmh.infra.Blackhole;
  * ({@link ColumnValuesReader#hasValue}/{@link ColumnValuesReader#get}: a file seek + 8-byte read into the
  * presence bitmap plus a random block-packed lookup per row) with the batched sequential cursor
  * ({@link ColumnValuesReader#cursor()}: cached bitmap words, block-decoded values) that the metric-aggregation
- * fold uses since opensearch-catchup PERF-FU2. One invocation folds a full ascending pass over a large segment,
- * at posting strides emulating dense (stride 1) and selective (stride 16) group postings.
+ * fold uses since opensearch-catchup PERF-FU2, and the end-to-end metric fold (cursor + accumulate into a
+ * {@link GroupMetrics.Partial}) before and after the primitive-space accumulation of opensearch-catchup
+ * PERF-FU5 ({@code cursorFoldAddRaw}: per-row ByteBuffer allocation + type-dispatched deserialize +
+ * comparator min/max, vs {@code cursorFoldAddEncoded}: allocation-free primitive fold). One invocation folds a
+ * full ascending pass over a large segment, at posting strides emulating dense (stride 1) and selective
+ * (stride 16) group postings.
  */
 @Fork(value = 1)
 @Warmup(iterations = 2, time = 3)
@@ -145,5 +150,42 @@ public class ColumnValuesScanBench
             if (cursor.hasValue(rowId))
                 bh.consume(cursor.get(rowId));
         }
+    }
+
+    /**
+     * End-to-end metric fold before opensearch-catchup PERF-FU5: batched cursor reads accumulated through the
+     * ByteBuffer path (a fresh raw buffer per row, type-dispatched deserialize for the sum, comparator-based
+     * min/max).
+     */
+    @Benchmark
+    @BenchmarkMode(Mode.AverageTime)
+    public void cursorFoldAddRaw(Blackhole bh) throws IOException
+    {
+        GroupMetrics.Partial partial = new GroupMetrics.Partial(LongType.instance);
+        ColumnValuesReader.Cursor cursor = reader.cursor();
+        for (int rowId = 0; rowId < numRows; rowId += stride)
+        {
+            if (cursor.hasValue(rowId))
+                partial.addRaw(ColumnValuesReader.toRawValue(cursor.get(rowId), LongType.instance));
+        }
+        bh.consume(partial.serialize());
+    }
+
+    /**
+     * End-to-end metric fold since opensearch-catchup PERF-FU5: batched cursor reads accumulated through the
+     * allocation-free primitive path ({@link GroupMetrics.Partial#addEncoded}).
+     */
+    @Benchmark
+    @BenchmarkMode(Mode.AverageTime)
+    public void cursorFoldAddEncoded(Blackhole bh) throws IOException
+    {
+        GroupMetrics.Partial partial = new GroupMetrics.Partial(LongType.instance);
+        ColumnValuesReader.Cursor cursor = reader.cursor();
+        for (int rowId = 0; rowId < numRows; rowId += stride)
+        {
+            if (cursor.hasValue(rowId))
+                partial.addEncoded(cursor.get(rowId));
+        }
+        bh.consume(partial.serialize());
     }
 }
