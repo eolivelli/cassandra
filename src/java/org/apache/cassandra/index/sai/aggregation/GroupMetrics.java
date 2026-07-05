@@ -287,7 +287,10 @@ public final class GroupMetrics
          */
         public void addEncoded(long encoded)
         {
-            assert encodedForm != null : "addEncoded on a type without a primitive fold: " + type.asCQL3Type();
+            // explicit check rather than an assert: with assertions disabled a miss would silently corrupt
+            // min/max on the first call (the seeding branch below performs no comparison) instead of failing
+            if (encodedForm == null)
+                throw new IllegalStateException("addEncoded on a type without a primitive fold: " + type.asCQL3Type());
             nonNullCount++;
 
             if (!hasEncodedMinMax)
