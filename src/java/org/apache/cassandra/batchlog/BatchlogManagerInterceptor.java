@@ -54,6 +54,10 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.CUSTOM_BAT
  * the node is decommissioned are lost with the node's batchlog. And since retries happen on later
  * replay cycles, callbacks are delivered at-least-once, but not necessarily in batch order.
  * <br/>
+ * In case of TRUNCATE table the interceptor is not notified of batches
+ * with id (timeuuid) earlier than the current truncation timestamp(SystemKeyspace.getTruncatedAt) of the table:
+ * some mutations happened before TRUCATE table may never be seen by the interceptor.
+ * <br/>
  * The callback cannot alter or veto the mutations themselves. Implementations should be fast and
  * non-blocking, as they run inline on the replay path.
  * <br/>
