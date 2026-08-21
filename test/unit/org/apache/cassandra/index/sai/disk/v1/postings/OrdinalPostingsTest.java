@@ -123,7 +123,7 @@ public class OrdinalPostingsTest extends SaiRandomizedTest
         input.seek(pointer);
         // this constructor closes the input (and summary) when the reader is closed
         return new PostingsReader(input,
-                                  new PostingsReader.BlocksSummary(input, pointer, PostingsReader.InputCloser.NOOP),
+                                  new PostingsReader.BlocksSummary(input, pointer, true, PostingsReader.InputCloser.NOOP),
                                   readFrequencies,
                                   true,
                                   QueryEventListener.PostingListEventListener.NO_OP);
@@ -142,6 +142,8 @@ public class OrdinalPostingsTest extends SaiRandomizedTest
         try (PostingsReader reader = openReader(components, pointer, false))
         {
             assertEquals(rowIds.length, reader.size());
+            // distinct rows (review round 2, m25): 3, 7, 10, 11, 50 — repeated ids count once
+            assertEquals(5, reader.distinctRowCount());
             assertTrue(reader.readsOrdinals());
             for (int i = 0; i < rowIds.length; i++)
             {
@@ -294,6 +296,9 @@ public class OrdinalPostingsTest extends SaiRandomizedTest
         {
             assertEquals(2, postings.segmentCount());
             assertEquals(rowIdsA.length + rowIdsB.length, postings.size());
+            // per-segment distinct rows sum exactly across the disjoint row-id spaces (m25):
+            // segment A: 0, 5, 9 (three); segment B: 1, 6 (two)
+            assertEquals(5, postings.distinctRowCount());
 
             long[] expectedRowIds = { 0, 0, 5, 9, 101, 106, 106 };
             int[] expectedOrdinals = { 4, 8, 1, 3, 9, 2, 7 };

@@ -226,11 +226,21 @@ public class PostingsWriter implements Closeable
         // When postings list are merged, we don't know exact size, just an upper bound.
         // We need to count how many postings we added to the block ourselves.
         int size = 0;
+        // Ordinal-bearing lists may repeat a row id once per matching element; the distinct-row count (the
+        // quantity row estimates actually need, see the summary trailer below) is counted on row transitions,
+        // which is exact because postings arrive in non-decreasing row id order.
+        int distinctRows = 0;
+        long previousRowId = -1;
         while ((segmentRowId = postings.nextPosting()) != PostingList.END_OF_STREAM)
         {
             writePosting(segmentRowId,
                          postings.frequency(),
                          writeOrdinals ? ((PostingListWithOrdinals) postings).elementOrdinal() : 0);
+            if (segmentRowId != previousRowId)
+            {
+                distinctRows++;
+                previousRowId = segmentRowId;
+            }
             size++;
             totalPostings++;
         }
@@ -240,7 +250,7 @@ public class PostingsWriter implements Closeable
         finish();
 
         final long summaryOffset = dataOutput.getFilePointer();
-        writeSummary(size);
+        writeSummary(size, distinctRows);
         return summaryOffset;
     }
 
@@ -299,10 +309,17 @@ public class PostingsWriter implements Closeable
         blockMaxIDs.add(maxSegmentRowID);
     }
 
-    private void writeSummary(int exactSize) throws IOException
+    private void writeSummary(int exactSize, int distinctRows) throws IOException
     {
         dataOutput.writeVInt(blockEntries);
         dataOutput.writeVInt(exactSize);
+        // Ordinal-bearing lists (HAS_ORDINALS segments, Version.NESTED_EARLIEST+, review round 2 m25) also
+        // record the DISTINCT row count: their posting count is (rowId, ordinal) PAIRS, which over-reports the
+        // matching-row estimates by the per-row element multiplicity. Written only in ordinal mode, so the
+        // summary layout of every released (ordinal-free) format is unchanged; readers key the extra field on
+        // the same per-segment HAS_ORDINALS flag that keys the posting layout itself.
+        if (writeOrdinals)
+            dataOutput.writeVInt(distinctRows);
         writeSkipTable();
     }
 

@@ -42,4 +42,15 @@ public interface PostingListWithOrdinals extends PostingList
      * {@link #advance(int)}. Only meaningful when ordinals are being tracked by this posting list.
      */
     int elementOrdinal();
+
+    /**
+     * @return the number of DISTINCT rows in this posting list. Ordinal-bearing lists count (rowId, ordinal)
+     * pairs in {@link #size()} — row ids repeat once per matching element — so size() over-reports the
+     * matching-row estimates by the per-row element multiplicity (review round 2, m25). Defaults to
+     * {@link #size()} for implementations that never repeat a row id.
+     */
+    default int distinctRowCount()
+    {
+        return size();
+    }
 }

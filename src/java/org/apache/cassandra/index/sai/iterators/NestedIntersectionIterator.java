@@ -113,7 +113,12 @@ public class NestedIntersectionIterator extends KeyRangeIterator
                 FileUtils.closeQuietly(primaryKeyMap);
                 return KeyRangeIterator.empty();
             }
-            count = Math.min(count, postings.size());
+            // The intersection emits DISTINCT rows, and ordinal-bearing lists count (rowId, ordinal) pairs in
+            // size(): use the exact distinct-row count carried by the posting summaries (review round 2, m25)
+            // so the estimate does not inflate by the per-row element multiplicity.
+            count = Math.min(count, postings instanceof PostingListWithOrdinals
+                                    ? ((PostingListWithOrdinals) postings).distinctRowCount()
+                                    : postings.size());
         }
 
         Cursor[] cursors = new Cursor[subPostings.size()];
@@ -311,13 +316,15 @@ public class NestedIntersectionIterator extends KeyRangeIterator
         private final PostingList[] segmentPostings;
         private final long[] segmentRowIdOffsets;
         private final int size;
+        private final int distinctRowCount;
         private int idx;
 
-        private SegmentOrdinalPostings(PostingList[] segmentPostings, long[] segmentRowIdOffsets, int size)
+        private SegmentOrdinalPostings(PostingList[] segmentPostings, long[] segmentRowIdOffsets, int size, int distinctRowCount)
         {
             this.segmentPostings = segmentPostings;
             this.segmentRowIdOffsets = segmentRowIdOffsets;
             this.size = size;
+            this.distinctRowCount = distinctRowCount;
         }
 
         /**
@@ -331,13 +338,26 @@ public class NestedIntersectionIterator extends KeyRangeIterator
             PostingList[] lists = new PostingList[postings.size()];
             long[] offsets = new long[postings.size()];
             long size = 0;
+            long distinctRows = 0;
             for (int i = 0; i < lists.length; i++)
             {
                 lists[i] = postings.get(i);
                 offsets[i] = rowIdOffsets.get(i);
                 size += lists[i].size();
+                // segments cover disjoint row id ranges, so per-segment distinct counts sum exactly
+                distinctRows += lists[i] instanceof PostingListWithOrdinals
+                                ? ((PostingListWithOrdinals) lists[i]).distinctRowCount()
+                                : lists[i].size();
             }
-            return new SegmentOrdinalPostings(lists, offsets, (int) Math.min(Integer.MAX_VALUE, size));
+            return new SegmentOrdinalPostings(lists, offsets,
+                                              (int) Math.min(Integer.MAX_VALUE, size),
+                                              (int) Math.min(Integer.MAX_VALUE, distinctRows));
+        }
+
+        @Override
+        public int distinctRowCount()
+        {
+            return distinctRowCount;
         }
 
         /** sstable-scoped variant of {@link #nextPosting()} (sstable row ids may exceed the int range) */

@@ -410,7 +410,7 @@ public class TermsReader implements Closeable
 
         public PostingsReader getPostingReader(long offset) throws IOException
         {
-            PostingsReader.BlocksSummary header = new PostingsReader.BlocksSummary(postingsSummaryInput, offset);
+            PostingsReader.BlocksSummary header = new PostingsReader.BlocksSummary(postingsSummaryInput, offset, readOrdinals(), postingsSummaryInput::close);
 
             return new PostingsReader(postingsInput, header, readFrequencies(), readOrdinals(), listener.postingListEventListener());
         }
@@ -619,6 +619,7 @@ public class TermsReader implements Closeable
         {
             var blocksSummary = new PostingsReader.BlocksSummary(postingsSummaryInput,
                                                                  postingsOffset,
+                                                                 readOrdinals(),
                                                                  PostingsReader.InputCloser.NOOP);
             return new PostingsReader(postingsInput,
                                       blocksSummary,
@@ -803,7 +804,7 @@ public class TermsReader implements Closeable
 
                     if (accepted)
                     {
-                        var summary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
+                        var summary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, readOrdinals(), PostingsReader.InputCloser.NOOP);
                         var currentReader = new PostingsReader(postingsInput, summary, readFrequencies(), readOrdinals(), listener.postingListEventListener(), PostingsReader.InputCloser.NOOP);
 
                         if (!currentReader.isEmpty())
@@ -900,7 +901,7 @@ public class TermsReader implements Closeable
         public PostingList postings() throws IOException
         {
             assert entry != null;
-            var blockSummary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
+            var blockSummary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, readOrdinals(), PostingsReader.InputCloser.NOOP);
             return new ScanningPostingsReader(postingsInput, blockSummary, readFrequencies(), readOrdinals());
         }
 
@@ -974,7 +975,7 @@ public class TermsReader implements Closeable
         public PostingList postings() throws IOException
         {
             assert entry != null;
-            var blockSummary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, PostingsReader.InputCloser.NOOP);
+            var blockSummary = new PostingsReader.BlocksSummary(postingsSummaryInput, entry.right, readOrdinals(), PostingsReader.InputCloser.NOOP);
             return new ScanningPostingsReader(postingsInput, blockSummary, readFrequencies(), readOrdinals());
         }
 

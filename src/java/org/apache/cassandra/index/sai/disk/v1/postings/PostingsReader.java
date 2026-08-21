@@ -84,7 +84,7 @@ public class PostingsReader implements OrdinalPostingList, PostingListWithOrdina
     @VisibleForTesting
     public PostingsReader(IndexInput input, long summaryOffset, boolean readFrequencies, boolean readOrdinals, QueryEventListener.PostingListEventListener listener) throws IOException
     {
-        this(input, new BlocksSummary(input, summaryOffset, InputCloser.NOOP), readFrequencies, readOrdinals, listener, InputCloser.NOOP);
+        this(input, new BlocksSummary(input, summaryOffset, readOrdinals, InputCloser.NOOP), readFrequencies, readOrdinals, listener, InputCloser.NOOP);
     }
 
     public PostingsReader(IndexInput input, BlocksSummary summary, QueryEventListener.PostingListEventListener listener) throws IOException
@@ -175,6 +175,12 @@ public class PostingsReader implements OrdinalPostingList, PostingListWithOrdina
     {
         final int blockEntries;
         final int numPostings;
+        /**
+         * Number of DISTINCT rows in the posting list: equal to {@link #numPostings} for ordinal-free lists,
+         * read from the summary for ordinal-bearing lists (whose postings are (rowId, ordinal) pairs with row
+         * ids repeated once per matching element — review round 2, m25).
+         */
+        final int distinctRowCount;
         final LongArray offsets;
         final LongArray maxValues;
 
@@ -187,6 +193,16 @@ public class PostingsReader implements OrdinalPostingList, PostingListWithOrdina
 
         public BlocksSummary(IndexInput input, long offset, InputCloser runOnClose) throws IOException
         {
+            this(input, offset, false, runOnClose);
+        }
+
+        /**
+         * @param hasOrdinals whether the summary was written for an ordinal-bearing posting list (the
+         * segment's {@code HAS_ORDINALS} flag, which also keys the posting layout): such summaries carry the
+         * distinct-row count after the posting count.
+         */
+        public BlocksSummary(IndexInput input, long offset, boolean hasOrdinals, InputCloser runOnClose) throws IOException
+        {
             this.runOnClose = runOnClose;
 
             input.seek(offset);
@@ -194,6 +210,7 @@ public class PostingsReader implements OrdinalPostingList, PostingListWithOrdina
             // This is the count of row ids in a single posting list. For now, a segment cannot have more than
             // Integer.MAX_VALUE row ids, so it is safe to use an int here.
             this.numPostings = input.readVInt();
+            this.distinctRowCount = hasOrdinals ? input.readVInt() : this.numPostings;
 
             final SeekingRandomAccessInput randomAccessInput = new SeekingRandomAccessInput(input);
             final int numBlocks = input.readVInt();
@@ -267,6 +284,16 @@ public class PostingsReader implements OrdinalPostingList, PostingListWithOrdina
     {
         listener.postingDecoded(postingsDecoded);
         runOnClose.close();
+    }
+
+    /**
+     * Number of DISTINCT rows in this posting list ({@code <= size()}): for ordinal-bearing lists, size()
+     * counts (rowId, ordinal) pairs while this counts rows — the quantity matching-row estimates need.
+     */
+    @Override
+    public int distinctRowCount()
+    {
+        return summary.distinctRowCount;
     }
 
     @Override
