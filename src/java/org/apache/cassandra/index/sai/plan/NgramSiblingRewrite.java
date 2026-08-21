@@ -100,6 +100,13 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  */
 public final class NgramSiblingRewrite
 {
+    /**
+     * Leading-literal length (in chars) at or above which an anchored LIKE pattern is left to the automaton
+     * seek-skipping path instead of the ngram sibling rewrite (see {@link #tryRewrite}). Heuristic, pending a
+     * cost model based on prefix selectivity.
+     */
+    static final int MIN_AUTOMATON_PRUNING_PREFIX_CHARS = 4;
+
     /** Token filters that are provably safe per-token content mappings (see the class javadoc, point 1). */
     private static final Set<String> SAFE_TOKEN_FILTERS = Set.of("lowercase", "asciifolding");
 
@@ -158,12 +165,26 @@ public final class NgramSiblingRewrite
             return null; // not valid UTF-8: leave it to the automaton path's own validation
         }
 
-        // Only fire where the automaton scan cannot skip: LIKE_CONTAINS/LIKE_MATCHES always start with an
-        // implicit or explicit any-string; a wildcard() pattern without a leading wildcard keeps the FU-1
-        // seek-skipping path, which prunes by prefix.
+        // Only fire where the automaton scan cannot skip. LIKE_CONTAINS is always any-string-leading. A
+        // wildcard() pattern without a leading wildcard keeps the FU-1 seek-skipping path, which prunes by
+        // prefix. LIKE_MATCHES patterns are NEVER any-string-leading (LikeRestriction#makeSpecific classifies
+        // the %-anchored shapes as PREFIX/SUFFIX/CONTAINS), so their automaton always starts with a literal
+        // segment the seek-skipping walk prunes by: rewrite only when that leading segment is too short to
+        // prune effectively, and never for fully literal patterns (an exact-term probe). The length cutoff is
+        // a heuristic pending cost-based selection: short shared prefixes (e.g. a 'sku' catalog prefix on
+        // every row) prune poorly, while a longer prefix typically narrows the dictionary walk to a handful
+        // of terms that beat a multi-gram postings intersection.
         if (e.operator() == Operator.WILDCARD
             && !(pattern.startsWith("*") || pattern.startsWith("?")))
             return null;
+        if (e.operator() == Operator.LIKE_MATCHES)
+        {
+            int firstWildcard = pattern.indexOf('%');
+            if (firstWildcard < 0)
+                return null; // fully literal: the automaton path is an exact-term probe
+            if (firstWildcard >= MIN_AUTOMATON_PRUNING_PREFIX_CHARS)
+                return null; // selective leading prefix: the seek-skipping walk wins
+        }
 
         IndexContext sibling = controller.ngramSiblingContextFor(e.column(), primary);
         if (sibling == null)

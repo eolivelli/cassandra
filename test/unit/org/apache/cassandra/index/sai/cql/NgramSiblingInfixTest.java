@@ -293,6 +293,14 @@ public class NgramSiblingInfixTest extends SAITester
             // prefix-only wildcard keeps the (prunable) automaton path: with the tiny budget it still succeeds
             // because the FU-1 seek-skipping prunes by prefix, proving the rewrite correctly did not fire
             assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v : wildcard('sku-c042-?')"), row(42));
+
+            // Regression tests (review round 2, M18): LIKE_MATCHES is never any-string-leading, so a pattern
+            // with a selective leading literal (>= MIN_AUTOMATON_PRUNING_PREFIX_CHARS) must keep the prunable
+            // automaton path — succeeding under the tiny budget proves the gram rewrite did not fire and the
+            // seek-skipping walk pruned by the prefix
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'sku-c042%%x'"), row(42));
+            // ... and a fully literal LIKE (no wildcard at all) is an exact-term probe, never gram-served
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE 'sku-c042-x'"), row(42));
         }
         finally
         {

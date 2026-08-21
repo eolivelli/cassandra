@@ -32,7 +32,7 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | M15 | FACET-1 + 474bb1c1da; `FacetScanExecutor` | Facet index resolution predicates omit `isIndexQueryable` → mid-build index silently undercounts. Fix: add to predicates (like metric join) + mid-build test. | FIXED — resolution failures also ship as marker rows instead of opaque replica throws (`review-fix(round2 M15)`) |
 | M16 | MIGRATION-1; parity suites | No Docker-availability guard → suites error (not skip) in Dockerless `ant test`. Fix: `Assume` on `DockerClientFactory.isDockerAvailable()`. | FIXED (`review-fix(round2 M16)`) |
 | M17 | review-fix(PERF-1); harness timeout parity | Server-side `cassandra.yaml` timeouts (2s/5s/10s) censor Cassandra's latency tail as errors while OpenSearch records successes → biased comparison. Fix: patch read/range/write/aggregation timeouts to the 60s client budget in `generateConf` + README disclosure. | FIXED (`review-fix(round2 M17)`) |
-| M18 | PERF-FU6; `NgramSiblingRewrite` | `LIKE_MATCHES` (never `%`-leading) always rewritten to gram intersection → selective-prefix/exact LIKE regress vs FU-1 seek-skipping; comment factually wrong. Fix: gate like WILDCARD (leading-literal pruning check) + test. | OPEN |
+| M18 | PERF-FU6; `NgramSiblingRewrite` | `LIKE_MATCHES` (never `%`-leading) always rewritten to gram intersection → selective-prefix/exact LIKE regress vs FU-1 seek-skipping; comment factually wrong. Fix: gate like WILDCARD (leading-literal pruning check) + test. | FIXED — fully literal patterns never rewritten; leading literal >= 4 chars keeps the automaton path (heuristic, cost model as follow-up) (`review-fix(round2 M18)`) |
 
 ## Minor
 
