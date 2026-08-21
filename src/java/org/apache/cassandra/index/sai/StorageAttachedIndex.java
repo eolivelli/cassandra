@@ -365,6 +365,13 @@ public class StorageAttachedIndex implements Index
                                                              target.path, target.column.name)
                                : TypeUtil.cellValueType(target.column, target.type);
 
+        // A field-path index whose terminal field is a vector would build a full ANN graph that no query can
+        // use: ANN/BOUNDED_ANN have no field-path syntax yet, and every other operator is rejected by
+        // IndexContext#supports for vector validators. Reject the DDL until ANN-on-path support exists.
+        if (target.hasPath() && type.isVector())
+            throw new InvalidRequestException(String.format("SAI indexes on vector fields of UDTs are not " +
+                                                            "supported (%s)", targetColumn));
+
         // Analyzers on collection field-path targets are not supported yet: keep the per-element extraction
         // simple until the analyzer-on-collection-path work lands.
         if (target.hasPath() && target.column.type.unwrap().isCollection() && isAnalyzed)

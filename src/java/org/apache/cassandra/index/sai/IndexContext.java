@@ -911,8 +911,10 @@ public class IndexContext
 
         // ANN is only supported against vectors.
         // BOUNDED_ANN is only supported against vectors with a Euclidean similarity function.
-        // Vector indexes only support ANN and BOUNDED_ANN
-        if (column.type instanceof VectorType)
+        // Vector indexes only support ANN and BOUNDED_ANN. Tested against the path-resolved validator, not the
+        // column type: a field-path index whose terminal field is a vector is a vector index too (the column
+        // itself is a UDT), and accepting e.g. EQ for it would fail at read time inside the vector searcher.
+        if (isVector())
             return op == Operator.ANN || (op == Operator.BOUNDED_ANN && hasEuclideanSimilarityFunc);
         if (op == Operator.ANN || op == Operator.BOUNDED_ANN)
             return false;

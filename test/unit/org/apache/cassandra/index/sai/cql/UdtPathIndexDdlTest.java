@@ -103,6 +103,25 @@ public class UdtPathIndexDdlTest extends SAITester
                                   "CREATE CUSTOM INDEX ON %s(address) USING 'StorageAttachedIndex'");
     }
 
+    /**
+     * Pins the vector-terminal rejection (review round 2, M13): CreateIndexStatement rejects vector terminals
+     * for field-path targets ("deferred" until ANN-on-path syntax exists), and both
+     * StorageAttachedIndex.validateOptions and IndexContext#supports (which now tests the path-resolved
+     * validator instead of the UDT column type for the vector-operator rules) back it up, so no ANN graph can
+     * ever be built for a field-path target nor an EQ query planned against one.
+     */
+    @Test
+    public void testVectorFieldRejected()
+    {
+        String type = createType("CREATE TYPE %s (name text, v vector<float, 3>)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, e frozen<" + type + ">)");
+        assertInvalidMessage("is not supported by SAI for field path indexes",
+                             "CREATE CUSTOM INDEX ON %s(e.v) USING 'StorageAttachedIndex'");
+        // ... while a non-vector field of the same UDT is indexable (explicit name: CQLTester's generated-name
+        // prediction doesn't understand path targets)
+        createIndex("CREATE CUSTOM INDEX idx_vec_ddl_name ON %s(e.name) USING 'StorageAttachedIndex'");
+    }
+
     @Test
     public void testUnknownFieldRejected()
     {
