@@ -1,0 +1,92 @@
+# Post-rebase review round 2 — findings ledger (2026-08-20)
+
+Per-commit review of the full `opensearch-catchup` branch (77 commits) after rebase onto
+`main-5.0` @ `783791f984`. Dimensions: concurrency, consistency, backward compatibility,
+performance, memory allocations/copies, locking. Every finding below must end in state
+**FIXED**, **ACCEPTED** (explicit sign-off), or **FOLLOW-UP** (tracked, deliberate deferral).
+
+## Critical
+
+| # | Where | Finding | State |
+|---|-------|---------|-------|
+| C1 | W3-T1; `IndexContext.supportsRangeAndPrefixQueries`, `Expression#add` | Literal RANGE on a `DESC` (reversed) clustering column returns wrong rows: bounds are swapped for `isReversedType()` but the literal trie stores raw un-reversed bytes. Reproduced end-to-end. Fix: exclude reversed validators from `supportsRangeAndPrefixQueries` (restores ALLOW FILTERING path); add DESC-clustering test. | OPEN |
+
+## Major
+
+| # | Where | Finding | State |
+|---|-------|---------|-------|
+| M1 | W2-T1/T2; `RowFilter` kinds `FIELD_PATH(5)`/`NESTED(6)` | Serialized to replicas with no messaging-version gate → rolling-upgrade reads fail opaquely; also squat on upstream ordinal range (fork convention is 100+). Fix: renumber to 101/102 + version-gate serialize with clean error (pattern of the `VERSION_DS_10` disjunction guard). Also covers unversioned FUZZY/REGEXP/WILDCARD/MATCH_ANY operator ids and `AggregationSpecification` kinds (documented POC caveat — gate serialize with clean error). | OPEN |
+| M2 | W2-T1/T2 + f924c15dce; `AlterTableStatement.RenameColumns` | `ALTER TABLE … RENAME` can create a column whose name collides with a stored field-path index target → index silently rebinds on restart (wrong results). Fix: hoist `validateIndexTargetsUnambiguous` into `RenameColumns.apply` + RENAME test. | OPEN |
+| M3 | W1-T1/T2 Mode R; `SinglePartitionReadQuery.Group.executeInternal` | Internal-path partition-restricted Mode R GROUP BY skips `postReconciliationProcessing` → rows folded in PK order → split groups / wrong counts. Fix: mirror `StorageProxy.readRegular`; guard `executeWithReadQuery`; add `WHERE pk = ?` Mode R test. | OPEN |
+| M4 | W1-T4 Mode P + FACET; `SelectStatement` WHERE gates | "Token-restrictions-only" validation walks only root-level `relations()`; parenthesized sub-trees bypass it → restrictions silently ignored (wrong results) or opaque replica error. One deep-walk helper for both gates + tests. | OPEN |
+| M5 | W1-T4; pushdown render path | Dynamic data masking bypassed: pushdown renders raw grouped-column values for users without UNMASK. Fix: reject mode `'index'` on masked grouped columns. | OPEN |
+| M6 | W1-T4; `prepareAggregationPushdown` | `SELECT *` accepted with zero outputs → `IndexOutOfBoundsException` at encode. Fix: reject empty selectables. | OPEN |
+| M7 | W1-T5; `TrieMemtableStage1` | Never tracks `minLocalDeletionTime` → exact staleness blind to memtable tombstones/TTL under `trie_stage1` (over-counts). Fix: override folding shard stats (like `TrieMemtable`) + treat untracked impls conservatively in `StalenessDetector` + `trie_stage1` test. | OPEN |
+| M8 | W1-T5; `StalenessDetector.Source` (memtable) | No per-key containment for memtables → any live memtable diverts every overlapping sstable posting → guardrail overflow; mode `'index'` fails out-of-the-box on large table + non-empty memtable. Fix: per-key `memtable.getPartition(key) != null` check (seqlock post-validation covers the race). | OPEN |
+| M9 | W3-T7; `PositionsWriter` | Per-segment term index (two `LongArrayList`s) not charged to `NamedMemoryLimiter` → unaccounted heap on high-cardinality segments. Fix: charge deltas like `ColumnValuesWriter`. | OPEN |
+| M10 | W3-T7; `ByteLimitedMaterializer.materializeTokens` | Delegation to the positions variant adds per-token `Integer` boxing + per-row garbage to every literal index compaction (positions discarded). Fix: allocation-free non-positions path. | OPEN |
+| M11 | W3-T2/T3; `max_term_size` enforcement | Memtable enforces per-token, sstable path per-raw-value + cumulative → same query changes answers after compaction. Fix: per-token on sstable path for analyzed indexes; keep large cumulative guard; `compact()` test. | OPEN |
+| M12 | W2-T7/T8; `StorageAttachedIndexQueryPlan.selectedIndexes` + `Operation.NestedNode` | Nested sub-predicate indexes not registered in the plan → queryability gate bypassed; building index silently drops rows. Fix: register every serving index + skip non-queryable contexts in `NestedNode.analyze`. | OPEN |
+| M13 | W2-T3/T4; `IndexContext.supports` | Vector rules gated on `column.type` not `validator` → vector field-path index accepted, EQ query accepted w/o ALLOW FILTERING, then replica-side crash. Fix: gate on validator + reject vector terminal types at DDL. | OPEN |
+| M14 | W3-T5; `Parser.g` pseudo-function predicate | Captures every unqualified `identifier(` after `:` → breaks `v : blobastext(...)`/UDFs; UDF named `any`/`all` silently changes meaning. USER DECISION: fix — restrict predicate to registered pseudo-function names. | OPEN |
+| M15 | FACET-1 + 474bb1c1da; `FacetScanExecutor` | Facet index resolution predicates omit `isIndexQueryable` → mid-build index silently undercounts. Fix: add to predicates (like metric join) + mid-build test. | OPEN |
+| M16 | MIGRATION-1; parity suites | No Docker-availability guard → suites error (not skip) in Dockerless `ant test`. Fix: `Assume` on `DockerClientFactory.isDockerAvailable()`. | OPEN |
+| M17 | review-fix(PERF-1); harness timeout parity | Server-side `cassandra.yaml` timeouts (2s/5s/10s) censor Cassandra's latency tail as errors while OpenSearch records successes → biased comparison. Fix: patch read/range/write/aggregation timeouts to the 60s client budget in `generateConf` + README disclosure. | OPEN |
+| M18 | PERF-FU6; `NgramSiblingRewrite` | `LIKE_MATCHES` (never `%`-leading) always rewritten to gram intersection → selective-prefix/exact LIKE regress vs FU-1 seek-skipping; comment factually wrong. Fix: gate like WILDCARD (leading-literal pruning check) + test. | OPEN |
+
+## Minor
+
+| # | Where | Finding | State |
+|---|-------|---------|-------|
+| m1 | W0; `V9OnDiskFormat.java` | DataStax header on new file (explicitly forbidden). Part of header sweep (m2). | OPEN |
+| m2 | branch-wide | New files carry ASF headers; project rule = IBM header. USER DECISION: sweep all new-branch files to IBM. Exception under review: `AutomatonSeeker.java` is a near-verbatim Lucene port — ASF header may be legally required there (flagged to user). | OPEN |
+| m3 | W3-T1; `TermsReader.RangeQuery` | Exact-term descent for exclusion offset performed before `hasNext` → wasted descent per empty segment. Defer until first match. | OPEN |
+| m4 | W3-T1; `RowFilter` analyzed slice/LIKE post-filter | Per-row `Stream` allocation; replace with plain loop. | OPEN |
+| m5 | W2-T1/T2; `RowFilter.walkFieldPath` | `TupleType.split` allocates full component array per hop per row (write + filter paths); also throws on stale-UDT extra components. Fix: forward-scan `readField` helper (slice once, lenient on trailing fields). | OPEN |
+| m6 | W2-T3/T4; `IndexContext.getValueOf` | Walks path from `column.type` instead of `fieldPathRoot` (latent CCE). Use `fieldPathRoot`. | OPEN |
+| m7 | W3-T2/T3; `IndexWriterConfig` | `max_term_size` accepted on fixed-width types → tiny cap silently empties index. Reject/validate vs `fixedSizeOf`. | OPEN |
+| m8 | W2-T7/T8; `FilterTree`/nested | Nested groups invisible to `sai_sstable_indexes_per_query` guardrail (count = 0). Count nested index expressions. | OPEN |
+| m9 | W2-T7/T8; `RowFilter.isSatisfiedByElement` | Re-splits element per sub-predicate. Split once, share components (with m5 helper). | OPEN |
+| m10 | W1-T5; options | `assume_immutable`+metrics can hit MAX_CONFLICT_ROWS error advising an option the parser rejects. Allow `max_conflict_rows` for any mode `'index'` staleness + reword. | OPEN |
+| m11 | W1-T5 perf notes | `GroupScanExecutor` clone-before-get on group key; `Analysis.sourceFor` linear scan → identity map; comment the memtable update-order invariant. | OPEN |
+| m12 | W3-T6/T8; `AutomatonQueries.accepts` | `getArray` copy per candidate row in post-filter. `ByteBuffer` overload + scratch `BytesRef`. | OPEN |
+| m13 | W3-T6; `TrieMemoryIndex` automaton scan | Memtable scan consumes shared expansions budget without seek-skipping → guardrail outcome flush-dependent. Drive memtable walk with `AutomatonSeeker`-style subtrie skips (or separate budget) + same-outcome-before/after-flush test. | OPEN |
+| m14 | W3-T6/T8; compile cache | `maximumSize(128)` unweighted; worst-case ~4MB/entry. Add weigher/maximumWeight. | OPEN |
+| m15 | W3-T7; `InvertedIndexWriter` ctor | 4th throwing acquisition leaks 3 open outputs on failure. Close partial set. | OPEN |
+| m16 | W3-T7; `PositionsReader.TermPositions` | Unbounded `nextPositions` over-consumption reads next term's data silently. Record count/end + throw. | OPEN |
+| m17 | W3-phrase; `PhraseQueries.matches` | Boxed maps over all doc tokens per row (also paid for verified rows). Filter to query tokens + primitive growth. | OPEN |
+| m18 | W3-phrase; `PhrasePostingList` | Catch-up postings materialize discarded `int[]`s. Add `skipPositions()`. | OPEN |
+| m19 | W3-phrase; `MAX_PHRASE_TOKENS` | Static-final capture vs "read at query time" javadoc; heterogeneous configs → replica read failure. Fix javadoc + uniform-cluster note (or clamp). | OPEN |
+| m20 | W3-T5; grammar | `v.field : any('x')` yields misleading "unknown function" error. Explicit rejection/support on field-path alternative. | OPEN |
+| m21 | FACET-1; `FacetReducer` | No bounds check on replica-supplied facet ordinal; null key cell → NPE. Range-check + non-null key (style of `rejectUnknownMarkerBits`). | OPEN |
+| m22 | FACET-2; `NumericFacetScan.spannedHistogramBuckets` | Consults live memtable instead of `analysis.shouldScanMemtable` → transient spurious `max_buckets` error. Gate on analysis. | OPEN |
+| m23 | FACET-2; tests | No `float` column coverage (width-4 branches untested). Add. | OPEN |
+| m24 | W2-N3b; `NestedIntersectionIterator` | No timeout checkpoint between emissions → zero-match scans unabortable. Checkpoint in loop. | OPEN |
+| m25 | W2-N3b; estimates | Key counts use expanded (rowId, ordinal) pairs → row estimates inflated by element multiplicity. Track/derive distinct-row counts for costing. | OPEN |
+| m26 | MIGRATION-2 + docs; `MIGRATION.md`/`STATUS.md` | False "build.xml lacks JDK 17 test-JVM args" claim. Reword. | OPEN |
+| m27 | PERF-1; `OpenSearchLauncher.exec` | stdout-then-stderr drain can deadlock on docker pull. `redirectErrorStream(true)`. | OPEN |
+| m28 | PERF-FU1; `TrieTermsDictionaryReader.skipTo` | Equal-key call re-yields the term, contradicting javadoc. Make equal-key a real no-op + test. | OPEN |
+| m29 | 07c1659d8c; `TextWorkload` | `max_term_size` raise inert via `IF NOT EXISTS` on pre-existing sibling. Detect option drift and drop/recreate. | OPEN |
+| m30 | 07c1659d8c; `CassandraClient.awaitIndexesBuilt` | Node-local `IndexInfo` polled via load-balanced session → multi-node gap. Document single-node contract (rig is single-node). | OPEN |
+| m31 | 3de937a917; `sai_group_by_rows` scope | Guardrail also applies to FACETS/Mode P partials but message/docs say Mode R. Generalize message + document scope. | OPEN |
+| m32 | f9fa78048f; rerun cliff | All-or-nothing `divertAll` rerun → racing write on large table = persistent MAX_CONFLICT_ROWS failure. Scope diversion to changed memtables' key ranges, or document the cliff. | OPEN |
+| m33 | docs; `PERF-10M-REPORT.md` | Broken cross-ref §6.3 → §5.3. | OPEN |
+| m34 | docs; perf-history `RUN.md` | Committed `/home/<user>` paths. Scrub to relative. | OPEN |
+| m35 | docs; `README.md` | Target 3.8.0 vs validated 3.6.0 — add reconciling note. | OPEN |
+
+## Note-level fixes (small, still required)
+
+| # | Where | Fix | State |
+|---|-------|-----|-------|
+| n1 | `SelectStatement` facet comment | "plus two synthetic columns" stale (up to three). | OPEN |
+| n2 | `Columns.deserialize` dropped-column fallback | Uses synthetic name instead of `sourceColumnName` (pre-existing `+:!score` quirk). 1-line fix. | OPEN |
+| n3 | `FacetScanExecutor` marker constants | Document shared bit value 16 across channels (don't-move-bits invariant). | OPEN |
+| n4 | `GroupMetrics.Partial` | Javadoc: merge/serialize/render mutate (flush); not thread-safe. | OPEN |
+| n5 | `GroupScanExecutor` batched scan | Comment the overflow-discard invariant near `endOfData()` returns. | OPEN |
+| n6 | `NgramSiblingRewrite` | Reuse one analyzer per rewrite; (optional) cross-pattern gram dedup. | OPEN |
+| n7 | facet scans | Facet paths lack the post-validation half of the memtable race fix — implement or document explicitly in STATUS.md. | OPEN |
+| n8 | `TrieMemoryIndex.updateWithOrdinals` | Comment the stale-ordinal false-positive-only behavior. | OPEN |
+| n9 | `SSTableIndexWriter`/`RAMStringIndexer` ordinals | Primitive `IntArrayList` end-to-end (avoid boxing + copies). | OPEN |
+| n10 | `VersionTest.testGaOrdering` | Assert against `ALL.get(0)` so future versions don't break it. | OPEN |
+| n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | OPEN |
+| n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | OPEN |
