@@ -97,11 +97,17 @@ public final class CassandraClient implements EngineClient
         for (String ddl : workload.cassandraSchema())
             session.execute(ddl);
         read = session.prepare("SELECT id FROM " + workload.qualifiedTable() + " WHERE id = ?");
+        verifyIndexOptions();
         awaitIndexesBuilt();
         awaitSearchable();
     }
 
     /**
+     * Single-node contract: {@code system."IndexInfo"} is node-local and this poll goes through the (load
+     * balanced) session, so on a multi-node cluster it would reflect only each poll's coordinator. The rig is
+     * single-node by design (the launcher configures one node, SimpleStrategy RF=1); if it ever grows nodes,
+     * this must poll every host individually.
+     * <p>
      * Blocks until every index the workload's DDL creates reports as BUILT. {@code CREATE CUSTOM INDEX IF NOT
      * EXISTS} over a table that already holds data (a corpus loaded before the index was added to the workload,
      * e.g. the FU-6b ngram sibling on a pre-FU6b corpus) triggers an ASYNC initial build, and until it completes
@@ -110,6 +116,70 @@ public final class CassandraClient implements EngineClient
      * measure the wrong path. {@code system."IndexInfo"} lists the BUILT indexes per keyspace (its
      * {@code table_name} column holds the keyspace name — see {@code SystemKeyspace.BuiltIndexes}).
      */
+    /**
+     * The workload DDL uses {@code CREATE CUSTOM INDEX IF NOT EXISTS}, so an index that already exists from a
+     * previous run silently keeps its OLD options — e.g. a raised {@code max_term_size} on the ngram sibling
+     * would be inert and could flip like-contains back to the automaton path without any signal. Fail fast
+     * when a live index's options differ from the workload's DDL for that index.
+     */
+    private void verifyIndexOptions() throws Exception
+    {
+        java.util.Map<String, String> expected = indexOptionsByName(workload.cassandraSchema());
+        if (expected.isEmpty())
+            return;
+        for (Row row : session.execute("SELECT index_name, options FROM system_schema.indexes WHERE keyspace_name = '"
+                                       + Workload.KEYSPACE + "' ALLOW FILTERING"))
+        {
+            String name = row.getString("index_name");
+            String ddl = expected.get(name);
+            if (ddl == null)
+                continue;
+            java.util.Map<String, String> live = row.getMap("options", String.class, String.class);
+            // compare only the options the DDL specifies (the server adds e.g. the class_name/target entries)
+            for (java.util.Map.Entry<String, String> option : parseDdlOptions(ddl).entrySet())
+            {
+                String liveValue = live.get(option.getKey());
+                if (!option.getValue().equals(liveValue))
+                    throw new IllegalStateException("Index " + name + " already exists with option '" + option.getKey()
+                                                    + "' = " + liveValue + " but the workload DDL wants " + option.getValue()
+                                                    + ". Drop the index (or the keyspace) and rerun: CREATE INDEX IF NOT"
+                                                    + " EXISTS does not update options.");
+            }
+        }
+    }
+
+    /** index name -> full DDL statement, for the workload's CREATE CUSTOM INDEX statements. */
+    private static java.util.Map<String, String> indexOptionsByName(List<String> schema)
+    {
+        java.util.Map<String, String> byName = new java.util.HashMap<>();
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile(
+            "CREATE\\s+CUSTOM\\s+INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(\\S+)\\s+ON\\s.*WITH\\s+OPTIONS",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+        for (String ddl : schema)
+        {
+            java.util.regex.Matcher m = p.matcher(ddl);
+            if (m.find())
+                byName.put(m.group(1), ddl);
+        }
+        return byName;
+    }
+
+    /** The scalar option values of a CREATE CUSTOM INDEX DDL ('max_term_size': '1MiB' -> max_term_size=1MiB). */
+    private static java.util.Map<String, String> parseDdlOptions(String ddl)
+    {
+        java.util.Map<String, String> options = new java.util.HashMap<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("'([a-z_0-9]+)'\\s*:\\s*'((?:[^'\\\\]|'')*)'").matcher(ddl);
+        while (m.find())
+        {
+            String key = m.group(1);
+            String value = m.group(2);
+            // skip nested json (the analyzer definition contains quoted keys too); only compare simple scalars
+            if (!value.contains("{") && !ddl.contains("\"" + key + "\""))
+                options.put(key, value);
+        }
+        return options;
+    }
+
     private void awaitIndexesBuilt() throws Exception
     {
         List<String> expected = indexNames(workload.cassandraSchema());

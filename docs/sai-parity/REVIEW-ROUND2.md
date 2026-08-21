@@ -64,10 +64,10 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m24 | W2-N3b; `NestedIntersectionIterator` | No timeout checkpoint between emissions → zero-match scans unabortable. Checkpoint in loop. | OPEN |
 | m25 | W2-N3b; estimates | Key counts use expanded (rowId, ordinal) pairs → row estimates inflated by element multiplicity. Track/derive distinct-row counts for costing. | OPEN |
 | m26 | MIGRATION-2 + docs; `MIGRATION.md`/`STATUS.md` | False "build.xml lacks JDK 17 test-JVM args" claim. Reword. | FIXED (`review-fix(round2 docs)`) |
-| m27 | PERF-1; `OpenSearchLauncher.exec` | stdout-then-stderr drain can deadlock on docker pull. `redirectErrorStream(true)`. | OPEN |
+| m27 | PERF-1; `OpenSearchLauncher.exec` | stdout-then-stderr drain can deadlock on docker pull. `redirectErrorStream(true)`. | FIXED (`review-fix(round2 perf-harness minors)`) |
 | m28 | PERF-FU1; `TrieTermsDictionaryReader.skipTo` | Equal-key call re-yields the term, contradicting javadoc. Make equal-key a real no-op + test. | OPEN |
-| m29 | 07c1659d8c; `TextWorkload` | `max_term_size` raise inert via `IF NOT EXISTS` on pre-existing sibling. Detect option drift and drop/recreate. | OPEN |
-| m30 | 07c1659d8c; `CassandraClient.awaitIndexesBuilt` | Node-local `IndexInfo` polled via load-balanced session → multi-node gap. Document single-node contract (rig is single-node). | OPEN |
+| m29 | 07c1659d8c; `TextWorkload` | `max_term_size` raise inert via `IF NOT EXISTS` on pre-existing sibling. Detect option drift and drop/recreate. | FIXED — setupSchema fails fast on drift with a drop-and-rerun instruction (`review-fix(round2 perf-harness minors)`) |
+| m30 | 07c1659d8c; `CassandraClient.awaitIndexesBuilt` | Node-local `IndexInfo` polled via load-balanced session → multi-node gap. Document single-node contract (rig is single-node). | FIXED (`review-fix(round2 perf-harness minors)`) |
 | m31 | 3de937a917; `sai_group_by_rows` scope | Guardrail also applies to FACETS/Mode P partials but message/docs say Mode R. Generalize message + document scope. | OPEN |
 | m32 | f9fa78048f; rerun cliff | All-or-nothing `divertAll` rerun → racing write on large table = persistent MAX_CONFLICT_ROWS failure. Scope diversion to changed memtables' key ranges, or document the cliff. | OPEN |
 | m33 | docs; `PERF-10M-REPORT.md` | Broken cross-ref §6.3 → §5.3. | FIXED (`review-fix(round2 docs)`) |

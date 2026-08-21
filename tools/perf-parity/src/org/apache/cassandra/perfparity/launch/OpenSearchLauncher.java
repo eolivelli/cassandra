@@ -139,7 +139,7 @@ public final class OpenSearchLauncher
         System.arraycopy(args, 0, cmd, 1, args.length);
         ExecResult r = exec(cmd);
         if (r.exitCode != 0)
-            throw new IllegalStateException("'" + String.join(" ", cmd) + "' failed (" + r.exitCode + "): " + r.stderr.trim());
+            throw new IllegalStateException("'" + String.join(" ", cmd) + "' failed (" + r.exitCode + "): " + r.stdout.trim());
         if (echo && !r.stdout.trim().isEmpty())
             System.out.println(r.stdout.trim());
     }
@@ -160,11 +160,14 @@ public final class OpenSearchLauncher
 
     private static ExecResult exec(String... cmd) throws Exception
     {
-        Process p = new ProcessBuilder(Arrays.asList(cmd)).start();
+        // Merge stderr into stdout: draining the streams sequentially can deadlock when the child fills the
+        // un-drained pipe first (e.g. 'docker run' pulling a missing image writes progress to stderr, which
+        // can exceed the OS pipe buffer while we block reading stdout to EOF). Interleaved ordering does not
+        // matter for any of our docker invocations.
+        Process p = new ProcessBuilder(Arrays.asList(cmd)).redirectErrorStream(true).start();
         String stdout = readAll(p.getInputStream());
-        String stderr = readAll(p.getErrorStream());
         int exit = p.waitFor();
-        return new ExecResult(exit, stdout, stderr);
+        return new ExecResult(exit, stdout, "");
     }
 
     private static String readAll(InputStream in) throws IOException
