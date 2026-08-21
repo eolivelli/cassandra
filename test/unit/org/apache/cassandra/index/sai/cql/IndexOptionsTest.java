@@ -129,6 +129,20 @@ public class IndexOptionsTest extends SAITester
         assertRows(execute("SELECT k FROM %s WHERE k = 1"), row(1));
     }
 
+    /**
+     * Regression test (review round 2, m7): on a fixed-encoding type every term has the same size, so a small
+     * cap would silently empty the index; the option is rejected at DDL time instead.
+     */
+    @Test
+    public void testMaxTermSizeRejectedOnFixedEncodingTypes()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, i int, vi varint, ip inet)");
+        for (String col : new String[]{ "i", "vi", "ip" })
+            assertInvalidMessage("fixed-size index encoding",
+                                 "CREATE CUSTOM INDEX ON %s(" + col + ") USING 'StorageAttachedIndex'" +
+                                 " WITH OPTIONS = { 'max_term_size': '2' }");
+    }
+
     @Test
     public void testMaxTermSizeAboveGlobalDefault() throws Throwable
     {

@@ -26,6 +26,9 @@ import com.google.common.annotations.VisibleForTesting;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.DecimalType;
+import org.apache.cassandra.db.marshal.InetAddressType;
+import org.apache.cassandra.db.marshal.IntegerType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.vector.VectorSourceModel;
@@ -538,6 +541,18 @@ public class IndexWriterConfig
                 throw new InvalidRequestException(String.format("The option '%s' is not supported on vector indexes (index %s): " +
                                                                 "the vector term size is fixed by the vector dimensions",
                                                                 MAX_TERM_SIZE, indexName));
+
+            // The option is an ignore_above analog for variable-length terms; on a type with a fixed index
+            // encoding every term has the same size, so a cap below it would silently drop every row (the
+            // index stays accepted, built and queryable, returning zero rows) and a cap above it is a no-op.
+            // varint/decimal/inet have variable value lengths but fixed-size index encodings.
+            AbstractType<?> unwrapped = type.unwrap();
+            if (unwrapped.isValueLengthFixed()
+                || unwrapped instanceof InetAddressType || unwrapped instanceof IntegerType || unwrapped instanceof DecimalType)
+                throw new InvalidRequestException(String.format("The option '%s' is only supported on types with " +
+                                                                "variable-length terms (index %s): type %s has a " +
+                                                                "fixed-size index encoding",
+                                                                MAX_TERM_SIZE, indexName, unwrapped.asCQL3Type()));
 
             String value = options.get(MAX_TERM_SIZE);
             maxTermSize = parseHumanReadableBytes(MAX_TERM_SIZE, value, indexName);
