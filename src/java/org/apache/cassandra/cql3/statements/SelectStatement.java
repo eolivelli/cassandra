@@ -696,6 +696,11 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         Objects.requireNonNull(query, "query");
         // Top-K needs the specific validation/CL-downgrade handling in getQuery, which this entry point bypasses.
         checkFalse(query.isTopK(), "Top-K queries are not supported by executeWithReadQuery");
+        // GROUP BY on an indexed non-PK column depends on the index-ordering top-k plan getQuery builds; with a
+        // caller-supplied non-top-k query the group maker would silently fold rows in whatever order the query
+        // yields, so fail loudly instead.
+        checkFalse(isAggregationByIndexedColumn(getAggregationSpec(options)),
+                   "GROUP BY on an indexed non-primary-key column is not supported by executeWithReadQuery");
 
         return execute(state, options, query, requestTime);
     }

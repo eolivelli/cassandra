@@ -255,10 +255,24 @@ public interface SinglePartitionReadQuery extends ReadQuery
             // Note that the only difference between the queries in a group must be the partition key on which
             // they applied.
             boolean enforceStrictLiveness = queries.get(0).metadata().enforceStrictLiveness();
-            return limits.filter(UnfilteredPartitionIterators.filter(executeLocally(controller, false), nowInSec),
+            // Like StorageProxy.readRegular, let the indexes do any post-reconciliation processing (e.g.
+            // reordering the rows by an indexed column) before the limits are applied: index-ordered queries
+            // (such as SAI GROUP BY on an indexed column) rely on it for correct results on this path too.
+            return limits.filter(postReconciliationProcessing(
+                                     UnfilteredPartitionIterators.filter(executeLocally(controller, false), nowInSec)),
                                  nowInSec,
                                  selectsFullPartitions,
                                  enforceStrictLiveness);
+        }
+
+        /**
+         * Hook for index post-processing of the reconciled results (e.g. reordering rows by an indexed column)
+         * before the limits are applied. Applied by both the distributed path ({@code StorageProxy.readRegular})
+         * and {@link #executeInternal}.
+         */
+        public PartitionIterator postReconciliationProcessing(PartitionIterator result)
+        {
+            return result;
         }
 
         public UnfilteredPartitionIterator executeLocally(ReadExecutionController executionController)

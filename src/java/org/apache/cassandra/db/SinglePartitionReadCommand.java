@@ -1367,6 +1367,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
             return StorageProxy.read(this, consistency, state, requestTime);
         }
 
+        @Override
         public PartitionIterator postReconciliationProcessing(PartitionIterator result)
         {
             return queries.isEmpty() ? result : queries.get(0).postReconciliationProcessing(result);

@@ -331,6 +331,43 @@ public class GroupByIndexedColumnTest extends SAITester
     }
 
     @Test
+    public void testPartitionRestrictedGroupBy()
+    {
+        // Regression test (review round 2, M3): a partition-restricted GROUP BY takes the
+        // SinglePartitionReadQuery.Group execution path, whose executeInternal used to skip
+        // postReconciliationProcessing — folding rows in primary-key order instead of grouped-column order
+        // and returning split groups with wrong counts. Rows interleave group values across clusterings so
+        // clustering order and grouped-column order disagree.
+        createTableAndIndexes();
+        List<TestRow> rows = new ArrayList<>();
+
+        insert(rows, 1, 1, "apple", 10);
+        insert(rows, 1, 2, "banana", 20);
+        insert(rows, 1, 3, "apple", 30);
+        insert(rows, 1, 4, "cherry", 5);
+        insert(rows, 1, 5, "banana", 7);
+        insert(rows, 2, 1, "apple", 40);
+        insert(rows, 2, 2, "date", 50);
+
+        for (int i = 0; i < 3; i++)
+        {
+            // single-partition restriction
+            assertRows(execute(AGGREGATION_QUERY + " WHERE pk = 1 GROUP BY category"),
+                       expectedGroups(rows, r -> r.pk == 1));
+            // a second partition, with groups overlapping partition 1's
+            // (pk IN (...) combined with indexed-column queries is rejected at prepare time, so a
+            // multi-command Group is not reachable for Mode R; single-partition Groups are.)
+            assertRows(execute(AGGREGATION_QUERY + " WHERE pk = 2 GROUP BY category"),
+                       expectedGroups(rows, r -> r.pk == 2));
+
+            if (i == 0)
+                flush();
+            else if (i == 1)
+                compact();
+        }
+    }
+
+    @Test
     public void testLimitAppliesToGroups()
     {
         createTableAndIndexes();
