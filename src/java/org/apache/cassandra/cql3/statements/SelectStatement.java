@@ -218,7 +218,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public static final String GROUP_BY_NON_PK_COLUMN_WITH_PER_PARTITION_LIMIT_ERROR =
         "PER PARTITION LIMIT is not allowed with group by on a non-primary-key column";
     public static final String GROUP_BY_NON_PK_COLUMN_INDEX_MISSING_ERROR =
-        "Group by on a non-primary-key column requires a SAI index on that column (has the index been dropped?)";
+        "Group by on a non-primary-key column requires a queryable SAI index on that column (the index may have " +
+        "been dropped, or its initial build may still be running)";
 
     public static final String AGGREGATION_OPTIONS_WITHOUT_INDEXED_GROUP_BY_ERROR =
         "aggregation_options can only be used with GROUP BY on a single SAI-indexed non-primary-key column";
@@ -820,7 +821,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (isAggregationPushdown(aggregationSpec))
             columnFilter = addSyntheticPushdownColumns(columnFilter, aggregationSpec);
 
-        // Facet queries similarly ship their partials in the facet bucket columns plus two synthetic columns
+        // Facet queries similarly ship their partials in the facet bucket columns plus synthetic columns
+        // (facet ordinal and count always; numeric bucket facets also add the +:!facet_key column)
         if (isFacets(aggregationSpec))
             columnFilter = addFacetColumns(columnFilter);
 

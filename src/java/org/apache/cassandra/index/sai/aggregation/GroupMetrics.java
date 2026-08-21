@@ -187,6 +187,12 @@ public final class GroupMetrics
     /**
      * The partial aggregate of one metric column over (a subset of the rows of) one group: non-null count, sum
      * (exact integer or Kahan-compensated double) and min/max raw values.
+     * <p>
+     * NOT thread-safe, and since the primitive-space fold (PERF-FU5) not even read-side: {@code merge},
+     * {@code serialize} and {@code renderMin}/{@code renderMax} all flush the encoded min/max state
+     * ({@code flushEncodedMinMax}), i.e. they MUTATE the partial (and {@code merge} mutates its argument too).
+     * All current uses are confined to a single scan/coordinator thread; a future caller sharing a Partial
+     * across threads for read-side rendering would introduce write races.
      */
     public static final class Partial
     {

@@ -213,6 +213,11 @@ public class TrieMemoryIndex extends MemoryIndex
             // Because an update can add and remove the same term, we collect the set of the seen PrimaryKeys
             // objects touched by the new values and pass it to the remover to prevent removing the PrimaryKey from
             // the PrimaryKeys object if it was updated during the add part of this update.
+            // NOTE (precision, not correctness): when the add phase touched a (term, PrimaryKeys) the remove
+            // phase skips it entirely, so the OLD element's ordinal stays recorded for that term — a stale
+            // ordinal that can only produce false POSITIVES in the per-element intersection, which the nested
+            // row post-filter removes. This mirrors the row-level update() semantics; it silently weakens the
+            // precision layer for overwrite-heavy rows but never their results.
             var seenPrimaryKeys = new HashSet<PrimaryKeys>();
             primaryKeysAccumulator.setSeenPrimaryKeys(seenPrimaryKeys);
             primaryKeysRemover.setSeenPrimaryKeys(seenPrimaryKeys);
@@ -295,6 +300,11 @@ public class TrieMemoryIndex extends MemoryIndex
             // Because an update can add and remove the same term, we collect the set of the seen PrimaryKeys
             // objects touched by the new values and pass it to the remover to prevent removing the PrimaryKey from
             // the PrimaryKeys object if it was updated during the add part of this update.
+            // NOTE (precision, not correctness): when the add phase touched a (term, PrimaryKeys) the remove
+            // phase skips it entirely, so the OLD element's ordinal stays recorded for that term — a stale
+            // ordinal that can only produce false POSITIVES in the per-element intersection, which the nested
+            // row post-filter removes. This mirrors the row-level update() semantics; it silently weakens the
+            // precision layer for overwrite-heavy rows but never their results.
             var seenPrimaryKeys = new HashSet<PrimaryKeys>();
             primaryKeysAccumulator.setSeenPrimaryKeys(seenPrimaryKeys);
             primaryKeysRemover.setSeenPrimaryKeys(seenPrimaryKeys);

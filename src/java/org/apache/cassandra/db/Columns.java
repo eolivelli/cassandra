@@ -587,8 +587,10 @@ public class Columns extends AbstractCollection<ColumnMetadata> implements Colle
                     ColumnMetadata sourceColumn = metadata.getColumn(sourceColumnName);
                     if (sourceColumn == null)
                     {
-                        // If we don't find the definition, it could be we have data for a dropped column
-                        sourceColumn = metadata.getDroppedColumn(name);
+                        // If we don't find the definition, it could be we have data for a dropped column.
+                        // Look up the SOURCE column's name: the synthetic name itself (+:!score etc.) never
+                        // appears in the dropped-columns map (long-standing quirk fixed in review round 2, n2).
+                        sourceColumn = metadata.getDroppedColumn(sourceColumnName);
                         if (sourceColumn == null)
                             throw new RuntimeException("Unknown column " + UTF8Type.instance.getString(name) + " during deserialization of " + metadata.keyspace + '.' + metadata.name);
                     }

@@ -1256,6 +1256,9 @@ public class GroupScanExecutor
                     // Once the sink this iterator feeds overflowed, the whole scan result is discarded for the
                     // MARKER_MAX_CONFLICT_ROWS_EXCEEDED failure: stop resolving postings (each one costs a
                     // primary key map lookup) instead of walking the remaining terms for nothing.
+                    // INVARIANT: every early endOfData() on overflow may drop buffered-but-unfolded rowIds;
+                    // that is only sound because an overflowed scan's whole result is discarded — never try to
+                    // salvage partial results on overflow.
                     if (conflicts != null && conflicts.overflowed || divertAll != null && divertAll.overflowed)
                         return endOfData();
                     queryContext.checkpoint();

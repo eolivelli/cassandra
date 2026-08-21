@@ -78,17 +78,17 @@ performance, memory allocations/copies, locking. Every finding below must end in
 
 | # | Where | Fix | State |
 |---|-------|-----|-------|
-| n1 | `SelectStatement` facet comment | "plus two synthetic columns" stale (up to three). | OPEN |
-| n2 | `Columns.deserialize` dropped-column fallback | Uses synthetic name instead of `sourceColumnName` (pre-existing `+:!score` quirk). 1-line fix. | OPEN |
-| n3 | `FacetScanExecutor` marker constants | Document shared bit value 16 across channels (don't-move-bits invariant). | OPEN |
-| n4 | `GroupMetrics.Partial` | Javadoc: merge/serialize/render mutate (flush); not thread-safe. | OPEN |
-| n5 | `GroupScanExecutor` batched scan | Comment the overflow-discard invariant near `endOfData()` returns. | OPEN |
+| n1 | `SelectStatement` facet comment | "plus two synthetic columns" stale (up to three). | FIXED (`review-fix(round2 notes-a)`) |
+| n2 | `Columns.deserialize` dropped-column fallback | Uses synthetic name instead of `sourceColumnName` (pre-existing `+:!score` quirk). 1-line fix. | FIXED (`review-fix(round2 notes-a)`) |
+| n3 | `FacetScanExecutor` marker constants | Document shared bit value 16 across channels (don't-move-bits invariant). | FIXED (`review-fix(round2 notes-a)`) |
+| n4 | `GroupMetrics.Partial` | Javadoc: merge/serialize/render mutate (flush); not thread-safe. | FIXED (`review-fix(round2 notes-a)`) |
+| n5 | `GroupScanExecutor` batched scan | Comment the overflow-discard invariant near `endOfData()` returns. | FIXED (`review-fix(round2 notes-a)`) |
 | n6 | `NgramSiblingRewrite` | Reuse one analyzer per rewrite; (optional) cross-pattern gram dedup. | OPEN |
 | n7 | facet scans | Facet paths lack the post-validation half of the memtable race fix — implement or document explicitly in STATUS.md. | OPEN |
-| n8 | `TrieMemoryIndex.updateWithOrdinals` | Comment the stale-ordinal false-positive-only behavior. | OPEN |
+| n8 | `TrieMemoryIndex.updateWithOrdinals` | Comment the stale-ordinal false-positive-only behavior. | FIXED (`review-fix(round2 notes-a)`) |
 | n9 | `SSTableIndexWriter`/`RAMStringIndexer` ordinals | Primitive `IntArrayList` end-to-end (avoid boxing + copies). | OPEN |
-| n10 | `VersionTest.testGaOrdering` | Assert against `ALL.get(0)` so future versions don't break it. | OPEN |
-| n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | OPEN |
+| n10 | `VersionTest.testGaOrdering` | Assert against `ALL.get(0)` so future versions don't break it. | FIXED — asserts only against versions preceding GA in ALL (`review-fix(round2 notes-a)`) |
+| n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | FIXED (`review-fix(round2 notes-a)`) |
 | n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | OPEN |
 
 ## Campaign state (paused 2026-08-21)

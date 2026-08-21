@@ -138,6 +138,12 @@ public class FacetScanExecutor
      * {@link GroupScanExecutor#MARKER_MAX_GROUPS_EXCEEDED} and
      * {@link GroupScanExecutor#MARKER_MAX_CONFLICT_ROWS_EXCEEDED}): the facet scans produced more buckets than
      * allowed by {@code max_buckets} and stopped.
+     * <p>
+     * NOTE: this deliberately reuses numeric value 16, which on the <em>group pushdown</em> channel means
+     * {@link GroupScanExecutor#MARKER_METRIC_COLUMN_VALUES_MISSING} — the two channels have independent bit
+     * spaces and each side's {@code KNOWN_MARKER_BITS}/version-skew guard interprets only its own. A bit must
+     * therefore NEVER move between channels (or be "unified" across them) without a protocol version bump:
+     * an old peer would silently reinterpret it as the other channel's meaning.
      */
     public static final long MARKER_MAX_BUCKETS_EXCEEDED = 16;
 

@@ -86,20 +86,29 @@ public class VersionTest
     @Test
     public void testGaOrdering()
     {
-        // GA is greater than every other registered version...
+        // GA is greater than every version registered before it. Asserted against the versions that precede
+        // it in the reverse-chronologically ordered ALL list (not against "all versions"), so this test does
+        // not need updating when a newer version is added after GA — the same convention testAfterMethod
+        // documents.
+        boolean seenGa = false;
         for (Version version : Version.ALL)
         {
             if (version == Version.GA)
+            {
+                seenGa = true;
                 continue;
-            assertTrue(Version.GA.after(version));
-            assertTrue(Version.GA.onOrAfter(version));
-            assertTrue(Version.GA.compareTo(version) > 0);
-            assertFalse(version.onOrAfter(Version.GA));
+            }
+            if (seenGa)
+            {
+                assertTrue(Version.GA.after(version));
+                assertTrue(Version.GA.onOrAfter(version));
+                assertTrue(Version.GA.compareTo(version) > 0);
+                assertFalse(version.onOrAfter(Version.GA));
+            }
         }
+        assertTrue(seenGa);
         assertTrue(Version.GA.after(Version.FA));
         assertTrue(Version.GA.onOrAfter(Version.GA));
-        // ...and is first in the reverse-chronologically ordered ALL list
-        assertEquals(Version.GA, Version.ALL.get(0));
     }
 
     @Test
