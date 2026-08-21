@@ -26,6 +26,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.SecondaryIndexManager;
@@ -229,6 +230,41 @@ public class NestedElementQueryTest extends SAITester
             indexManager.makeIndexQueryable(ageIndex, Index.Status.BUILD_SUCCEEDED);
         }
         assertRowsIgnoringOrder(execute(query), row(1), row(3));
+    }
+
+    /**
+     * Regression test (review round 2, m8): the per-sub-predicate index scans of a CONTAINS ELEMENT group
+     * used to be invisible to the sai_sstable_indexes_per_query guardrail (the nested FilterTree carried an
+     * empty expression map, so numSSTableIndexes() returned 0 and the guardrail never fired for this shape).
+     */
+    @Test
+    public void testNestedGroupCountsTowardsIndexGuardrail()
+    {
+        createPeopleTable("list<frozen<%s>>");
+        createPathIndexes("values(people).city", "values(people).age");
+        insertPeople("[]", NestedElementQueryTest::listLiteral);
+        flush();
+        execute("INSERT INTO %s (k, people) VALUES (100, [" + person("Paris", "75001", 30) + "])");
+        flush();
+        execute("INSERT INTO %s (k, people) VALUES (101, [" + person("Paris", "75001", 31) + "])");
+        flush();
+        // 2 sub-predicate indexes x 3 sstables = 6 referenced sstable indexes
+
+        int warnBefore = Guardrails.instance.getSaiSSTableIndexesPerQueryWarnThreshold();
+        int failBefore = Guardrails.instance.getSaiSSTableIndexesPerQueryFailThreshold();
+        Guardrails.instance.setSaiSSTableIndexesPerQueryThreshold(2, 3);
+        try
+        {
+            assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE people CONTAINS ELEMENT (city = 'Paris' AND age >= 30)"))
+                .hasMessageContaining("sai_sstable_indexes_per_query_fail_threshold");
+        }
+        finally
+        {
+            Guardrails.instance.setSaiSSTableIndexesPerQueryThreshold(warnBefore, failBefore);
+        }
+        // and with the guardrail back at its default the query works
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE people CONTAINS ELEMENT (city = 'Paris' AND age >= 30)"),
+                                row(1), row(3), row(100), row(101));
     }
 
     @Test

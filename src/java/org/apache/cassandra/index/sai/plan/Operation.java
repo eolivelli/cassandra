@@ -750,7 +750,10 @@ public class Operation
         @Override
         FilterTree filterTree()
         {
-            return new FilterTree(OperationType.AND, ArrayListMultimap.create(), Collections.singletonList(expression));
+            // The per-sub-predicate index scans are passed as index-only expressions so the referenced-indexes
+            // guardrail counts them; row evaluation goes exclusively through the nested expression itself.
+            return new FilterTree(OperationType.AND, ArrayListMultimap.create(),
+                                  Collections.singletonList(expression), indexExpressions);
         }
 
         @Override

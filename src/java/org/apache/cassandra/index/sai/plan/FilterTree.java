@@ -60,21 +60,38 @@ public class FilterTree
      */
     protected final List<RowFilter.NestedExpression> nestedExpressions;
 
+    /**
+     * Index scans that contribute to the referenced-indexes accounting ({@link #numSSTableIndexes()}) but not
+     * to row evaluation: nested element groups evaluate through {@link #nestedExpressions}, so their
+     * per-sub-predicate index scans would otherwise be invisible to the
+     * {@code sai_sstable_indexes_per_query} guardrail.
+     */
+    protected final List<Expression> indexOnlyExpressions;
+
     protected final List<FilterTree> children = new ArrayList<>();
 
     FilterTree(OperationType operation,
                ListMultimap<Operation.ExpressionKey, Expression> expressions)
     {
-        this(operation, expressions, Collections.emptyList());
+        this(operation, expressions, Collections.emptyList(), Collections.emptyList());
     }
 
     FilterTree(OperationType operation,
                ListMultimap<Operation.ExpressionKey, Expression> expressions,
                List<RowFilter.NestedExpression> nestedExpressions)
     {
+        this(operation, expressions, nestedExpressions, Collections.emptyList());
+    }
+
+    FilterTree(OperationType operation,
+               ListMultimap<Operation.ExpressionKey, Expression> expressions,
+               List<RowFilter.NestedExpression> nestedExpressions,
+               List<Expression> indexOnlyExpressions)
+    {
         this.op = operation;
         this.expressions = expressions;
         this.nestedExpressions = nestedExpressions;
+        this.indexOnlyExpressions = indexOnlyExpressions;
     }
 
     void addChild(FilterTree child)
@@ -196,6 +213,11 @@ public class FilterTree
             if (!expression.plannable())
                 continue;
             indexes.addAll(expression.context.getView().getIndexes());
+        }
+        for (Expression expression : indexOnlyExpressions)
+        {
+            if (expression.plannable())
+                indexes.addAll(expression.context.getView().getIndexes());
         }
         for (FilterTree child : children)
             child.sstableIndexes(indexes);
