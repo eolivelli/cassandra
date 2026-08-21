@@ -21,6 +21,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
 
 import org.apache.commons.lang3.mutable.MutableLong;
@@ -34,6 +35,7 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.PositionsWriter;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
 import org.apache.cassandra.index.sai.disk.v1.postings.PostingsWriter;
+import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
@@ -109,6 +111,16 @@ public class InvertedIndexWriter implements Closeable
      */
     public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions, boolean writeOrdinals) throws IOException
     {
+        this(components, writeFrequencies, writeDocLengths, writePositions, writeOrdinals, null);
+    }
+
+    /**
+     * @param limiter segment build memory limiter the {@link PositionsWriter} term index is charged to
+     *        ({@code null} on paths without one, e.g. memtable flush, which writes no positions)
+     */
+    public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions, boolean writeOrdinals,
+                               @Nullable NamedMemoryLimiter limiter) throws IOException
+    {
         this.termsDictionaryWriter = new TrieTermsDictionaryWriter(components);
         this.writeFrequencies = writeFrequencies;
         this.writeOrdinals = writeOrdinals;
@@ -117,7 +129,7 @@ public class InvertedIndexWriter implements Closeable
                                 ? new DocLengthsWriter(components)
                                 : null;
         this.positionsWriter = writePositions || components.expectedComponentsForVersion().contains(IndexComponentType.POSITIONS)
-                               ? new PositionsWriter(components, writePositions)
+                               ? new PositionsWriter(components, writePositions, limiter)
                                : null;
     }
 

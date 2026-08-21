@@ -48,6 +48,7 @@ import org.apache.cassandra.index.sai.disk.v1.postings.PostingsReader;
 import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
 import org.apache.cassandra.index.sai.disk.v1.trie.TrieTermsDictionaryReader;
 import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
+import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.index.sai.utils.SaiRandomizedTest;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
@@ -312,6 +313,42 @@ public class PositionsTest extends SaiRandomizedTest
         {
             SAICodecUtils.validate(input);
         }
+    }
+
+    /**
+     * Regression test (review round 2, M9): the on-heap term index (two longs per distinct term) must be
+     * charged to the segment build memory limiter while it accumulates, and fully released on close.
+     */
+    @Test
+    public void testTermIndexChargedToLimiter() throws Exception
+    {
+        IndexDescriptor indexDescriptor = newIndexDescriptor();
+        IndexContext indexContext = positionsIndexContext(newIndex());
+        IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
+        int termCount = randomIntBetween(50, 200);
+        List<ByteComparable.Preencoded> terms = new ArrayList<>(termCount);
+        int[][] rowIds = new int[termCount][];
+        int[][][] positions = new int[termCount][][];
+        for (int t = 0; t < termCount; t++)
+        {
+            String term = String.format("term%05d", t);
+            terms.add(components.onDiskFormat()
+                                .encodeForTrie(UTF8Type.instance.decompose(term), UTF8Type.instance)
+                                .preencode(TypeUtil.BYTE_COMPARABLE_VERSION));
+            rowIds[t] = new int[]{ t + 1 };
+            positions[t] = new int[][]{ { 0 } };
+        }
+
+        NamedMemoryLimiter limiter = new NamedMemoryLimiter(1L << 30, "PositionsTest");
+        try (InvertedIndexWriter writer = new InvertedIndexWriter(components, true, true, true, false, limiter))
+        {
+            Int2IntHashMap docLengths = new Int2IntHashMap(Integer.MIN_VALUE);
+            for (int t = 0; t < termCount; t++)
+                docLengths.put(rowIds[t][0], 1);
+            writer.writeAll(syntheticTerms(terms, rowIds, positions), docLengths);
+            assertEquals((long) termCount * PositionsWriter.TERM_INDEX_ENTRY_BYTES, limiter.currentBytesUsed());
+        }
+        assertEquals(0, limiter.currentBytesUsed());
     }
 
     private TermsIterator syntheticTerms(List<ByteComparable.Preencoded> terms, int[][] rowIds, int[][][] positions)

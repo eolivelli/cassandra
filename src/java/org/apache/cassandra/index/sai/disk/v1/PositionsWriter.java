@@ -23,10 +23,15 @@ import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.concurrent.NotThreadSafe;
 
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+
 import org.agrona.collections.LongArrayList;
 import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.PostingListWithPositions;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.io.IndexOutputWriter;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
@@ -93,11 +98,28 @@ public class PositionsWriter implements Closeable
     private long pendingTermStart = -1;
     private boolean completed = false;
 
+    /**
+     * The segment build memory limiter the on-heap term index (two longs per distinct term, accumulated from the
+     * first {@link #finishTerm} until {@link #close()}) is charged to, so a high-cardinality segment cannot grow
+     * unaccounted heap. {@code null} on paths without a limiter (memtable flush, which accumulates no term index
+     * anyway since it writes no positions, and tests).
+     */
+    @Nullable
+    private final NamedMemoryLimiter limiter;
+    /** Bytes currently charged to {@link #limiter} (tracked even without a limiter, for tests). */
+    private long chargedBytes = 0;
+
     public PositionsWriter(IndexComponents.ForWrite components, boolean hasPositions) throws IOException
+    {
+        this(components, hasPositions, null);
+    }
+
+    public PositionsWriter(IndexComponents.ForWrite components, boolean hasPositions, @Nullable NamedMemoryLimiter limiter) throws IOException
     {
         this.output = components.addOrGet(IndexComponentType.POSITIONS).openOutput(true);
         this.startOffset = output.getFilePointer();
         this.hasPositions = hasPositions;
+        this.limiter = limiter;
         SAICodecUtils.writeHeader(output);
     }
 
@@ -133,6 +155,11 @@ public class PositionsWriter implements Closeable
         termPostingsOffsets.add(postingsSummaryOffset);
         termPositionsOffsets.add(pendingTermStart);
         pendingTermStart = -1;
+        // Charge the term index growth (two longs per term; list capacity slack is bounded by 2x and released
+        // with the same total on close)
+        chargedBytes += TERM_INDEX_ENTRY_BYTES;
+        if (limiter != null)
+            limiter.increment(TERM_INDEX_ENTRY_BYTES);
     }
 
     /**
@@ -228,6 +255,21 @@ public class PositionsWriter implements Closeable
     @Override
     public void close() throws IOException
     {
-        output.close();
+        try
+        {
+            output.close();
+        }
+        finally
+        {
+            if (limiter != null && chargedBytes > 0)
+                limiter.decrement(chargedBytes);
+            chargedBytes = 0;
+        }
+    }
+
+    @VisibleForTesting
+    long chargedBytes()
+    {
+        return chargedBytes;
     }
 }

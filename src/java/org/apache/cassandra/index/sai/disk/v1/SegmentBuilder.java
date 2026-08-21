@@ -104,6 +104,12 @@ public abstract class SegmentBuilder
 
     // track memory usage for this segment so we can flush when it gets too big
     private final NamedMemoryLimiter limiter;
+
+    /** The segment build memory limiter, for subclasses charging additional build-time buffers. */
+    NamedMemoryLimiter limiter()
+    {
+        return limiter;
+    }
     long totalBytesAllocated;
     // when we're adding terms asynchronously, totalBytesAllocated will be an approximation and this tracks the exact size
     final LongAdder totalBytesAllocatedConcurrent = new LongAdder();
@@ -327,7 +333,8 @@ public abstract class SegmentBuilder
                                                                       writeFrequencies(),
                                                                       components.context().termFrequenciesEnabled(),
                                                                       writePositions(),
-                                                                      writeOrdinals()))
+                                                                      writeOrdinals(),
+                                                                      limiter()))
             {
                 TermsIterator termsWithPostings = ramIndexer.getTermsWithPostings(minTerm, maxTerm, byteComparableVersion);
                 var docLengths = ramIndexer.getDocLengths();
