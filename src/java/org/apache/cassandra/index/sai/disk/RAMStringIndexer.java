@@ -302,13 +302,11 @@ public class RAMStringIndexer
             if (rowOrdinals != null && rowOrdinals.size() > 1)
             {
                 // the element order is not guaranteed by the collection cell iteration, and the on-disk
-                // interleave requires ascending ordinals within a row
+                // interleave requires ascending ordinals within a row; sort the copied array and re-wrap it
+                // instead of rebuilding the list element by element
                 int[] sorted = rowOrdinals.toIntArray();
                 Arrays.sort(sorted);
-                IntArrayList sortedList = new IntArrayList();
-                for (int ordinal : sorted)
-                    sortedList.addInt(ordinal);
-                rowOrdinals = sortedList;
+                rowOrdinals.wrap(sorted, sorted.length);
             }
             slices.writePosting(termID, delta, frequencies.get(termID),
                                 termPositions == null ? null : termPositions.get(termID),

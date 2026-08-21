@@ -69,7 +69,7 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m29 | 07c1659d8c; `TextWorkload` | `max_term_size` raise inert via `IF NOT EXISTS` on pre-existing sibling. Detect option drift and drop/recreate. | FIXED — setupSchema fails fast on drift with a drop-and-rerun instruction (`review-fix(round2 perf-harness minors)`) |
 | m30 | 07c1659d8c; `CassandraClient.awaitIndexesBuilt` | Node-local `IndexInfo` polled via load-balanced session → multi-node gap. Document single-node contract (rig is single-node). | FIXED (`review-fix(round2 perf-harness minors)`) |
 | m31 | 3de937a917; `sai_group_by_rows` scope | Guardrail also applies to FACETS/Mode P partials but message/docs say Mode R. Generalize message + document scope. | FIXED (`review-fix(round2 m31)`) |
-| m32 | f9fa78048f; rerun cliff | All-or-nothing `divertAll` rerun → racing write on large table = persistent MAX_CONFLICT_ROWS failure. Scope diversion to changed memtables' key ranges, or document the cliff. | OPEN |
+| m32 | f9fa78048f; rerun cliff | All-or-nothing `divertAll` rerun → racing write on large table = persistent MAX_CONFLICT_ROWS failure. Scope diversion to changed memtables' key ranges, or document the cliff. | FOLLOW-UP — cliff documented in STATUS.md; scoped diversion is a correctness-sensitive rework of the exactness argument, pending user sign-off (`review-fix(round2 followups-doc)`) |
 | m33 | docs; `PERF-10M-REPORT.md` | Broken cross-ref §6.3 → §5.3. | FIXED (`review-fix(round2 docs)`) |
 | m34 | docs; perf-history `RUN.md` | Committed `/home/<user>` paths. Scrub to relative. | FIXED (`review-fix(round2 docs)`) |
 | m35 | docs; `README.md` | Target 3.8.0 vs validated 3.6.0 — add reconciling note. | FIXED (`review-fix(round2 docs)`) |
@@ -83,13 +83,13 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | n3 | `FacetScanExecutor` marker constants | Document shared bit value 16 across channels (don't-move-bits invariant). | FIXED (`review-fix(round2 notes-a)`) |
 | n4 | `GroupMetrics.Partial` | Javadoc: merge/serialize/render mutate (flush); not thread-safe. | FIXED (`review-fix(round2 notes-a)`) |
 | n5 | `GroupScanExecutor` batched scan | Comment the overflow-discard invariant near `endOfData()` returns. | FIXED (`review-fix(round2 notes-a)`) |
-| n6 | `NgramSiblingRewrite` | Reuse one analyzer per rewrite; (optional) cross-pattern gram dedup. | OPEN |
-| n7 | facet scans | Facet paths lack the post-validation half of the memtable race fix — implement or document explicitly in STATUS.md. | OPEN |
+| n6 | `NgramSiblingRewrite` | Reuse one analyzer per rewrite; (optional) cross-pattern gram dedup. | FIXED (analyzer reuse); cross-pattern dedup proposed ACCEPTED — rare shape, correctness already handled by the duplicate-expression key iterators (`review-fix(round2 notes-b)`) |
+| n7 | facet scans | Facet paths lack the post-validation half of the memtable race fix — implement or document explicitly in STATUS.md. | FOLLOW-UP — explicitly documented in STATUS.md; implementation pending user sign-off (`review-fix(round2 followups-doc)`) |
 | n8 | `TrieMemoryIndex.updateWithOrdinals` | Comment the stale-ordinal false-positive-only behavior. | FIXED (`review-fix(round2 notes-a)`) |
-| n9 | `SSTableIndexWriter`/`RAMStringIndexer` ordinals | Primitive `IntArrayList` end-to-end (avoid boxing + copies). | OPEN |
+| n9 | `SSTableIndexWriter`/`RAMStringIndexer` ordinals | Primitive `IntArrayList` end-to-end (avoid boxing + copies). | FIXED (`review-fix(round2 notes-b)`) |
 | n10 | `VersionTest.testGaOrdering` | Assert against `ALL.get(0)` so future versions don't break it. | FIXED — asserts only against versions preceding GA in ALL (`review-fix(round2 notes-a)`) |
 | n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | FIXED (`review-fix(round2 notes-a)`) |
-| n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | OPEN |
+| n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | FIXED (`review-fix(round2 notes-b)`) |
 
 ## Campaign state (paused 2026-08-21)
 

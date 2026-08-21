@@ -28,6 +28,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.plan.NgramSiblingRewrite;
@@ -249,6 +250,36 @@ public class NgramSiblingInfixTest extends SAITester
      * gram postings and the primary dictionary was never scanned (visited terms ~ 0). Ineligible shapes (no
      * gram-producing literal run) must keep failing, pinning the fallback.
      */
+    /**
+     * Regression test (review round 2, n12): the FILTER_ONLY pattern post-filter of a rewritten infix query
+     * contributes no index scan, so it must not count towards the sai_sstable_indexes_per_query guardrail —
+     * with a fail threshold equal to the sibling's sstable count (1), the rewritten query must pass (counting
+     * the unscanned primary too would make it 2 and abort).
+     */
+    @Test
+    public void testRewrittenQueryCountsOnlyScannedIndexes()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ngram_guardrail_pin ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = " +
+                    ELIGIBLE_SIBLING_OPTIONS);
+        for (int pk = 0; pk < 8; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("sku-c%03d-x", pk));
+        flush();
+
+        int warnBefore = Guardrails.instance.getSaiSSTableIndexesPerQueryWarnThreshold();
+        int failBefore = Guardrails.instance.getSaiSSTableIndexesPerQueryFailThreshold();
+        Guardrails.instance.setSaiSSTableIndexesPerQueryThreshold(1, 1);
+        try
+        {
+            assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v LIKE '%%c004-%%'"), row(4));
+        }
+        finally
+        {
+            Guardrails.instance.setSaiSSTableIndexesPerQueryThreshold(warnBefore, failBefore);
+        }
+    }
+
     @Test
     public void testPrimaryDictionaryNotScannedWithSibling()
     {

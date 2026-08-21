@@ -194,10 +194,12 @@ public final class NgramSiblingRewrite
         // longest produced grams are kept (any subset of the produced grams is a sound candidate filter, and the
         // longest grams are the most selective), then deduplicated across runs.
         LinkedHashSet<ByteBuffer> grams = new LinkedHashSet<>();
+        // One analyzer for the whole rewrite (reset per literal run, like the write path reuses one per row):
+        // creating a fresh Lucene token stream per run was per-'%'-segment setup garbage.
+        AbstractAnalyzer analyzer = sibling.getAnalyzerFactory().create();
         for (String run : literalRuns(e.operator(), pattern))
         {
             List<ByteBuffer> tokens = new ArrayList<>();
-            AbstractAnalyzer analyzer = sibling.getAnalyzerFactory().create();
             try
             {
                 analyzer.reset(ByteBuffer.wrap(run.getBytes(StandardCharsets.UTF_8)));

@@ -279,7 +279,8 @@ public class SSTableIndexWriter implements PerIndexWriter
     private boolean addTermsWithOrdinals(Iterator<ElementOrdinals.ValueWithOrdinal> values, PrimaryKey key, long sstableRowId) throws IOException
     {
         List<ByteBuffer> terms = new ArrayList<>();
-        List<Integer> ordinals = new ArrayList<>();
+        // primitive list: this runs per row during compaction of multi-element collections
+        org.agrona.collections.IntArrayList ordinals = new org.agrona.collections.IntArrayList();
         while (values.hasNext())
         {
             ElementOrdinals.ValueWithOrdinal value = values.next();
@@ -289,7 +290,7 @@ public class SSTableIndexWriter implements PerIndexWriter
             if (term.remaining() == 0 && TypeUtil.skipsEmptyValue(indexContext.getValidator()))
                 continue;
             terms.add(term);
-            ordinals.add(value.ordinal);
+            ordinals.addInt(value.ordinal);
         }
 
         if (terms.isEmpty())
@@ -305,9 +306,7 @@ public class SSTableIndexWriter implements PerIndexWriter
             currentBuilder = newSegmentBuilder(sstableRowId);
         }
 
-        int[] ordinalArray = new int[ordinals.size()];
-        for (int i = 0; i < ordinalArray.length; i++)
-            ordinalArray[i] = ordinals.get(i);
+        int[] ordinalArray = ordinals.toIntArray();
 
         long allocated = currentBuilder.addWithOrdinals(terms, ordinalArray, key, sstableRowId);
         limiter.increment(allocated);
