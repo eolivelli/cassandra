@@ -236,6 +236,52 @@ public class NumericFacetQueryTest extends SAITester
         assertRows(execute(query), expected.toArray(new Object[0][]));
     }
 
+    /**
+     * Float coverage (review round 2, m23): the 4-byte decode/monotonicity branches
+     * (NumericFacetFunction width == 4, float sortable-bits transform, float -> double widening across the
+     * scan/conflict paths) had no end-to-end coverage — a regression confined to the width-4 branches would
+     * have shipped green. Mirrors the double histogram/range/non-finite assertions on a float column.
+     */
+    @Test
+    public void testHistogramAndRangeFloat()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, rating float, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE CUSTOM INDEX ON %s(rating) USING 'StorageAttachedIndex'");
+        disableCompaction();
+
+        int pk = 0;
+        List<Double> ratings = new ArrayList<>();
+        for (float rating : new float[]{ -5.0f, -2.5f, -0.1f, 0.0f, 2.4f, 2.5f, 7.6f, 7.6f, 100.25f })
+        {
+            execute("INSERT INTO %s (pk, ck, rating) VALUES (?, 0, ?)", pk++, rating);
+            ratings.add((double) rating);
+        }
+        TreeMap<Double, Long> buckets = new TreeMap<>();
+        for (double rating : ratings)
+            buckets.merge(Math.floor(rating / 2.5) * 2.5, 1L, Long::sum);
+        List<Object[]> expected = new ArrayList<>();
+        expected.add(row("", null, (long) ratings.size()));
+        for (Map.Entry<Double, Long> bucket : buckets.entrySet())
+            expected.add(row("rating_h", Double.toString(bucket.getKey()), bucket.getValue()));
+
+        String query = "SELECT count(*) FROM %s FACET rating_h AS histogram(rating, 2.5) AGGREGATE (count(*))";
+        assertRows(execute(query), expected.toArray(new Object[0][]));
+        flush();
+        assertRows(execute(query), expected.toArray(new Object[0][]));
+
+        // range facet and non-finite floats through the same width-4 branches
+        execute("INSERT INTO %s (pk, ck, rating) VALUES (?, 0, NaN)", pk++);
+        execute("INSERT INTO %s (pk, ck, rating) VALUES (?, 0, Infinity)", pk++);
+        execute("INSERT INTO %s (pk, ck, rating) VALUES (?, 0, -Infinity)", pk++);
+        Object[][] expectedRange = { row("", null, 12L),
+                                     row("r", "0.0", 2L),   // [0.0, 2.5): 0.0, 2.4
+                                     row("r", "2.5", 6L) }; // [2.5, inf): 2.5, 7.6, 7.6, 100.25, Infinity, NaN
+        String range = "SELECT count(*) FROM %s FACET r AS range(rating, 0.0, 2.5) AGGREGATE (count(*))";
+        assertRows(execute(range), expectedRange);   // memtable + sstable mix
+        flush();
+        assertRows(execute(range), expectedRange);   // kd-tree path
+    }
+
     @Test
     public void testHistogramAndRangeWithNonFiniteDoubles()
     {

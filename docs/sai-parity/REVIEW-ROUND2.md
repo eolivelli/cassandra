@@ -58,9 +58,9 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m18 | W3-phrase; `PhrasePostingList` | Catch-up postings materialize discarded `int[]`s. Add `skipPositions()`. | FIXED — leapfrog catch-up skips position decode below the current bound (`review-fix(round2 m15-m16-m18)`) |
 | m19 | W3-phrase; `MAX_PHRASE_TOKENS` | Static-final capture vs "read at query time" javadoc; heterogeneous configs → replica read failure. Fix javadoc + uniform-cluster note (or clamp). | FIXED — javadocs corrected on both the constant and the property (`review-fix(round2 m17-m19)`) |
 | m20 | W3-T5; grammar | `v.field : any('x')` yields misleading "unknown function" error. Explicit rejection/support on field-path alternative. | FIXED with M14 (clear "not supported on UDT field paths" error) |
-| m21 | FACET-1; `FacetReducer` | No bounds check on replica-supplied facet ordinal; null key cell → NPE. Range-check + non-null key (style of `rejectUnknownMarkerBits`). | OPEN |
-| m22 | FACET-2; `NumericFacetScan.spannedHistogramBuckets` | Consults live memtable instead of `analysis.shouldScanMemtable` → transient spurious `max_buckets` error. Gate on analysis. | OPEN |
-| m23 | FACET-2; tests | No `float` column coverage (width-4 branches untested). Add. | OPEN |
+| m21 | FACET-1; `FacetReducer` | No bounds check on replica-supplied facet ordinal; null key cell → NPE. Range-check + non-null key (style of `rejectUnknownMarkerBits`). | FIXED (`review-fix(round2 facet minors)`) |
+| m22 | FACET-2; `NumericFacetScan.spannedHistogramBuckets` | Consults live memtable instead of `analysis.shouldScanMemtable` → transient spurious `max_buckets` error. Gate on analysis. | FIXED (`review-fix(round2 facet minors)`) |
+| m23 | FACET-2; tests | No `float` column coverage (width-4 branches untested). Add. | FIXED (`review-fix(round2 facet minors)`) |
 | m24 | W2-N3b; `NestedIntersectionIterator` | No timeout checkpoint between emissions → zero-match scans unabortable. Checkpoint in loop. | OPEN |
 | m25 | W2-N3b; estimates | Key counts use expanded (rowId, ordinal) pairs → row estimates inflated by element multiplicity. Track/derive distinct-row counts for costing. | OPEN |
 | m26 | MIGRATION-2 + docs; `MIGRATION.md`/`STATUS.md` | False "build.xml lacks JDK 17 test-JVM args" claim. Reword. | FIXED (`review-fix(round2 docs)`) |

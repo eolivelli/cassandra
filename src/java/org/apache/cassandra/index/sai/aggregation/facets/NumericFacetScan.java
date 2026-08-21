@@ -136,12 +136,16 @@ final class NumericFacetScan
      */
     static long spannedHistogramBuckets(NumericFacetFunction function,
                                         QueryView view,
+                                        StalenessDetector.Analysis analysis,
                                         AbstractBounds<PartitionPosition> keyRange)
     {
         long spanned = 0;
         for (MemtableIndex memtableIndex : view.memtableIndexes)
         {
-            if (!memtableIndex.isEmpty())
+            // Captured verdict, not a live isEmpty() re-check: the scan this pre-check guards uses
+            // Analysis#shouldScanMemtable, so consulting the live memtable here could reject the query on a
+            // racing write the scan itself is defined to skip (a transient spurious max_buckets error).
+            if (analysis.shouldScanMemtable(memtableIndex))
                 spanned = Math.max(spanned, function.spannedBuckets(memtableIndex.getMinTerm(), memtableIndex.getMaxTerm()));
         }
         for (SSTableIndex sstableIndex : view.sstableIndexes)

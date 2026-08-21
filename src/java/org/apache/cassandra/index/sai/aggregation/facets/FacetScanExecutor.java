@@ -263,7 +263,7 @@ public class FacetScanExecutor
                 // any scanning: the worst-case (dense) bucket span already breaching the budget fails cleanly with
                 // the same budget marker the coordinator turns into a clear error
                 if (function.kind() == NumericFacetFunction.Kind.HISTOGRAM
-                    && NumericFacetScan.spannedHistogramBuckets(function, view, keyRange) > maxBuckets)
+                    && NumericFacetScan.spannedHistogramBuckets(function, view, analysis, keyRange) > maxBuckets)
                 {
                     riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
                     break;

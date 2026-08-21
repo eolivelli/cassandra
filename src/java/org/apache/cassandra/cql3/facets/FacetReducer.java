@@ -152,11 +152,24 @@ public class FacetReducer
      * @param key the bucket key (bucket/min/max partials), or {@code null}
      * @param count the partial count (bucket/total/error-bound partials)
      */
+    public static final String INVALID_PARTIAL_ERROR =
+        "Invalid facet partial in a replica response (facet ordinal %d, key %s): likely a version-skewed " +
+        "replica; retry once the cluster is fully upgraded";
+
     @VisibleForTesting
     public void accumulate(int ordinalValue, ByteBuffer key, long count)
     {
+        // Replica-supplied values: range-check the facet ordinal and require a key for the key-bearing kinds
+        // before indexing local state, the same version-skew posture as rejectUnknownMarkerBits — a malformed
+        // partial must surface as a clear invalid-response error, not an IndexOutOfBounds/NPE server error.
         int facet = ordinalValue / FacetScanExecutor.KINDS_PER_FACET;
         int kind = ordinalValue % FacetScanExecutor.KINDS_PER_FACET;
+        if (ordinalValue < 0 || facet >= states.length)
+            throw invalidRequest(INVALID_PARTIAL_ERROR, ordinalValue, "-");
+        if (key == null && (kind == FacetScanExecutor.KIND_BUCKET
+                            || kind == FacetScanExecutor.KIND_MIN
+                            || kind == FacetScanExecutor.KIND_MAX))
+            throw invalidRequest(INVALID_PARTIAL_ERROR, ordinalValue, "null");
         FacetState state = states[facet];
         switch (kind)
         {
@@ -188,7 +201,7 @@ public class FacetReducer
                 state.errorBound += count;
                 break;
             default:
-                throw new IllegalStateException("Unknown facet partial kind " + kind + " in a facet query response");
+                throw invalidRequest(INVALID_PARTIAL_ERROR, ordinalValue, key == null ? "null" : "present");
         }
     }
 
