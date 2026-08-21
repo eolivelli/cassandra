@@ -53,7 +53,7 @@ design-relevant limits (post-mortem in §5.3) and were re-run searches-only afte
   Throughput shortfalls (achieved < target rate) are reported and are the honest saturation signal.
 - **Reset between engines/workloads**: `perf-parity cassandra|opensearch reset` wipes the data
   directory / removes the container, so every load starts cold.
-- **Aggregation extra phase**: after the mixed aggregation runs hit server limits (§6.3), Cassandra
+- **Aggregation extra phase**: after the mixed aggregation runs hit server limits (§5.3), Cassandra
   was re-run searches-only with server `read_request_timeout`/`range_request_timeout` raised to 60 s
   (an analytics-style config; default is 5 s/10 s) and after `nodetool flush` + major `nodetool compact`
   (66 s), which gives pushdown the provably-clean single-sstable view. OS numbers for aggregation are

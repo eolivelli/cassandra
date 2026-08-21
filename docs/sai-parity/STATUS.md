@@ -67,7 +67,7 @@ mismatch-degrade with deterministic e2e repro, iterator-assembly leak cleanup, o
 - Flush-produced segments carry no POSITIONS (compaction/rebuild adds them); phrase relies on post-filter fallback there.
 - FACET slice 1: partials ride the Stage-1 synthetic-row transport instead of the spec's dedicated verb pair (transport already proven; verb deferred to a later slice). Root `count(*)` is computed from the first facet's index scan, so rows with a null value in that column are not counted (no index entry). WHERE limited to token ranges; terms bucket columns limited to non-analyzed text/ascii SAI-indexed columns; CL ONE/LOCAL_ONE only; facet result metadata replaces the selection's metadata for the prepared statement.
 - FACET slice 2 (histogram/range): numeric bucket columns limited to int/bigint/timestamp/float/double (varint/decimal excluded: lossy index encodings); only `count(*)`/`count(col)` metrics; histogram `max_buckets` pre-validation is a conservative worst-case *span* check from min/max metadata (sparse data over a wide range is rejected even if its non-empty bucket count would fit); range bounds/intervals are numeric literals only (no timestamp literals — use epoch millis); bucket keys render as text lower bounds (`Double.toString` for float/double, epoch millis for timestamps).
-- Tests must run under JDK 22 (fork's build.xml lacks JDK 17 test-JVM args).
+- Tests on this branch were validated under JDK 22 (`ant testclasslist`); JDK 17 also has full test-JVM support in build.xml.
 
 ## Performance benchmark
 - `PERF-1` (d9c5185eb8 + review-fix 363574b832): `tools/perf-parity` harness — single-node Cassandra

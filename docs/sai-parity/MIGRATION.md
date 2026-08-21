@@ -583,5 +583,5 @@ its own singleton OpenSearch container and stops it on JVM exit):
 | [`OpenSearchAggregationParityTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchAggregationParityTest.java) | § Aggregations (3 cases) | `ant test -Dtest.name=OpenSearchAggregationParityTest` |
 | [`OpenSearchGapShowcaseTest`](../../test/unit/org/apache/cassandra/index/sai/migration/OpenSearchGapShowcaseTest.java) | § What does NOT translate (8 cases) | `ant test -Dtest.name=OpenSearchGapShowcaseTest` |
 
-Tests must run under JDK 22 (this fork's `build.xml` lacks JDK 17 test-JVM args) and need a local Docker daemon
+Tests were validated under JDK 22 (JDK 17 also has full test-JVM support in `build.xml`) and need a local Docker daemon
 with the pinned `opensearchproject/opensearch:3.6.0` image present.

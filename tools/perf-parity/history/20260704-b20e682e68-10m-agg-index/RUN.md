@@ -26,7 +26,7 @@
 - **compact**: `1`
 - **server-timeouts-ms**: `60000`
 - **JVM_EXTRA_OPTS**: `-Dcassandra.sai.latest.version=ga -Dcassandra.sai.max_automaton_expansions=50000000`
-- **JAVA_HOME**: `/home/eolivelli/.sdkman/candidates/java/22.0.2-oracle`
+- **JAVA_HOME**: `$SDKMAN_CANDIDATES/java/22.0.2-oracle`
 
 ## Environment
 
@@ -71,15 +71,15 @@ cassandra aggregation data-bytes-after-run 1793228776
 ### Exact commands issued
 
 ```
-/home/eolivelli/dev/cassandra/tools/bin/perf-parity cassandra reset
+tools/bin/perf-parity cassandra reset
 read_request_timeout: 60000ms
 range_request_timeout: 60000ms
-/home/eolivelli/dev/cassandra/tools/bin/perf-parity cassandra start --heap 4G
-/home/eolivelli/dev/cassandra/tools/bin/perf-parity load --engine cassandra --workload aggregation --rows 10000000 --rate 5000 --threads 8 --seed 42 --report /home/eolivelli/dev/cassandra/build/perf-reports/20260704-fu-validation-agg
-/home/eolivelli/dev/cassandra/bin/nodetool flush perfparity
-/home/eolivelli/dev/cassandra/bin/nodetool compact perfparity
-/home/eolivelli/dev/cassandra/tools/bin/perf-parity run --engine cassandra --workload aggregation --rows 10000000 --mix searches=100 --rate 20 --threads 8 --duration 600 --warmup 60 --seed 42 --cassandra-aggregation-mode index --report /home/eolivelli/dev/cassandra/build/perf-reports/20260704-fu-validation-agg
-/home/eolivelli/dev/cassandra/tools/bin/perf-parity cassandra reset
+tools/bin/perf-parity cassandra start --heap 4G
+tools/bin/perf-parity load --engine cassandra --workload aggregation --rows 10000000 --rate 5000 --threads 8 --seed 42 --report build/perf-reports/20260704-fu-validation-agg
+bin/nodetool flush perfparity
+bin/nodetool compact perfparity
+tools/bin/perf-parity run --engine cassandra --workload aggregation --rows 10000000 --mix searches=100 --rate 20 --threads 8 --duration 600 --warmup 60 --seed 42 --cassandra-aggregation-mode index --report build/perf-reports/20260704-fu-validation-agg
+tools/bin/perf-parity cassandra reset
 ```
 
 ## Comparison with previous run

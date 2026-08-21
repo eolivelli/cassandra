@@ -8,6 +8,8 @@ This repo is a fork of Apache Cassandra 5 (DataStax HCD/CNDB lineage) whose SAI 
 beyond OSS Cassandra: Lucene 9.8.0 analyzers, `:`/MATCH operator, BM25 relevance ordering, JVector-based ANN with
 hybrid search, and a cost-based query planner (`src/java/org/apache/cassandra/index/sai/plan/Plan.java`). The goal
 of this effort is for SAI+Analyzers to catch up with OpenSearch (v3.8.0 on Lucene 10.5.0) in three areas:
+(note: the parity tests and benchmarks in this tree were validated against the pinned OpenSearch **3.6.0**
+image — 3.8.0 is the roadmap target, not the version the claims were verified on)
 **per-column indexing**, **nested data structures**, and **aggregation queries**.
 
 Decisions:
