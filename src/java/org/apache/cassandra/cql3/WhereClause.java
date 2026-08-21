@@ -544,7 +544,11 @@ public final class WhereClause
         @Override
         public boolean exists(Predicate<ExpressionElement> f)
         {
-            return f.test(this) || children.stream().anyMatch(f);
+            // Recurse into the children rather than merely testing them, per the contract ("any of the
+            // expression tree nodes"): a predicate match nested inside a parenthesized sub-expression
+            // (e.g. a custom index expression, or a non-token relation checked by the SAI aggregation
+            // pushdown gates) must be found at any depth.
+            return f.test(this) || children.stream().anyMatch(c -> c.exists(f));
         }
 
         @Override

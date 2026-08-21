@@ -621,6 +621,12 @@ public class FacetQueryTest extends SAITester
         assertThatThrownBy(() -> execute("SELECT count(*) FROM %s WHERE pk = 1 FACET f AS terms(brand, 5) AGGREGATE (count(*))"))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessage(SelectStatement.FACET_RESTRICTIONS_ERROR);
+        // ... including restrictions nested inside a parenthesized sub-expression (review round 2, M4): the
+        // facet scan never consults the row filter, so an unvalidated restriction would be silently ignored
+        assertThatThrownBy(() -> execute("SELECT count(*) FROM %s WHERE token(pk) > token(1) AND (vendor = 'v' AND tag = 't') " +
+                                         "FACET f AS terms(brand, 5) AGGREGATE (count(*))"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage(SelectStatement.FACET_RESTRICTIONS_ERROR);
 
         // Facet-inapplicable aggregation options
         assertThatThrownBy(() -> execute(BRANDS_QUERY + " WITH aggregation_options = {'mode':'index'}"))

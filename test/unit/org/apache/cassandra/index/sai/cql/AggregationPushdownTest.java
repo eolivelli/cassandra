@@ -29,6 +29,7 @@ import java.util.function.Predicate;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.CQLStatement;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -558,6 +559,63 @@ public class AggregationPushdownTest extends SAITester
         assertThatThrownBy(() -> execute("SELECT JSON category, count(*) FROM %s GROUP BY category" + MODE_INDEX))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining(SelectStatement.AGGREGATION_PUSHDOWN_JSON_ERROR);
+    }
+
+    @Test
+    public void testValidationHardening()
+    {
+        // Regression tests (review round 2, M4/M5/M6): validation gaps in prepareAggregationPushdown
+        createTableAndIndexes();
+        execute("INSERT INTO %s (pk, ck, category, vendor, price) VALUES (0, 0, 'a', 'v1', 1)");
+
+        // M4: restrictions nested inside a parenthesized sub-expression must not escape the
+        // token-restrictions-only gate (the pushdown scan never consults the row filter)
+        assertThatThrownBy(() -> execute(SELECTION +
+                                         " WHERE token(pk) > token(0) AND (vendor = 'v1' AND price = 1)" +
+                                         " GROUP BY category" + MODE_INDEX))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining(SelectStatement.AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
+        assertThatThrownBy(() -> execute(SELECTION +
+                                         " WHERE (pk = 1 AND ck = 1) AND (vendor = 'v1' AND price = 1)" +
+                                         " GROUP BY category" + MODE_INDEX))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining(SelectStatement.AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
+
+        // M6: SELECT * has an empty selectables list and must be rejected, not accepted with zero outputs
+        assertThatThrownBy(() -> execute("SELECT * FROM %s GROUP BY category" + MODE_INDEX))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("mode 'index' only supports");
+    }
+
+    @Test
+    public void testMaskedColumnsRejected()
+    {
+        // Regression test (review round 2, M5): the pushdown render path bypasses the selectors that apply
+        // dynamic data masking, so masked grouped/metric columns must be rejected for mode 'index'
+        DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
+        try
+        {
+            createTableAndIndexes();
+            execute("INSERT INTO %s (pk, ck, category, vendor, price) VALUES (0, 0, 'a', 'v1', 1)");
+
+            alterTable("ALTER TABLE %s ALTER category MASKED WITH mask_inner(1, null)");
+            assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category" + MODE_INDEX))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("masked column");
+            alterTable("ALTER TABLE %s ALTER category DROP MASKED");
+
+            // sanity: unmasked works again
+            assertRows(execute(SELECTION + " GROUP BY category" + MODE_INDEX), row("a", 1L, 1L, "a", "a"));
+
+            alterTable("ALTER TABLE %s ALTER price MASKED WITH mask_default()");
+            assertThatThrownBy(() -> execute("SELECT category, sum(price) FROM %s GROUP BY category" + MODE_INDEX))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("masked column");
+        }
+        finally
+        {
+            DatabaseDescriptor.setDynamicDataMaskingEnabled(false);
+        }
     }
 
     @Test

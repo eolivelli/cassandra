@@ -248,6 +248,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public static final String AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR =
         "aggregation_options mode 'index' does not support WHERE restrictions other than token range restrictions " +
         "on the partition key; use mode 'rows' for restricted queries";
+    public static final String AGGREGATION_PUSHDOWN_MASKED_COLUMN_ERROR =
+        "aggregation_options mode 'index' is not supported on masked column %s: the pushdown path renders values " +
+        "straight from the index partials, bypassing dynamic data masking. Use mode 'rows'";
     public static final String AGGREGATION_PUSHDOWN_JSON_ERROR =
         "aggregation_options mode 'index' is not supported with SELECT JSON; use mode 'rows'";
     public static final String AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR =
@@ -272,6 +275,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public static final String FACET_RESTRICTIONS_ERROR =
         "FACET clauses do not support WHERE restrictions other than token range restrictions on the partition key " +
         "in this version";
+    public static final String FACET_MASKED_COLUMN_ERROR =
+        "FACET is not supported on masked column %s: facet buckets render values straight from the index partials, " +
+        "bypassing dynamic data masking";
     public static final String FACET_CL_ERROR =
         "FACET queries can only be run at consistency level ONE/LOCAL_ONE/NODE_LOCAL (partial facet buckets " +
         "computed from the index cannot be reconciled across replicas). Consistency level %s was requested.";
@@ -2054,11 +2060,15 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
                 // Same WHERE restrictions as Stage 1 "Mode P" pushdown: only token range restrictions on the
                 // partition key (intersecting arbitrary index filters with the facet scans is a later slice).
-                checkFalse(whereClause.containsCustomExpressions(), FACET_RESTRICTIONS_ERROR);
-                for (Relation relation : whereClause.root().relations())
-                    checkTrue(relation.onToken(), FACET_RESTRICTIONS_ERROR);
+                checkTokenOnlyRestrictions(FACET_RESTRICTIONS_ERROR);
 
                 facetPlan = FacetQueryPlan.prepare(table, indexRegistry, indexHints, facets, selectables, aggregationOptions);
+
+                // Facet buckets render values straight from the index partials, bypassing the selectors that
+                // apply dynamic data masking, so masked bucket columns must not be readable through facets.
+                for (org.apache.cassandra.cql3.facets.FacetSpec facetSpec : facetPlan.facets())
+                    checkFalse(facetSpec.bucketColumn.isMasked(),
+                               FACET_MASKED_COLUMN_ERROR, facetSpec.bucketColumn.name.toCQLString());
 
                 // Ride the Stage-1 index-ordering machinery: internally order the query by the first facet's
                 // bucket column, so the SAI query plan is selected (making the query top-k, single page) and
@@ -2488,6 +2498,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
          *   <li>no {@code SELECT JSON}.</li>
          * </ul>
          */
+        /**
+         * Rejects any WHERE restriction other than token range restrictions on the partition key, walking the
+         * whole expression tree: relations nested inside parenthesized sub-expressions must not escape this
+         * gate, since the pushdown/facet executors read only the command's token range and never consult the
+         * row filter — an unvalidated restriction would be silently ignored, not applied.
+         */
+        private void checkTokenOnlyRestrictions(String error)
+        {
+            checkFalse(whereClause.containsCustomExpressions(), error);
+            checkFalse(whereClause.root().exists(e -> e instanceof WhereClause.RelationElement
+                                                      && !((WhereClause.RelationElement) e).relations().get(0).onToken()),
+                       error);
+        }
+
         private AggregationPushdownPlan prepareAggregationPushdown(ColumnMetadata groupedColumn,
                                                                    List<Selectable> selectables,
                                                                    AggregationOptions aggregationOptions,
@@ -2499,9 +2523,17 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             checkTrue(TypeUtil.isLiteral(groupedColumn.type) && !TypeUtil.isComposite(groupedColumn.type),
                       AGGREGATION_PUSHDOWN_NON_LITERAL_ERROR, groupedColumn.name.toCQLString());
 
-            checkFalse(whereClause.containsCustomExpressions(), AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
-            for (Relation relation : whereClause.root().relations())
-                checkTrue(relation.onToken(), AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
+            // The pushdown path renders the grouped column straight from the reduced partials, bypassing the
+            // selectors that apply dynamic data masking, so a masked grouped column must not be readable
+            // through it (min/max/count of the grouped column would leak the same way).
+            checkFalse(groupedColumn.isMasked(),
+                       AGGREGATION_PUSHDOWN_MASKED_COLUMN_ERROR, groupedColumn.name.toCQLString());
+
+            checkTokenOnlyRestrictions(AGGREGATION_PUSHDOWN_RESTRICTIONS_ERROR);
+
+            // A wildcard SELECT * has an empty selectables list; accepting it would produce zero pushdown
+            // outputs against a result metadata of one column per table column, failing at encode time.
+            checkFalse(selectables.isEmpty(), AGGREGATION_PUSHDOWN_UNSUPPORTED_SELECTION_ERROR, "*");
 
             List<AggregationPushdownPlan.Output> outputs = new ArrayList<>(selectables.size());
             List<ColumnMetadata> metricColumns = new ArrayList<>();
@@ -2604,6 +2636,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             if (!metricColumn.isRegular())
                 throw invalidRequest(AGGREGATION_PUSHDOWN_METRIC_NON_REGULAR_ERROR,
                                      selectable, metricColumn.name.toCQLString());
+
+            // Metric partials (min/max carry raw values) are rendered without the masking selectors as well.
+            checkFalse(metricColumn.isMasked(),
+                       AGGREGATION_PUSHDOWN_MASKED_COLUMN_ERROR, metricColumn.name.toCQLString());
 
             // The metric column values are read from the COLUMN_VALUES forward index of the column's own SAI index,
             // so it must have one satisfying the writer's eligibility predicate (numeric non-collection types whose
