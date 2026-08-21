@@ -1113,7 +1113,12 @@ public class RowFilter
                 List<ByteBuffer> indexedTokens = analyzer.indexedTokens(foundValue);
                 for (ByteBuffer queriedToken : analyzer.queriedTokens())
                 {
-                    if (indexedTokens.stream().noneMatch(indexedToken -> operator.isSatisfiedBy(type, indexedToken, queriedToken)))
+                    // plain indexed loop: this runs per candidate row (including replica filtering
+                    // protection), where a Stream + spliterator + capturing lambda per token is pure garbage
+                    boolean satisfied = false;
+                    for (int i = 0; i < indexedTokens.size() && !satisfied; i++)
+                        satisfied = operator.isSatisfiedBy(type, indexedTokens.get(i), queriedToken);
+                    if (!satisfied)
                         return false;
                 }
                 return true;

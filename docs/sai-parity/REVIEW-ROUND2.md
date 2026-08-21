@@ -40,8 +40,8 @@ performance, memory allocations/copies, locking. Every finding below must end in
 |---|-------|---------|-------|
 | m1 | W0; `V9OnDiskFormat.java` | DataStax header on new file (explicitly forbidden). Part of header sweep (m2). | FIXED (`review-fix(round2 m1-m2)`) |
 | m2 | branch-wide | New files carry ASF headers; project rule = IBM header. USER DECISION: sweep all new-branch files to IBM. Exception under review: `AutomatonSeeker.java` is a near-verbatim Lucene port — ASF header may be legally required there (flagged to user). | FIXED — 99 files swept to IBM; `AutomatonSeeker.java` deliberately keeps the ASF header as a Lucene derivative (correct attribution for ASF-licensed source); flagged to the user (`review-fix(round2 m1-m2)`) |
-| m3 | W3-T1; `TermsReader.RangeQuery` | Exact-term descent for exclusion offset performed before `hasNext` → wasted descent per empty segment. Defer until first match. | OPEN |
-| m4 | W3-T1; `RowFilter` analyzed slice/LIKE post-filter | Per-row `Stream` allocation; replace with plain loop. | OPEN |
+| m3 | W3-T1; `TermsReader.RangeQuery` | Exact-term descent for exclusion offset performed before `hasNext` → wasted descent per empty segment. Defer until first match. | FIXED (`review-fix(round2 m3-m4)`) |
+| m4 | W3-T1; `RowFilter` analyzed slice/LIKE post-filter | Per-row `Stream` allocation; replace with plain loop. | FIXED (`review-fix(round2 m3-m4)`) |
 | m5 | W2-T1/T2; `RowFilter.walkFieldPath` | `TupleType.split` allocates full component array per hop per row (write + filter paths); also throws on stale-UDT extra components. Fix: forward-scan `readField` helper (slice once, lenient on trailing fields). | OPEN |
 | m6 | W2-T3/T4; `IndexContext.getValueOf` | Walks path from `column.type` instead of `fieldPathRoot` (latent CCE). Use `fieldPathRoot`. | OPEN |
 | m7 | W3-T2/T3; `IndexWriterConfig` | `max_term_size` accepted on fixed-width types → tiny cap silently empties index. Reject/validate vs `fixedSizeOf`. | OPEN |

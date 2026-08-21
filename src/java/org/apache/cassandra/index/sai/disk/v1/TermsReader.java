@@ -442,14 +442,6 @@ public class TermsReader implements Closeable
 
         public PostingList execute()
         {
-            // The end bound of the trie scan is inclusive. When the caller asked for an end-exclusive scan,
-            // look up the postings offset of the term exactly equal to the upper bound (a single extra trie
-            // descent) so its postings can be skipped by readAndMergePostings without collecting and comparing
-            // the bytes of every matched term.
-            long excludedPostingsOffset = excludeExactUpperTerm && upper != null
-                                          ? lookupExactTermOffset(upper)
-                                          : TrieTermsDictionaryReader.NOT_FOUND;
-
             // Note: we always pass true for include start because we use the ByteComparable terminator above
             // to selectively determine when we have a match on the first/last term. This is probably part of the API
             // that could change, but it's been there for a bit, so we'll leave it for now.
@@ -463,6 +455,15 @@ public class TermsReader implements Closeable
             {
                 if (!reader.hasNext())
                     return PostingList.EMPTY;
+
+                // The end bound of the trie scan is inclusive. When the caller asked for an end-exclusive scan,
+                // look up the postings offset of the term exactly equal to the upper bound (a single extra trie
+                // descent) so its postings can be skipped by readAndMergePostings without collecting and
+                // comparing the bytes of every matched term. Deferred until the scan is known non-empty, so
+                // empty segments (the common case for selective prefixes over many segments) skip the descent.
+                long excludedPostingsOffset = excludeExactUpperTerm && upper != null
+                                              ? lookupExactTermOffset(upper)
+                                              : TrieTermsDictionaryReader.NOT_FOUND;
 
                 context.checkpoint();
                 PostingList postings = exp == null
