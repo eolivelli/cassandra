@@ -532,6 +532,42 @@ public class AggregationPushdownExactTest extends SAITester
     }
 
     /**
+     * Regression test (review round 2, m32): a single racing write used to trigger an immediate divert-all
+     * rerun, which offered every posting of every source to the conflict sink — overflowing
+     * {@code max_conflict_rows} on any table larger than the bound, i.e. one racing write made exact mode
+     * fail on large tables. The validation retry now re-analyzes freshly (seeing the racing write) and
+     * diverts only the genuinely conflicted postings, so the query succeeds exactly.
+     */
+    @Test
+    public void testValidationRetryDoesNotDivertEverything()
+    {
+        createTableAndIndex();
+        int rows = 400;
+        for (int i = 0; i < rows; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+        flush();
+        // live memtable row, disjoint key from the sstable rows
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1000, 0, 'cat0')");
+
+        long rerunsBefore = GroupScanExecutor.exactValidationReruns();
+        // the racing write lands after the first analysis captured its fingerprints
+        GroupScanExecutor.setAfterStalenessAnalysisHook(
+            () -> execute("INSERT INTO %s (pk, ck, category) VALUES (0, 0, 'moved')"));
+        try
+        {
+            assertRows(execute(SELECTION + " GROUP BY category" +
+                               " WITH aggregation_options = {'mode':'index', 'staleness':'exact', 'max_conflict_rows':'50'}"),
+                       groundTruth());
+        }
+        finally
+        {
+            GroupScanExecutor.setAfterStalenessAnalysisHook(null);
+        }
+        assertThat(GroupScanExecutor.exactValidationReruns()).isGreaterThan(rerunsBefore);
+        assertExactAgreesWithGroundTruth();
+    }
+
+    /**
      * {@code SkipListMemtable} (and {@code ShardedSkipListMemtable}) fold the per-update
      * {@code EncodingStats.minLocalDeletionTime} into {@code getMinLocalDeletionTime()} epoch-aware: an update
      * without any deletion carries the "no deletion" 2015 serialization epoch rather than {@code Long.MAX_VALUE}

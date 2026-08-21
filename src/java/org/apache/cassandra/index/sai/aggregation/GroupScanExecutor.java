@@ -327,6 +327,43 @@ public class GroupScanExecutor
      * materialize possibly-stale rows through the reconciling read path
      * @return one synthetic partition per group, in partition key order
      */
+    /**
+     * Number of scan passes an exact-staleness search may take before giving up on validation and falling
+     * back to the guaranteed-exact divert-all scan: the initial pass plus up to
+     * {@code MAX_EXACT_SCAN_PASSES - 1} retries with a freshly captured analysis. Each retry sees the writes
+     * that raced the previous pass, so under light or moderate write traffic the retry diverts only the
+     * genuinely conflicted postings and converges; only sustained racing reaches the divert-all fallback
+     * (which on tables larger than {@code max_conflict_rows} fails loudly with the overflow marker).
+     */
+    @VisibleForTesting
+    static final int MAX_EXACT_SCAN_PASSES = 3;
+
+    /**
+     * Per-pass exact-mode setup: bumps the clean/conflict scan counters and returns the conflict sink for the
+     * pass ({@code null} when the pass is provably clean and needs none).
+     * <p>
+     * Defensive {@code allMemtablesKnown} check: a memtable the analysis never captured cannot be vouched for
+     * and all its postings must be diverted, which requires a sink even when the rest of the view is provably
+     * clean. With the analysis built from this very view this is unreachable, but exactness must not depend
+     * on that.
+     */
+    private static ConflictSink exactPassSink(StalenessDetector.Analysis analysis, QueryView view, int maxConflictRows)
+    {
+        boolean allMemtablesKnown = true;
+        for (MemtableIndex memtableIndex : view.memtableIndexes)
+            allMemtablesKnown &= analysis.knowsMemtable(memtableIndex);
+
+        // Exact mode: when the view is provably clean, pure index math is exact and nothing else is needed.
+        // Otherwise divert every possibly-stale posting into the conflict set for row-level verification.
+        if (analysis.provablyClean() && allMemtablesKnown)
+        {
+            exactCleanScans.increment();
+            return null;
+        }
+        exactConflictScans.increment();
+        return new ConflictSink(maxConflictRows);
+    }
+
     public static UnfilteredPartitionIterator search(QueryController controller,
                                                      ReadCommand command,
                                                      QueryContext queryContext,
@@ -373,24 +410,7 @@ public class GroupScanExecutor
         ConflictSink stalenessSink = null;
         if (spec.exactStaleness())
         {
-            // Defensive: a memtable the analysis never captured cannot be vouched for and all its postings must be
-            // diverted, which requires a sink even when the rest of the view is provably clean. With the analysis
-            // built from this very view this is unreachable, but exactness must not depend on that.
-            boolean allMemtablesKnown = true;
-            for (MemtableIndex memtableIndex : view.memtableIndexes)
-                allMemtablesKnown &= analysis.knowsMemtable(memtableIndex);
-
-            // Exact mode: when the view is provably clean, pure index math is exact and nothing else is needed.
-            // Otherwise divert every possibly-stale posting into the conflict set for row-level verification.
-            if (analysis.provablyClean() && allMemtablesKnown)
-            {
-                exactCleanScans.increment();
-            }
-            else
-            {
-                exactConflictScans.increment();
-                stalenessSink = new ConflictSink(maxConflictRows);
-            }
+            stalenessSink = exactPassSink(analysis, view, maxConflictRows);
         }
         else
         {
@@ -453,17 +473,43 @@ public class GroupScanExecutor
             // Seqlock-style post-validation: sstables are immutable but memtables kept taking writes while the
             // scan ran, and the memtable trie iterators are live, so a racing write can double-count (e.g. an
             // update K: 'a' -> 'b' whose old value sits in an sstable counted by the fast path also surfaces K
-            // under 'b' in the memtable iterator). If any scanned memtable changed since the analysis captured its
-            // fingerprint, rerun the scan with every posting diverted: the result is then assembled exclusively
-            // from deduplicated reconciling row reads and is exact under any further concurrent writes (bounded by
-            // max_conflict_rows, whose overflow fails the query with a clear message suggesting mode 'rows').
-            if (spec.exactStaleness() && analysis.memtablesChanged())
+            // under 'b' in the memtable iterator). When any scanned memtable changed since the analysis captured
+            // its fingerprint, the pass's result cannot be trusted and the scan runs again — with a FRESH
+            // analysis: the new fingerprints and per-key verdicts see the previously racing write, so the retry
+            // diverts only the genuinely conflicted postings (review round 2, m32; the previous behavior
+            // diverted EVERY posting immediately, overflowing max_conflict_rows on any table larger than the
+            // bound — a single racing write made exact mode fail persistently on large tables). Each retried
+            // pass is validated the same way; only when the retries keep racing (sustained write pressure on
+            // the scanned ranges) does the final pass fall back to the guaranteed-exact divert-all scan, whose
+            // result needs no validation because it is assembled exclusively from deduplicated reconciling row
+            // reads (bounded by max_conflict_rows, whose overflow fails the query with a clear message
+            // suggesting mode 'rows').
+            int scanPasses = 1;
+            while (spec.exactStaleness() && analysis.memtablesChanged())
             {
                 exactValidationReruns.increment();
-                ConflictSink rerunSink = new ConflictSink(maxConflictRows);
-                conflicts = rerunSink;
-                groups = scanTermCounts(view, keyRange, unrestricted, queryContext, analysis.divertAll(),
-                                        rerunSink, rerunSink, null, Collections.emptyList(), maxGroups);
+                if (++scanPasses <= MAX_EXACT_SCAN_PASSES)
+                {
+                    // fresh capture; fresh per-pass sinks so counts and dedup reflect only the pass that
+                    // produces the final result
+                    analysis = StalenessDetector.analyze(view);
+                    stalenessSink = exactPassSink(analysis, view, maxConflictRows);
+                    metricDivert = null;
+                    if (metricJoin != null && (metricJoin.hasUncoveredSSTables()
+                                               || view.memtableIndexes.stream().anyMatch(analysis::shouldScanMemtable)))
+                        metricDivert = stalenessSink != null ? stalenessSink : new ConflictSink(maxConflictRows);
+                    conflicts = stalenessSink != null ? stalenessSink : metricDivert;
+                    groups = scanTermCounts(view, keyRange, unrestricted, queryContext, analysis, stalenessSink,
+                                            metricDivert, metricJoin, metricColumns, maxGroups);
+                }
+                else
+                {
+                    ConflictSink rerunSink = new ConflictSink(maxConflictRows);
+                    conflicts = rerunSink;
+                    groups = scanTermCounts(view, keyRange, unrestricted, queryContext, analysis.divertAll(),
+                                            rerunSink, rerunSink, null, Collections.emptyList(), maxGroups);
+                    break;
+                }
             }
         }
         catch (UnsupportedIndexException e)

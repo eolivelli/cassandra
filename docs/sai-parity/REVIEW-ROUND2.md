@@ -69,7 +69,7 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m29 | 07c1659d8c; `TextWorkload` | `max_term_size` raise inert via `IF NOT EXISTS` on pre-existing sibling. Detect option drift and drop/recreate. | FIXED — setupSchema fails fast on drift with a drop-and-rerun instruction (`review-fix(round2 perf-harness minors)`) |
 | m30 | 07c1659d8c; `CassandraClient.awaitIndexesBuilt` | Node-local `IndexInfo` polled via load-balanced session → multi-node gap. Document single-node contract (rig is single-node). | FIXED (`review-fix(round2 perf-harness minors)`) |
 | m31 | 3de937a917; `sai_group_by_rows` scope | Guardrail also applies to FACETS/Mode P partials but message/docs say Mode R. Generalize message + document scope. | FIXED (`review-fix(round2 m31)`) |
-| m32 | f9fa78048f; rerun cliff | All-or-nothing `divertAll` rerun → racing write on large table = persistent MAX_CONFLICT_ROWS failure. Scope diversion to changed memtables' key ranges, or document the cliff. | FOLLOW-UP — cliff documented in STATUS.md; scoped diversion is a correctness-sensitive rework of the exactness argument, pending user sign-off (`review-fix(round2 followups-doc)`) |
+| m32 | f9fa78048f; rerun cliff | All-or-nothing `divertAll` rerun → racing write on large table = persistent MAX_CONFLICT_ROWS failure. Scope diversion to changed memtables' key ranges, or document the cliff. | FIXED — user-approved rework: bounded fresh-analysis validation retries (up to 3 passes) before the guaranteed-exact divert-all fallback; a single racing write now converges via re-analysis instead of overflowing max_conflict_rows (`review-fix(round2 m32)`) |
 | m33 | docs; `PERF-10M-REPORT.md` | Broken cross-ref §6.3 → §5.3. | FIXED (`review-fix(round2 docs)`) |
 | m34 | docs; perf-history `RUN.md` | Committed `/home/<user>` paths. Scrub to relative. | FIXED (`review-fix(round2 docs)`) |
 | m35 | docs; `README.md` | Target 3.8.0 vs validated 3.6.0 — add reconciling note. | FIXED (`review-fix(round2 docs)`) |
@@ -96,7 +96,7 @@ performance, memory allocations/copies, locking. Every finding below must end in
 - All 77 branch commits reviewed; **every finding above is resolved**: C1 + M1–M18 FIXED, m1–m35 FIXED
   (m25 partially, with the exact per-term distinct-row metadata tracked below), n1–n12 FIXED, except the
   two FOLLOW-UP rows (m32 scoped rerun, n7 facet post-validation) and the follow-up halves listed below,
-  which are documented in STATUS.md and pending explicit sign-off.
+  The user signed off on the queue (2026-08-21): m32, n7 and m25 are approved for implementation (m25 including the posting-metadata format change, allowed pre-GA); n6-optional is ACCEPTED as-is.
 - Follow-up queue (deliberate deferrals, each documented in code/STATUS.md where it applies):
   1. **m32**: scope the exact-mode validation rerun's diversion to the changed memtables' key ranges
      (today: all-or-nothing `divertAll`; persistent MAX_CONFLICT_ROWS failures under steady writes on
@@ -105,8 +105,8 @@ performance, memory allocations/copies, locking. Every finding below must end in
      (today: captured-emptiness only; racing writes can skew facet counts, quiesced data exact).
   3. **m25**: exact distinct-row counts for ordinal-bearing postings (posting metadata format change;
      today the estimate is capped at the smallest involved index's indexed-row count).
-  4. **n6 (optional half)**: cross-pattern gram dedup for two rewritten infix patterns on one column
-     (correctness already handled; redundant identical postings scan in a rare shape) — proposed ACCEPTED.
+  4. **n6 (optional half)**: cross-pattern gram dedup — **ACCEPTED by the user (2026-08-21)**: rare shape,
+     correctness already handled by the duplicate-expression key iterators.
   5. **LIKE_SUFFIX sibling acceleration** (pre-existing PERF-FOLLOWUPS item, unchanged).
 - Grammar decision executed (M14): the pseudo-function predicate only captures registered names; a UDF
   literally named `any`/`all` must still be called keyspace-qualified or quoted — by design.
