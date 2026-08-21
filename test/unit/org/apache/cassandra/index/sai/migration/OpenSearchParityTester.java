@@ -21,7 +21,10 @@ package org.apache.cassandra.index.sai.migration;
 import java.util.Set;
 import java.util.TreeSet;
 
+import org.junit.Assume;
 import org.junit.BeforeClass;
+
+import org.testcontainers.DockerClientFactory;
 
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.index.sai.SAITester;
@@ -43,6 +46,11 @@ public abstract class OpenSearchParityTester extends SAITester
     @BeforeClass
     public static void startOpenSearchFixture()
     {
+        // Skip (not fail) the parity suites where no Docker daemon is available: they are part of the default
+        // unit-test sweep, and without this guard OpenSearchFixture.instance() would error every test method
+        // of every parity class on Dockerless machines/CI (review round 2, M16).
+        Assume.assumeTrue("An available Docker daemon is required for the OpenSearch parity tests",
+                          DockerClientFactory.instance().isDockerAvailable());
         opensearch = OpenSearchFixture.instance();
     }
 

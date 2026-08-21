@@ -12,6 +12,8 @@ suites themselves link the pre-existing test that pins them.
 ## Running the parity tests
 
 Requirements: a local Docker daemon and the pinned image (`docker pull opensearchproject/opensearch:3.6.0` once).
+Without an available Docker daemon the parity suites are skipped (JUnit assumption), not failed, so they are safe
+to leave in the default unit-test sweep.
 The Testcontainers stack is declared in `.build/cassandra-build-deps-template.xml` and resolved automatically by
 the ant build. Note: docker-java 3.4.0 speaks Docker API 1.32 by default, which Docker Engine ≥ 29 rejects;
 `OpenSearchFixture` pins the `api.version` system property to 1.44 (override with `-Dapi.version=...` or
