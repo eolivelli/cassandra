@@ -728,9 +728,16 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             PrimaryKey.Factory keyFactory = subs.get(0).context.keyFactory();
             PrimaryKey minimumKey = keyFactory.createPartitionKeyOnly(first.minKey());
             PrimaryKey maximumKey = keyFactory.createPartitionKeyOnly(first.maxKey());
+            // Ordinal-bearing posting lists count (rowId, elementOrdinal) PAIRS — row ids repeat once per
+            // matching element — so the min over their sizes over-reports the matching ROW count by the
+            // per-row element multiplicity. Cap the estimate at the smallest index's indexed-row count; the
+            // exact distinct-row count would need per-term metadata (tracked as a follow-up).
+            long rowCountCap = Long.MAX_VALUE;
+            for (SSTableIndex index : indexes)
+                rowCountCap = Math.min(rowCountCap, index.getRowCount());
             // acquired last, right before the build call that takes ownership: nothing in between can throw
             PrimaryKeyMap primaryKeyMap = first.getSSTableContext().primaryKeyMapFactory().newPerSSTablePrimaryKeyMap();
-            return NestedIntersectionIterator.build(subPostings, primaryKeyMap, minimumKey, maximumKey, queryContext);
+            return NestedIntersectionIterator.build(subPostings, primaryKeyMap, minimumKey, maximumKey, rowCountCap, queryContext);
         }
         catch (Throwable t)
         {

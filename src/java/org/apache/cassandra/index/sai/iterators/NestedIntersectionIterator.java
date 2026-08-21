@@ -86,9 +86,24 @@ public class NestedIntersectionIterator extends KeyRangeIterator
                                          PrimaryKey maximumKey,
                                          QueryContext queryContext)
     {
+        return build(subPostings, primaryKeyMap, minimumKey, maximumKey, Long.MAX_VALUE, queryContext);
+    }
+
+    /**
+     * @param rowCountCap upper bound on the DISTINCT rows the intersection can emit (e.g. the smallest
+     * involved index's indexed-row count): ordinal-bearing posting sizes count (rowId, ordinal) pairs, which
+     * over-report the row estimate by the per-row element multiplicity and could otherwise skew plan costing.
+     */
+    public static KeyRangeIterator build(List<PostingList> subPostings,
+                                         PrimaryKeyMap primaryKeyMap,
+                                         PrimaryKey minimumKey,
+                                         PrimaryKey maximumKey,
+                                         long rowCountCap,
+                                         QueryContext queryContext)
+    {
         assert subPostings.size() >= 2 : "a nested intersection needs at least two sub-predicates";
 
-        long count = Long.MAX_VALUE;
+        long count = rowCountCap;
         for (PostingList postings : subPostings)
         {
             if (postings.size() == 0)
