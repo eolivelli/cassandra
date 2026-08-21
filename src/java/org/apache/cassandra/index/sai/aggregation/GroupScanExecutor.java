@@ -898,9 +898,16 @@ public class GroupScanExecutor
                 Cell<?> cell = row.getCell(groupedColumn);
                 if (cell == null)
                     continue;
-                // Copy the value: the returned buffer may reference memtable/sstable-backed memory
-                ByteBuffer value = ByteBufferUtil.clone(cell.buffer());
-                GroupAccumulator accumulator = groups.computeIfAbsent(value, k -> new GroupAccumulator(metricColumns));
+                // The map key must be a copy (the returned buffer may reference memtable/sstable-backed
+                // memory), but ByteBuffer hashing/equality is content-based, so probe with the raw buffer
+                // first and clone only on a group's first row instead of once per resolved row
+                ByteBuffer raw = cell.buffer();
+                GroupAccumulator accumulator = groups.get(raw);
+                if (accumulator == null)
+                {
+                    accumulator = new GroupAccumulator(metricColumns);
+                    groups.put(ByteBufferUtil.clone(raw), accumulator);
+                }
                 accumulator.count++;
                 for (int m = 0; m < metricColumns.size(); m++)
                 {

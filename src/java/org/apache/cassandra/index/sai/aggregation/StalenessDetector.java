@@ -325,6 +325,8 @@ public class StalenessDetector
     public static final class Analysis
     {
         private final List<Source> sources;
+        /** Identity lookup for {@link #sourceFor}, called once per posting key on the conflict-check hot path. */
+        private final java.util.IdentityHashMap<Object, Source> sourcesByOwner;
         private final boolean provablyClean;
         private final long riskBits;
         /** When true, every posting of every source is treated as conflicted (see {@link #divertAll()}). */
@@ -338,6 +340,9 @@ public class StalenessDetector
         private Analysis(List<Source> sources, boolean divertAll)
         {
             this.sources = sources;
+            this.sourcesByOwner = new java.util.IdentityHashMap<>(sources.size());
+            for (Source source : sources)
+                this.sourcesByOwner.put(source.owner, source);
             this.divertAll = divertAll;
 
             boolean clean = true;
@@ -480,12 +485,7 @@ public class StalenessDetector
         @Nullable
         private Source sourceFor(Object owner)
         {
-            for (Source source : sources)
-            {
-                if (source.owner == owner)
-                    return source;
-            }
-            return null;
+            return sourcesByOwner.get(owner);
         }
     }
 }

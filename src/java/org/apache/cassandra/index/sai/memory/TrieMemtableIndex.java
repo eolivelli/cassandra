@@ -335,6 +335,9 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
         else
             updateCount.increment();
 
+        // INVARIANT (StalenessDetector seqlock): the mutation counters above are bumped BEFORE the shard
+        // index is updated, so a scan's post-validation that re-reads them cannot see the new trie content
+        // with the old counter values. Do not "normalize" this to the index()/add-after order.
         // The terms inserted into the index could still be the same in the case of certain analyzer configs.
         // We don't know yet though, and instead of eagerly determining it, we leave it to the index to handle it.
         rangeIndexes[boundaries.getShardForKey(key)].update(key,
