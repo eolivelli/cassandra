@@ -9,7 +9,7 @@ performance, memory allocations/copies, locking. Every finding below must end in
 
 | # | Where | Finding | State |
 |---|-------|---------|-------|
-| C1 | W3-T1; `IndexContext.supportsRangeAndPrefixQueries`, `Expression#add` | Literal RANGE on a `DESC` (reversed) clustering column returns wrong rows: bounds are swapped for `isReversedType()` but the literal trie stores raw un-reversed bytes. Reproduced end-to-end. Fix: exclude reversed validators from `supportsRangeAndPrefixQueries` (restores ALLOW FILTERING path); add DESC-clustering test. | OPEN |
+| C1 | W3-T1; `IndexContext.supportsRangeAndPrefixQueries`, `Expression#add` | Literal RANGE on a `DESC` (reversed) clustering column returns wrong rows: bounds are swapped for `isReversedType()` but the literal trie stores raw un-reversed bytes. Reproduced end-to-end. Fix: exclude reversed validators from `supportsRangeAndPrefixQueries` (restores ALLOW FILTERING path); add DESC-clustering test. | FIXED (`review-fix(round2 C1)`) |
 
 ## Major
 
@@ -90,3 +90,21 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | n10 | `VersionTest.testGaOrdering` | Assert against `ALL.get(0)` so future versions don't break it. | OPEN |
 | n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | OPEN |
 | n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | OPEN |
+
+## Campaign state (paused 2026-08-21)
+
+- All 77 branch commits reviewed (per-commit reviewer agents); every finding is tabled above.
+- **FIXED so far:** C1 (commit `review-fix(round2 C1)`, `LiteralRangeQueryTest#testReversedClusteringColumnUsesFiltering` passing).
+- **All other items OPEN.** Suggested resume order: M3 (Mode R internal path), M4/M5/M6 (Mode P + FACET
+  gates in `SelectStatement`: shared deep-walk WHERE helper — `WhereClause.ExpressionElement#exists` over
+  `RelationElement` — masked-column rejection, empty-selectables rejection; the facet path already rejects
+  empty selectables in `FacetQueryPlan.prepare:174`), M7/M8 (staleness), M12/M15 (queryability),
+  M13 (vector field-path), M2 (RENAME guard), M9/M10 (POSITIONS write path), M11 (max_term_size parity),
+  M1 (wire gates + kind renumber), M14 (grammar — user approved fixing the predicate), M16–M18,
+  then minors m1–m35 and note-fixes n1–n12.
+- User decisions recorded: fix the W3-T5 grammar predicate properly; sweep ALL new-branch files to the IBM
+  header (open question: `AutomatonSeeker.java` is a near-verbatim Lucene port, ASF header may be legally
+  required — confirm before sweeping that one); nothing may be dropped — every row ends FIXED, ACCEPTED
+  (explicit user sign-off), or FOLLOW-UP.
+- Build/test recipe used: `JAVA_HOME=~/.sdkman/candidates/java/17.0.19-tem`, `ant jar`, targeted
+  `ant testsome -Dtest.name=<class> -Dtest.methods=<m>`.
