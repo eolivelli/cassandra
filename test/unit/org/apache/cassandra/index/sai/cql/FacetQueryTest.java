@@ -46,6 +46,7 @@ import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAITester;
@@ -183,6 +184,50 @@ public class FacetQueryTest extends SAITester
 
     private static final String BRANDS_QUERY =
         "SELECT count(*) FROM %s FACET brands AS terms(brand, 10) AGGREGATE (count(*))";
+
+    /**
+     * Regression test (review round 2, M15): auxiliary facets (ordinal >= 1) bypass the regular query-plan
+     * queryability gate, and the facet index resolution predicates used to omit isIndexQueryable — a facet on a
+     * column whose index build was still running silently undercounted from the partially built index. The
+     * resolution must refuse the non-queryable index with a clear error instead.
+     */
+    @Test
+    public void testNonQueryableFacetIndexFailsClearly()
+    {
+        createTableAndIndexes();
+        execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (1, 1, 'b1', 'v1')");
+        execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (2, 1, 'b2', 'v2')");
+        flush();
+
+        // vendor is the second facet: it resolves through the auxiliary-facet path, not the query plan
+        String query = "SELECT count(*) FROM %s" +
+                       " FACET brands AS terms(brand, 10) AGGREGATE (count(*))" +
+                       " FACET vendors AS terms(vendor, 10) AGGREGATE (count(*))";
+        assertRows(execute(query),
+                   row("", null, 2L),
+                   row("brands", "b1", 1L),
+                   row("brands", "b2", 1L),
+                   row("vendors", "v1", 1L),
+                   row("vendors", "v2", 1L));
+
+        SecondaryIndexManager indexManager = getCurrentColumnFamilyStore().indexManager;
+        Index vendorIndex = indexManager.listIndexes()
+                                        .stream()
+                                        .filter(index -> index.getIndexMetadata().name.contains("vendor"))
+                                        .findFirst()
+                                        .orElseThrow();
+        indexManager.makeIndexNonQueryable(vendorIndex, Index.Status.FULL_REBUILD_STARTED);
+        try
+        {
+            assertThatThrownBy(() -> execute(query))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("queryable");
+        }
+        finally
+        {
+            indexManager.makeIndexQueryable(vendorIndex, Index.Status.BUILD_SUCCEEDED);
+        }
+    }
 
     private void assertBrandFacets(List<TestRow> rows)
     {

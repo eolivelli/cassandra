@@ -159,9 +159,11 @@ public class FacetScanExecutor
     public static final String NOT_A_RANGE_COMMAND_ERROR =
         "Facet queries are only supported for partition range queries";
     public static final String UNSUPPORTED_INDEX_ERROR =
-        "Facet queries require a non-analyzed literal SAI index on every terms facet bucket column";
+        "Facet queries require a queryable (built) non-analyzed literal SAI index on every terms facet bucket " +
+        "column";
     public static final String UNSUPPORTED_NUMERIC_INDEX_ERROR =
-        "Facet queries require a numeric (kd-tree) SAI index on every histogram/range facet bucket column";
+        "Facet queries require a queryable (built) numeric (kd-tree) SAI index on every histogram/range facet " +
+        "bucket column";
 
     /** Whether the given index can execute a terms facet scan: literal, non-analyzed, non-composite. */
     public static boolean supportsTermsFacet(IndexContext context)
@@ -209,11 +211,21 @@ public class FacetScanExecutor
             ColumnMetadata column = spec.columns().get(facet);
             boolean isTerms = spec.isTerms(facet);
             // A column may carry several SAI indexes (e.g. a non-analyzed and an analyzed one), so pick a
-            // supporting one instead of validating whichever index is listed first
-            IndexContext context = controller.indexContextFor(column, isTerms ? FacetScanExecutor::supportsTermsFacet
-                                                                              : FacetScanExecutor::supportsNumericFacet);
+            // supporting one instead of validating whichever index is listed first. The eligibility predicate
+            // must include queryability (see QueryController#isIndexQueryable): auxiliary facets bypass the
+            // regular query-plan queryability gate, and reading a mid-build index would silently undercount.
+            // Resolution failures (index dropped by a DDL race, or its initial build still running/failed) ship
+            // as a marker row rather than a replica-side throw, which would surface as an opaque read failure;
+            // the coordinator renders the clear validation error (see FacetReducer).
+            boolean terms = isTerms;
+            IndexContext context = controller.indexContextFor(column,
+                                                              ctx -> (terms ? supportsTermsFacet(ctx) : supportsNumericFacet(ctx))
+                                                                     && controller.isIndexQueryable(ctx));
             if (context == null)
-                throw new InvalidRequestException(isTerms ? UNSUPPORTED_INDEX_ERROR : UNSUPPORTED_NUMERIC_INDEX_ERROR);
+            {
+                riskBits |= GroupScanExecutor.MARKER_UNSUPPORTED_INDEX;
+                break;
+            }
 
             QueryView view = controller.getQueryView(context);
             StalenessDetector.Analysis analysis = StalenessDetector.analyze(view);
