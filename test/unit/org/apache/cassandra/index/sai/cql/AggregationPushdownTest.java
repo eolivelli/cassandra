@@ -471,13 +471,14 @@ public class AggregationPushdownTest extends SAITester
         assertRows(execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'exact'}"),
                    row("a", 1L, 1L, "a", "a"));
 
-        // max_conflict_rows only applies to mode 'index' with staleness 'exact'
+        // max_conflict_rows only applies to mode 'index' ...
         assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'rows', 'max_conflict_rows':'10'}"))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining(AggregationOptions.MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
-        assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'assume_immutable', 'max_conflict_rows':'10'}"))
-            .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining(AggregationOptions.MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
+        // ... but to ANY of its stalenesses (review round 2, m10): under assume_immutable the same sink bounds
+        // the metric values diverted to the row-fed path, so the option must be settable there too
+        assertRows(execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'staleness':'assume_immutable', 'max_conflict_rows':'10'}"),
+                   row("a", 1L, 1L, "a", "a"));
         assertThatThrownBy(() -> execute(SELECTION + " GROUP BY category WITH aggregation_options = {'mode':'index', 'max_conflict_rows':'0'}"))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining("max_conflict_rows");

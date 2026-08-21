@@ -256,8 +256,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public static final String AGGREGATION_PUSHDOWN_MAX_GROUPS_EXCEEDED_ERROR =
         "aggregation_options mode 'index' query exceeded the maximum number of distinct groups (max_groups = %d)";
     public static final String AGGREGATION_PUSHDOWN_MAX_CONFLICT_ROWS_EXCEEDED_ERROR =
-        "aggregation_options mode 'index' with staleness 'exact' had to verify more than max_conflict_rows = %d " +
-        "possibly-stale rows; use aggregation_options mode 'rows' for this query, or raise max_conflict_rows";
+        "aggregation_options mode 'index' had to verify more than max_conflict_rows = %d rows through the " +
+        "reconciling read path; use aggregation_options mode 'rows' for this query, or raise max_conflict_rows";
     public static final String AGGREGATION_PUSHDOWN_CL_ERROR =
         "aggregation_options mode 'index' can only be used at consistency level ONE/LOCAL_ONE/NODE_LOCAL " +
         "(partial aggregates computed from the index cannot be reconciled across replicas). Consistency level %s " +
@@ -2087,9 +2087,13 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                 {
                     // These combination checks are statement-shape-dependent (max_conflict_rows has facet-specific
                     // rules and max_buckets is facet-only), so they live here rather than in the options parsing
+                    // max_conflict_rows applies to any mode 'index' staleness: with 'exact' it bounds the
+                    // possibly-stale posting verification, and with 'assume_immutable' the same sink still
+                    // bounds metric values diverted to the row-fed path (memtables and sstables without a
+                    // COLUMN_VALUES component) — rejecting the option there used to leave the user with an
+                    // overflow error naming an option the parser refused.
                     checkFalse(aggregationOptions.maxConflictRowsSpecified
-                               && (aggregationOptions.mode != AggregationOptions.Mode.INDEX
-                                   || aggregationOptions.staleness != AggregationOptions.Staleness.EXACT),
+                               && aggregationOptions.mode != AggregationOptions.Mode.INDEX,
                                AggregationOptions.MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR);
                     checkFalse(aggregationOptions.maxBucketsSpecified,
                                AggregationOptions.MAX_BUCKETS_REQUIRES_FACETS_ERROR);

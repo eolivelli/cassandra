@@ -74,7 +74,9 @@ public class AggregationOptions
     public static final String INVALID_MAX_CONFLICT_ROWS_ERROR = "Invalid aggregation_options max_conflict_rows '%s'; must be a positive integer";
     public static final String INVALID_MAX_BUCKETS_ERROR = "Invalid aggregation_options max_buckets '%s'; must be a positive integer";
     public static final String MAX_CONFLICT_ROWS_REQUIRES_EXACT_INDEX_ERROR =
-        "aggregation_options max_conflict_rows only applies to mode 'index' with staleness 'exact'";
+        "aggregation_options max_conflict_rows only applies to mode 'index' (it bounds the rows verified " +
+        "through the reconciling read path: possibly-stale postings with staleness 'exact', and metric values " +
+        "not covered by a COLUMN_VALUES component in either staleness)";
     public static final String MAX_BUCKETS_REQUIRES_FACETS_ERROR =
         "aggregation_options max_buckets only applies to SELECT statements with FACET clauses";
 
