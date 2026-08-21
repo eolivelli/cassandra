@@ -27,6 +27,24 @@ options {
     private final List<ErrorListener> listeners = new ArrayList<ErrorListener>();
     protected final List<ColumnIdentifier> bindVariables = new ArrayList<ColumnIdentifier>();
 
+    /**
+     * Gate for the pseudo-function relation alternative ('col : any(...)', opensearch-catchup W3-T5): fires
+     * only when the upcoming tokens are ':' <registered pseudo-function name> '('. Any other unqualified
+     * identifier followed by '(' keeps its pre-existing meaning of a function-call term on the right-hand
+     * side of ':', so existing queries ('v : blobastext(0xAB)', UDF calls) parse unchanged, and a UDF that
+     * happens to be named like a pseudo-function can still be called keyspace-qualified or quoted (a
+     * QUOTED_NAME never matches the gate).
+     */
+    private boolean nextIsAnalyzerPseudoFunction()
+    {
+        if (!":".equals(input.LT(1).getText()))
+            return false;
+        Token name = input.LT(2);
+        if (name == null || name.getType() == QUOTED_NAME || !"(".equals(input.LT(3) == null ? null : input.LT(3).getText()))
+            return false;
+        return AnalyzerFunctionRelation.isSupportedFunction(name.getText());
+    }
+
     public AbstractMarker.Raw newBindVariables(ColumnIdentifier name)
     {
         AbstractMarker.Raw marker = new AbstractMarker.Raw(bindVariables.size());
@@ -1851,20 +1869,23 @@ relation[WhereClause.Builder clauses]
             List<ContainsElementRelation.RawSubPredicate> elementPredicates = new ArrayList<>(); }
     : name=cident
         /* Pseudo-function relation over the ':' operator (opensearch-catchup W3-T5, text-queries Area 7):
-         * col : any('quick brown'), col : all('quick brown'), and later functions (phrase, fuzzy, regexp,
-         * wildcard, ...) which plug in as new names WITHOUT further grammar changes: the function name is
-         * parsed as a generic identifier and validated in AnalyzerFunctionRelation. The syntactic predicate
-         * disambiguates from a plain term RHS ('col : <term>', where a term may itself be a function call);
-         * note that keyspace-qualified ('ks.fn(...)') and quoted ('"fn"(...)') function calls do not match the
-         * predicate, so they keep their existing meaning of a function-call term. */
-        ( (':' analyzerFunctionName '(') =>
+         * col : any('quick brown'), col : all('quick brown'), phrase, fuzzy, regexp, wildcard. The gated
+         * semantic predicate only fires for the registered names (AnalyzerFunctionRelation.SUPPORTED_FUNCTIONS,
+         * checked against the raw lookahead tokens), so any OTHER unqualified 'identifier(' after ':' keeps its
+         * pre-existing meaning of a function-call term ('v : blobastext(0xAB)', UDF calls), and a UDF named
+         * like a pseudo-function stays callable keyspace-qualified or quoted. Registering a new pseudo-function
+         * name therefore still needs no grammar change beyond the SUPPORTED_FUNCTIONS registry. */
+        ( {nextIsAnalyzerPseudoFunction()}?=>
             ':' fn=analyzerFunctionName '(' (fnArgs=functionArgs)? ')'
             { $clauses.add(new AnalyzerFunctionRelation(name, fn, fnArgs)); }
         | type=relationType t=term { $clauses.add(new SingleColumnRelation(name, type, t)); }
         )
     | name=cident K_LIKE t=term { $clauses.add(new SingleColumnRelation(name, Operator.LIKE, t)); }
     | name=cident ('.' f=fident { udtPath.add(f); })+
-        ( type=relationType t=term { $clauses.add(new SingleColumnRelation(name, udtPath, type, t)); }
+        ( {nextIsAnalyzerPseudoFunction()}?=>
+            ':' fn=analyzerFunctionName '(' (fnArgs=functionArgs)? ')'
+            { addRecognitionError("Analyzer matching functions (" + fn + "()) are not supported on UDT field paths"); }
+        | type=relationType t=term { $clauses.add(new SingleColumnRelation(name, udtPath, type, t)); }
         | K_LIKE t=term { $clauses.add(new SingleColumnRelation(name, udtPath, Operator.LIKE, t)); }
         )
     | name=cident K_IS K_NOT K_NULL { $clauses.add(new SingleColumnRelation(name, Operator.IS_NOT, Constants.NULL_LITERAL)); }

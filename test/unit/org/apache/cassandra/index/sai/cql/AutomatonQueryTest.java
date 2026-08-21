@@ -476,10 +476,10 @@ public class AutomatonQueryTest extends SAITester
         assertInvalidMessage(String.format(StatementRestrictions.INDEX_DOES_NOT_SUPPORT_PHRASE_MESSAGE, 'v'),
                              "SELECT pk FROM %s WHERE v : phrase('quick fox')");
 
-        // unknown function names list the full supported set (phrase used to be the unknown-name example here
-        // until it became a real pseudo-function, W3-phrase)
-        assertInvalidMessage(String.format(AnalyzerFunctionRelation.UNKNOWN_FUNCTION_ERROR,
-                                           "near", 'v', "near", String.join(", ", AnalyzerFunctionRelation.SUPPORTED_FUNCTIONS)),
+        // Unknown names no longer reach the pseudo-function alternative at all (review round 2, M14: the
+        // grammar gate only fires for registered names), so they keep the pre-existing function-call-term
+        // meaning and surface as the standard unknown-function resolution error
+        assertInvalidMessage("Unknown function near",
                              "SELECT pk FROM %s WHERE v : near('quick')");
     }
 

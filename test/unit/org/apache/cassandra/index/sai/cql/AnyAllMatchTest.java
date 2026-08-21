@@ -41,6 +41,7 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.sai.SAITester;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
@@ -315,17 +316,17 @@ public class AnyAllMatchTest extends SAITester
     {
         createAnalyzedTableWithCorpus();
 
-        // unknown pseudo-function names are rejected with the list of supported functions...
-        // (phrase used to be the unknown-name example here until it became a real pseudo-function, W3-phrase)
+        // Since the pseudo-function gate only fires for registered names (review round 2, M14), an unknown
+        // name after ':' keeps its pre-existing meaning of a function-call term and surfaces as the standard
+        // unknown-function resolution error (not the pseudo-function one)
         assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : near('quick brown')"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining("Unknown analyzer matching function 'near'")
-            .hasMessageContaining("any, all, phrase");
+            .hasMessageContaining("Unknown function near");
 
         // ... including unreserved-keyword names
         assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : filtering('quick brown')"))
             .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining("Unknown analyzer matching function 'filtering'");
+            .hasMessageContaining("Unknown function filtering");
 
         // arity validation
         assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : any()"))
@@ -410,7 +411,30 @@ public class AnyAllMatchTest extends SAITester
             assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : system.now()"))
                 .isInstanceOf(InvalidRequestException.class)
                 .hasMessageNotContaining("Unknown analyzer matching function");
+
+            // Regression tests (review round 2, M14): the pseudo-function gate only fires for the registered
+            // names, so any other unqualified 'identifier(' after ':' keeps its pre-existing meaning of a
+            // function-call term — this parsed and executed before W3-T5 and must keep doing so
+            assertEquals(Set.of(1), keysOf(execute("SELECT k FROM %s WHERE v : blobAsText(0x717569636b)"))); // 'quick'
+            assertEquals(Set.of(1), keysOf(execute("SELECT k FROM %s WHERE v : blobAsText(?)", ByteBufferUtil.bytes("quick"))));
+            // ... while unknown identifiers that are NOT function calls still get the normal resolution error
+            assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE v : someUnknownFunction('x')"))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageNotContaining("Unknown analyzer matching function");
         });
+    }
+
+    /**
+     * Regression test (review round 2, m20): a pseudo-function on a UDT field path parses but is rejected
+     * with a clear message instead of a misleading "unknown function" resolution error.
+     */
+    @Test
+    public void testPseudoFunctionOnFieldPathRejectedClearly()
+    {
+        String type = createType("CREATE TYPE %s (city text)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, a frozen<" + type + ">)");
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE a.city : any('x')"))
+            .hasMessageContaining("not supported on UDT field paths");
     }
 
     /**

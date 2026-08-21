@@ -67,6 +67,22 @@ public final class AnalyzerFunctionRelation extends Relation
     /** The pseudo-function names known today, in the order they should be listed in error messages. */
     public static final List<String> SUPPORTED_FUNCTIONS = List.of("any", "all", "phrase", "wildcard", "regexp", "fuzzy");
 
+    /**
+     * Whether the given raw identifier text (as lexed, before CQL lowercasing) names a registered
+     * pseudo-function. Used by the grammar to gate the pseudo-function relation alternative: any other
+     * unqualified {@code identifier(} after {@code :} keeps its pre-existing meaning of a function-call term,
+     * so existing queries like {@code v : blobastext(0xAB)} and UDF calls are unaffected.
+     */
+    public static boolean isSupportedFunction(String rawName)
+    {
+        if (rawName == null)
+            return false;
+        for (String supported : SUPPORTED_FUNCTIONS)
+            if (supported.equalsIgnoreCase(rawName))
+                return true;
+        return false;
+    }
+
     public static final String UNKNOWN_FUNCTION_ERROR =
         "Unknown analyzer matching function '%s' in '%s : %s(...)'. Supported functions are: %s. " +
         "To call a regular CQL function on the right-hand side of ':', qualify it with its keyspace or quote its name.";
