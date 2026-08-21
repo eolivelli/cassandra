@@ -964,7 +964,12 @@ public class IndexContext
      */
     public boolean supportsRangeAndPrefixQueries()
     {
+        // Reversed (DESC clustering) validators are excluded: Expression#add swaps the bounds for reversed
+        // types, which matches the byte-inverted encoding of numeric (kd-tree) terms but not the raw,
+        // un-reversed bytes literal terms are stored with — serving ranges from the trie would return the
+        // wrong rows. Reversed literal columns keep the pre-existing filtering path (ALLOW FILTERING).
         return TypeUtil.isUTF8OrAscii(validator)
+               && !validator.isReversed()
                && !isNonFrozenCollection()
                && indexType != IndexTarget.Type.FULL
                && !hasCustomAnalyzer();

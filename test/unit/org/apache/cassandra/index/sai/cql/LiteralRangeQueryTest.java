@@ -222,6 +222,37 @@ public class LiteralRangeQueryTest extends SAITester
     }
 
     @Test
+    public void testReversedClusteringColumnUsesFiltering()
+    {
+        // A DESC (reversed) clustering column stores raw literal bytes in the trie but the range machinery
+        // swaps the bounds for reversed types, so the index must not serve literal ranges on it: ranges again
+        // require ALLOW FILTERING (as before literal ranges were index-served) and return base-type-order
+        // results (regression test for the wrong-rows bug where 'ck > a' returned no rows on a DESC text
+        // clustering column).
+        createTable("CREATE TABLE %s (pk int, ck text, v int, PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck DESC)");
+        createIndex("CREATE CUSTOM INDEX ON %s(ck) USING 'StorageAttachedIndex'");
+
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "a", 1);
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "m", 2);
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 3, "z", 3);
+
+        for (int i = 0; i < 3; i++)
+        {
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'a' ALLOW FILTERING"), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck >= 'a' ALLOW FILTERING"), row(1), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck < 'z' ALLOW FILTERING"), row(1), row(2));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck >= 'm' AND ck < 'z' ALLOW FILTERING"), row(2));
+            // equality on the reversed clustering column still works through the index
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck = 'm'"), row(2));
+
+            if (i == 0)
+                flush();
+            else if (i == 1)
+                compact();
+        }
+    }
+
+    @Test
     public void testCollectionsUnaffected()
     {
         // Range queries over map entries keep working as before
