@@ -101,9 +101,21 @@ public final class AutomatonQueries
      * this: it walks the automaton through its own per-query {@code Transition} scratch and never calls
      * {@code floor()}.
      */
-    private static final int COMPILE_CACHE_MAX_ENTRIES = 128;
+    // Weight-bounded rather than entry-bounded: a near-determinize-limit pattern (e.g. a long fuzzy term)
+    // can retain several MB of RunAutomaton transition tables, so 128 arbitrary entries could otherwise pin
+    // hundreds of MB of untracked static heap. The weigher approximates retained bytes from the automaton
+    // state count; typical patterns weigh a few KB, so the budget still caches thousands of them.
+    private static final long COMPILE_CACHE_MAX_WEIGHT_BYTES = 32 << 20;
     private static final Cache<CacheKey, CompiledAutomaton> COMPILE_CACHE =
-        Caffeine.newBuilder().maximumSize(COMPILE_CACHE_MAX_ENTRIES).build();
+        Caffeine.newBuilder()
+                .maximumWeight(COMPILE_CACHE_MAX_WEIGHT_BYTES)
+                .<CacheKey, CompiledAutomaton>weigher((key, automaton) -> {
+                    // ~ >=160 bytes per state across the automaton + run-automaton transition tables, floored
+                    // so ALL/NONE/SINGLE simplifications (no automaton) still weigh something
+                    int states = automaton.automaton == null ? 0 : automaton.automaton.getNumStates();
+                    return Math.max(256, states * 160);
+                })
+                .build();
 
     private AutomatonQueries()
     {
@@ -300,6 +312,23 @@ public final class AutomatonQueries
      */
     public static boolean accepts(CompiledAutomaton automaton, byte[] termBytes)
     {
+        return accepts(automaton, termBytes, 0, termBytes.length);
+    }
+
+    /**
+     * Zero-copy variant for the per-row post-filter paths (including replica filtering protection): cell
+     * values are almost always slices of a larger row buffer, so materializing a fresh {@code byte[]} per
+     * candidate row is pure garbage; array-backed buffers are run in place, only direct buffers are copied.
+     */
+    public static boolean accepts(CompiledAutomaton automaton, java.nio.ByteBuffer term)
+    {
+        if (term.hasArray())
+            return accepts(automaton, term.array(), term.arrayOffset() + term.position(), term.remaining());
+        return accepts(automaton, org.apache.cassandra.utils.ByteBufferUtil.getArray(term));
+    }
+
+    private static boolean accepts(CompiledAutomaton automaton, byte[] termBytes, int offset, int length)
+    {
         switch (automaton.type)
         {
             case NONE:
@@ -307,9 +336,9 @@ public final class AutomatonQueries
             case ALL:
                 return true;
             case SINGLE:
-                return automaton.term.bytesEquals(new BytesRef(termBytes));
+                return automaton.term.bytesEquals(new BytesRef(termBytes, offset, length));
             case NORMAL:
-                return automaton.runAutomaton.run(termBytes, 0, termBytes.length);
+                return automaton.runAutomaton.run(termBytes, offset, length);
             default:
                 throw new AssertionError("Unknown automaton type: " + automaton.type);
         }

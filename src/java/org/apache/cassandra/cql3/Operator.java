@@ -242,7 +242,7 @@ public enum Operator
             // Note: this used to be a plain 'contains' check, which treated the '%' wildcards as literal
             // characters and could therefore never match a value for a pattern that actually contains a wildcard.
             return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
-                                            ByteBufferUtil.getArray(leftOperand));
+                                            leftOperand);
         }
     },
     LIKE(14)
@@ -545,7 +545,7 @@ public enum Operator
         public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
         {
             return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
-                                            ByteBufferUtil.getArray(leftOperand));
+                                            leftOperand);
         }
     },
 
@@ -567,7 +567,7 @@ public enum Operator
         public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
         {
             return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
-                                            ByteBufferUtil.getArray(leftOperand));
+                                            leftOperand);
         }
     },
 
@@ -589,7 +589,7 @@ public enum Operator
         public boolean isSatisfiedBy(AbstractType<?> type, ByteBuffer leftOperand, ByteBuffer rightOperand)
         {
             return AutomatonQueries.accepts(AutomatonQueries.forPatternOperator(this, rightOperand, "?"),
-                                            ByteBufferUtil.getArray(leftOperand));
+                                            leftOperand);
         }
     },
 

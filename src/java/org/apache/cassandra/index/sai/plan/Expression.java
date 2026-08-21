@@ -684,7 +684,7 @@ public class Expression
                     case AUTOMATON:
                         // pattern matching over the (possibly normalized) term, with the exact same automaton
                         // used by the index searchers (opensearch-catchup W3-T8)
-                        isMatch = AutomatonQueries.accepts(getAutomaton(), ByteBufferUtil.getArray(term));
+                        isMatch = AutomatonQueries.accepts(getAutomaton(), term);
                         break;
                 }
 

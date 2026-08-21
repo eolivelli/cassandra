@@ -49,9 +49,9 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m9 | W2-T7/T8; `RowFilter.isSatisfiedByElement` | Re-splits element per sub-predicate. Split once, share components (with m5 helper). | FIXED — subsumed by m5: each sub-predicate walk is now a forward offset scan with a single slice, no component array at all (`review-fix(round2 m5-m6-m9)`) |
 | m10 | W1-T5; options | `assume_immutable`+metrics can hit MAX_CONFLICT_ROWS error advising an option the parser rejects. Allow `max_conflict_rows` for any mode `'index'` staleness + reword. | FIXED (`review-fix(round2 m10)`) |
 | m11 | W1-T5 perf notes | `GroupScanExecutor` clone-before-get on group key; `Analysis.sourceFor` linear scan → identity map; comment the memtable update-order invariant. | FIXED (`review-fix(round2 m11)`) |
-| m12 | W3-T6/T8; `AutomatonQueries.accepts` | `getArray` copy per candidate row in post-filter. `ByteBuffer` overload + scratch `BytesRef`. | OPEN |
+| m12 | W3-T6/T8; `AutomatonQueries.accepts` | `getArray` copy per candidate row in post-filter. `ByteBuffer` overload + scratch `BytesRef`. | FIXED — offset/length variant runs array-backed buffers in place (`review-fix(round2 m12-m14)`) |
 | m13 | W3-T6; `TrieMemoryIndex` automaton scan | Memtable scan consumes shared expansions budget without seek-skipping → guardrail outcome flush-dependent. Drive memtable walk with `AutomatonSeeker`-style subtrie skips (or separate budget) + same-outcome-before/after-flush test. | OPEN |
-| m14 | W3-T6/T8; compile cache | `maximumSize(128)` unweighted; worst-case ~4MB/entry. Add weigher/maximumWeight. | OPEN |
+| m14 | W3-T6/T8; compile cache | `maximumSize(128)` unweighted; worst-case ~4MB/entry. Add weigher/maximumWeight. | FIXED — 32MB budget, state-count weigher (`review-fix(round2 m12-m14)`) |
 | m15 | W3-T7; `InvertedIndexWriter` ctor | 4th throwing acquisition leaks 3 open outputs on failure. Close partial set. | OPEN |
 | m16 | W3-T7; `PositionsReader.TermPositions` | Unbounded `nextPositions` over-consumption reads next term's data silently. Record count/end + throw. | OPEN |
 | m17 | W3-phrase; `PhraseQueries.matches` | Boxed maps over all doc tokens per row (also paid for verified rows). Filter to query tokens + primitive growth. | OPEN |
