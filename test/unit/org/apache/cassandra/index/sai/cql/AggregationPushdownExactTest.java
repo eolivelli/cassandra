@@ -601,6 +601,34 @@ public class AggregationPushdownExactTest extends SAITester
         }
     }
 
+    /**
+     * Same as {@link #testSkipListMemtablePartitionDeletionDetected} for {@code trie_stage1} (regression test,
+     * review round 2 M7): {@code TrieMemtableStage1} used to inherit the never-written
+     * {@code AbstractMemtable.minLocalDeletionTime} default, so partition deletions, range tombstones and TTLs
+     * resident only in that memtable were invisible to the tombstone signal and exact mode over-counted.
+     */
+    @Test
+    public void testTrieStage1MemtableTombstonesDetected()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, category text, PRIMARY KEY (pk, ck))" +
+                    " WITH memtable = 'trie_stage1'");
+        createIndex("CREATE CUSTOM INDEX ON %s(category) USING 'StorageAttachedIndex'");
+        disableCompaction();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 0, 'a')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (1, 1, 'a')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (2, 0, 'b')");
+        execute("INSERT INTO %s (pk, ck, category) VALUES (3, 0, 'c')");
+        // partition deletion: never reaches the memtable index counters
+        execute("DELETE FROM %s WHERE pk = 1");
+        // range tombstone: same
+        execute("DELETE FROM %s WHERE pk = 3 AND ck >= 0");
+
+        long conflictScansBefore = GroupScanExecutor.exactConflictScans();
+        assertRows(execute(EXACT_QUERY), row("b", 1L));
+        assertThat(GroupScanExecutor.exactConflictScans()).isGreaterThan(conflictScansBefore);
+        assertExactAgreesWithGroundTruth();
+    }
+
     /** Same as {@link #testSkipListMemtablePartitionDeletionDetected} for a range tombstone. */
     @Test
     public void testSkipListMemtableRangeTombstoneDetected()

@@ -25,6 +25,10 @@ import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.db.memtable.ShardedSkipListMemtable;
+import org.apache.cassandra.db.memtable.SkipListMemtable;
+import org.apache.cassandra.db.memtable.TrieMemtable;
+import org.apache.cassandra.db.memtable.TrieMemtableStage1;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.plan.QueryView;
@@ -221,9 +225,12 @@ public class StalenessDetector
             long operationCount = memtable.operationCount();
             // Any deletion (cell, row, range or partition) or TTL applied to the memtable lowers its min local
             // deletion time below the "no deletion" defaults. This is the only reliable memtable tombstone signal:
-            // partition deletions and range tombstones are invisible to the memtable *index*.
+            // partition deletions and range tombstones are invisible to the memtable *index*. Implementations not
+            // known to track it return the untouched Long.MAX_VALUE default, indistinguishable from "no
+            // deletions" — those are conservatively treated as always tombstone-bearing (exactness is preserved,
+            // only the provably-clean fast path is lost).
             long minLocalDeletionTime = memtable.getMinLocalDeletionTime();
-            boolean tombstones = hasTombstoneSignal(minLocalDeletionTime);
+            boolean tombstones = !tracksMinLocalDeletionTime(memtable) || hasTombstoneSignal(minLocalDeletionTime);
             long insertions = index.insertionCount();
             long updates = index.updateCount();
             long removals = index.removalCount();
@@ -234,6 +241,20 @@ public class StalenessDetector
             return new Source(memtable, minKey, maxKey, tombstones && !empty, mutated && !empty, null,
                               index, empty, indexEmpty,
                               operationCount, minLocalDeletionTime, insertions, updates, removals);
+        }
+
+        /**
+         * Whether the memtable implementation is known to surface deletions and TTLs through
+         * {@link Memtable#getMinLocalDeletionTime()}. {@code PersistentMemoryMemtable} is covered by the
+         * {@code SkipListMemtable} check; any other implementation must be added here only once verified to
+         * fold {@code EncodingStats.minLocalDeletionTime} (epoch-aware) into that method.
+         */
+        private static boolean tracksMinLocalDeletionTime(Memtable memtable)
+        {
+            return memtable instanceof TrieMemtable
+                   || memtable instanceof TrieMemtableStage1
+                   || memtable instanceof SkipListMemtable
+                   || memtable instanceof ShardedSkipListMemtable;
         }
 
         /** Whether this source may shadow its own postings (its tombstones/mutations may hide indexed rows). */

@@ -350,6 +350,18 @@ public class TrieMemtableStage1 extends AbstractAllocatorMemtable
     }
 
     @Override
+    public long getMinLocalDeletionTime()
+    {
+        // Fold the shard stats epoch-aware, like TrieMemtable: without this override the AbstractMemtable
+        // default returns the never-written Long.MAX_VALUE field, hiding memtable deletions/TTLs from
+        // consumers such as the SAI aggregation StalenessDetector tombstone signal.
+        long min = Long.MAX_VALUE;
+        for (MemtableShard shard : shards)
+            min = EncodingStats.mergeMinLocalDeletionTime(min, shard.stats);
+        return min;
+    }
+
+    @Override
     public DecoratedKey minPartitionKey()
     {
         for (int i = 0; i < shards.length; i++)
@@ -533,7 +545,10 @@ public class TrieMemtableStage1 extends AbstractAllocatorMemtable
 
         RegularAndStaticColumns columns;
 
-        EncodingStats stats;
+        // Read lock-free by getMinLocalDeletionTime()/getMinTimestamp() on read/flush threads; a plain field
+        // would let a reader see arbitrarily stale stats (e.g. miss a partition deletion already visible in
+        // the trie). Written only under the shard write lock.
+        volatile EncodingStats stats;
 
         private final MemtableAllocator allocator;
 
