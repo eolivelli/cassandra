@@ -398,6 +398,43 @@ public class AutomatonQueryTest extends SAITester
     }
 
     /**
+     * Regression test (review round 2, m13): the memtable automaton walk is seek-skipping like the sstable
+     * one, so a skippable (common-prefix-anchored) pattern over a term count far above the budget gives the
+     * SAME guardrail outcome before and after flush. Before the fix the memtable scan visited every subtrie
+     * term sequentially, so the identical query failed on unflushed data and succeeded after a flush.
+     */
+    @Test
+    public void testSkippablePatternBudgetIsFlushIndependent()
+    {
+        createTableWithIndex();
+        // 64 terms sharing no useful prefix with the pattern's target ('zz...'): a seek-skipping walk jumps
+        // straight past them, a sequential subtrie scan visits them all
+        for (int pk = 0; pk < 64; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("term%03da", pk));
+        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 100, "zzz");
+
+        String previous = CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString("8");
+        try
+        {
+            // memtable-only, then flushed: same outcome under the tiny budget
+            for (int i = 0; i < 2; i++)
+            {
+                assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v : wildcard('zz?')"), row(100));
+                assertRowsIgnoringOrder(execute("SELECT pk FROM %s WHERE v : regexp('zz.')"), row(100));
+                if (i == 0)
+                    flush();
+            }
+        }
+        finally
+        {
+            if (previous == null)
+                System.clearProperty(CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.getKey());
+            else
+                CassandraRelevantProperties.SAI_MAX_AUTOMATON_EXPANSIONS.setString(previous);
+        }
+    }
+
+    /**
      * The expansions cap is a PER-QUERY budget shared across all sstable segments and memtable shards
      * (docs/sai-parity/text-queries.md Area 3 guardrails: "cap automaton-visited terms per query"), not a
      * per-segment allowance: a query whose every individual segment scan is under the cap must still fail when

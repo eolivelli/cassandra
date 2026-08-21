@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +76,8 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.AutomatonQueries;
 import org.apache.cassandra.index.sai.utils.AutomatonTermsExceededException;
 import org.apache.cassandra.index.sai.utils.ElementOrdinals;
+import org.apache.cassandra.index.sai.utils.AutomatonSeeker;
+import org.apache.cassandra.utils.FastByteOperations;
 import org.apache.cassandra.index.sai.utils.PrimaryKeys;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.utils.AbstractGuavaIterator;
@@ -546,14 +549,14 @@ public class TrieMemoryIndex extends MemoryIndex
      * ({@code QueryContext#automatonExpansionsBudget()}, initialized from the configurable
      * {@link AutomatonQueries#maxAutomatonExpansions()} cap).
      * <p>
-     * Unlike the on-disk dictionaries (whose {@code TermsReader} intersection is automaton-guided and
-     * seek-skipping since opensearch-catchup PERF-FU1), this remains a bounded sequential scan of the
-     * common-prefix subtrie: {@link Trie} views expose no stateful ceiling/skip-to primitive over a live
-     * {@code InMemoryTrie} (only whole {@code subtrie} views, whose re-creation per rejected term would cost a
-     * root-down descent each time), and memtable tries are small enough that scanning the subtrie is not a
-     * bottleneck.
+     * Like the on-disk dictionaries (whose {@code TermsReader} intersection is automaton-guided and
+     * seek-skipping since opensearch-catchup PERF-FU1), the walk is driven by an {@link AutomatonSeeker}: on a
+     * {@code *_AND_SEEK} acceptance the scan re-derives the {@code subtrie} view from the next seek target — a
+     * root-down descent per <em>skip</em> (not per rejected term), which is cheap relative to the terms it
+     * elides. This keeps the shared per-query expansions budget consumption comparable before and after a
+     * flush, so the guardrail outcome does not depend on flush state.
      *
-     * @throws AutomatonTermsExceededException if the subtrie scan exhausts the visited-terms budget
+     * @throws AutomatonTermsExceededException if the walk exhausts the visited-terms budget
      */
     public KeyRangeIterator automatonMatch(CompiledAutomaton automaton, AbstractBounds<PartitionPosition> keyRange)
     {
@@ -599,34 +602,77 @@ public class TrieMemoryIndex extends MemoryIndex
         }
 
         // A match-all automaton has no run automaton; every term in the trie is accepted.
-        ByteRunAutomaton runAutomaton = automaton.type == CompiledAutomaton.AUTOMATON_TYPE.ALL
-                                        ? null
-                                        : automaton.runAutomaton;
+        boolean matchAll = automaton.type == CompiledAutomaton.AUTOMATON_TYPE.ALL;
 
         // Bound the scan to the subtrie of terms starting with the automaton's common byte prefix,
         // [commonPrefix, nextOf(commonPrefix)), mirroring prefixMatch above.
         byte[] commonPrefix = AutomatonQueries.commonPrefixBytes(automaton);
-        ByteComparable lowerBound = commonPrefix.length == 0 ? null : asByteComparable(ByteBuffer.wrap(commonPrefix));
         byte[] upperBytes = AutomatonQueries.prefixUpperBound(commonPrefix);
         ByteComparable upperBound = upperBytes == null ? null : asByteComparable(ByteBuffer.wrap(upperBytes));
-        Trie<PrimaryKeys> subtrie = data.subtrie(lowerBound, true, upperBound, false);
+
+        // Automaton-guided seek-skipping (review round 2, m13), mirroring the sstable walk: the seeker computes
+        // the least acceptable string after each rejected run, and the scan re-derives the subtrie view from it.
+        AutomatonSeeker seeker = matchAll ? null : new AutomatonSeeker(automaton);
+        byte[] start = commonPrefix;
+        if (seeker != null)
+        {
+            byte[] initialTarget = seeker.nextSeekTerm(null);
+            if (initialTarget == null)
+                return KeyRangeIterator.empty();
+            // The initial target shares the common prefix with every acceptable string (or is a prefix of it):
+            // start from whichever bound is tighter.
+            if (FastByteOperations.compareUnsigned(initialTarget, 0, initialTarget.length,
+                                                   commonPrefix, 0, commonPrefix.length) > 0)
+                start = initialTarget;
+        }
+        ByteComparable lowerBound = start.length == 0 ? null : asByteComparable(ByteBuffer.wrap(start));
 
         var capacity = Math.max(MINIMUM_QUEUE_SIZE, lastQueueSize.get());
         var mergingIteratorBuilder = MergingKeyRangeIterator.builder(keyBounds, indexContext.keyFactory(), capacity);
         lastQueueSize.set(mergingIteratorBuilder.size());
 
-        for (Map.Entry<ByteComparable.Preencoded, PrimaryKeys> entry : subtrie.entrySet())
+        Iterator<Map.Entry<ByteComparable.Preencoded, PrimaryKeys>> entries =
+            data.subtrie(lowerBound, true, upperBound, false).entrySet().iterator();
+        while (entries.hasNext())
         {
+            Map.Entry<ByteComparable.Preencoded, PrimaryKeys> entry = entries.next();
             budget.consumeVisitedTerm();
 
-            if (runAutomaton != null)
+            boolean accepted = true;
+            boolean seek = false;
+            if (seeker != null)
             {
                 // For non-composite literal types the pre-encoded trie key bytes are the raw term bytes.
                 byte[] termBytes = ByteSourceInverse.readBytes(entry.getKey().getPreencodedBytes());
-                if (!runAutomaton.run(termBytes, 0, termBytes.length))
-                    continue;
+                switch (seeker.accept(termBytes))
+                {
+                    case YES:
+                        break;
+                    case YES_AND_SEEK:
+                        seek = true;
+                        break;
+                    case NO_AND_SEEK:
+                        accepted = false;
+                        seek = true;
+                        break;
+                    case NO:
+                    default:
+                        accepted = false;
+                        break;
+                }
+                if (seek)
+                {
+                    byte[] target = seeker.nextSeekTerm(termBytes);
+                    if (target == null)
+                        entries = Collections.emptyIterator(); // no string after this term can possibly match
+                    else
+                        // strictly-increasing target: one root-down descent per skipped run of terms
+                        entries = data.subtrie(asByteComparable(ByteBuffer.wrap(target)), true, upperBound, false)
+                                      .entrySet().iterator();
+                }
             }
-            mergingIteratorBuilder.add(entry.getValue());
+            if (accepted)
+                mergingIteratorBuilder.add(entry.getValue());
         }
 
         return mergingIteratorBuilder.isEmpty()
