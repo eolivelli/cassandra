@@ -91,20 +91,27 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | FIXED (`review-fix(round2 notes-a)`) |
 | n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | FIXED (`review-fix(round2 notes-b)`) |
 
-## Campaign state (paused 2026-08-21)
+## Campaign state (fix phase complete, 2026-08-21)
 
-- All 77 branch commits reviewed (per-commit reviewer agents); every finding is tabled above.
-- **FIXED so far:** C1 (commit `review-fix(round2 C1)`, `LiteralRangeQueryTest#testReversedClusteringColumnUsesFiltering` passing).
-- **All other items OPEN.** Suggested resume order: M3 (Mode R internal path), M4/M5/M6 (Mode P + FACET
-  gates in `SelectStatement`: shared deep-walk WHERE helper — `WhereClause.ExpressionElement#exists` over
-  `RelationElement` — masked-column rejection, empty-selectables rejection; the facet path already rejects
-  empty selectables in `FacetQueryPlan.prepare:174`), M7/M8 (staleness), M12/M15 (queryability),
-  M13 (vector field-path), M2 (RENAME guard), M9/M10 (POSITIONS write path), M11 (max_term_size parity),
-  M1 (wire gates + kind renumber), M14 (grammar — user approved fixing the predicate), M16–M18,
-  then minors m1–m35 and note-fixes n1–n12.
-- User decisions recorded: fix the W3-T5 grammar predicate properly; sweep ALL new-branch files to the IBM
-  header (open question: `AutomatonSeeker.java` is a near-verbatim Lucene port, ASF header may be legally
-  required — confirm before sweeping that one); nothing may be dropped — every row ends FIXED, ACCEPTED
-  (explicit user sign-off), or FOLLOW-UP.
-- Build/test recipe used: `JAVA_HOME=~/.sdkman/candidates/java/17.0.19-tem`, `ant jar`, targeted
-  `ant testsome -Dtest.name=<class> -Dtest.methods=<m>`.
+- All 77 branch commits reviewed; **every finding above is resolved**: C1 + M1–M18 FIXED, m1–m35 FIXED
+  (m25 partially, with the exact per-term distinct-row metadata tracked below), n1–n12 FIXED, except the
+  two FOLLOW-UP rows (m32 scoped rerun, n7 facet post-validation) and the follow-up halves listed below,
+  which are documented in STATUS.md and pending explicit sign-off.
+- Follow-up queue (deliberate deferrals, each documented in code/STATUS.md where it applies):
+  1. **m32**: scope the exact-mode validation rerun's diversion to the changed memtables' key ranges
+     (today: all-or-nothing `divertAll`; persistent MAX_CONFLICT_ROWS failures under steady writes on
+     large tables — loud, never wrong).
+  2. **n7**: implement the post-validation/rerun half of the memtable race fix for the per-facet scans
+     (today: captured-emptiness only; racing writes can skew facet counts, quiesced data exact).
+  3. **m25**: exact distinct-row counts for ordinal-bearing postings (posting metadata format change;
+     today the estimate is capped at the smallest involved index's indexed-row count).
+  4. **n6 (optional half)**: cross-pattern gram dedup for two rewritten infix patterns on one column
+     (correctness already handled; redundant identical postings scan in a rare shape) — proposed ACCEPTED.
+  5. **LIKE_SUFFIX sibling acceleration** (pre-existing PERF-FOLLOWUPS item, unchanged).
+- Grammar decision executed (M14): the pseudo-function predicate only captures registered names; a UDF
+  literally named `any`/`all` must still be called keyspace-qualified or quoted — by design.
+- Header sweep executed (m1/m2): all 99 branch-added files carry the IBM header; `AutomatonSeeker.java`
+  deliberately keeps the ASF header as a near-verbatim Lucene derivative (attribution).
+- Build/test recipe: `JAVA_HOME=~/.sdkman/candidates/java/17.0.19-tem`, `ant jar`, targeted
+  `ant testsome -Dtest.name=<class>`; full SAI sweep via
+  `ant testclasslist -Dtest.classlistfile=<file>`.
