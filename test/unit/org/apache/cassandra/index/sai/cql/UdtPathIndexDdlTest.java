@@ -364,6 +364,26 @@ public class UdtPathIndexDdlTest extends SAITester
         schemaChange(formatQuery("ALTER TABLE %s ADD unrelated_column text"));
     }
 
+    /**
+     * Regression test (review round 2, M2): the ambiguity guard covered ALTER ... ADD but not
+     * ALTER ... RENAME — renaming a primary-key column to a name colliding with a stored field-path index
+     * target would silently rebind that index to the renamed whole column on the next index (re)load.
+     */
+    @Test
+    public void testAlterRenameShadowingColumnRejected()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int, ck text, address frozen<" + type + ">, PRIMARY KEY (k, ck))");
+        createIndex("CREATE CUSTOM INDEX idx_city_rename ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        assertInvalidThrowMessage("ambiguous",
+                                  InvalidRequestException.class,
+                                  "ALTER TABLE %s RENAME ck TO \"address.city\"");
+
+        // non-colliding renames still work (schemaChange throws on failure)
+        schemaChange(formatQuery("ALTER TABLE %s RENAME ck TO ck2"));
+    }
+
     @Test
     public void testDescribeRoundTrip()
     {

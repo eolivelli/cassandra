@@ -163,6 +163,29 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
     abstract KeyspaceMetadata apply(KeyspaceMetadata keyspace, TableMetadata table);
 
     /**
+     * Index targets are persisted as strings and re-parsed by {@link TargetParser} on every index (re)load,
+     * where a whole-string column name lookup takes precedence over the UDT field-path interpretation for
+     * backwards compatibility with quoted column names containing dots. Adding or renaming a column so that
+     * its name collides with the rendered target of an existing field-path index (e.g. a column literally
+     * named {@code "a.b"} while an index on field {@code b} of UDT column {@code a} exists) would therefore
+     * silently rebind that index to the whole column on the next (re)load, invalidating its on-disk
+     * components without error. Reject any column change that alters how an existing index target string
+     * parses.
+     */
+    static void validateIndexTargetsUnambiguous(TableMetadata before, TableMetadata after, String errorFormat)
+    {
+        for (IndexMetadata index : before.indexes)
+        {
+            String targetString = index.options.get(IndexTarget.TARGET_OPTION_NAME);
+            if (targetString == null)
+                continue;
+
+            if (!Objects.equals(TargetParser.parse(before, targetString), TargetParser.parse(after, targetString)))
+                throw ire(errorFormat, targetString, index.name);
+        }
+    }
+
+    /**
      * {@code ALTER TABLE [IF EXISTS] <table> ALTER <column> TYPE <newtype>;}
      *
      * No longer supported.
@@ -306,33 +329,11 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             TableMetadata tableMetadata = tableBuilder.build();
             tableMetadata.validate();
 
-            validateIndexTargetsUnambiguous(table, tableMetadata);
+            validateIndexTargetsUnambiguous(table, tableMetadata,
+                                            "Cannot add column: the name of an added column makes the target '%s' of index %s ambiguous");
 
             return keyspace.withSwapped(keyspace.tables.withSwapped(tableMetadata))
                            .withSwapped(viewsBuilder.build());
-        }
-
-        /**
-         * Index targets are persisted as strings and re-parsed by {@link TargetParser} on every index (re)load,
-         * where a whole-string column name lookup takes precedence over the UDT field-path interpretation for
-         * backwards compatibility with quoted column names containing dots. Adding a column whose name collides
-         * with the rendered target of an existing field-path index (e.g. a column literally named {@code "a.b"}
-         * while an index on field {@code b} of UDT column {@code a} exists) would therefore silently rebind that
-         * index to the new whole column, invalidating its on-disk components without error. Reject any added
-         * column that changes how an existing index target string parses.
-         */
-        private void validateIndexTargetsUnambiguous(TableMetadata before, TableMetadata after)
-        {
-            for (IndexMetadata index : before.indexes)
-            {
-                String targetString = index.options.get(IndexTarget.TARGET_OPTION_NAME);
-                if (targetString == null)
-                    continue;
-
-                if (!Objects.equals(TargetParser.parse(before, targetString), TargetParser.parse(after, targetString)))
-                    throw ire("Cannot add column: the name of an added column makes the target '%s' of index %s ambiguous",
-                              targetString, index.name);
-            }
         }
 
         private void addColumn(KeyspaceMetadata keyspace,
@@ -514,7 +515,10 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             Views.Builder viewsBuilder = keyspace.views.unbuild();
             renamedColumns.forEach((o, n) -> renameColumn(keyspace, table, o, n, ifColumnsExists, tableBuilder, viewsBuilder));
 
-            return keyspace.withSwapped(keyspace.tables.withSwapped(tableBuilder.build()))
+            TableMetadata newTable = tableBuilder.build();
+            validateIndexTargetsUnambiguous(table, newTable,
+                                            "Cannot rename column: the new name of a renamed column makes the target '%s' of index %s ambiguous");
+            return keyspace.withSwapped(keyspace.tables.withSwapped(newTable))
                            .withSwapped(viewsBuilder.build());
         }
 
