@@ -417,6 +417,41 @@ public class FacetQueryTest extends SAITester
         assertThat(FacetScanExecutor.facetValidationReruns()).isGreaterThan(rerunsBefore);
     }
 
+    /**
+     * A raced pass's SPURIOUS budget overflow must be discarded and retried, not shipped as a marker (n7
+     * review, finding 1): the racing update surfaces pk 1 under both its stale sstable term (t01) and its new
+     * memtable term (t14), pushing the torn pass's bucket count to 14 > max_buckets = 13; the live truth is
+     * exactly 13 buckets and the fresh-analysis retry returns it.
+     */
+    @Test
+    public void testRacedPassSpuriousBudgetOverflowRetries()
+    {
+        createTableAndIndexes();
+        for (int pk = 1; pk <= 13; pk++)
+            execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (?, 1, ?, 'v1')", pk, String.format("t%02d", pk));
+        flush();
+        // live memtable row on an existing term, so the view is not provably clean (conflict-mode scan)
+        execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (100, 1, 't05', 'v1')");
+
+        long rerunsBefore = FacetScanExecutor.facetValidationReruns();
+        FacetScanExecutor.setAfterAnalysisHook(
+            () -> execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (1, 1, 't14', 'v1')"));
+        try
+        {
+            // top-2 reduce: t05 has 2 rows, ties on count 1 break to the smallest key (t02: t01 was renamed away)
+            assertRows(execute("SELECT count(*) FROM %s FACET brands AS terms(brand, 2) AGGREGATE (count(*))" +
+                               " WITH aggregation_options = {'staleness':'exact', 'max_buckets':'13'}"),
+                       row("", null, 14L),
+                       row("brands", "t05", 2L),
+                       row("brands", "t02", 1L));
+        }
+        finally
+        {
+            FacetScanExecutor.setAfterAnalysisHook(null);
+        }
+        assertThat(FacetScanExecutor.facetValidationReruns()).isGreaterThan(rerunsBefore);
+    }
+
     /** The divert-all fallback of the facet validation retry loop, under a write racing every pass. */
     @Test
     public void testExactStalenessSustainedRacingFallsBackToDivertAll()
@@ -435,7 +470,8 @@ public class FacetQueryTest extends SAITester
         FacetScanExecutor.setAfterRetryAnalysisHook(inject);
         try
         {
-            // 12 pre-existing + the injected 'racer' rows visible to the final divert-all pass
+            // 11 pre-existing rows (10 flushed + 1 live) + the injected 'racer' rows, all visible to the
+            // final divert-all pass
             assertRows(execute(BRANDS_QUERY + " WITH aggregation_options = {'staleness':'exact'}"),
                        row("", null, 11L + GroupScanExecutor.MAX_EXACT_SCAN_PASSES),
                        row("brands", "b0", 5L),

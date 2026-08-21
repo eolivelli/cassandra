@@ -201,6 +201,20 @@ public class FacetScanExecutor
         afterRetryAnalysisHook = hook;
     }
 
+    /**
+     * Defensive belt shared with {@code GroupScanExecutor.exactPassSink}: a memtable the analysis never
+     * captured cannot be vouched for, so a provably-clean verdict must still get a sink to divert its
+     * postings. Unreachable with the analysis built from this very view, but exactness must not depend on
+     * that.
+     */
+    private static boolean allMemtablesKnown(StalenessDetector.Analysis analysis, QueryView view)
+    {
+        for (MemtableIndex memtableIndex : view.memtableIndexes)
+            if (!analysis.knowsMemtable(memtableIndex))
+                return false;
+        return true;
+    }
+
     /** Whether the given index can execute a terms facet scan: literal, non-analyzed, non-composite. */
     public static boolean supportsTermsFacet(IndexContext context)
     {
@@ -306,7 +320,7 @@ public class FacetScanExecutor
                         divertAllPass = true;
                     }
                 }
-                if (spec.exactStaleness() && (divertAllPass || !analysis.provablyClean()))
+                if (spec.exactStaleness() && (divertAllPass || !analysis.provablyClean() || !allMemtablesKnown(analysis, view)))
                     conflicts = new ConflictSink(spec.maxConflictRows());
 
                 marker[0] = 0;
@@ -317,10 +331,15 @@ public class FacetScanExecutor
                          : scanNumericFacet(controller, command, executionController, queryContext, function,
                                             column, view, keyRange, unrestricted, analysis, conflicts, maxBuckets,
                                             marker);
-                if (result == null)
-                    break; // marker set: the whole response degrades to the marker row below
-                if (!(spec.exactStaleness() && !divertAllPass && analysis.memtablesChanged()))
+                boolean raced = spec.exactStaleness() && !divertAllPass && analysis.memtablesChanged();
+                if (result == null && !raced)
+                    break; // marker from a validated (or divert-all) pass: the response degrades to the marker row
+                if (result != null && !raced)
                     break; // validation clean (or the divert-all pass, which needs none): result stands
+                // Raced pass: its result — INCLUDING a spurious budget/overflow marker computed from torn
+                // counts (e.g. a racing update surfacing a key under both its old sstable term and its new
+                // memtable term can push the bucket count one past max_buckets) — is discarded and the facet
+                // re-scanned, exactly like a raced group-scan pass.
                 facetValidationReruns.increment();
             }
             if (result == null)
