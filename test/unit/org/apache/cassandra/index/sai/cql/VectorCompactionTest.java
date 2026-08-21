@@ -412,7 +412,9 @@ abstract public class VectorCompactionTest extends VectorTester
                                 // With FA + fused PQ, PQ metadata is present and used by the graph, but there is no
                                 // standalone CompressedVectors instance to validate against.
                                 // TODO: further investigate what other checks are needed here
-                                assertEquals("Expected fused PQ path only for FA+", Version.FA, version);
+                                // "FA+" means FA or any later version (the GA format added by opensearch-catchup
+                                // inherits the fused PQ path), so assert onOrAfter rather than equality
+                                assertTrue("Expected fused PQ path only for FA+", version.onOrAfter(Version.FA));
                                 assertNotNull("Expected PQ metadata for FA fused PQ", searcher.getPQ());
                             }
                         }
