@@ -1038,7 +1038,11 @@ public class IndexContext
             return value;
 
         // Frozen UDT column (or UDT-typed primary key column): walk the serialized value along the field path.
-        return RowFilter.FieldPathExpression.walkFieldPath(column.type, value, fieldPath, 0);
+        // Walked from fieldPathRoot (not column.type): for values() targets the path resolves against the
+        // collection's element type, and the two disagree for any collection-rooted path target — today this
+        // is unreachable (multi-cell dispatch routes collections to getValuesOf), but walking from the raw
+        // column type would ClassCastException the moment the frozen-collection DDL restriction is relaxed.
+        return RowFilter.FieldPathExpression.walkFieldPath(fieldPathRoot, value, fieldPath, 0);
     }
 
     public Iterator<ByteBuffer> getValuesOf(Row row, long nowInSecs)

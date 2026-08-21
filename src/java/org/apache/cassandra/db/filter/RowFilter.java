@@ -54,6 +54,7 @@ import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
+import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.CompositeType;
@@ -2085,13 +2086,52 @@ public class RowFilter
             for (int i = firstHop; i < path.length; i++)
             {
                 UserType userType = (UserType) current;
-                ByteBuffer[] components = userType.split(ByteBufferAccessor.instance, buffer);
-                if (path[i] >= components.length || components[path[i]] == null)
+                buffer = readField(buffer, path[i]);
+                if (buffer == null)
                     return null;
-                buffer = components[path[i]];
                 current = userType.fieldType(path[i]).unwrap();
             }
             return buffer;
+        }
+
+        /**
+         * Reads the {@code position}-th component of a serialized tuple/UDT value with a single slice, or
+         * {@code null} when the component is null or the value carries fewer components (a value written
+         * before an {@code ALTER TYPE ... ADD}). Equivalent to {@code TupleType.split(...)[position]} without
+         * materializing the full component array (which this hot path — every indexed row on the write path,
+         * every candidate row in the post-filter — would immediately discard), and deliberately lenient about
+         * TRAILING extra components: a value with more fields than the locally known type (written by a peer
+         * that already saw an {@code ALTER TYPE ... ADD}) walks fine as long as the addressed field exists,
+         * where {@code split} would throw a {@code MarshalException} on the index write path.
+         */
+        @Nullable
+        private static ByteBuffer readField(ByteBuffer value, int position)
+        {
+            int length = value.remaining();
+            int offset = 0;
+            for (int i = 0; ; i++)
+            {
+                if (offset == length)
+                    return null; // fewer components than the position: field missing
+                if (offset + 4 > length)
+                    throw new MarshalException(String.format("Not enough bytes to read %dth component", i));
+                int size = ByteBufferAccessor.instance.getInt(value, offset);
+                offset += 4;
+                if (i == position)
+                {
+                    if (size < 0)
+                        return null; // explicit null component
+                    if (offset + size > length)
+                        throw new MarshalException(String.format("Not enough bytes to read %dth component", i));
+                    return ByteBufferAccessor.instance.slice(value, offset, size);
+                }
+                if (size >= 0)
+                {
+                    if (offset + size > length)
+                        throw new MarshalException(String.format("Not enough bytes to read %dth component", i));
+                    offset += size;
+                }
+            }
         }
 
         @Override
