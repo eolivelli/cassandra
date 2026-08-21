@@ -37,6 +37,9 @@ import org.apache.cassandra.cql3.statements.RawKeyspaceAwareStatement;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.index.TargetParser;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.TableMetadata;
@@ -95,6 +98,40 @@ public abstract class AlterTypeStatement extends AlterSchemaStatement
         CreateTypeStatement.validate(updated);
 
         KeyspaceMetadata newKeyspace = keyspace.withUpdatedUserType(updated);
+
+        // Field-path SAI index targets are persisted as strings and re-resolved BY NAME on every index
+        // (re)load: altering a UDT so that a stored target path no longer resolves (a field rename), or
+        // resolves to a different column/field, must be rejected. newKeyspace.validate below does catch the
+        // unresolvable case (its re-parse fails), but with an opaque "Failed to retrieve target column" error
+        // and no protection against a rename that makes the path resolve DIFFERENTLY; check explicitly first,
+        // with a clear error — the same hazard the ALTER TABLE ADD/RENAME ambiguity guard covers. Resolution
+        // identity is compared by column name, target type and field path (NOT full ColumnMetadata equality:
+        // every column referencing the altered type legitimately changes its type object).
+        for (TableMetadata beforeTable : keyspace.tables)
+        {
+            TableMetadata afterTable = newKeyspace.tables.getNullable(beforeTable.name);
+            if (afterTable == null)
+                continue;
+            for (IndexMetadata index : beforeTable.indexes)
+            {
+                String targetString = index.options.get(IndexTarget.TARGET_OPTION_NAME);
+                if (targetString == null)
+                    continue;
+                TargetParser.ParsedTarget before = TargetParser.parse(beforeTable, targetString);
+                TargetParser.ParsedTarget after = TargetParser.parse(afterTable, targetString);
+                boolean sameResolution = before == null
+                                         ? after == null
+                                         : after != null
+                                           && before.column.name.equals(after.column.name)
+                                           && before.type == after.type
+                                           && before.path.equals(after.path);
+                if (!sameResolution)
+                    throw ire("Cannot alter type %s.%s: the target '%s' of index %s would no longer resolve to " +
+                              "the same column or field path (drop and recreate the index around the type change)",
+                              keyspaceName, typeName, targetString, index.name);
+            }
+        }
+
         newKeyspace.validate(state);
 
         return schema.withAddedOrUpdated(newKeyspace);

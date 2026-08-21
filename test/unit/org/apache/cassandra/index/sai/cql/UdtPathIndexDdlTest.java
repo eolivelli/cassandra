@@ -382,6 +382,40 @@ public class UdtPathIndexDdlTest extends SAITester
         schemaChange(formatQuery("ALTER TABLE %s RENAME ck TO ck2"));
     }
 
+    /**
+     * Regression test (docs review follow-up): ALTER TYPE ... RENAME of a UDT field referenced by a stored
+     * field-path index target used to be unguarded — the stored target string ("address.city") no longer
+     * resolved after the rename, silently breaking the index on the next (re)load. The type alteration is now
+     * rejected while such an index exists, mirroring the ALTER TABLE ADD/RENAME ambiguity guard.
+     */
+    @Test
+    public void testAlterTypeFieldRenameRejectedWhileTargetedByIndex()
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+        createIndex("CREATE CUSTOM INDEX idx_city_typerename ON %s(address.city) USING 'StorageAttachedIndex'");
+
+        // renaming the targeted field breaks the stored target path: rejected
+        assertInvalidThrowMessage("would no longer resolve",
+                                  InvalidRequestException.class,
+                                  "ALTER TYPE " + KEYSPACE + '.' + type + " RENAME city TO town");
+        // ... including a field on the path of a NESTED target
+        createIndex("CREATE CUSTOM INDEX idx_lat_typerename ON %s(address.geo.lat) USING 'StorageAttachedIndex'");
+        assertInvalidThrowMessage("would no longer resolve",
+                                  InvalidRequestException.class,
+                                  "ALTER TYPE " + KEYSPACE + '.' + type + " RENAME geo TO position");
+
+        // renaming an untargeted field leaves every stored path resolving identically: allowed
+        schemaChange("ALTER TYPE " + KEYSPACE + '.' + type + " RENAME zip TO postcode");
+        // and adding a field never changes existing paths
+        schemaChange("ALTER TYPE " + KEYSPACE + '.' + type + " ADD country text");
+
+        // the guarded indexes still work
+        execute("INSERT INTO %s (k, address) VALUES (1, {city: 'Paris', postcode: '75001', geo: {lat: 48.85, lon: 2.35}})");
+        flush();
+        assertRows(execute("SELECT k FROM %s WHERE address.city = 'Paris'"), row(1));
+    }
+
     @Test
     public void testDescribeRoundTrip()
     {
