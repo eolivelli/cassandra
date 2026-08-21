@@ -183,6 +183,11 @@ public class NestedIntersectionIterator extends KeyRangeIterator
         outer:
         while (true)
         {
+            // Timeout check per intersection round, not only per emitted key: exactly this feature's target
+            // workload (the cross-element trap, two frequent sub-terms that never share an element) can
+            // consume entire posting lists between emissions, and without a checkpoint inside the loop such a
+            // zero-match scan could not be aborted (sibling posting iterators checkpoint per posting).
+            queryContext.checkpoint();
             for (Cursor cursor : cursors)
             {
                 while (compare(cursor.rowId, cursor.ordinal, candidateRowId, candidateOrdinal) < 0)

@@ -310,10 +310,26 @@ public class TrieTermsDictionaryTest extends SaiRandomizedTest
             assertTrue(reader.hasNext());
             assertEquals(3L, (long) reader.next().right);
 
-            // skip to a key at/before the current position: a no-op, iteration continues in order (the range
-            // ends before payload 4, which is outside the upper bound)
+            // skip to a key strictly before the current position: a no-op, iteration continues in order (the
+            // range ends before payload 4, which is outside the upper bound)
             reader.skipTo(ByteComparable.preencoded(VERSION, terms[0]));
             assertFalse(reader.hasNext());
+        }
+
+        // Pins the documented NON-idempotence for a key exactly equal to the just-consumed term (review round
+        // 2, m28): like ceiling(), the equal key re-prepares that term and next() yields it a second time —
+        // which is why callers must only pass strictly increasing keys (AutomatonSeeker provably does).
+        try (FileHandle input = components.get(IndexComponentType.TERMS_DATA).createFileHandle();
+             TrieTermsDictionaryReader reader = new TrieTermsDictionaryReader(input.instantiateRebufferer(null, ReadPattern.SEQUENTIAL),
+                                                                              fp, lower, upper, true, true, VERSION))
+        {
+            assertTrue(reader.hasNext());
+            assertEquals(0L, (long) reader.next().right);
+            reader.skipTo(ByteComparable.preencoded(VERSION, terms[0]));
+            assertTrue(reader.hasNext());
+            assertEquals(0L, (long) reader.next().right); // re-yielded: equal-key skipTo is not idempotent
+            assertTrue(reader.hasNext());
+            assertEquals(1L, (long) reader.next().right); // iteration then continues in order
         }
 
         // separate reader: skipping beyond the end bound exhausts the iteration

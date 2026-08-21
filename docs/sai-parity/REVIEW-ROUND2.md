@@ -61,11 +61,11 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m21 | FACET-1; `FacetReducer` | No bounds check on replica-supplied facet ordinal; null key cell → NPE. Range-check + non-null key (style of `rejectUnknownMarkerBits`). | FIXED (`review-fix(round2 facet minors)`) |
 | m22 | FACET-2; `NumericFacetScan.spannedHistogramBuckets` | Consults live memtable instead of `analysis.shouldScanMemtable` → transient spurious `max_buckets` error. Gate on analysis. | FIXED (`review-fix(round2 facet minors)`) |
 | m23 | FACET-2; tests | No `float` column coverage (width-4 branches untested). Add. | FIXED (`review-fix(round2 facet minors)`) |
-| m24 | W2-N3b; `NestedIntersectionIterator` | No timeout checkpoint between emissions → zero-match scans unabortable. Checkpoint in loop. | OPEN |
+| m24 | W2-N3b; `NestedIntersectionIterator` | No timeout checkpoint between emissions → zero-match scans unabortable. Checkpoint in loop. | FIXED (`review-fix(round2 m24+m28)`) |
 | m25 | W2-N3b; estimates | Key counts use expanded (rowId, ordinal) pairs → row estimates inflated by element multiplicity. Track/derive distinct-row counts for costing. | OPEN |
 | m26 | MIGRATION-2 + docs; `MIGRATION.md`/`STATUS.md` | False "build.xml lacks JDK 17 test-JVM args" claim. Reword. | FIXED (`review-fix(round2 docs)`) |
 | m27 | PERF-1; `OpenSearchLauncher.exec` | stdout-then-stderr drain can deadlock on docker pull. `redirectErrorStream(true)`. | FIXED (`review-fix(round2 perf-harness minors)`) |
-| m28 | PERF-FU1; `TrieTermsDictionaryReader.skipTo` | Equal-key call re-yields the term, contradicting javadoc. Make equal-key a real no-op + test. | OPEN |
+| m28 | PERF-FU1; `TrieTermsDictionaryReader.skipTo` | Equal-key call re-yields the term, contradicting javadoc. Make equal-key a real no-op + test. | FIXED — contract documented as non-idempotent (matching ceiling(); a generic ValueIterator change would risk other trie users), behavior pinned by test, sole caller proven strictly-increasing. | (`review-fix(round2 m24+m28)`) |
 | m29 | 07c1659d8c; `TextWorkload` | `max_term_size` raise inert via `IF NOT EXISTS` on pre-existing sibling. Detect option drift and drop/recreate. | FIXED — setupSchema fails fast on drift with a drop-and-rerun instruction (`review-fix(round2 perf-harness minors)`) |
 | m30 | 07c1659d8c; `CassandraClient.awaitIndexesBuilt` | Node-local `IndexInfo` polled via load-balanced session → multi-node gap. Document single-node contract (rig is single-node). | FIXED (`review-fix(round2 perf-harness minors)`) |
 | m31 | 3de937a917; `sai_group_by_rows` scope | Guardrail also applies to FACETS/Mode P partials but message/docs say Mode R. Generalize message + document scope. | OPEN |
