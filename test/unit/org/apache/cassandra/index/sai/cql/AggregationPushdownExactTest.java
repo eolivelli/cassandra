@@ -18,6 +18,7 @@ package org.apache.cassandra.index.sai.cql;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Random;
 import java.util.TreeMap;
 
@@ -564,6 +565,43 @@ public class AggregationPushdownExactTest extends SAITester
             GroupScanExecutor.setAfterStalenessAnalysisHook(null);
         }
         assertThat(GroupScanExecutor.exactValidationReruns()).isGreaterThan(rerunsBefore);
+        assertExactAgreesWithGroundTruth();
+    }
+
+    /**
+     * Exercises the divert-all fallback branch of the validation retry loop (review round 2, m32 review
+     * note): with a write racing EVERY pass's analysis, all {@code MAX_EXACT_SCAN_PASSES} validated passes
+     * fail validation and the scan falls back to the guaranteed-exact divert-all pass, which needs no
+     * validation — the result must still match the ground truth of every write injected so far.
+     */
+    @Test
+    public void testSustainedRacingFallsBackToDivertAll()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 20; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+        flush();
+        execute("INSERT INTO %s (pk, ck, category) VALUES (100, 0, 'live')");
+
+        long rerunsBefore = GroupScanExecutor.exactValidationReruns();
+        AtomicInteger injected = new AtomicInteger();
+        Runnable inject = () -> execute("INSERT INTO %s (pk, ck, category) VALUES (?, 0, 'racer')",
+                                        200 + injected.getAndIncrement());
+        GroupScanExecutor.setAfterStalenessAnalysisHook(inject);   // races pass 1
+        GroupScanExecutor.setAfterRetryAnalysisHook(inject);       // races every retry pass
+        try
+        {
+            assertRows(execute(EXACT_QUERY), groundTruth());
+        }
+        finally
+        {
+            GroupScanExecutor.setAfterStalenessAnalysisHook(null);
+            GroupScanExecutor.setAfterRetryAnalysisHook(null);
+        }
+        // every validated pass failed validation before the divert-all fallback produced the result
+        assertThat(GroupScanExecutor.exactValidationReruns() - rerunsBefore)
+            .isEqualTo(GroupScanExecutor.MAX_EXACT_SCAN_PASSES);
+        assertThat(injected.get()).isEqualTo(GroupScanExecutor.MAX_EXACT_SCAN_PASSES);
         assertExactAgreesWithGroundTruth();
     }
 

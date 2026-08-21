@@ -79,9 +79,11 @@ import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
  * per-memtable fingerprint at {@link #analyze} time ({@link Memtable#operationCount()}, the raw
  * {@link Memtable#getMinLocalDeletionTime()}, min/max partition keys, the index insertion/update/removal counters
  * and index emptiness); after the scan the caller re-reads and compares via {@link Analysis#memtablesChanged()},
- * and on any delta reruns the scan with {@link Analysis#divertAll()} (every posting resolved through the
- * reconciling read path, which is exact under any interleaving since diverted keys are deduplicated and each read
- * once in its reconciled, current state). Memtables captured with an empty index are never iterated by the scan
+ * and on any delta discards the pass's result and retries — first with a freshly captured analysis (whose new
+ * fingerprints and per-key verdicts see the racing write), and after the retry budget with
+ * {@link Analysis#divertAll()} (every posting resolved through the reconciling read path, which is exact under
+ * any interleaving since diverted keys are deduplicated and each read once in its reconciled, current state).
+ * Memtables captured with an empty index are never iterated by the scan
  * (the captured verdict is used, not a live re-check), which is exact by serialization: nothing of theirs is
  * counted, so a write racing the scan is simply read as not-yet-applied.
  * <p>
@@ -278,8 +280,9 @@ public class StalenessDetector
             // essentially the whole ring, so range containment alone would divert every posting of every
             // overlapping sstable into the conflict sink (overflowing max_conflict_rows on any large table with
             // a live memtable). Ask the memtable for the partition instead: the lookup is live, but the seqlock
-            // post-validation ({@link #changedSinceCapture}) reruns the scan with divertAll if the memtable
-            // changed since the analysis captured its fingerprint, so a racing write cannot be missed.
+            // post-validation ({@link #changedSinceCapture}) DISCARDS the pass's result whenever the memtable
+            // changed since the analysis captured its fingerprint — the scan is then retried with a fresh
+            // analysis (or, after the retry budget, with divertAll) — so a racing write cannot be missed.
             if (owner instanceof Memtable)
                 return ((Memtable) owner).getPartition(key) != null;
             // Unknown source shape: stay conservative.
@@ -458,8 +461,9 @@ public class StalenessDetector
         /**
          * Seqlock-style post-scan validation: whether any scanned memtable changed since the analysis captured its
          * fingerprint. When true, the scan may have raced a write in a way that double-counts (the live trie
-         * iterators can surface rows the captured key ranges/counters never accounted for) and must be rerun with
-         * {@link #divertAll()}.
+         * iterators can surface rows the captured key ranges/counters never accounted for): the pass's result
+         * must be discarded and the scan retried — with a freshly captured analysis, or (once the caller's retry
+         * budget is spent) with {@link #divertAll()}, which needs no further validation.
          */
         public boolean memtablesChanged()
         {

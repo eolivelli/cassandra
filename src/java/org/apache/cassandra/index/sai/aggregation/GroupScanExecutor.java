@@ -245,8 +245,9 @@ public class GroupScanExecutor
     /** Number of possibly-stale rows materialized by exact-staleness scans for verification. */
     private static final LongAdder conflictRowsResolved = new LongAdder();
     /**
-     * Number of exact-staleness scans whose seqlock-style post-validation detected a memtable write racing the
-     * scan and were rerun with every posting diverted (see {@link StalenessDetector.Analysis#memtablesChanged()}).
+     * Number of scan passes whose seqlock-style post-validation detected a memtable write racing the scan
+     * (see {@link StalenessDetector.Analysis#memtablesChanged()}): each such pass's result is discarded and the
+     * scan retried with a fresh analysis, falling back to a divert-all pass after {@link #MAX_EXACT_SCAN_PASSES}.
      */
     private static final LongAdder exactValidationReruns = new LongAdder();
     /** Number of keys offered to conflict sinks; observes that overflowed scans short-circuit (tests only). */
@@ -259,6 +260,7 @@ public class GroupScanExecutor
      */
     @VisibleForTesting
     static volatile Runnable afterStalenessAnalysisHook;
+    static volatile Runnable afterRetryAnalysisHook;
 
     @VisibleForTesting
     public static long exactCleanScans()
@@ -294,6 +296,13 @@ public class GroupScanExecutor
     public static void setAfterStalenessAnalysisHook(Runnable hook)
     {
         afterStalenessAnalysisHook = hook;
+    }
+
+    /** Test seam invoked after each RETRY pass's fresh analysis capture (never before pass 1). */
+    @VisibleForTesting
+    public static void setAfterRetryAnalysisHook(Runnable hook)
+    {
+        afterRetryAnalysisHook = hook;
     }
 
     /**
@@ -336,7 +345,7 @@ public class GroupScanExecutor
      * (which on tables larger than {@code max_conflict_rows} fails loudly with the overflow marker).
      */
     @VisibleForTesting
-    static final int MAX_EXACT_SCAN_PASSES = 3;
+    public static final int MAX_EXACT_SCAN_PASSES = 3;
 
     /**
      * Per-pass exact-mode setup: bumps the clean/conflict scan counters and returns the conflict sink for the
@@ -493,6 +502,9 @@ public class GroupScanExecutor
                     // fresh capture; fresh per-pass sinks so counts and dedup reflect only the pass that
                     // produces the final result
                     analysis = StalenessDetector.analyze(view);
+                    Runnable retryHook = afterRetryAnalysisHook;
+                    if (retryHook != null)
+                        retryHook.run();
                     stalenessSink = exactPassSink(analysis, view, maxConflictRows);
                     metricDivert = null;
                     if (metricJoin != null && (metricJoin.hasUncoveredSSTables()
