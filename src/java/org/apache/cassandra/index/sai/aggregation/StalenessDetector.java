@@ -273,8 +273,19 @@ public class StalenessDetector
             if (maxKey != null && key.compareTo(maxKey) > 0)
                 return false;
             // Within the key range: ask the bloom filter when we have one (bloom filters cover every partition
-            // written to the sstable, including tombstone-only partitions); stay conservative otherwise.
-            return filtered == null || filtered.getFilter().isPresent(key);
+            // written to the sstable, including tombstone-only partitions).
+            if (filtered != null)
+                return filtered.getFilter().isPresent(key);
+            // Memtables have no bloom filter, and with a random partitioner even a handful of rows span
+            // essentially the whole ring, so range containment alone would divert every posting of every
+            // overlapping sstable into the conflict sink (overflowing max_conflict_rows on any large table with
+            // a live memtable). Ask the memtable for the partition instead: the lookup is live, but the seqlock
+            // post-validation ({@link #changedSinceCapture}) reruns the scan with divertAll if the memtable
+            // changed since the analysis captured its fingerprint, so a racing write cannot be missed.
+            if (owner instanceof Memtable)
+                return ((Memtable) owner).getPartition(key) != null;
+            // Unknown source shape: stay conservative.
+            return true;
         }
 
         /** Whether the key ranges of the two sources overlap (unknown ranges overlap everything). */

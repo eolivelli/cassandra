@@ -651,6 +651,38 @@ public class AggregationPushdownExactTest extends SAITester
     }
 
     /**
+     * Regression test (review round 2, M8): memtables have no bloom filter, and with a random partitioner even
+     * a handful of live rows span essentially the whole ring, so range containment alone made every sstable
+     * posting "possibly stale" as soon as any memtable row existed — overflowing {@code max_conflict_rows} on
+     * any large table with a live memtable, i.e. the steady state of a running node. The per-key
+     * {@code Memtable#getPartition} containment check keeps unrelated sstable postings clean.
+     */
+    @Test
+    public void testLiveMemtableDoesNotDivertUnrelatedSstablePostings()
+    {
+        createTableAndIndex();
+        for (int i = 0; i < 400; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+        flush();
+        // A handful of fresh rows in the live memtable, on partition keys the sstable does not contain
+        for (int i = 1000; i < 1005; i++)
+            execute("INSERT INTO %s (pk, ck, category) VALUES (?, ?, ?)", i, 0, "cat" + (i % 3));
+
+        // With divert-everything containment this failed with AGGREGATION_PUSHDOWN_MAX_CONFLICT_ROWS_EXCEEDED
+        // (400 sstable postings offered against a budget of 50); with per-key containment none of the sstable
+        // postings conflicts and the query succeeds and agrees with mode 'rows'.
+        assertRows(execute(SELECTION + " GROUP BY category" +
+                           " WITH aggregation_options = {'mode':'index', 'staleness':'exact', 'max_conflict_rows':'50'}"),
+                   groundTruth());
+
+        // ... and a genuine memtable overwrite of sstable rows is still detected per key
+        execute("INSERT INTO %s (pk, ck, category) VALUES (0, 0, 'moved')");
+        assertRows(execute(SELECTION + " GROUP BY category" +
+                           " WITH aggregation_options = {'mode':'index', 'staleness':'exact', 'max_conflict_rows':'50'}"),
+                   groundTruth());
+    }
+
+    /**
      * Once the conflict sink overflows {@code max_conflict_rows}, the whole scan result is discarded for the
      * clear over-limit failure: the posting walks must stop offering keys (each sstable posting costs a primary
      * key map lookup) instead of resolving every possibly-stale posting of every source for nothing.
