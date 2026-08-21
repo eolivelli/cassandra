@@ -27,6 +27,8 @@ import java.util.PriorityQueue;
 import java.util.TreeMap;
 import java.util.concurrent.ThreadLocalRandom;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.PartitionPosition;
@@ -169,6 +171,36 @@ public class FacetScanExecutor
         "Facet queries require a queryable (built) numeric (kd-tree) SAI index on every histogram/range facet " +
         "bucket column";
 
+    /**
+     * Number of facet scan passes whose seqlock-style post-validation detected a memtable write racing the
+     * scan; each such pass's result is discarded and the facet re-scanned (fresh analysis, then divert-all
+     * after the retry budget — see the group pushdown's identical mechanism).
+     */
+    private static final java.util.concurrent.atomic.LongAdder facetValidationReruns = new java.util.concurrent.atomic.LongAdder();
+
+    /** Test seam invoked after each facet's FIRST-pass analysis capture. */
+    static volatile Runnable afterAnalysisHook;
+    /** Test seam invoked after each RETRY pass's fresh analysis capture (never before a facet's first pass). */
+    static volatile Runnable afterRetryAnalysisHook;
+
+    @VisibleForTesting
+    public static long facetValidationReruns()
+    {
+        return facetValidationReruns.sum();
+    }
+
+    @VisibleForTesting
+    public static void setAfterAnalysisHook(Runnable hook)
+    {
+        afterAnalysisHook = hook;
+    }
+
+    @VisibleForTesting
+    public static void setAfterRetryAnalysisHook(Runnable hook)
+    {
+        afterRetryAnalysisHook = hook;
+    }
+
     /** Whether the given index can execute a terms facet scan: literal, non-analyzed, non-composite. */
     public static boolean supportsTermsFacet(IndexContext context)
     {
@@ -233,75 +265,68 @@ public class FacetScanExecutor
 
             QueryView view = controller.getQueryView(context);
             StalenessDetector.Analysis analysis = StalenessDetector.analyze(view);
-
-            ConflictSink conflicts = null;
-            if (spec.exactStaleness())
-            {
-                if (!analysis.provablyClean())
-                    conflicts = new ConflictSink(spec.maxConflictRows());
-            }
-            else
-            {
+            Runnable analysisHook = afterAnalysisHook;
+            if (analysisHook != null)
+                analysisHook.run();
+            if (!spec.exactStaleness())
                 riskBits |= analysis.riskBits();
-            }
 
-            FacetResult result;
-            if (isTerms)
+            NumericFacetFunction function = isTerms
+                                            ? null
+                                            : NumericFacetFunction.create(spec.columns().get(facet).name.toString(),
+                                                                          NumericFacetFunction.Kind.fromCode(spec.function(facet)),
+                                                                          context.getValidator(),
+                                                                          spec.bucketArgs(facet));
+
+            // Seqlock-style post-validation with bounded fresh-analysis retries, exactly like the group
+            // pushdown scan (review round 2, n7 / m32): a facet pass whose scanned memtables changed since the
+            // analysis captured their fingerprints cannot be trusted (live trie iterators can double-count a
+            // racing update) — its result is discarded and the facet re-scanned with a fresh analysis, falling
+            // back to a guaranteed-exact divert-all pass after the retry budget.
+            FacetResult result = null;
+            long[] marker = new long[1];
+            int passes = 0;
+            boolean divertAllPass = false;
+            while (true)
             {
-                long[] marker = new long[1];
-                result = scanTermsFacet(controller, command, queryContext, executionController, spec, facet,
-                                        context, view, keyRange, unrestricted, analysis, conflicts, maxBuckets,
-                                        marker);
+                passes++;
+                ConflictSink conflicts = null;
+                if (passes > 1)
+                {
+                    if (passes <= GroupScanExecutor.MAX_EXACT_SCAN_PASSES)
+                    {
+                        analysis = StalenessDetector.analyze(view);
+                        Runnable retryHook = afterRetryAnalysisHook;
+                        if (retryHook != null)
+                            retryHook.run();
+                    }
+                    else
+                    {
+                        analysis = analysis.divertAll();
+                        divertAllPass = true;
+                    }
+                }
+                if (spec.exactStaleness() && (divertAllPass || !analysis.provablyClean()))
+                    conflicts = new ConflictSink(spec.maxConflictRows());
+
+                marker[0] = 0;
+                result = isTerms
+                         ? scanTermsFacet(controller, command, queryContext, executionController, spec, facet,
+                                          context, view, keyRange, unrestricted, analysis, conflicts, maxBuckets,
+                                          marker)
+                         : scanNumericFacet(controller, command, executionController, queryContext, function,
+                                            column, view, keyRange, unrestricted, analysis, conflicts, maxBuckets,
+                                            marker);
                 if (result == null)
-                {
-                    riskBits |= marker[0];
-                    break;
-                }
+                    break; // marker set: the whole response degrades to the marker row below
+                if (!(spec.exactStaleness() && !divertAllPass && analysis.memtablesChanged()))
+                    break; // validation clean (or the divert-all pass, which needs none): result stands
+                facetValidationReruns.increment();
             }
-            else
+            if (result == null)
             {
-                NumericFacetFunction function = NumericFacetFunction.create(spec.columns().get(facet).name.toString(),
-                                                                            NumericFacetFunction.Kind.fromCode(spec.function(facet)),
-                                                                            context.getValidator(),
-                                                                            spec.bucketArgs(facet));
-
-                // Pre-validate a tiny-interval-over-wide-range histogram from the view's min/max metadata, before
-                // any scanning: the worst-case (dense) bucket span already breaching the budget fails cleanly with
-                // the same budget marker the coordinator turns into a clear error
-                if (function.kind() == NumericFacetFunction.Kind.HISTOGRAM
-                    && NumericFacetScan.spannedHistogramBuckets(function, view, analysis, keyRange) > maxBuckets)
-                {
-                    riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
-                    break;
-                }
-
-                NumericFacetScan scan = new NumericFacetScan(function, keyRange, unrestricted, queryContext,
-                                                             analysis, conflicts, maxBuckets);
-                NumericFacetScan.Result numericResult = scan.scan(view);
-                if (numericResult.budgetExceeded)
-                {
-                    riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
-                    break;
-                }
-                if (conflicts != null && conflicts.overflowed)
-                {
-                    riskBits |= GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED;
-                    break;
-                }
-                if (conflicts != null && !conflicts.keys.isEmpty()
-                    && !scan.resolveConflicts(controller, command, executionController, column, conflicts.keys))
-                {
-                    riskBits |= MARKER_MAX_BUCKETS_EXCEEDED;
-                    break;
-                }
-
-                // Numeric bucket facets ship every non-empty bucket (bounded by the budget), in ascending bucket
-                // id order (the transport key bytes preserve the id order under the unsigned merge/reduce order),
-                // with no truncation and hence no error bound; min/max terms are not shipped (terms facets only)
-                result = new FacetResult();
-                result.total = numericResult.total;
-                for (Map.Entry<Long, long[]> bucket : numericResult.buckets.entrySet())
-                    result.buckets.add(new TermCount(NumericFacetFunction.keyBytes(bucket.getKey()), bucket.getValue()[0]));
+                riskBits |= marker[0];
+                break;
             }
 
             bucketsKept += result.buckets.size();
@@ -320,6 +345,65 @@ public class FacetScanExecutor
             results.clear(); // ship only the marker; the coordinator fails the query with a clear error
 
         return buildPartitions(command, spec, results, riskBits);
+    }
+
+    /**
+     * Runs one numeric (histogram/range) facet scan pass, including the span pre-validation and, in exact
+     * mode, conflict resolution. Returns {@code null} (with the marker bit in {@code markerOut[0]}) when the
+     * pass breached the bucket budget or the conflict-row bound.
+     */
+    private static FacetResult scanNumericFacet(QueryController controller,
+                                                ReadCommand command,
+                                                ReadExecutionController executionController,
+                                                QueryContext queryContext,
+                                                NumericFacetFunction function,
+                                                ColumnMetadata column,
+                                                QueryView view,
+                                                AbstractBounds<PartitionPosition> keyRange,
+                                                boolean unrestricted,
+                                                StalenessDetector.Analysis analysis,
+                                                ConflictSink conflicts,
+                                                int maxBuckets,
+                                                long[] markerOut)
+    {
+        // Pre-validate a tiny-interval-over-wide-range histogram from the view's min/max metadata, before
+        // any scanning: the worst-case (dense) bucket span already breaching the budget fails cleanly with
+        // the same budget marker the coordinator turns into a clear error
+        if (function.kind() == NumericFacetFunction.Kind.HISTOGRAM
+            && NumericFacetScan.spannedHistogramBuckets(function, view, analysis, keyRange) > maxBuckets)
+        {
+            markerOut[0] = MARKER_MAX_BUCKETS_EXCEEDED;
+            return null;
+        }
+
+        NumericFacetScan scan = new NumericFacetScan(function, keyRange, unrestricted, queryContext,
+                                                     analysis, conflicts, maxBuckets);
+        NumericFacetScan.Result numericResult = scan.scan(view);
+        if (numericResult.budgetExceeded)
+        {
+            markerOut[0] = MARKER_MAX_BUCKETS_EXCEEDED;
+            return null;
+        }
+        if (conflicts != null && conflicts.overflowed)
+        {
+            markerOut[0] = GroupScanExecutor.MARKER_MAX_CONFLICT_ROWS_EXCEEDED;
+            return null;
+        }
+        if (conflicts != null && !conflicts.keys.isEmpty()
+            && !scan.resolveConflicts(controller, command, executionController, column, conflicts.keys))
+        {
+            markerOut[0] = MARKER_MAX_BUCKETS_EXCEEDED;
+            return null;
+        }
+
+        // Numeric bucket facets ship every non-empty bucket (bounded by the budget), in ascending bucket
+        // id order (the transport key bytes preserve the id order under the unsigned merge/reduce order),
+        // with no truncation and hence no error bound; min/max terms are not shipped (terms facets only)
+        FacetResult result = new FacetResult();
+        result.total = numericResult.total;
+        for (Map.Entry<Long, long[]> bucket : numericResult.buckets.entrySet())
+            result.buckets.add(new TermCount(NumericFacetFunction.keyBytes(bucket.getKey()), bucket.getValue()[0]));
+        return result;
     }
 
     /**

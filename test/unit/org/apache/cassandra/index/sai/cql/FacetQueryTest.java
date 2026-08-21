@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.sai.cql;
 
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -380,6 +381,76 @@ public class FacetQueryTest extends SAITester
         {
             SegmentBuilder.updateLastValidSegmentRowId(previous);
         }
+    }
+
+    /**
+     * Regression tests (review round 2, n7): facet scans used to reuse only the captured-emptiness half of
+     * the memtable race defense — a write racing the scan could double-count (the flushed posting via the
+     * fast path AND the live memtable iterator under the new value) with no rerun. Facet passes are now
+     * seqlock-validated and retried with a fresh analysis, exactly like the group pushdown scan.
+     */
+    @Test
+    public void testExactStalenessValidationRerunOnRacingWrite()
+    {
+        createTableAndIndexes();
+        execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (1, 1, 'apple', 'v1')");
+        flush();
+        // non-empty live memtable
+        execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (2, 1, 'mango', 'v1')");
+
+        long rerunsBefore = FacetScanExecutor.facetValidationReruns();
+        // the racing write lands after the facet's first-pass analysis captured its fingerprints: without the
+        // rerun this could count pk 1 twice (sstable fast path under 'apple', live memtable under 'banana')
+        FacetScanExecutor.setAfterAnalysisHook(
+            () -> execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (1, 1, 'banana', 'v1')"));
+        try
+        {
+            assertRows(execute(BRANDS_QUERY + " WITH aggregation_options = {'staleness':'exact'}"),
+                       row("", null, 2L),
+                       row("brands", "banana", 1L),
+                       row("brands", "mango", 1L));
+        }
+        finally
+        {
+            FacetScanExecutor.setAfterAnalysisHook(null);
+        }
+        assertThat(FacetScanExecutor.facetValidationReruns()).isGreaterThan(rerunsBefore);
+    }
+
+    /** The divert-all fallback of the facet validation retry loop, under a write racing every pass. */
+    @Test
+    public void testExactStalenessSustainedRacingFallsBackToDivertAll()
+    {
+        createTableAndIndexes();
+        for (int pk = 0; pk < 10; pk++)
+            execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (?, 1, ?, 'v1')", pk, "b" + (pk % 2));
+        flush();
+        execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (100, 1, 'live', 'v1')");
+
+        long rerunsBefore = FacetScanExecutor.facetValidationReruns();
+        AtomicInteger injected = new AtomicInteger();
+        Runnable inject = () -> execute("INSERT INTO %s (pk, ck, brand, vendor) VALUES (?, 1, 'racer', 'v1')",
+                                        200 + injected.getAndIncrement());
+        FacetScanExecutor.setAfterAnalysisHook(inject);
+        FacetScanExecutor.setAfterRetryAnalysisHook(inject);
+        try
+        {
+            // 12 pre-existing + the injected 'racer' rows visible to the final divert-all pass
+            assertRows(execute(BRANDS_QUERY + " WITH aggregation_options = {'staleness':'exact'}"),
+                       row("", null, 11L + GroupScanExecutor.MAX_EXACT_SCAN_PASSES),
+                       row("brands", "b0", 5L),
+                       row("brands", "b1", 5L),
+                       row("brands", "racer", (long) GroupScanExecutor.MAX_EXACT_SCAN_PASSES),
+                       row("brands", "live", 1L));
+        }
+        finally
+        {
+            FacetScanExecutor.setAfterAnalysisHook(null);
+            FacetScanExecutor.setAfterRetryAnalysisHook(null);
+        }
+        assertThat(FacetScanExecutor.facetValidationReruns() - rerunsBefore)
+            .isEqualTo(GroupScanExecutor.MAX_EXACT_SCAN_PASSES);
+        assertThat(injected.get()).isEqualTo(GroupScanExecutor.MAX_EXACT_SCAN_PASSES);
     }
 
     @Test
