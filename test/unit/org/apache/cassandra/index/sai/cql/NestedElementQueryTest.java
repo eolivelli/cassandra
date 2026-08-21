@@ -28,7 +28,12 @@ import org.junit.Test;
 
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.ReadFailureException;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.sai.SAITester;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import static org.junit.Assert.assertEquals;
 
@@ -182,6 +187,50 @@ public class NestedElementQueryTest extends SAITester
         assertSameElementQueriesAcrossFlushAndCompact("");
         // index-backed and post-filter-only execution must agree
         assertSameElementQueriesAcrossFlushAndCompact(" ALLOW FILTERING");
+    }
+
+    /**
+     * Regression test (review round 2, M12): a CONTAINS ELEMENT group is executed as one index scan per
+     * sub-predicate, but the query plan used to register only ONE of the serving indexes — the others bypassed
+     * the queryability gate, so a group scanning a still-building index silently dropped rows from the
+     * intersection. Every serving index must be part of the plan, making the gate reject the query loudly.
+     */
+    @Test
+    public void testNonQueryableSubPredicateIndexFailsLoudly()
+    {
+        createPeopleTable("list<frozen<%s>>");
+        createPathIndexes("values(people).city", "values(people).age");
+        insertPeople("[]", NestedElementQueryTest::listLiteral);
+        flush();
+
+        String query = "SELECT k FROM %s WHERE people CONTAINS ELEMENT (city = 'Paris' AND age >= 30)";
+        assertRowsIgnoringOrder(execute(query), row(1), row(3));
+
+        // Make the age index non-queryable (as during an initial build): the query must fail loudly instead
+        // of intersecting with the partially built index and silently missing rows
+        SecondaryIndexManager indexManager = getCurrentColumnFamilyStore().indexManager;
+        Index ageIndex = indexManager.listIndexes()
+                                     .stream()
+                                     .filter(index -> {
+                                         String target = index.getIndexMetadata().options.get("target");
+                                         return target != null && target.contains("age");
+                                     })
+                                     .findFirst()
+                                     .orElseThrow();
+        indexManager.makeIndexNonQueryable(ageIndex, Index.Status.FULL_REBUILD_STARTED);
+        try
+        {
+            // The plan now carries the building index, so IndexStatusManager.filterForQuery excludes this
+            // replica and the read fails loudly with INDEX_BUILD_IN_PROGRESS instead of returning missing rows
+            assertThatThrownBy(() -> execute(query))
+                .isInstanceOf(ReadFailureException.class)
+                .hasMessageContaining("INDEX_BUILD_IN_PROGRESS");
+        }
+        finally
+        {
+            indexManager.makeIndexQueryable(ageIndex, Index.Status.BUILD_SUCCEEDED);
+        }
+        assertRowsIgnoringOrder(execute(query), row(1), row(3));
     }
 
     @Test

@@ -175,6 +175,23 @@ public class StorageAttachedIndexQueryPlan implements Index.QueryPlan
         if (expression.isUserDefined())
             return false;
 
+        // A CONTAINS ELEMENT group is executed as one index scan per sub-predicate (see Operation.NestedNode),
+        // so the serving index of EVERY sub-predicate must be part of the plan, not just one of them: an
+        // unregistered index would bypass the queryability gate (a still-building index would silently drop
+        // rows from the intersection), index-status replica routing and hint validation. Single-sub-predicate
+        // probes fall through to the generic selection below, which matches NestedNode's per-sub routing.
+        if (expression instanceof RowFilter.NestedExpression)
+        {
+            RowFilter.NestedExpression nested = (RowFilter.NestedExpression) expression;
+            if (nested.subPredicates().size() > 1)
+            {
+                boolean any = false;
+                for (RowFilter.NestedExpression.SubPredicate subPredicate : nested.subPredicates())
+                    any |= selectedIndexes(nested.probe(subPredicate), allIndexes, selectedIndexes, hints);
+                return any;
+            }
+        }
+
         // collect the indexes that support the specified expression
         Set<StorageAttachedIndex> candidates = new HashSet<>();
         for (StorageAttachedIndex index : allIndexes)

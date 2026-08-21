@@ -718,7 +718,13 @@ public class Operation
                 // Route each sub-predicate to its own values(col).path index via a single-sub-predicate probe;
                 // an unindexed sub-predicate yields a "fake" context and contributes nothing index-side.
                 IndexContext context = controller.getContext(expression.probe(subPredicate));
-                if (!context.isIndexed() || !context.matchesFieldPath(subPredicate.path()))
+                // The queryability check is defense in depth: the query plan registers every serving index
+                // (StorageAttachedIndexQueryPlan#selectedIndexes) so ReadCommand's queryability gate normally
+                // rejects the query first; this guards the DDL race between that gate and analysis. Skipping a
+                // non-queryable context only drops index-side precision — the nested FilterTree post-filter
+                // preserves correctness.
+                if (!context.isIndexed() || !context.matchesFieldPath(subPredicate.path())
+                    || !controller.isIndexQueryable(context))
                     continue;
 
                 if (subPredicate.operator() == Operator.EQ)
