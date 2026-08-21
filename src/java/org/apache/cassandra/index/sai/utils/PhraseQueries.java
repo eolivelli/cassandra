@@ -44,7 +44,12 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
  */
 public final class PhraseQueries
 {
-    /** Maximum number of analyzed tokens a phrase query may contain ({@code cassandra.sai.max_phrase_tokens}). */
+    /**
+     * Maximum number of analyzed tokens a phrase query may contain ({@code cassandra.sai.max_phrase_tokens}).
+     * Captured at class load, NOT re-read per query, and validated independently on the coordinator and on
+     * each replica — the property must therefore be uniform across the cluster: a stricter replica would fail
+     * mid-read (surfacing as a read failure) for a phrase the coordinator accepted.
+     */
     public static final int MAX_PHRASE_TOKENS = CassandraRelevantProperties.SAI_MAX_PHRASE_TOKENS.getInt();
 
     public static final String EMPTY_PHRASE_ERROR =
@@ -139,19 +144,30 @@ public final class PhraseQueries
         if (query.size() == 0)
             return false;
 
-        // positions of each distinct indexed token; token buffers are exact analyzer output bytes, so
-        // content-based ByteBuffer equality is the same equality the terms dictionary lookup uses
-        Map<ByteBuffer, int[]> positionsByToken = new HashMap<>();
-        Map<ByteBuffer, Integer> counts = new HashMap<>();
-        for (ByteBuffer token : indexed.tokens)
-            counts.merge(token, 1, Integer::sum);
-        Map<ByteBuffer, Integer> written = new HashMap<>();
+        // Positions of each DISTINCT QUERY token only, accumulated in one pass over the indexed tokens with
+        // primitive growth: this runs per candidate row of the post-filter (including rows the exact
+        // positions-verified index path already accepted, since the FilterTree backstop is unconditional), so
+        // building boxed maps over every token of the document — most of which the query never mentions — was
+        // per-row garbage proportional to the document length. Token buffers are exact analyzer output bytes,
+        // so content-based ByteBuffer equality is the same equality the terms dictionary lookup uses.
+        Map<ByteBuffer, int[]> positionsByQueryToken = new HashMap<>(query.size() * 2);
+        Map<ByteBuffer, Integer> countsByQueryToken = new HashMap<>(query.size() * 2);
+        for (int i = 0; i < query.size(); i++)
+            positionsByQueryToken.putIfAbsent(query.tokens.get(i), new int[4]);
+
         for (int i = 0; i < indexed.size(); i++)
         {
             ByteBuffer token = indexed.tokens.get(i);
-            int[] positions = positionsByToken.computeIfAbsent(token, t -> new int[counts.get(t)]);
-            int idx = written.merge(token, 1, Integer::sum) - 1;
-            positions[idx] = indexed.positions[i];
+            int[] positions = positionsByQueryToken.get(token);
+            if (positions == null)
+                continue; // not a query token: nothing to accumulate
+            int count = countsByQueryToken.merge(token, 1, Integer::sum);
+            if (count > positions.length)
+            {
+                positions = java.util.Arrays.copyOf(positions, positions.length * 2);
+                positionsByQueryToken.put(token, positions);
+            }
+            positions[count - 1] = indexed.positions[i];
         }
         // analysis emits positions in ascending order, so each token's positions array is already sorted
 
@@ -159,9 +175,17 @@ public final class PhraseQueries
         int[] offsets = new int[query.size()];
         for (int i = 0; i < query.size(); i++)
         {
-            int[] positions = positionsByToken.get(query.tokens.get(i));
-            if (positions == null)
-                return false;
+            ByteBuffer token = query.tokens.get(i);
+            Integer count = countsByQueryToken.get(token);
+            if (count == null)
+                return false; // query token absent from the value
+            int[] positions = positionsByQueryToken.get(token);
+            // trim the growth slack so adjacencyExists sees exact lengths
+            if (positions.length != count)
+            {
+                positions = java.util.Arrays.copyOf(positions, count);
+                positionsByQueryToken.put(token, positions);
+            }
             positionsPerQueryToken[i] = positions;
             offsets[i] = query.positions[i] - query.positions[0];
         }

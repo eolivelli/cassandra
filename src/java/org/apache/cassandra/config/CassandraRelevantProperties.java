@@ -831,8 +831,9 @@ public enum CassandraRelevantProperties
 
     /**
      * Maximum number of analyzed tokens a {@code col : phrase('...')} query may contain. Longer phrases are
-     * rejected with an {@link org.apache.cassandra.exceptions.InvalidRequestException}. Read at query time
-     * (opensearch-catchup W3-phrase, text-queries Area 2).
+     * rejected with an {@link org.apache.cassandra.exceptions.InvalidRequestException}. Captured once at class
+     * load of {@code PhraseQueries} and validated independently on the coordinator and each replica, so it
+     * must be set uniformly across the cluster (opensearch-catchup W3-phrase, text-queries Area 2).
      */
     SAI_MAX_PHRASE_TOKENS("cassandra.sai.max_phrase_tokens", "64"),
     SAI_MAX_STRING_TERM_SIZE("cassandra.sai.max_string_term_size_kb", "8"),
