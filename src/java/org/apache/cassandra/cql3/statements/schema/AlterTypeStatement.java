@@ -18,6 +18,8 @@
 package org.apache.cassandra.cql3.statements.schema;
 
 import java.util.ArrayList;
+import java.util.Objects;
+import java.util.Collections;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +39,6 @@ import org.apache.cassandra.cql3.statements.RawKeyspaceAwareStatement;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UserType;
-import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -119,12 +120,17 @@ public abstract class AlterTypeStatement extends AlterSchemaStatement
                     continue;
                 TargetParser.ParsedTarget before = TargetParser.parse(beforeTable, targetString);
                 TargetParser.ParsedTarget after = TargetParser.parse(afterTable, targetString);
+                // Physical identity = column name + target type + the FIELD POSITIONS the path names resolve
+                // to. Comparing path names alone would miss a rename set that reassigns a targeted name to a
+                // different field (RENAME city TO town AND town TO city): the path stays name-resolvable but
+                // now addresses the other field's data, silently corrupting the index on the next (re)load.
                 boolean sameResolution = before == null
                                          ? after == null
                                          : after != null
                                            && before.column.name.equals(after.column.name)
                                            && before.type == after.type
-                                           && before.path.equals(after.path);
+                                           && before.path.equals(after.path)
+                                           && Objects.equals(resolvePathPositions(before), resolvePathPositions(after));
                 if (!sameResolution)
                     throw ire("Cannot alter type %s.%s: the target '%s' of index %s would no longer resolve to " +
                               "the same column or field path (drop and recreate the index around the type change)",
@@ -138,6 +144,30 @@ public abstract class AlterTypeStatement extends AlterSchemaStatement
     }
 
     abstract UserType apply(KeyspaceMetadata keyspace, UserType type);
+
+    /**
+     * The field positions the target's path names resolve to, walked from the path root type — the physical
+     * identity of the addressed field chain — or {@code null} when a segment does not resolve.
+     */
+    private static List<Integer> resolvePathPositions(TargetParser.ParsedTarget target)
+    {
+        if (!target.hasPath())
+            return Collections.emptyList();
+        AbstractType<?> current = IndexTarget.pathRootType(target.column.type, target.type);
+        List<Integer> positions = new ArrayList<>(target.path.size());
+        for (FieldIdentifier field : target.path)
+        {
+            current = current.unwrap();
+            if (!(current instanceof UserType))
+                return null;
+            int position = ((UserType) current).fieldPosition(field);
+            if (position < 0)
+                return null;
+            positions.add(position);
+            current = ((UserType) current).fieldType(position);
+        }
+        return positions;
+    }
 
     @Override
     public AuditLogContext getAuditLogContext()

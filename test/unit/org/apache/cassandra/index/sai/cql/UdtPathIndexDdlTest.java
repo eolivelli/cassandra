@@ -405,6 +405,12 @@ public class UdtPathIndexDdlTest extends SAITester
                                   InvalidRequestException.class,
                                   "ALTER TYPE " + KEYSPACE + '.' + type + " RENAME geo TO position");
 
+        // a rename SET that swaps the targeted name onto a different field keeps the path name-resolvable
+        // but remaps its physical field — must be rejected (n-review finding: position identity)
+        assertInvalidThrowMessage("would no longer resolve",
+                                  InvalidRequestException.class,
+                                  "ALTER TYPE " + KEYSPACE + '.' + type + " RENAME city TO zip AND zip TO city");
+
         // renaming an untargeted field leaves every stored path resolving identically: allowed
         schemaChange("ALTER TYPE " + KEYSPACE + '.' + type + " RENAME zip TO postcode");
         // and adding a field never changes existing paths
