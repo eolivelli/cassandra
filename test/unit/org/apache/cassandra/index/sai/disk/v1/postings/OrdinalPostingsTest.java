@@ -229,6 +229,9 @@ public class OrdinalPostingsTest extends SaiRandomizedTest
         // sequential scan
         try (PostingsReader reader = openReader(components, pointer, false))
         {
+            // pins the distinct-row counting under randomized multi-element, multi-block data (m25 review):
+            // the generator emits exactly `rows` distinct row ids
+            assertEquals(rows, reader.distinctRowCount());
             for (int i = 0; i < rowIds.length; i++)
             {
                 assertEquals("posting " + i, rowIds[i], reader.nextPosting());
