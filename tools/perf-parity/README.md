@@ -138,7 +138,11 @@ The process exits non-zero (2) if the measured error rate exceeds 1%; the first 
 - **Timeouts and retries are aligned**: the CQL driver runs with a 60 s read timeout and
   `FallthroughRetryPolicy` (no transparent retries), matching the OS HTTP client's 60 s request timeout
   with no retries — a stall in the 12–60 s range is an error sample on both engines, not an error on one
-  and a driver-absorbed retry/success on the other.
+  and a driver-absorbed retry/success on the other. The launcher-generated `cassandra.yaml` also raises the
+  **server-side** request timeouts (read/range/write/aggregation) to the same 60 s budget: the stock defaults
+  (2–10 s) would abort slow requests server-side, converting Cassandra's latency tail into error samples
+  while OpenSearch records the same stalls as successes. **When benchmarking a node the launcher did not
+  configure, apply the same yaml overrides manually or the comparison is biased.**
 - **Point reads carry no payload on either side**: CQL `SELECT id ... WHERE id = ?` vs OS
   `GET /_doc/<id>?_source=false` — both are existence checks, so neither engine is charged for
   serializing the document body.

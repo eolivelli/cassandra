@@ -29,6 +29,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -93,20 +97,34 @@ public final class CassandraLauncher
             }
         }
 
-        // single-token single node
+        // single-token single node, plus server-side request timeouts aligned with the 60s client budget:
+        // the stock defaults (write 2s, read 5s, range 10s) would abort slow Cassandra requests server-side,
+        // converting its latency tail into error samples while OpenSearch (whose server does not time out
+        // within the 60s budget) records the same stalls as successes — a systematic bias exactly where the
+        // comparison matters (review round 2, M17). With both engines on the same 60s budget, a stall in the
+        // 12-60s range is an error sample on both.
         Path yaml = confDir.resolve("cassandra.yaml");
         List<String> lines = Files.readAllLines(yaml, StandardCharsets.UTF_8);
-        boolean replaced = false;
+        Map<String, String> overrides = new LinkedHashMap<>();
+        overrides.put("num_tokens", "num_tokens: 1");
+        overrides.put("read_request_timeout", "read_request_timeout: 60000ms");
+        overrides.put("range_request_timeout", "range_request_timeout: 60000ms");
+        overrides.put("write_request_timeout", "write_request_timeout: 60000ms");
+        overrides.put("aggregation_request_timeout", "aggregation_request_timeout: 60000ms");
+        Set<String> pending = new LinkedHashSet<>(overrides.keySet());
         for (int i = 0; i < lines.size(); i++)
         {
-            if (lines.get(i).matches("^num_tokens:.*"))
+            for (String key : overrides.keySet())
             {
-                lines.set(i, "num_tokens: 1");
-                replaced = true;
+                if (lines.get(i).matches("^" + key + ":.*"))
+                {
+                    lines.set(i, overrides.get(key));
+                    pending.remove(key);
+                }
             }
         }
-        if (!replaced)
-            lines.add("num_tokens: 1");
+        for (String key : pending)
+            lines.add(overrides.get(key));
         Files.write(yaml, lines, StandardCharsets.UTF_8);
 
         // cassandra-env.sh hard-codes -javaagent:$CASSANDRA_HOME/lib/jamm-0.4.0.jar, which does not exist in
