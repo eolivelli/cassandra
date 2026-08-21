@@ -318,7 +318,11 @@ public class SSTableIndexWriter implements PerIndexWriter
 
     private boolean addTerm(ByteBuffer term, PrimaryKey key, long sstableRowId, AbstractType<?> type) throws IOException
     {
-        if (!indexContext.validateMaxTermSize(key.partitionKey(), term))
+        // For analyzed indexes the indexable terms are the analyzer's tokens, capped per token downstream
+        // (ByteLimitedMaterializer, mirroring the memtable path): validating the raw value here would drop the
+        // whole row from the index while the memtable kept its within-limit tokens — the same query would
+        // change answers after compaction.
+        if (!indexContext.isAnalyzed() && !indexContext.validateMaxTermSize(key.partitionKey(), term))
             return false;
 
         if (currentBuilder == null)

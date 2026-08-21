@@ -120,6 +120,13 @@ public class IndexOptionsTest extends SAITester
             assertRows(execute("SELECT k FROM %s WHERE v : ?", "x".repeat(20)));
             assertRows(execute("SELECT k FROM %s WHERE k = 1"), row(1));
         });
+
+        // ... and identically after compaction (regression test, review round 2 M11: the sstable write path
+        // used to validate the raw value all-or-nothing, so the same query changed answers after compaction)
+        compact();
+        assertRows(execute("SELECT k FROM %s WHERE v : 'tiny'"), row(1));
+        assertRows(execute("SELECT k FROM %s WHERE v : ?", "x".repeat(20)));
+        assertRows(execute("SELECT k FROM %s WHERE k = 1"), row(1));
     }
 
     @Test

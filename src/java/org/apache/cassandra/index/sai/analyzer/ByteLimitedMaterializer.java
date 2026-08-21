@@ -69,20 +69,24 @@ public class ByteLimitedMaterializer
 
             List<ByteBuffer> tokens = new ArrayList<>();
             int bytesCount = 0;
-            // Per-index cap ('max_term_size' option) or the global default (IndexContext.MAX_ANALYZED_SIZE)
-            int maxAnalyzedSize = indexContext.getMaxTermSize();
             while (analyzer.hasNext())
             {
                 final ByteBuffer token = analyzer.next();
+                // Per-token cap ('max_term_size' option or the global per-type default): oversized tokens are
+                // skipped and the rest of the value stays indexed — the same semantics the memtable path
+                // (TrieMemoryIndex#applyTransformer) applies, so results do not change after flush/compaction.
+                if (!indexContext.validateMaxTermSize(primaryKey.partitionKey(), token))
+                    continue;
                 tokens.add(token);
                 bytesCount += token.remaining();
-                if (bytesCount >= maxAnalyzedSize)
+                // Global cumulative guard against a single value exploding into a huge token stream
+                if (bytesCount >= IndexContext.MAX_ANALYZED_SIZE)
                 {
                     noSpamLogger.warn(indexContext.logMessage(ANALYZED_TERM_OVERSIZE_MESSAGE),
                                       indexContext.getColumnName(),
                                       indexContext.keyValidator().getString(primaryKey.partitionKey().getKey()),
                                       FBUtilities.prettyPrintMemory(bytesCount),
-                                      FBUtilities.prettyPrintMemory(maxAnalyzedSize));
+                                      FBUtilities.prettyPrintMemory(IndexContext.MAX_ANALYZED_SIZE));
                     return List.of();
                 }
             }
@@ -135,25 +139,28 @@ public class ByteLimitedMaterializer
             int[] positions = new int[16];
             int position = -1;
             int bytesCount = 0;
-            // Per-index cap ('max_term_size' option) or the global default (IndexContext.MAX_ANALYZED_SIZE)
-            int maxAnalyzedSize = indexContext.getMaxTermSize();
             while (analyzer.hasNext())
             {
                 final ByteBuffer token = analyzer.next();
-                tokens.add(token);
                 // Guard against a (technically invalid) leading zero increment producing a negative position
                 position = Math.max(0, position + analyzer.getPositionIncrement());
+                // Per-token cap, matching materializeTokens: a skipped oversized token leaves a position gap,
+                // exactly like an analyzer-side stopword
+                if (!indexContext.validateMaxTermSize(primaryKey.partitionKey(), token))
+                    continue;
+                tokens.add(token);
                 if (tokens.size() > positions.length)
                     positions = Arrays.copyOf(positions, positions.length * 2);
                 positions[tokens.size() - 1] = position;
                 bytesCount += token.remaining();
-                if (bytesCount >= maxAnalyzedSize)
+                // Global cumulative guard against a single value exploding into a huge token stream
+                if (bytesCount >= IndexContext.MAX_ANALYZED_SIZE)
                 {
                     noSpamLogger.warn(indexContext.logMessage(ANALYZED_TERM_OVERSIZE_MESSAGE),
                                       indexContext.getColumnName(),
                                       indexContext.keyValidator().getString(primaryKey.partitionKey().getKey()),
                                       FBUtilities.prettyPrintMemory(bytesCount),
-                                      FBUtilities.prettyPrintMemory(maxAnalyzedSize));
+                                      FBUtilities.prettyPrintMemory(IndexContext.MAX_ANALYZED_SIZE));
                     return TokensWithPositions.EMPTY;
                 }
             }
