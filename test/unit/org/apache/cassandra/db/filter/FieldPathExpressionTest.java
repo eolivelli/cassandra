@@ -39,6 +39,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -208,6 +209,32 @@ public class FieldPathExpressionTest extends CQLTester
                         assertEquals(expression.hashCode(), deserialized.hashCode());
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Regression test (review round 2, M1): serializing a field-path expression to a peer below
+     * VERSION_DS_20 must fail with a clear error instead of shipping a kind byte the peer cannot
+     * deserialize (which surfaced as an opaque replica-side read failure in mixed-version clusters).
+     */
+    @Test
+    public void testSerializerRejectsOldMessagingVersions() throws Exception
+    {
+        String type = createAddressType();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, address frozen<" + type + ">)");
+
+        RowFilter.FieldPathExpression expression = expression(CITY, Operator.EQ, utf8("Paris"));
+        for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.VERSION_DS_10, MessagingService.VERSION_DS_12 })
+        {
+            assertThatThrownBy(() -> RowFilter.Expression.serializer.serializedSize(expression, version))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("fully upgraded");
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                assertThatThrownBy(() -> RowFilter.Expression.serializer.serialize(expression, out, version))
+                    .isInstanceOf(UnsupportedOperationException.class)
+                    .hasMessageContaining("fully upgraded");
             }
         }
     }

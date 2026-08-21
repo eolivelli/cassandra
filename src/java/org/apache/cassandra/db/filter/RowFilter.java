@@ -1017,7 +1017,9 @@ public class RowFilter
         // VECTOR
         protected enum Kind
         {
-            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), FIELD_PATH(5), NESTED(6), VECTOR_RADIUS(100);
+            // Fork-added kinds live in the 100+ range (like VECTOR_RADIUS) so that a future upstream Apache
+            // Cassandra Kind addition cannot collide with them on the wire.
+            SIMPLE(0), MAP_COMPARISON(1), UNUSED1(2), CUSTOM(3), USER(4), VECTOR_RADIUS(100), FIELD_PATH(101), NESTED(102);
             private final int val;
             Kind(int v) { val = v; }
             public int getVal() { return val; }
@@ -1030,9 +1032,9 @@ public class RowFilter
                     case 2: return UNUSED1;
                     case 3: return CUSTOM;
                     case 4: return USER;
-                    case 5: return FIELD_PATH;
-                    case 6: return NESTED;
                     case 100: return VECTOR_RADIUS;
+                    case 101: return FIELD_PATH;
+                    case 102: return NESTED;
                     default: throw new IllegalArgumentException("Unknown index expression kind: " + val);
                 }
             }
@@ -1262,8 +1264,33 @@ public class RowFilter
 
         public static class Serializer
         {
+            /**
+             * Fork-added expression kinds and pattern operators a peer negotiating an older messaging version
+             * cannot deserialize; serializing them would fail the read opaquely on the replica, so the
+             * coordinator refuses upfront with a clear error (the disjunction/VERSION_DS_10 pattern). Peers on
+             * the same release line (VERSION_DS_20) understand them.
+             */
+            private static void checkVersionSupports(Expression expression, int version)
+            {
+                boolean forkOnly = expression.kind() == Kind.FIELD_PATH
+                                   || expression.kind() == Kind.NESTED
+                                   || (expression.kind() == Kind.SIMPLE && expression.operator != null
+                                       && (expression.operator == Operator.PHRASE
+                                           || expression.operator == Operator.FUZZY
+                                           || expression.operator == Operator.REGEXP
+                                           || expression.operator == Operator.WILDCARD
+                                           || expression.operator == Operator.MATCH_ANY));
+                if (forkOnly && version < MessagingService.VERSION_DS_20)
+                    throw new UnsupportedOperationException(String.format(
+                        "Cannot send a %s restriction to a node on messaging version %d: the feature requires " +
+                        "every node to be upgraded (version %d or later). Retry once the cluster is fully upgraded.",
+                        expression.kind() == Kind.SIMPLE ? "'" + expression.operator + "'" : expression.kind().name(),
+                        version, MessagingService.VERSION_DS_20));
+            }
+
             public void serialize(Expression expression, DataOutputPlus out, int version) throws IOException
             {
+                checkVersionSupports(expression, version);
                 out.writeByte(expression.kind().getVal());
 
                 // Custom expressions include neither a column or operator, but all
@@ -1303,11 +1330,8 @@ public class RowFilter
                         ByteBufferUtil.writeWithShortLength(gexpr.value, out);
                         break;
                     case FIELD_PATH:
-                        // TODO (opensearch-catchup, W2-T2): this is a local-only POC and serializes the field path
-                        // unconditionally. Before this can ship in production, serialization must be gated on the
-                        // messaging version: peers that don't understand Kind.FIELD_PATH would fail deserialization,
-                        // so StatementRestrictions must reject such queries in mixed clusters (see the disjunction
-                        // serialization assertion in FilterElement.Serializer.serialize for the pattern).
+                        // Gated on the messaging version by checkVersionSupports above: peers below
+                        // VERSION_DS_20 cannot deserialize this kind.
                         FieldPathExpression fpexpr = (FieldPathExpression) expression;
                         out.writeUnsignedVInt32(fpexpr.path.length);
                         for (int position : fpexpr.path)
@@ -1315,8 +1339,7 @@ public class RowFilter
                         ByteBufferUtil.writeWithShortLength(fpexpr.value, out);
                         break;
                     case NESTED:
-                        // TODO (opensearch-catchup, W2-T7): local-only POC, see the Kind.FIELD_PATH comment above:
-                        // serialization must be gated on the messaging version before this can ship in production.
+                        // Gated on the messaging version by checkVersionSupports above, like Kind.FIELD_PATH.
                         NestedExpression nexpr = (NestedExpression) expression;
                         out.writeUnsignedVInt32(nexpr.subPredicates.size());
                         for (NestedExpression.SubPredicate sub : nexpr.subPredicates)
@@ -1412,6 +1435,7 @@ public class RowFilter
 
             public long serializedSize(Expression expression, int version)
             {
+                checkVersionSupports(expression, version);
                 long size = 1; // kind byte
 
                 // Custom expressions include neither a column or operator, but all
@@ -2066,8 +2090,11 @@ public class RowFilter
         }
 
         @Override
-        public String toCQLString(boolean redact)
+        public String toCQLString(Redaction redaction)
         {
+            // Overrides the Redaction variant (not the boolean one): the base toString()/toCQLString(boolean)
+            // both delegate here, so overriding only the boolean variant would leave toString() rendering the
+            // base class's empty string (post-rebase fallout of the upstream Redaction refactor).
             StringBuilder sb = new StringBuilder(column.name.toCQLString());
             AbstractType<?> current = column.type.unwrap();
             for (int position : path)
@@ -2076,7 +2103,7 @@ public class RowFilter
                 sb.append('.').append(ColumnIdentifier.maybeQuote(userType.fieldName(position).toString()));
                 current = userType.fieldType(position).unwrap();
             }
-            return String.format("%s %s %s", sb, operator, terminalType.toCQLString(value, redact));
+            return String.format("%s %s %s", sb, operator, terminalType.toCQLString(value, redaction));
         }
 
         @Override
@@ -2355,8 +2382,9 @@ public class RowFilter
         }
 
         @Override
-        public String toCQLString(boolean redact)
+        public String toCQLString(Redaction redaction)
         {
+            // Overrides the Redaction variant for the same reason as FieldPathExpression#toCQLString.
             StringBuilder sb = new StringBuilder(column.name.toCQLString());
             sb.append(" CONTAINS ELEMENT (");
             for (int i = 0; i < subPredicates.size(); i++)
@@ -2374,7 +2402,7 @@ public class RowFilter
                     sb.append(ColumnIdentifier.maybeQuote(userType.fieldName(sub.path[j]).toString()));
                     current = userType.fieldType(sub.path[j]);
                 }
-                sb.append(' ').append(sub.operator).append(' ').append(sub.terminalType.toCQLString(sub.value, redact));
+                sb.append(' ').append(sub.operator).append(' ').append(sub.terminalType.toCQLString(sub.value, redaction));
             }
             return sb.append(')').toString();
         }

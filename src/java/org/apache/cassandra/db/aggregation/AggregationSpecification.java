@@ -33,6 +33,7 @@ import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -575,8 +576,25 @@ public abstract class AggregationSpecification
 
     public static class Serializer
     {
+        /**
+         * The fork-added kinds cannot be deserialized by peers negotiating an older messaging version;
+         * serializing them would fail the read opaquely on the replica, so refuse upfront with a clear error
+         * (same pattern as RowFilter.Expression.Serializer). Peers on the same release line (VERSION_DS_20)
+         * understand them.
+         */
+        private static void checkVersionSupports(AggregationSpecification spec, int version)
+        {
+            if ((spec.kind() == Kind.AGGREGATE_BY_INDEXED_COLUMN || spec.kind() == Kind.FACETS)
+                && version < MessagingService.VERSION_DS_20)
+                throw new UnsupportedOperationException(String.format(
+                    "Cannot send a %s aggregation to a node on messaging version %d: the feature requires every " +
+                    "node to be upgraded (version %d or later). Retry once the cluster is fully upgraded.",
+                    spec.kind().name(), version, MessagingService.VERSION_DS_20));
+        }
+
         public void serialize(AggregationSpecification aggregationSpec, DataOutputPlus out, int version) throws IOException
         {
+            checkVersionSupports(aggregationSpec, version);
             out.writeByte(aggregationSpec.kind().ordinal());
             switch (aggregationSpec.kind())
             {
@@ -594,9 +612,7 @@ public abstract class AggregationSpecification
                     // only one column and that its indice will be: clusteringPrefixSize - 1.
                     break;
                 case AGGREGATE_BY_INDEXED_COLUMN:
-                    // Note: this new kind is serialized unconditionally (there is no messaging-version gate here);
-                    // replicas that predate this kind cannot deserialize it. See the "GROUP BY on indexed column"
-                    // feature notes: mixed-mode clusters are not supported for this query kind yet.
+                    // Gated on the messaging version by checkVersionSupports above.
                     AggregateByIndexedColumn indexedSpec = (AggregateByIndexedColumn) aggregationSpec;
                     ByteBufferUtil.writeWithShortLength(indexedSpec.column.name.bytes, out);
                     // flags: bit 0 = pushdown, bit 1 = exact staleness (verify possibly-stale postings),
@@ -719,6 +735,7 @@ public abstract class AggregationSpecification
 
         public long serializedSize(AggregationSpecification aggregationSpec, int version)
         {
+            checkVersionSupports(aggregationSpec, version);
             long size = TypeSizes.sizeof((byte) aggregationSpec.kind().ordinal());
             switch (aggregationSpec.kind())
             {

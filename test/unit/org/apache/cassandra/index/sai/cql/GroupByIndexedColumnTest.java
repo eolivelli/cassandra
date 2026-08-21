@@ -497,6 +497,11 @@ public class GroupByIndexedColumnTest extends SAITester
             AggregationSpecification.aggregateByIndexedColumnFactory(column).newInstance(QueryOptions.DEFAULT);
         assertThat(spec.kind()).isEqualTo(AggregationSpecification.Kind.AGGREGATE_BY_INDEXED_COLUMN);
 
+        // Serializing to a peer below VERSION_DS_20 must fail with a clear error (review round 2, M1)
+        assertThatThrownBy(() -> AggregationSpecification.serializer.serializedSize(spec, MessagingService.VERSION_DS_12))
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageContaining("fully upgraded");
+
         int version = MessagingService.current_version;
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
