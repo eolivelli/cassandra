@@ -91,7 +91,14 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | n11 | `SelectStatement` Mode R index-missing error | Message misleading while index is building — mention both cases. | FIXED (`review-fix(round2 notes-a)`) |
 | n12 | FilterTree FILTER_ONLY guardrail count | Add regression test (threshold == sibling's sstable count → not aborted). | FIXED (`review-fix(round2 notes-b)`) |
 
-## Campaign state (fix phase complete, 2026-08-21)
+## Campaign state (CLOSED, 2026-08-21)
+
+Every finding — including the follow-up queue — is resolved. The user signed off on the queue; m32, n7
+and m25 were then implemented one at a time, each commit reviewed by a dedicated reviewer pass
+(all three APPROVED) with the review minors applied in follow-up commits; n6-optional is ACCEPTED.
+Nothing remains OPEN or deferred.
+
+## (superseded) Campaign state (fix phase complete, 2026-08-21)
 
 - All 77 branch commits reviewed; **every finding above is resolved**: C1 + M1–M18 FIXED, m1–m35 FIXED
   (m25 partially, with the exact per-term distinct-row metadata tracked below), n1–n12 FIXED, except the
