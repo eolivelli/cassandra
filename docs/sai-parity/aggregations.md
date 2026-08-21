@@ -316,9 +316,12 @@ response = serialized `PartialResult` tree. Coordinator: `service/reads/FacetQue
 ### 2.3 Aggregation implementation order
 
 1. Metrics on root (no buckets): `count/min/max/sum/avg` — reuses Stage 1 partials end-to-end (validates verb +
-   reducer).
+   reducer). *(Partially landed with slice 1: root `count(*)` and `min`/`max` of terms-faceted columns come from
+   the implicit root facet row; root `sum`/`avg` not landed.)*
 2. `terms(col, N)` — trie term enumeration + top-N heap per replica (our trie terms *are* the global ordinals
-   within a segment; k-way merge handles cross-segment).
+   within a segment; k-way merge handles cross-segment). *(Landed, slice 1: `FACET name AS terms(col, N)
+   AGGREGATE (count/min/max)`, shard_size over-fetch, coordinator top-N reduce with the doc_count_error_upper_bound
+   analog — see STATUS.md.)*
 3. `histogram(col, interval)` / `date_histogram(col, unit)` — BKD traversal with OpenSearch filter-rewrite
    optimization (`bucket/filterrewrite/`): tree nodes fully inside a bucket contribute cardinality without visiting
    postings; only edge leaves iterate.

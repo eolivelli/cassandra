@@ -44,9 +44,11 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
  *   index postings are immutable and are not invalidated by newer versions of a row.</li>
  *   <li>{@code max_groups}: maximum number of distinct groups the query may produce (default
  *   {@value #DEFAULT_MAX_GROUPS}); the query fails when exceeded.</li>
- *   <li>{@code max_conflict_rows} (staleness {@code 'exact'} only): maximum number of possibly-stale rows the
- *   replicas may verify (default {@value #DEFAULT_MAX_CONFLICT_ROWS}); the query fails when exceeded, suggesting
- *   mode {@code 'rows'}.</li>
+ *   <li>{@code max_conflict_rows} (any mode {@code 'index'} staleness on GROUP BY pushdown; {@code FACET}
+ *   accepts it only with staleness {@code 'exact'}): maximum number of rows the replicas may resolve through
+ *   the reconciling read path — possibly-stale postings with staleness {@code 'exact'}, and metric values not
+ *   covered by a {@code COLUMN_VALUES} component in either staleness (default
+ *   {@value #DEFAULT_MAX_CONFLICT_ROWS}); the query fails when exceeded, suggesting mode {@code 'rows'}.</li>
  *   <li>{@code max_buckets} ({@code FACET} queries only): maximum total number of facet buckets the query may
  *   produce, enforced replica-side and in the coordinator's final reduce (default {@value #DEFAULT_MAX_BUCKETS},
  *   matching the OpenSearch {@code search.max_buckets} default); the query fails when exceeded. For facet queries

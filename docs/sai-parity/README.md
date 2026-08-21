@@ -22,7 +22,7 @@ Decisions:
 
 ## Gap analysis
 
-### Where the fork already stands (SAI)
+### Where the fork stood at branch point (SAI gap analysis — see STATUS.md for what has since landed)
 - **Index kinds per column** (`index/sai/`): trie inverted index for literals (`disk/v1/trie/`), BKD kd-tree for
   numerics (`disk/v1/kdtree/`), JVector DiskANN graph for vectors (`disk/vector/`). Versioned on-disk format
   `disk/format/Version.java` (AA…FA; V7 `EC` added term frequencies + `DOC_LENGTHS` → BM25; V6 `EB` added metadata

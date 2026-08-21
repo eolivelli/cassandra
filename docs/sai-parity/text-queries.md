@@ -2,6 +2,10 @@
 
 ## 0. Verified baseline (findings from code exploration)
 
+> **Snapshot disclaimer**: the findings in this section describe the tree BEFORE the implementation work — they
+> were the exploration baseline. Several statements below are no longer current (LIKE/RANGE gates opened, positions
+> exist, per-index term-size caps landed); see `STATUS.md` for what has landed since.
+
 1. **Literal RANGE already works below the `supports()` gate.** `InvertedIndexSearcher.searchPosting`
    (`src/java/org/apache/cassandra/index/sai/disk/v1/InvertedIndexSearcher.java:156-161`) already handles
    `Expression.Op.RANGE` via `TermsReader.rangeMatch(...)` with version-encoded bounds; `filterRangeResults` exists
@@ -58,8 +62,10 @@
 **Feasibility: confirmed.** Both the on-disk trie (since Version `DB`) and `TrieMemoryIndex` already execute
 `Op.RANGE` over literals; only the CQL/planner gates block it.
 
-- `IndexContext.supports` (`IndexContext.java:~782`): allow `Op.RANGE` for literal types **iff the column is
-  non-analyzed** (`!isAnalyzed`) — range over analyzed tokens is semantically wrong — and gate on all sstable index
+- `IndexContext.supports` (`IndexContext.java:~782`): allow `Op.RANGE` for plain string (UTF8/ascii) types
+  **iff the column is non-analyzed** (`!isAnalyzed`) **and its validator is not reversed** — a DESC clustering
+  column swaps the range bounds (`Expression#add`) while literal trie terms are stored as raw un-reversed bytes,
+  so reversed columns keep the filtering path (the round-2 C1 wrong-rows fix) — and gate on all sstable index
   versions being ≥ `DB` (or accept post-filtered results via `filterRangeResults`, which already exists). Enable
   `op.isLike()` for `LIKE_PREFIX` only (non-analyzed literal indexes).
 - `plan/Operation.java:170-207`: for non-analyzed literal indexes with GT/GTE/LT/LTE, build a range `Expression`
@@ -178,8 +184,12 @@ Multiple differently-configured SAI indexes on one column are already legal, and
 ## Area 5 — Keyword-field parity options
 
 - **`ignore_above` analog** (S): per-index option `'max_term_size'` (bytes) overriding global defaults. Touch:
-  `IndexContext.maxTermSize` init (`IndexContext.java:223-226`), `StorageAttachedIndex.VALID_OPTIONS` + validation,
-  `ByteLimitedMaterializer` unchanged (already warn+skip). Document skip-not-truncate semantics.
+  `IndexContext.maxTermSize` init (`IndexContext.java:223-226`), `StorageAttachedIndex.VALID_OPTIONS` + validation.
+  [As landed: the cap is enforced PER TOKEN on both the memtable and sstable paths (an oversized token is skipped
+  with a warning, the value's other tokens stay indexed; the positions variant leaves a gap like a stopword),
+  with a separate global cumulative guard; the option is rejected at DDL time on vector and fixed-encoding types
+  (int/timestamp/varint/decimal/inet), where a small cap would silently empty the index.] Document
+  skip-not-truncate semantics.
 - **Per-index BM25 similarity** (S): options `'bm25_k1'`, `'bm25_b'` → `IndexWriterConfig`/`IndexContext`; plumb
   into `BM25Utils` scoring call sites (make K1/B parameters of the score function; callers:
   `InvertedIndexSearcher.orderBy`, memtable BM25 path). Query-time only — no format impact.

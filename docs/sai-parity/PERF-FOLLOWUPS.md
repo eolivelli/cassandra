@@ -48,7 +48,9 @@ millions of terms where Lucene visits thousands.
   space the trie is sorted by (the existing bounded scan already solved the encode/decode question;
   reuse its convention).
 - Apply the same strategy to the memtable analog (`memory/TrieMemoryIndex`) if its trie exposes a
-  ceiling/tail-iterator primitive; otherwise leave memtable as bounded scan (memtables are small)
+  ceiling/tail-iterator primitive; otherwise leave memtable as bounded scan (memtables are small).
+  [Status: the round-2 review fixes ported the AutomatonSeeker walk to the memtable too — the scan
+  re-derives the subtrie view per skip, so guardrail/budget outcomes are flush-independent.]
   and state so.
 - The `ExpansionsBudget` must now count *visited* terms (post-skip), preserving its role as a
   correctness/DoS guardrail while no longer being the effective performance ceiling; `CommonName`
@@ -144,7 +146,9 @@ differently-configured SAI indexes per column are already legal, and an ngram-an
 automatically:
 - At planning time (`plan/Expression`/`Operation`, index resolution in `IndexContext`/queryability
   checks), when a `LIKE '%x%'` / `LIKE 'a%b'` / `wildcard()` expression targets a column that also
-  has a queryable SAI index whose analyzer is an ngram tokenizer: extract the pattern's literal
+  has a queryable SAI index whose analyzer is an ngram tokenizer (anchored shapes are excluded:
+  fully literal LIKE, LIKE_MATCHES with a leading literal >= 4 chars, and wildcard() without a
+  leading wildcard keep the FU-1 automaton seek path, which prunes by their prefix): extract the pattern's literal
   runs, analyze them **with the sibling index's own analyzer** (so gram length and normalization
   match by construction; a literal run shorter than the min gram yields no grams), and build the
   candidate set as the intersection (AND) of the gram postings from the sibling index.

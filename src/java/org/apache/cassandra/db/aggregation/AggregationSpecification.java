@@ -632,9 +632,7 @@ public abstract class AggregationSpecification
                     }
                     break;
                 case FACETS:
-                    // Note: like AGGREGATE_BY_INDEXED_COLUMN above, this new kind is serialized unconditionally
-                    // (no messaging-version gate): replicas that predate it cannot deserialize it, so mixed-mode
-                    // clusters are not supported for facet queries (local-only POC).
+                    // Gated on the messaging version by checkVersionSupports above, like AGGREGATE_BY_INDEXED_COLUMN.
                     Facets facetsSpec = (Facets) aggregationSpec;
                     out.writeUnsignedVInt32(facetsSpec.columns.size());
                     for (int i = 0; i < facetsSpec.columns.size(); i++)

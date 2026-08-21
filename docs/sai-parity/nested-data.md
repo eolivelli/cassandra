@@ -63,7 +63,7 @@ CREATE CUSTOM INDEX ON tab(address.geo.lat) ...;          -- UDT-in-UDT (frozen 
    - allow paths only for `IndexMetadata.Kind.CUSTOM` with SAI class;
    - relax `CREATE_ON_NON_FROZEN_UDT` (~line 354) when a field path is present and kind is SAI;
    - validate: every non-terminal segment is a UDT (frozen or the non-frozen root), terminal type ∈
-     `StorageAttachedIndex.SUPPORTED_TYPES` or vector (vector-on-path gated behind a flag + dedicated test task);
+     `StorageAttachedIndex.SUPPORTED_TYPES` (implemented: vector terminals are rejected outright at DDL — no flag);
    - reject `duration` inside indexed UDT (existing rule ~line 324), reject counters, reject paths through
      non-frozen inner collections (N1);
    - duplicate-index detection already compares `options["target"]` — two different paths on the same column are
@@ -88,7 +88,7 @@ SELECT ... WHERE address.city : 'paris';      -- ANALYZER_MATCHES
    type. `Selectable.WithFieldSelection`/`FieldSelector` (`cql3/selection/`) are *not* directly reusable
    (selection-side), but reuse their field-resolution logic (`UserType.fieldPosition`) via a small shared helper.
 3. **`RowFilter`** — `src/java/org/apache/cassandra/db/filter/RowFilter.java`: new `Expression` subtype
-   **`FieldPathExpression`** (new `Kind` value, e.g. `FIELD_PATH(5)`; the enum at ~line 1000 is designed for
+   **`FieldPathExpression`** (new `Kind` value — landed as `FIELD_PATH(101)`, in the fork's 100+ range; the enum at ~line 1000 is designed for
    additive values) carrying `column + short[] fieldPositions (path) + operator + value`. Its `isSatisfiedBy(...)`:
    - frozen UDT column: `row.getCell(column)`, then `UserType.split(...)` walk;
    - non-frozen UDT column: `row.getComplexColumnData(column)`, cell at `UserType.cellPathForField(field)`
@@ -221,7 +221,7 @@ SELECT ... WHERE people CONTAINS ELEMENT (city = 'Paris' AND age >= 30 AND age <
   `CONTAINS` from `CONTAINS <term>` (note `CONTAINS ('a','b')` tuple literal is legal today — the `ELEMENT` keyword
   avoids that ambiguity entirely). OR inside the group deferred.
 - **Restrictions**: new `SingleColumnRestriction.NestedElementRestriction` holding the sub-predicate list;
-  `addToRowFilter` emits one **`RowFilter.NestedExpression`** (new `Kind`, e.g. `NESTED(101)`): base column +
+  `addToRowFilter` emits one **`RowFilter.NestedExpression`** (new `Kind` — landed as `NESTED(102)`): base column +
   `List<(fieldPath, Operator, ByteBuffer)>`. `isSatisfiedBy` iterates real elements of the merged row (frozen blob
   or `ComplexColumnData` cells, tombstone/liveness-aware — reuse N2 iteration) and returns true iff **one element
   satisfies all sub-predicates**. This single evaluation point gives correctness at replica post-filter
@@ -250,7 +250,7 @@ flips only when default-enabled):**
 - No new `IndexComponentType` strictly required (ordinals live inside `POSTING_LISTS`/`KD_TREE_POSTING_LISTS`); if
   separation proves cleaner for the KD-tree case, add `ORDINAL_LISTS` — decide during implementation.
 - **Memtable**: `memory/TrieMemoryIndex.java` stores `InMemoryTrie<PrimaryKeys>` (line 88); for ordinal-bearing
-  contexts store `PrimaryKeysWithOrdinals` (per-key small int-set); `IndexContext.index/update` pass the ordinal
+  contexts store `PrimaryKeysWithOrdinals` (per-key small int-set) [as landed: `TrieMemoryIndex` records ordinals only so that FLUSH produces ordinal-bearing postings; the memtable QUERY path stays row-level by design, with the nested post-filter correcting — see STATUS.md]; `IndexContext.index/update` pass the ordinal
   computed from the `CellPath` hash. `MemtableIndexWriter` flush propagates ordinals into segment postings.
 - **Backward compat**: pre-`GA` sstable indexes lack ordinals → `NestedNode` degrades to row-level intersection for
   those sstables (correct, just wider candidates). No rebuild required; `nodetool rebuild_index` upgrades.
@@ -260,7 +260,7 @@ flips only when default-enabled):**
 - New `NestedIntersectionIterator` (in `index/sai/iterators/`): per sstable-index-set, obtain each sub-predicate's
   `PostingList` (with ordinals) *within the same sstable segment*, k-way intersect on `(rowId, ordinal)`, emit
   rowIds, map via `PrimaryKeyMap` to a per-sstable `KeyRangeIterator`; memtable analog over
-  `PrimaryKeysWithOrdinals`; union across memtables/sstables (`KeyRangeUnionIterator` / `KeyRangeConcatIterator`).
+  `PrimaryKeysWithOrdinals` [superseded — see the flush-only note above]; union across memtables/sstables (`KeyRangeUnionIterator` / `KeyRangeConcatIterator`).
   Plumb through `QueryController` (new `buildNestedIterator(NestedExpression)`) and `QueryViewBuilder` (joint view:
   for each sstable, the set of involved per-path indexes; any sstable missing one index or ordinals falls back to
   row-level intersection for that sstable only).

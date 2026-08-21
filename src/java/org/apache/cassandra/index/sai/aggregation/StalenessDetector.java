@@ -68,8 +68,9 @@ import org.apache.cassandra.io.sstable.format.SSTableReaderWithFilter;
  * </ul>
  * A posting primary key {@code p} read from source {@code S} is <b>conflicted</b> iff {@code S} has self-risk
  * (tombstones / in-place mutations) or any <em>other</em> source may contain the partition of {@code p} — decided
- * per-key by the sstable bloom filter (no false negatives) when available, by key range containment otherwise
- * (memtables). Non-conflicted postings are provably the only and newest version of their row and can be aggregated
+ * per-key by the sstable bloom filter (no false negatives) when available, and for memtables by a live
+ * per-key {@link Memtable#getPartition} lookup behind the captured-emptiness and key-range pre-filters (a
+ * racing write is covered by the seqlock post-validation). Non-conflicted postings are provably the only and newest version of their row and can be aggregated
  * straight from the index; conflicted ones must be verified by materializing the reconciled row.
  * <p>
  * <b>Concurrent writes (seqlock-style post-validation)</b>: sstables are immutable, but memtables keep taking

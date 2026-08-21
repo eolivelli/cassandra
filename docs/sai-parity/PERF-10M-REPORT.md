@@ -177,11 +177,12 @@ executes each shape once before the measured window:
 
 ## 6. Nested workload
 
-Schema: `id, people list<frozen<person>>` (2 UDT elements/row: name, city — 500 values, age), SAI path
-indexes on `people[*].city` / `people[*].age`; OS: `nested` mapping. Shapes: `udt-path-eq`
-(`people[*].city = 'cityN'` / OS nested term), `udt-path-range` (age range), `contains-element`
-(`people CONTAINS ELEMENT (city = 'cityN' AND age >= 40)` / OS nested bool-must — same-element
-semantics, served by GA element-ordinal postings).
+Schema: `id, addr address_udt (city/zip/lat), people list<frozen<person (city/zip/age)>>` (2 elements/row;
+500 distinct cities); SAI indexes on `addr.city`, `addr.lat`, `values(people).city`, `values(people).age`;
+OS: `address` object mapping + `people` nested mapping. Shapes: `udt-path-eq` (`addr.city = 'cityN'` /
+OS object term — a single-UDT field path, not a collection query), `udt-path-range` (`addr.lat` range /
+OS object range), `contains-element` (`people CONTAINS ELEMENT (city = 'cityN' AND age >= 40)` /
+OS nested bool-must — same-element semantics, served by GA element-ordinal postings).
 
 **Load @ 5 000 writes/s**: Cassandra p50 0.245 ms / p99 0.99 ms; OS p50 1.36 ms / p99 2.75 ms (OS
 indexes 3 Lucene docs per row). Both full rate.
