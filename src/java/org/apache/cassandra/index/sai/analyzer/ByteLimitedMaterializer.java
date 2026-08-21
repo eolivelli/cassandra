@@ -20,6 +20,7 @@ package org.apache.cassandra.index.sai.analyzer;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -57,7 +58,40 @@ public class ByteLimitedMaterializer
      */
     public static List<ByteBuffer> materializeTokens(AbstractAnalyzer analyzer, ByteBuffer term, IndexContext indexContext, PrimaryKey primaryKey)
     {
-        return materializeTokensWithPositions(analyzer, term, indexContext, primaryKey).tokens;
+        // Deliberately NOT delegating to materializeTokensWithPositions: this runs for every value of every row
+        // during compaction and index builds of all literal indexes, and tracking positions would add per-token
+        // boxing and per-row wrapper garbage that non-positions consumers immediately discard.
+        try
+        {
+            analyzer.reset(term);
+            if (!analyzer.transformValue())
+                return analyzer.hasNext() ? List.of(analyzer.next()) : List.of();
+
+            List<ByteBuffer> tokens = new ArrayList<>();
+            int bytesCount = 0;
+            // Per-index cap ('max_term_size' option) or the global default (IndexContext.MAX_ANALYZED_SIZE)
+            int maxAnalyzedSize = indexContext.getMaxTermSize();
+            while (analyzer.hasNext())
+            {
+                final ByteBuffer token = analyzer.next();
+                tokens.add(token);
+                bytesCount += token.remaining();
+                if (bytesCount >= maxAnalyzedSize)
+                {
+                    noSpamLogger.warn(indexContext.logMessage(ANALYZED_TERM_OVERSIZE_MESSAGE),
+                                      indexContext.getColumnName(),
+                                      indexContext.keyValidator().getString(primaryKey.partitionKey().getKey()),
+                                      FBUtilities.prettyPrintMemory(bytesCount),
+                                      FBUtilities.prettyPrintMemory(maxAnalyzedSize));
+                    return List.of();
+                }
+            }
+            return tokens;
+        }
+        finally
+        {
+            analyzer.end();
+        }
     }
 
     /**
@@ -98,7 +132,7 @@ public class ByteLimitedMaterializer
                        : TokensWithPositions.EMPTY;
 
             List<ByteBuffer> tokens = new ArrayList<>();
-            List<Integer> positions = new ArrayList<>();
+            int[] positions = new int[16];
             int position = -1;
             int bytesCount = 0;
             // Per-index cap ('max_term_size' option) or the global default (IndexContext.MAX_ANALYZED_SIZE)
@@ -109,7 +143,9 @@ public class ByteLimitedMaterializer
                 tokens.add(token);
                 // Guard against a (technically invalid) leading zero increment producing a negative position
                 position = Math.max(0, position + analyzer.getPositionIncrement());
-                positions.add(position);
+                if (tokens.size() > positions.length)
+                    positions = Arrays.copyOf(positions, positions.length * 2);
+                positions[tokens.size() - 1] = position;
                 bytesCount += token.remaining();
                 if (bytesCount >= maxAnalyzedSize)
                 {
@@ -121,10 +157,7 @@ public class ByteLimitedMaterializer
                     return TokensWithPositions.EMPTY;
                 }
             }
-            int[] positionsArray = new int[positions.size()];
-            for (int i = 0; i < positionsArray.length; i++)
-                positionsArray[i] = positions.get(i);
-            return new TokensWithPositions(tokens, positionsArray);
+            return new TokensWithPositions(tokens, Arrays.copyOf(positions, tokens.size()));
         }
         finally
         {
