@@ -126,7 +126,24 @@ public class PositionsReader implements Closeable
             input.seek(termIndexOffset + (long) mid * PositionsWriter.TERM_INDEX_ENTRY_BYTES);
             long midPostingsOffset = input.readLong();
             if (midPostingsOffset == postingsSummaryOffset)
-                return new TermPositions(input.readLong());
+            {
+                long positionsOffset = input.readLong();
+                // The term's positions region ends where the next term's begins (position lists are written in
+                // term order); the last term's region ends at the term index itself. The bound turns a cursor
+                // over-consumption (a caller violating the one-call-per-posting contract) into an exception
+                // instead of silently decoding the next term's data as positions.
+                long endOffset;
+                if (mid < termCount - 1)
+                {
+                    input.seek(termIndexOffset + (long) (mid + 1) * PositionsWriter.TERM_INDEX_ENTRY_BYTES + Long.BYTES);
+                    endOffset = input.readLong();
+                }
+                else
+                {
+                    endOffset = termIndexOffset;
+                }
+                return new TermPositions(positionsOffset, endOffset);
+            }
             else if (midPostingsOffset < postingsSummaryOffset)
                 lo = mid + 1;
             else
@@ -142,10 +159,12 @@ public class PositionsReader implements Closeable
     public class TermPositions
     {
         private long filePointer;
+        private final long endOffset;
 
-        private TermPositions(long positionsOffset)
+        private TermPositions(long positionsOffset, long endOffset)
         {
             this.filePointer = positionsOffset;
+            this.endOffset = endOffset;
         }
 
         /**
@@ -155,6 +174,7 @@ public class PositionsReader implements Closeable
          */
         public int[] nextPositions() throws IOException
         {
+            checkBounds();
             input.seek(filePointer);
             int count = input.readVInt();
             int[] positions = new int[count];
@@ -166,6 +186,30 @@ public class PositionsReader implements Closeable
             }
             filePointer = input.getFilePointer();
             return positions;
+        }
+
+        /**
+         * Skips over the next posting's position list without materializing it. Used by the leapfrog phrase
+         * intersection for catch-up postings whose row is not common to all terms: their positions would be
+         * discarded, so decoding the delta vints without building the array avoids one short-lived {@code int[]}
+         * per skipped posting (which for a frequent term can be millions per segment).
+         */
+        public void skipPositions() throws IOException
+        {
+            checkBounds();
+            input.seek(filePointer);
+            int count = input.readVInt();
+            for (int i = 0; i < count; i++)
+                input.readVInt();
+            filePointer = input.getFilePointer();
+        }
+
+        private void checkBounds() throws IOException
+        {
+            if (filePointer >= endOffset)
+                throw new java.io.EOFException("Position lists over-consumed: cursor at " + filePointer +
+                                               " but the term's positions region ends at " + endOffset +
+                                               " (one nextPositions()/skipPositions() call per posting)");
         }
     }
 

@@ -52,10 +52,10 @@ performance, memory allocations/copies, locking. Every finding below must end in
 | m12 | W3-T6/T8; `AutomatonQueries.accepts` | `getArray` copy per candidate row in post-filter. `ByteBuffer` overload + scratch `BytesRef`. | FIXED — offset/length variant runs array-backed buffers in place (`review-fix(round2 m12-m14)`) |
 | m13 | W3-T6; `TrieMemoryIndex` automaton scan | Memtable scan consumes shared expansions budget without seek-skipping → guardrail outcome flush-dependent. Drive memtable walk with `AutomatonSeeker`-style subtrie skips (or separate budget) + same-outcome-before/after-flush test. | OPEN |
 | m14 | W3-T6/T8; compile cache | `maximumSize(128)` unweighted; worst-case ~4MB/entry. Add weigher/maximumWeight. | FIXED — 32MB budget, state-count weigher (`review-fix(round2 m12-m14)`) |
-| m15 | W3-T7; `InvertedIndexWriter` ctor | 4th throwing acquisition leaks 3 open outputs on failure. Close partial set. | OPEN |
-| m16 | W3-T7; `PositionsReader.TermPositions` | Unbounded `nextPositions` over-consumption reads next term's data silently. Record count/end + throw. | OPEN |
+| m15 | W3-T7; `InvertedIndexWriter` ctor | 4th throwing acquisition leaks 3 open outputs on failure. Close partial set. | FIXED (`review-fix(round2 m15-m16-m18)`) |
+| m16 | W3-T7; `PositionsReader.TermPositions` | Unbounded `nextPositions` over-consumption reads next term's data silently. Record count/end + throw. | FIXED — end offset from the next term-index entry; over-consumption throws EOFException (`review-fix(round2 m15-m16-m18)`) |
 | m17 | W3-phrase; `PhraseQueries.matches` | Boxed maps over all doc tokens per row (also paid for verified rows). Filter to query tokens + primitive growth. | OPEN |
-| m18 | W3-phrase; `PhrasePostingList` | Catch-up postings materialize discarded `int[]`s. Add `skipPositions()`. | OPEN |
+| m18 | W3-phrase; `PhrasePostingList` | Catch-up postings materialize discarded `int[]`s. Add `skipPositions()`. | FIXED — leapfrog catch-up skips position decode below the current bound (`review-fix(round2 m15-m16-m18)`) |
 | m19 | W3-phrase; `MAX_PHRASE_TOKENS` | Static-final capture vs "read at query time" javadoc; heterogeneous configs → replica read failure. Fix javadoc + uniform-cluster note (or clamp). | OPEN |
 | m20 | W3-T5; grammar | `v.field : any('x')` yields misleading "unknown function" error. Explicit rejection/support on field-path alternative. | FIXED with M14 (clear "not supported on UDT field paths" error) |
 | m21 | FACET-1; `FacetReducer` | No bounds check on replica-supplied facet ordinal; null key cell → NPE. Range-check + non-null key (style of `rejectUnknownMarkerBits`). | OPEN |

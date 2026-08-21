@@ -121,16 +121,35 @@ public class InvertedIndexWriter implements Closeable
     public InvertedIndexWriter(IndexComponents.ForWrite components, boolean writeFrequencies, boolean writeDocLengths, boolean writePositions, boolean writeOrdinals,
                                @Nullable NamedMemoryLimiter limiter) throws IOException
     {
-        this.termsDictionaryWriter = new TrieTermsDictionaryWriter(components);
+        // Four throwing resource acquisitions: a failure part-way (out of disk, fd exhaustion) must close the
+        // writers already opened — the caller's try-with-resources never binds on constructor failure, and the
+        // outputs are not registered anywhere else for cleanup.
+        TrieTermsDictionaryWriter termsDictionaryWriter = null;
+        PostingsWriter postingsWriter = null;
+        DocLengthsWriter docLengthsWriter = null;
+        PositionsWriter positionsWriter = null;
+        try
+        {
+            termsDictionaryWriter = new TrieTermsDictionaryWriter(components);
+            postingsWriter = new PostingsWriter(components, writeFrequencies, writeOrdinals);
+            docLengthsWriter = writeDocLengths && components.version().onOrAfter(Version.BM25_EARLIEST)
+                               ? new DocLengthsWriter(components)
+                               : null;
+            positionsWriter = writePositions || components.expectedComponentsForVersion().contains(IndexComponentType.POSITIONS)
+                              ? new PositionsWriter(components, writePositions, limiter)
+                              : null;
+        }
+        catch (Throwable t)
+        {
+            org.apache.cassandra.io.util.FileUtils.closeQuietly(java.util.Arrays.asList(termsDictionaryWriter, postingsWriter, docLengthsWriter, positionsWriter));
+            throw t;
+        }
+        this.termsDictionaryWriter = termsDictionaryWriter;
         this.writeFrequencies = writeFrequencies;
         this.writeOrdinals = writeOrdinals;
-        this.postingsWriter = new PostingsWriter(components, writeFrequencies, writeOrdinals);
-        this.docLengthsWriter = writeDocLengths && components.version().onOrAfter(Version.BM25_EARLIEST)
-                                ? new DocLengthsWriter(components)
-                                : null;
-        this.positionsWriter = writePositions || components.expectedComponentsForVersion().contains(IndexComponentType.POSITIONS)
-                               ? new PositionsWriter(components, writePositions, limiter)
-                               : null;
+        this.postingsWriter = postingsWriter;
+        this.docLengthsWriter = docLengthsWriter;
+        this.positionsWriter = positionsWriter;
     }
 
     /**

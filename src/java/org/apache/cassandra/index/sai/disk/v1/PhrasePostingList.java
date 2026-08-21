@@ -71,6 +71,34 @@ class PhrasePostingList implements PostingList
             currentRowId = rowId;
             return true;
         }
+
+        /**
+         * Like {@link #advanceOne()}, but skips the positions decode (no {@code int[]} materialized) when the
+         * landed row is still below {@code bound}: such catch-up postings can never be the current leapfrog
+         * candidate and their positions would be discarded — for a frequent term (e.g. a stopword-like token)
+         * that is millions of throwaway arrays per segment. Positions are materialized as soon as the cursor
+         * lands on or beyond the bound, so adjacency verification always sees them.
+         */
+        boolean advanceOneSkippingBelow(int bound) throws IOException
+        {
+            int rowId = postings.nextPosting();
+            if (rowId == END_OF_STREAM)
+            {
+                currentRowId = END_OF_STREAM;
+                return false;
+            }
+            if (rowId < bound)
+            {
+                positions.skipPositions();
+                currentPositions = null;
+            }
+            else
+            {
+                currentPositions = positions.nextPositions();
+            }
+            currentRowId = rowId;
+            return true;
+        }
     }
 
     private final PositionsReader positionsReader;
@@ -147,12 +175,13 @@ class PhrasePostingList implements PostingList
                 continue;
             }
 
-            // catch the lagging cursors up to the current maximum, one posting at a time (positions lockstep)
+            // catch the lagging cursors up to the current maximum, one posting at a time (positions lockstep;
+            // positions of rows still below the maximum are skipped, not materialized)
             for (TermCursor term : terms)
             {
                 while (term.currentRowId < max)
                 {
-                    if (!term.advanceOne())
+                    if (!term.advanceOneSkippingBelow(max))
                         return exhaust();
                 }
             }

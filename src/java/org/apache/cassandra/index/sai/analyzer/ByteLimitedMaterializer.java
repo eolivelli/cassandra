@@ -75,8 +75,12 @@ public class ByteLimitedMaterializer
                 // Per-token cap ('max_term_size' option or the global per-type default): oversized tokens are
                 // skipped and the rest of the value stays indexed — the same semantics the memtable path
                 // (TrieMemoryIndex#applyTransformer) applies, so results do not change after flush/compaction.
-                if (!indexContext.validateMaxTermSize(primaryKey.partitionKey(), token))
+                if (token.remaining() > indexContext.getMaxTermSize())
+                {
+                    if (primaryKey != null)
+                        indexContext.validateMaxTermSize(primaryKey.partitionKey(), token); // logs the skip
                     continue;
+                }
                 tokens.add(token);
                 bytesCount += token.remaining();
                 // Global cumulative guard against a single value exploding into a huge token stream
@@ -146,8 +150,12 @@ public class ByteLimitedMaterializer
                 position = Math.max(0, position + analyzer.getPositionIncrement());
                 // Per-token cap, matching materializeTokens: a skipped oversized token leaves a position gap,
                 // exactly like an analyzer-side stopword
-                if (!indexContext.validateMaxTermSize(primaryKey.partitionKey(), token))
+                if (token.remaining() > indexContext.getMaxTermSize())
+                {
+                    if (primaryKey != null)
+                        indexContext.validateMaxTermSize(primaryKey.partitionKey(), token); // logs the skip
                     continue;
+                }
                 tokens.add(token);
                 if (tokens.size() > positions.length)
                     positions = Arrays.copyOf(positions, positions.length * 2);
