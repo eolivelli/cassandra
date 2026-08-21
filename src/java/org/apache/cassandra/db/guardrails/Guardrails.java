@@ -605,9 +605,11 @@ public final class Guardrails implements GuardrailsMBean
                              what, isWarning ? "warning" : "failure", threshold, value)));
 
     /**
-     * Guardrail on the number of rows materialized by a SAI index-ordered GROUP BY query (aggregation on an indexed
-     * non-PK column). Such queries stream ALL matching rows (the user LIMIT counts groups, not rows), so this
-     * threshold is the only bound on the rows accumulated in memory, both per replica and on the coordinator.
+     * Guardrail on the number of rows materialized by SAI index-ordered aggregation queries. This covers Mode R
+     * GROUP BY on an indexed non-PK column (every matching row is streamed: the user LIMIT counts groups, not
+     * rows), and equally the synthetic partial rows of Mode P pushdown and FACET queries — all three build
+     * unlimited top-k plans, so this threshold is the only bound on the rows accumulated in memory, both per
+     * replica and on the coordinator.
      */
     public static final MaxThreshold saiGroupByRows =
     new MaxThreshold("sai_group_by_rows",

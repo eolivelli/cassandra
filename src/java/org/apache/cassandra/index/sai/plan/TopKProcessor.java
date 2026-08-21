@@ -180,7 +180,7 @@ public class TopKProcessor
                 }
 
                 if (unlimited && Guardrails.saiGroupByRows.failsOn(allRows.size(), null))
-                    throw invalidRequest("The GROUP BY query %s collected too many rows (%s) on the coordinator " +
+                    throw invalidRequest("The SAI aggregation query %s collected too many rows (%s) on the coordinator " +
                                          "but max allowed is %s; query aborted (see sai_group_by_rows_fail_threshold)",
                                          command.toRedactedCQLString(),
                                          allRows.size(),
@@ -191,7 +191,7 @@ public class TopKProcessor
             // threshold cannot be exceeded here since it is checked, with the same comparison, on every addition
             // above; with a null state the guardrail's fail branch would only log anyway.
             if (unlimited)
-                Guardrails.saiGroupByRows.guard(allRows.size(), "GROUP BY query " + command.toRedactedCQLString(), false, null);
+                Guardrails.saiGroupByRows.guard(allRows.size(), "SAI aggregation query " + command.toRedactedCQLString(), false, null);
 
             // Convert the sorted results to a PartitionIterator
             Iterable<Triple<PartitionInfo, Row, ?>> sortedTriples;
