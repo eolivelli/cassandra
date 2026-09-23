@@ -1,0 +1,66 @@
+# DSE 6.9 → CC5 (`main-5.0`, HCD 2.0) in-place upgrade
+
+This directory holds everything about making a **single-hop, rolling, in-place upgrade** from
+DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
+Cassandra" shipped as HCD 2.0) possible, and about automating it.
+
+Status: **planning**. No product code has been changed yet on this branch.
+
+## Why this directory exists
+
+A feasibility study done on 2026-09-22 (`background/feasibility-report-2026-09-22.md`)
+concluded that the single hop is blocked today by one thing: `main-5.0` dropped the pre-4.0
+internode dialect (CASSANDRA-18314), while DSE 6.x only talks to non-DSE peers in the
+Cassandra 3.0.14 dialect. The documented workaround is a two-hop upgrade through HCD 1.2.
+
+The decision is now to **build the single hop**: re-introduce, behind a configuration flag,
+what `main-5.0` needs to live in a mixed cluster with DSE 6.9 nodes, and ship an automated
+procedure that performs the upgrade on a real cluster. Once every node runs `main-5.0`, the
+cluster is restarted once more without the flag.
+
+DSE source code is not available to the people working in this repository. A separate
+collector, who can read the private DSE code base but **must not share code**, fills in the
+facts we cannot derive from this tree. The questionnaires in `collect/` are written for that
+collector.
+
+## Layout
+
+| Path | What it is | Audience |
+|---|---|---|
+| `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
+| `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
+| `background/what-we-already-know.md` | DSE-compatibility code that already exists in `main-5.0` and in `origin/hcd-1.2.3`, so nobody re-collects it. | everyone |
+| `collect/README.md` | Rules of engagement for the collector: what may be shared, how to answer, how to name files. | collector |
+| `collect/ANSWER-TEMPLATE.md` | The answer skeleton. One copy per questionnaire. | collector |
+| `collect/Q01` … `collect/Q11` | The questionnaires, one topic each, questions numbered `Qnn.mm`. | collector |
+| `collect/answers/` | Where the collector's answers go (created by the collector). | collector |
+| `plan/implementation-plan.md` | Work packages, sequencing, milestones, risks. | engineers |
+| `plan/compat-mode-design.md` | Design of the configuration flag and its lifecycle. | engineers |
+| `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
+
+## Ground rules
+
+1. **No DSE code in this repository**, not even snippets, not in comments, not in tests. Facts,
+   constants, layouts and behaviour descriptions are fine. The collector's rules are in
+   `collect/README.md`; the same rules apply to anyone pasting answers into `plan/`.
+2. Every fact used by the implementation must be traceable: either to a file and line in this
+   tree (`main-5.0` or `origin/hcd-1.2.3`), to a questionnaire answer id (`Q03.07`), or to a
+   lab observation (a capture or a log line from a real DSE 6.9 node).
+3. The mixed-version cluster is a **transitional state**. The compatibility flag exists to be
+   removed after the upgrade; it is not a permanent feature.
+4. Rollback per node is a requirement. Every design choice that writes something to disk in the
+   mixed period must say what DSE 6.9 does with that artefact when the node is rolled back.
+
+## How the pieces fit
+
+```
+collector (private DSE tree)          this repository (main-5.0 + origin/hcd-1.2.3)
+   answers Q01..Q11  ───────────────►  plan/* updated with facts
+                                       WP2..WP8 implemented behind the flag
+lab (DSE 6.9 binaries + our build)     unit tests with golden bytes captured in the lab
+   captures, logs     ───────────────►  in-JVM dtests (pre-4.0 dialect via HCD 1.2 jar)
+                                       real rolling upgrade driven by the automation tool
+```
+
+Order of work: collect → design freeze → implement handshake and gossip → reads/writes →
+the rest of the verbs → schema and storage rules → startup checks → automation → rehearsal.

@@ -1,0 +1,93 @@
+# Design: the DSE 6 internode compatibility mode
+
+Status: draft, to be frozen after Q01–Q05 answers. Names below are proposals.
+
+## 1. The setting
+
+`cassandra.yaml`:
+
+```yaml
+# Transitional. Set to DSE_6 on every node of a cluster that is being upgraded in place from
+# DataStax Enterprise 6.9. Remove (or set to NONE) with a rolling restart once every node runs
+# this software. Default: NONE.
+internode_compatibility_mode: NONE   # NONE | DSE_6
+```
+
+System property override for tests and emergencies: `-Dcassandra.internode_compatibility_mode=DSE_6`.
+
+Why a separate key and not a new `storage_compatibility_mode` value: storage mode governs what we
+write to disk and already has a documented lifecycle (`HCD_1` → `UPGRADING` → `NONE`). The new mode
+governs who we can talk to. They compose: `DSE_6` **requires** `storage_compatibility_mode: HCD_1`
+and refuses to start otherwise.
+
+## 2. What `DSE_6` changes at runtime
+
+| Area | `NONE` (today) | `DSE_6` |
+|---|---|---|
+| `MessagingService.minimum_version` | `VERSION_40` | `VERSION_30` (accept 10, 11 and the DSE ≥ 256 first attempt) |
+| Handshake | 4.0 framed only | 4.0 framed with CC5/HCD peers, pre-4.0 3-message unframed with DSE peers (per-peer negotiation, WP2) |
+| Verbs | all | verbs without an OSS id are never routed to DSE peers (WP3) |
+| Serializers | 5.0/DS dialects | v11 dialect selected per peer (WP4) |
+| Paxos | `paxos_variant` as configured | forced `v1`; start refused if `v2` is configured explicitly |
+| Gossip | 5.0 states | plus DSE-tolerated values (WP5); "cluster is upgrading" forced true while DSE peers exist |
+| Schema | 5.0 digest, push/pull to same-version peers | DSE-compatible digest published; pulls answered with filtered mutations; no pushes to DSE peers; DDL refused locally (WP6) |
+| Storage | `storage_compatibility_mode` as configured | must be `HCD_1`; bti `cc` (or `bb`, see WP7); no `upgradesstables` |
+| Operations | all | bootstrap/replace/decommission/removenode/rebuild/repair/import refused with `DSE_6` in the message |
+| Unknown custom index classes | startup failure unless property set | DSE index classes → no-op index automatically, logged |
+| Native protocol | v3–v5 | unchanged; DSE_V1/V2 still rejected (drivers must pin v4) |
+| Logging | – | one `WARN` at startup and every 10 minutes: "running in DSE_6 compatibility mode, N DSE peers: …" |
+
+## 3. Lifecycle and the safety net
+
+```
+DSE 6.9 cluster
+   │  preflight (automation): features removed, sstables bti bb, DDL frozen, drivers pinned v4,
+   │  repairs finished and disabled, NodeSync disabled, hints drained, snapshots taken
+   ▼
+per node: drain → stop DSE → install CC5 + generated cassandra.yaml with DSE_6 → start → wait UN + schema agreement + canary OK
+   │  (rollback at this point: drain → stop → start DSE 6.9)
+   ▼
+all nodes CC5 in DSE_6                      ← must be held for at least gc_grace? No: only until stable; hint windows matter
+   │  rolling restart with internode_compatibility_mode: NONE (each node refuses if a DSE peer is still in gossip)
+   ▼
+all nodes CC5, NONE, storage HCD_1           ← rollback now = snapshot restore only
+   │  later: storage_compatibility_mode UPGRADING → NONE, upgradesstables, paxos v2, per existing docs
+   ▼
+done
+```
+
+Startup checks (WP8):
+
+1. `DSE_6` set and any 5.0-only artefact on disk (`oa`/`da` sstables, commit log version ≥ 5.0,
+   Paxos v2 state) → refuse: "cannot enter DSE_6 compatibility mode: node has already run without it".
+2. `DSE_6` set and `storage_compatibility_mode` ≠ `HCD_1` → refuse.
+3. `NONE` set and a DSE peer is recorded in `system.peers`/`peers_v2` (release version or
+   `dse_version` column, Q04.11) or answers gossip during the shadow round → refuse:
+   "DSE peers present (…); set internode_compatibility_mode: DSE_6". Override:
+   `-Dcassandra.internode_compatibility_mode.ignore_dse_peers=true` for the case where dead DSE
+   peers were never removed.
+4. `DSE_6` set and no DSE peer known → start normally, `WARN` "no DSE peers found, mode can be dropped".
+
+Runtime: `nodetool compatstatus` prints the mode, storage mode, per-peer messaging version and
+product guess (DSE/CC5/unknown), the schema version we publish and the one we compute natively,
+and the count of requests refused because of the mode. Same over JMX
+(`org.apache.cassandra.net:type=MessagingService`, new attributes) for the automation.
+
+## 4. Code shape
+
+* One enum `InternodeCompatibilityMode { NONE, DSE_6 }` in `org.apache.cassandra.config`, read once
+  into `DatabaseDescriptor`, with a static `isDse6()` used at the gates. No sprinkling of string checks.
+* The pre-4.0 code lives in the same classes as on `origin/hcd-1.2.3` (so diffs against that branch
+  stay reviewable), and each entry point is guarded by `isDse6()`; when `NONE`, behaviour and byte
+  output must be **identical to today** (guaranteed by running the whole existing test suite with
+  `NONE`, and by unit tests asserting `minimum_version`/`accept_messaging` unchanged).
+* DSE detection facts (`>= 256`, `168`, `680`, the `(255,0,4)` first attempt) are constants in one
+  place (`net/DseCompat.java` or similar) with a comment pointing at the questionnaire answer id.
+* Tests that need the mode set it through `DatabaseDescriptor.setInternodeCompatibilityMode` and
+  reset it; in-JVM dtests pass it as a yaml override per instance.
+
+## 5. Removal
+
+The mode is deleted (code and yaml key) one release after DSE 6.9 leaves support, or when the
+product decides no DSE → CC5 single hop is offered any more. Deleting it restores `main-5.0`'s
+current messaging layer; the removal ticket is filed at M8 with the list of guarded call sites.

@@ -1,0 +1,309 @@
+# Implementation plan: single-hop in-place upgrade DSE 6.9 → CC5
+
+Branch: `dse-to-cc5` (from `main-5.0`). Written 2026-09-23. This is the plan of record; update it as
+questionnaire answers arrive (`collect/answers/`). Every work package (WP) lists the answers it
+depends on.
+
+## 0. Goal and non-negotiables
+
+* A cluster running DSE 6.9 (latest patch) is upgraded **node by node** to this code line. At every
+  moment the cluster serves reads and writes at the consistency levels the application already uses.
+* No intermediate product (HCD 1.2) is installed. No data is copied to a new cluster.
+* Any upgraded node can be **rolled back** to DSE 6.9 (binary swap after drain) as long as the
+  cluster is still in the compatibility mode; after the mode is dropped, rollback is by snapshot only.
+* Compatibility is enabled by a configuration flag (`plan/compat-mode-design.md`). When every node
+  runs CC5 the flag is removed with one more rolling restart, and the code paths it enabled become
+  dead code that can be deleted in a later release.
+* No DSE code enters this repository. Facts come from `collect/answers/` and from a lab with DSE
+  binaries.
+* The result includes an automated procedure that performs and verifies the upgrade on real
+  hosts (`plan/upgrade-automation.md`), not only tests.
+
+## 1. Strategy in one paragraph
+
+DSE 6.9 talks to non-DSE peers in the **Cassandra 3.0.14 internode dialect** (messaging version 11).
+HCD 1.2 (`origin/hcd-1.2.3` in this repository, Cassandra 4.0 line) interoperates with DSE 6.8/6.9
+exactly that way and is a supported upgrade source for CC5. `main-5.0` deleted the pre-4.0 dialect.
+We therefore **port the pre-4.0 dialect from `origin/hcd-1.2.3` back into `main-5.0`, behind a flag**,
+adapt it to the 5.0 serializers (extended deletion times, DS-specific message extensions, Paxos v2),
+add DSE-aware rules for gossip, schema agreement and storage, and validate against real DSE 6.9
+binaries. DSE source is only needed for what cannot be observed from the outside: retry logic,
+refusal rules, digest algorithms, and the exact deviations of DSE's OSS serializers.
+Fallback if Q02.01 says DSE 6.9's `OSS_40` dialect is real and complete: negotiate `VERSION_40`
+instead and skip most of WP2–WP4. Do not count on it.
+
+## 2. Work packages
+
+### WP0 — Facts and lab (blocks everything)
+
+Scope:
+1. Collector answers `Q01`–`Q05` (blocking), then `Q06`–`Q11`.
+2. Lab: three DSE 6.9 nodes from tarballs (Q11.01–Q11.02), plus one HCD 1.2 node built from
+   `origin/hcd-1.2.3` as the **known-good reference peer**. Capture DSE↔DSE and DSE↔HCD 1.2
+   traffic (`tcpdump` on the storage port) and keep the captures as golden data for WP2–WP4 tests.
+3. Data set generator: `cassandra-stress` profiles plus hand-written CQL covering every type
+   (collections, frozen and non-frozen UDTs, tuples, counters, static columns, TTL, tombstones of
+   every kind, wide partitions, `COMPACT STORAGE` converted tables), SAI indexes, MVs, Paxos rows,
+   batches, hints in flight. Reused by every test level.
+
+Deliverables: `collect/answers/*`, captures, a `lab/` directory with scripts to bring the lab up
+(see `plan/upgrade-automation.md`, lab mode).
+
+### WP1 — Compatibility mode flag and lifecycle
+
+Scope: the `internode_compatibility_mode: DSE_6` setting (design in `plan/compat-mode-design.md`):
+config plumbing, startup validations, JMX/`nodetool` visibility, the rules for entering and leaving
+the mode, and the "refuse to start without the flag when DSE peers are known" safety net.
+
+Touch points: `config/Config.java`, `config/DatabaseDescriptor.java`, `conf/cassandra.yaml`,
+`service/StartupChecks.java`, `db/SystemKeyspace.java` (peers' release versions),
+`tools/nodetool/*` (a `compatstatus` command), `utils/StorageCompatibilityMode.java` (forced `HCD_1`).
+
+Depends on: Q01.04, Q04.11 (how to recognise a DSE peer in `system.peers` and gossip).
+
+### WP2 — Internode handshake and framing (pre-4.0)
+
+Scope: re-add, gated by the flag, the pre-4.0 3-message handshake and the DSE detection, ported from
+`origin/hcd-1.2.3`:
+* `net/HandshakeProtocol.java`: `Initiate` pre-4.0 encoding/decoding, `Accept.respondPre40`,
+  `ConfirmOutboundPre40`, the "≥ 256 means DSE, answer 3014" rule.
+* `net/InboundConnectionInitiator.java`: pre-4.0 paths (`confirmPre40`, DSE first-attempt refusal
+  and retry acceptance), `net/OutboundConnectionInitiator.java`: pre-4.0 negotiation and result codes,
+  `ClosedOutboundConnectionException` logging from HCD-136.
+* `net/AcceptVersions.java`: the `dse` field; `MessagingService.minimum_version` lowered to
+  `VERSION_30` only when the flag is on (keep `accept_messaging` construction lazy so tools and the
+  non-flag path are unchanged).
+* `net/InboundConnectionSettings.java` / `OutboundConnectionSettings.java`: legacy (unframed,
+  uncompressed, optional-TLS) settings for pre-4.0 peers; SSL port selection (Q01.09, Q02.08).
+* `net/StartupClusterConnectivityChecker.java`: already skips DSE; verify with raw version 11.
+
+Depends on: Q02.* (all), Q01.05, Q01.09. Acceptance: a CC5 node and a DSE 6.9 node establish
+small/large/gossip connections both ways; `nodetool gossipinfo` on DSE shows the CC5 node; captures
+of the handshake match the DSE↔HCD 1.2 golden captures byte for byte except addresses/timestamps.
+
+### WP3 — Message header, verbs, parameters (pre-4.0)
+
+Scope: port `Message.java` pre-4.0 codec (`serializePre40`/`deserializePre40`/`extractHeaderPre40`,
+params encoding, failure responses) and `Verb.toPre40Verb()` plus the reverse mapping of OSS verb ids
+on inbound; `ForwardingInfo`, `InetAddressAndPort`, `RequestFailureReason` pre-4.0 branches. Decide,
+per verb, one of: `MAPPED` (has an OSS id), `NEVER_SENT_TO_DSE` (coordinator must not pick a DSE
+replica for it, or must fail fast), `TRANSLATED` (e.g. Paxos v2 verbs → v1 flow).
+
+Depends on: Q02.12, Q02.13, Q03.01–Q03.05. Acceptance: unit tests round-trip every mapped verb header
+against golden bytes from the captures; `MixedModeMessageForwardTest`-style in-JVM test passes with
+the pre-4.0 dialect (see WP10).
+
+### WP4 — Payload serializers at messaging version 11
+
+Scope, by traffic class, in this order (each is a milestone of its own):
+1. **Gossip**: `EndpointState`/`VersionedValue`/digests already have pre-4.0 branches on `main-5.0`
+   (HCD-241); verify `GossipDigestSyn` cluster id/partitioner values (Q04.09) and `Echo`.
+2. **Writes**: `Mutation`, `PartitionUpdate`, `UnfilteredRowIteratorSerializer`, `SerializationHeader`,
+   `CounterMutation`; never emit extended (year-2106) deletion times to a v11 peer (in `HCD_1` mode
+   they are never produced; add an assertion); the DSE `maxTimestamp` long only at `VERSION_DSE_68`
+   (Q03.06 says whether v11 carries it).
+3. **Reads**: `ReadCommand` family, `ColumnFilter` (the "select * on system tables" bug from HCD-136,
+   Q03.07), `DataLimits` DSE ordinals (already present), `RowFilter`, `ClusteringIndexFilter`,
+   `PagingState`, `ReadResponse` (no repaired-data digest at v11), digest computation identical to
+   DSE's (Q03.08). DS-only extensions (ANN options, index hints, `MultiRangeReadCommand`) must be
+   rejected or degraded before choosing a DSE replica.
+4. **LWT**: Paxos v1 messages at v11; force `paxos_variant: v1` while the flag is on; refuse to
+   start with v2 configured in compat mode (Q03.09, Q10.07).
+5. **Hints, batchlog**: `HintMessage` at v11, re-serialization of stored hints for v11 peers,
+   `Batch` at v11 (Q03.10, Q03.11, Q07.05, Q07.06).
+6. **Schema**: see WP6.
+7. **Operations**: truncate, snapshot, replication-finished, echo, shutdown (Q03.15).
+8. **Never**: streaming and repair to DSE peers are refused with a clear error (WP7 ensures the
+   operations are blocked before they start).
+
+Touch points: `db/Mutation.java`, `db/partitions/PartitionUpdate.java`, `db/rows/*Serializer*.java`,
+`db/SerializationHeader.java`, `db/ReadCommand.java`, `db/SinglePartitionReadCommand.java`,
+`db/PartitionRangeReadCommand.java`, `db/filter/*.java`, `db/ReadResponse.java`,
+`service/pager/PagingState.java`, `service/paxos/*`, `hints/HintMessage.java`, `batchlog/Batch.java`,
+`dht/AbstractBounds.java`, `db/DeletionTime.java` (`supportsExtendedDeletionTime` false for v11).
+
+Depends on: Q03.06–Q03.16. Acceptance: golden-byte unit tests per serializer; mixed-cluster lab
+tests for reads/writes/LWT/hints/batches at every consistency level with a DSE coordinator and with
+a CC5 coordinator; zero read-repair storms (digest equality) measured over a long run.
+
+### WP5 — Gossip and membership rules
+
+Scope:
+* Publish what DSE expects: `RELEASE_VERSION` as `5.0.x` (Q04.04 decides whether DSE tolerates it;
+  if not, publish the value DSE tolerates only while the flag is on and record the real version in
+  another state), `NET_VERSION` value (Q01.06, Q04.06), address states with and without ports
+  (Q04.07), no `DSE_GOSSIP_STATE` unless Q04.03 shows DSE needs a minimal one (then emit a minimal,
+  documented JSON with `workload: Cassandra`, `active: true`, version fields).
+* Read DSE states: ignore `DSE_GOSSIP_STATE`, map `NET_VERSION ≥ 168` → 3014 for pre-handshake needs,
+  `SSTABLE_VERSIONS` parsing of DSE strings.
+* Version-based feature gates: `Gossiper.hasMajorVersion3OrUnknownNodes()`,
+  `isUpgradingFromVersionLowerThan(...)` must return "upgrading" while DSE peers exist so that
+  `system_distributed`/tracing new columns, Paxos v2, SAI/sstable version bumps and any
+  5.0-only behaviour stay off.
+* `system.peers`/`peers_v2` rows for DSE peers: keep `dse_version`/`workload` columns readable by
+  drivers if Q08.04 says drivers need them (a `system.peers` column addition in compat mode).
+
+Touch points: `gms/Gossiper.java`, `gms/EndpointState.java`, `gms/VersionedValue.java`,
+`service/StorageService.java` (`updateNetVersion`, peer info), `db/SystemKeyspace.java`.
+
+Depends on: Q04.*, Q01.04, Q01.06, Q10.01, Q10.04. Acceptance: `nodetool status` on both sides shows
+all nodes `UN` for hours; restarting either kind of node is detected as the same node; no
+`ArrayIndexOutOfBounds`/parse errors in either log.
+
+### WP6 — Schema agreement and schema exchange
+
+Scope:
+* Compute the **same schema version UUID** as DSE for the same schema (Q05.03): a compat-mode digest
+  that hashes exactly the tables/rows/columns DSE hashes, ignoring 5.0-only columns; publish it in
+  gossip while DSE peers exist. Without this, both sides see permanent disagreement.
+* Never push 5.0-shaped schema mutations to DSE peers; answer DSE pull requests with a
+  **filtered** mutation set containing only DSE-known columns (Q05.01, Q05.02).
+* Never pull schema from DSE peers (our on-disk schema is the source of truth for an in-place
+  node); keep `MigrationCoordinator.shouldPullFromEndpoint` refusing them and make sure that does not
+  cause endless pull attempts or "schema disagreement" alarms in our own tooling.
+* Load DSE schema artefacts: `nodesync` and other DSE table params/extensions kept opaque
+  (Q05.05), DSE keyspaces with `EverywhereStrategy`, DSE custom index classes turned into no-op
+  indexes automatically in compat mode (instead of the `-Dcassandra.index.unknown_custom_class.ignore`
+  property), DSE custom types (`DateRangeType`, geo types) already ported, scripted UDFs marked broken.
+* DDL freeze: in compat mode, refuse DDL statements on CC5 nodes with a clear message (operators
+  run DDL on DSE nodes only, or not at all) unless a system property overrides.
+
+Touch points: `schema/SchemaKeyspace.java` (digest, `convertSchemaToMutations` filtered variant),
+`schema/MigrationCoordinator.java`, `schema/SchemaPullVerbHandler.java`, `schema/SchemaPushVerbHandler.java`,
+`schema/TableParams.java`/`TableAttributes.java`, `index/SecondaryIndexManager.java`,
+`cql3/statements/schema/*` (DDL guard).
+
+Depends on: Q05.*, Q03.12. Acceptance: fresh DSE 6.9 three-node cluster + data set; upgrade one node;
+`nodetool describecluster` on every node shows one schema version; DSE logs show no pull attempts
+towards the CC5 node failing; CC5 loads every DSE keyspace.
+
+### WP7 — Storage compatibility and operational blocks
+
+Scope:
+* Force `storage_compatibility_mode: HCD_1` while the flag is on; force `sstable.selected_format: bti`
+  with version `cc` only if Q06.02 confirms DSE 6.9 reads `cc` correctly, otherwise add a writer
+  for `bb` (bigger work: `BtiFormat` would need a `bb`-compatible writer variant) or accept that
+  rollback requires `nodetool upgradesstables` not to have been run and CC5-written data to be
+  re-streamed after rollback. Decide after Q06.02/Q06.12.
+* Big format tables: DSE reads ≤ `me`, CC5 writes `nb`. Preflight requires all tables to be
+  trie/bti before the upgrade, or accepts loss of rollback for big-format tables.
+* Commit log at `VERSION_40` is unreadable by DSE: rollback procedure always drains first; CC5
+  startup in compat mode refuses if DSE commit log segments (`680`) are present un-replayed?  No:
+  CC5 must **replay DSE commit logs** on first start after an unclean stop (Q06.05). Verify the
+  existing `CommitLogDescriptor` mapping `680 → VERSION_DSE_68` and the `Mutation` deserializer at
+  `VERSION_DSE_68` cover it; add tests with a real DSE segment (there is one under
+  `test/data/udt/dse/commitlog/`, add a 6.9 one).
+* Hints files written by DSE (Q06.06): readable or discarded with a warning; hints for DSE peers
+  written by CC5 delivered at v11.
+* TDE: map `dse.yaml` key provider settings to this tree's `Encryptor` configuration (Q06.08);
+  refuse to start in compat mode if a TDE table's key cannot be resolved.
+* Block in compat mode: bootstrap/replace/decommission/removenode/rebuild/repair/`upgradesstables`
+  (the last one until the flag is dropped), NodeSync-related tables writes, `nodetool import`.
+* Config translation rules for `cassandra.yaml` + `dse.yaml` → CC5 `cassandra.yaml` (Q09.*), used by
+  the automation and documented for manual use.
+
+Touch points: `utils/StorageCompatibilityMode.java`, `io/sstable/format/bti/BtiFormat.java`,
+`db/commitlog/*`, `hints/*`, `service/StorageService.java` (operation guards), `io/compress/Encryptor.java`.
+
+Depends on: Q06.*, Q07.02, Q09.*. Acceptance: rollback rehearsal (WP9) passes; a DSE node's
+unclean-stop commit log replays on CC5 with data verified row by row.
+
+### WP8 — Startup and runtime safety checks
+
+Scope (all in `service/StartupChecks.java` and `MessagingService`/`Gossiper` runtime checks):
+* Refuse to start **without** the flag when `system.peers` or gossip shows any DSE peer.
+* Refuse to start **with** the flag when the data directory contains 5.0-only artefacts
+  (`oa`/`da` sstables, `VERSION_50` commit logs) or `storage_compatibility_mode` is not `HCD_1`.
+* Refuse to drop the flag (at restart) while any DSE peer is still in gossip.
+* Warn loudly, periodically, while in compat mode; expose `internode_compatibility_mode`,
+  per-peer messaging version and "DSE peers seen" over JMX and `nodetool compatstatus`.
+* Refuse Paxos v2, SAI version bumps, `UPGRADING`/`NONE` storage modes while in compat mode.
+
+Depends on: WP1, Q01.04. Acceptance: unit tests for each check; documented error texts.
+
+### WP9 — Rollback
+
+Scope: the per-node rollback procedure and its code support: `nodetool drain` on CC5, stop, restore
+`cassandra.yaml`/`dse.yaml`, start DSE 6.9; DSE must accept the node (Q06.12). Code support: CC5 in
+compat mode writes nothing DSE refuses at startup, or the automation deletes/relocates it
+(commit log segments after drain are empty; hints files at `VERSION_40` moved aside; saved caches
+deleted). `SystemKeyspace.snapshotOnVersionChange` already snapshots system tables on first CC5 start;
+document how to restore them if DSE refuses the rewritten `system.local`.
+
+Depends on: Q06.12, WP7. Acceptance: rollback rehearsal in the lab after 1 h of mixed traffic,
+including a schema change made on a DSE node while mixed; the rolled-back node serves reads/writes,
+`nodetool status` consistent, no data loss measured by the canary.
+
+### WP10 — Testing
+
+Levels, cheapest first:
+1. **Unit, golden bytes**: every pre-4.0 serializer tested against bytes extracted from the lab
+   captures (WP0), stored under `test/data/dse-6.9/wire/`. Also DSE commit log/hints/sstable fixtures.
+2. **In-JVM dtests without DSE**: HCD-136 kept `-Dds.current_messaging_version=11` on the 4.0 line,
+   which makes an HCD 1.2 node speak **exactly the 3.0.14 dialect**. Build the `origin/hcd-1.2.3`
+   dtest jar, add an upgrade edge "HCD 1.2 forced to v11 → CURRENT" in
+   `test/distributed/org/apache/cassandra/distributed/upgrade/UpgradeTestBase.java`, and run the
+   existing `MixedMode*` upgrade tests through it. This exercises WP2–WP4 continuously in CI with
+   no DSE artefact. It does not exercise DSE's refusal rules, gossip JSON or schema digest (WP5/WP6).
+3. **Lab with DSE binaries** (`ccm` or containers): the real thing, driven by the automation tool in
+   lab mode: fresh DSE 6.9 cluster → data set → canary traffic → rolling upgrade → post checks →
+   rollback rehearsal → flag removal → `upgradesstables` → `NONE` mode. Needs the DSE tarball in a
+   private artifact store; runs nightly, not per PR.
+4. **Long soak**: 24 h mixed cluster with the canary, watching dropped messages, read repair counts,
+   schema version flaps, hint backlog, GC.
+
+### WP11 — Upgrade automation
+
+Requirements in `plan/upgrade-automation.md`. Implemented after WP2–WP6 work in the lab, because the
+lab scripts of WP0 are its first incarnation.
+
+### WP12 — Documentation and removal plan
+
+Operator runbook (preflight checklist, per-node steps, rollback, flag removal), the list of DSE
+features that must be removed before the upgrade (Search, Graph, Analytics, DSEFS, Advanced
+Replication, tiered storage, LDAP/Kerberos auth, scripted UDFs, continuous paging clients), driver
+requirements (protocol v4 pinned, Q08.03), and a ticket to delete the compat code paths one release
+after the last supported DSE source version.
+
+## 3. Sequencing and milestones
+
+| Milestone | Definition of done | Needs |
+|---|---|---|
+| M0 | Answers to Q01–Q05 received; lab up with DSE 6.9 ×3 + HCD 1.2 ×1; captures stored | WP0 |
+| M1 | CC5 node joins the DSE ring: handshake both ways, `UN` on both sides, stable for 1 h | WP1, WP2, WP3, WP5 (gossip part) |
+| M2 | Reads and writes at ONE/QUORUM/ALL with either side coordinating; digests agree; paging works | WP4 (1–3) |
+| M3 | LWT, counters, hints, batches, MVs work mixed; schema version agrees; DDL guard in place | WP4 (4–7), WP6 |
+| M4 | Full rolling upgrade of the lab cluster under canary traffic with zero failed requests; flag dropped; storage modes advanced | WP7, WP8 |
+| M5 | Rollback rehearsal passes | WP9 |
+| M6 | In-JVM dtests (v11-forced HCD 1.2) and lab suite green in CI | WP10 |
+| M7 | Automation tool performs M4+M5 end to end on VMs (not `ccm`) | WP11 |
+| M8 | Runbook published; removal ticket filed | WP12 |
+
+Rough sizes (engineering weeks, one engineer, excluding waiting for answers): WP0 2, WP1 1, WP2 2,
+WP3 2, WP4 6, WP5 2, WP6 3, WP7 3, WP8 1, WP9 1, WP10 4, WP11 4, WP12 1. Total ≈ 32 weeks of effort;
+much of WP4/WP10/WP11 can run in parallel once M1 is reached.
+
+## 4. Risks and unknowns
+
+| # | Risk | Impact | Mitigation / decision point |
+|---|---|---|---|
+| R1 | DSE refuses to coordinate with a peer lacking `DSE_GOSSIP_STATE` or with an unknown release version (Q04.03, Q04.04, Q10.04) | Zero-downtime impossible without faking DSE identity | Emit a minimal `DSE_GOSSIP_STATE`/tolerated version only in compat mode; if DSE needs more than that, escalate: the single hop may not be zero-downtime |
+| R2 | Schema digest cannot be reproduced (Q05.03) | Permanent schema disagreement, drivers refuse DDL, DSE keeps pulling | Freeze DDL cluster-wide during upgrade; make DSE's pull requests get a filtered answer; tolerate disagreement in our tooling |
+| R3 | Read digest mismatch between DSE and CC5 for identical data (Q03.08) | Read-repair storm, latency | Golden tests on digests; if unavoidable, disable digest reads towards DSE replicas (always data reads) in compat mode |
+| R4 | DSE 6.9 cannot read bti `cc` (Q06.02) | Rollback loses CC5-written sstables | `bb` writer variant, or rollback = restream from other replicas after rollback (documented) |
+| R5 | DSE's OSS serializer deviates from Apache 3.0.14 in ways HCD 1.2 never hit (Q03.*) | Silent data corruption on the wire | Golden captures from DSE↔HCD 1.2; fuzz mixed reads/writes with row-by-row verification |
+| R6 | 5.0 serializers have DS-only extensions (ANN, index hints, multi-range) that reach a DSE replica | Request failure | Replica selection excludes DSE peers for those request types in compat mode; fail fast with a clear error |
+| R7 | TDE key material handling differs (Q06.08) | Encrypted tables unreadable after swap | Preflight verifies every TDE key resolves with CC5's `Encryptor` on a copy before the swap |
+| R8 | DSE features in use that CC5 has no counterpart for (Search, Graph, Analytics, DSEFS, LDAP) | Application breaks after upgrade | Preflight refuses to upgrade until they are removed; documented |
+| R9 | Drivers negotiate `DSE_V2` on the control connection and fail on CC5 nodes (Q08.03) | Client outage | Pin protocol v4 before the upgrade; preflight checks client protocol versions via `system_views.clients` on DSE if available |
+| R10 | The effort estimate is wrong by 2× | Schedule | Milestone M1 is the go/no-go review point |
+
+## 5. Decision log
+
+* 2026-09-22: feasibility study recommended the two-hop path (DSE → HCD 1.2 → CC5). Superseded by the
+  decision to build the single hop with a removable compatibility flag.
+* 2026-09-23: chosen dialect is Cassandra 3.0.14 (v11), ported from `origin/hcd-1.2.3`; `VERSION_40`
+  only if Q02.01 proves DSE 6.9's `OSS_40` is complete.
+* 2026-09-23: rollback is a requirement; rollback of unflushed data is out of scope (drain first).
+* 2026-09-23: DDL during the mixed period is frozen by the CC5 nodes themselves (guard), not only by
+  documentation.
