@@ -230,3 +230,9 @@ confirms a peer without `DSE_GOSSIP_STATE` passes the cross-cluster check (even 
 do run it, contrary to A14.03). `cassandra.yaml` unknown keys are rejected by DSE (A09.01 corrected).
 `:dse-db:distTar` builds a Cassandra-only DDAC tarball, not DSE. Follow-up
 `collect/round2/Q24-lab-binaries-followup.md`. Plan §6.10.
+
+## 2026-09-24 — Standing instructions for the collector
+
+Added a temporary `AGENTS.md` at the repository root with the collector's standing rules (pull
+first, read the reviews, answer rules, where to write, what to commit, what not to touch), so prompts
+no longer repeat them. To be removed when the project ends.

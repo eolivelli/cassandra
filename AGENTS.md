@@ -1,0 +1,37 @@
+# Standing instructions for the collector (Bob) on branch `dse-to-cc5`
+
+Temporary file for the DSE 6.9 → CC5 upgrade project; it will be removed when the work is done.
+
+## Every time you start
+
+1. `git pull` first (branch `dse-to-cc5`, remote `eolivelli`). The branch moves after each of your
+   deliveries: reviews and new questionnaires are added by the engineering side.
+2. Read `docs/dse-to-cc5/collect/REVIEW-ROUND1.md` and `REVIEW-ROUND2.md` for the verdicts on your
+   previous answers. Contradicted items must be resolved in your next answer by saying which
+   earlier sentence was wrong.
+3. The prompt you receive names the questionnaires to answer and their order. Questionnaires live
+   in `docs/dse-to-cc5/collect/` (round 1: `Q01`–`Q11`) and `docs/dse-to-cc5/collect/round2/`.
+
+## How to answer
+
+* Rules of `docs/dse-to-cc5/collect/README.md` apply in full. In short: **no source code** in the
+  answers (not a line, not a comment); names, constants, ordinals, layouts as tables, behaviour as
+  numbered steps, hex dumps and fixture files are fine.
+* Read the code and cite `file:line` for every answer. "Matches Apache", "by convention",
+  "general knowledge" and "inspection needed" count as UNANSWERED; write `UNANSWERED` and where you
+  looked instead of inferring.
+* "Identical to Apache 3.0.14" is a claim that needs the enum and flag tables next to Apache's values.
+* Use `docs/dse-to-cc5/collect/ANSWER-TEMPLATE.md`. The header carries the **DSE** tag and DSE
+  commit you read (`6.9.25`, `aad46d0e2c…`), never a commit of this repository.
+* Before committing, search your answer files for `{`, `}`, `;` at line ends, `public `, `private `,
+  `return `, `import `, `new `; any hit means pasted code — rewrite it.
+
+## Where to write, what to commit
+
+* Answers: `docs/dse-to-cc5/collect/answers/A<nn>-<name>.md` (same number as the questionnaire;
+  `-part1`, `-part2` suffixes allowed). Binary samples and dumps:
+  `docs/dse-to-cc5/collect/answers/captures/`.
+* Commit **only** files under `docs/dse-to-cc5/collect/answers/`, one commit per answer file, and
+  push after each. Never commit anything from the DSE tree (`bdp/` is ignored on purpose).
+* Do not edit: `docs/dse-to-cc5/HISTORY.md`, `REVIEW-*.md`, anything under `plan/` or
+  `background/`, the questionnaires, `README.md` files, or any code in this repository.
