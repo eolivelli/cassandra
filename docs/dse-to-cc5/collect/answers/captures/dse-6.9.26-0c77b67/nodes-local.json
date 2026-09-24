@@ -1,0 +1,48 @@
+{
+  "rack": "rack1",
+  "tokens": [
+    "0x03a792a7aae0319f",
+    "0xf6d60f9da00e7879",
+    "0xaa9af38a1f91c63a",
+    "0x0a6eb81ac1c1974a",
+    "0x46c47ca835c430f9",
+    "0xf65e21a530be1e9b",
+    "0x5035c4a3267ad0c6",
+    "0x58f63bed2ca00b6b"
+  ],
+  "graph": false,
+  "workloads": [
+    "Cassandra"
+  ],
+  "key": "local",
+  "partitioner": "org.apache.cassandra.dht.Murmur3Partitioner",
+  "workload": "Cassandra",
+  "host_id": [
+    6158420980193640739,
+    -7717609585210275823
+  ],
+  "data_center": "Cassandra",
+  "release_version": "4.0.0.6926",
+  "schema_version": [
+    8195107143725822819,
+    -6455869895105473456
+  ],
+  "native_transport_address": "0x7f000001",
+  "native_transport_port": 9042,
+  "native_transport_port_ssl": 9042,
+  "storage_port": 7000,
+  "storage_port_ssl": 7001,
+  "jmx_port": 7199,
+  "dse_version": "6.9.26",
+  "server_id": "28-A4-4A-CB-3D-F1",
+  "broadcast_address": "0x7f000001",
+  "bootstrapped": "COMPLETED",
+  "cluster_name": "Test Cluster",
+  "cql_version": "3.4.5",
+  "gossip_generation": 1790256234,
+  "listen_address": "0x7f000001",
+  "native_protocol_version": "66",
+  "truncated_at": {},
+  "last_nodesync_checkpoint_time": -9223372036854775808,
+  "rpc_address": "0x7f000001"
+}

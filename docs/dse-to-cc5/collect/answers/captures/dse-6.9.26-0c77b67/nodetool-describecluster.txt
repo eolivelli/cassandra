@@ -1,0 +1,8 @@
+Cluster Information:
+	Name: Test Cluster
+	Snitch: com.datastax.bdp.snitch.DseSimpleSnitch
+	DynamicEndPointSnitch: enabled
+	Partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+	Schema versions:
+		1a50fe72-f814-3069-b1f3-46399971119e: [127.0.0.1]
+

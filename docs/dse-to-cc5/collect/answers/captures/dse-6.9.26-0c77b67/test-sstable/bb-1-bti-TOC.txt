@@ -1,0 +1,8 @@
+Partitions.db
+Statistics.db
+CompressionInfo.db
+Data.db
+Rows.db
+TOC.txt
+Filter.db
+Digest.crc32

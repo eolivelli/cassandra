@@ -1,0 +1,41 @@
+	at java.io.FileNotFoundException: /var/log/cassandra/gremlin.log (No such file or directory)
+	at 	at java.base/java.io.FileOutputStream.open0(Native Method)
+	at 	at java.base/java.io.FileOutputStream.open(FileOutputStream.java:298)
+	at 	at java.base/java.io.FileOutputStream.<init>(FileOutputStream.java:237)
+	at 	at ch.qos.logback.core.recovery.ResilientFileOutputStream.<init>(ResilientFileOutputStream.java:26)
+	at 	at ch.qos.logback.core.FileAppender.openFile(FileAppender.java:165)
+	at 	at ch.qos.logback.core.FileAppender.start(FileAppender.java:120)
+	at 	at ch.qos.logback.core.rolling.RollingFileAppender.start(RollingFileAppender.java:104)
+	at 	at ch.qos.logback.core.model.processor.AppenderModelHandler.postHandle(AppenderModelHandler.java:85)
+	at 	at ch.qos.logback.core.model.processor.DefaultProcessor.secondPhaseTraverse(DefaultProcessor.java:261)
+	at 	at ch.qos.logback.core.model.processor.DefaultProcessor.secondPhaseTraverse(DefaultProcessor.java:257)
+	at 	at ch.qos.logback.core.model.processor.DefaultProcessor.secondPhaseTraverse(DefaultProcessor.java:257)
+	at 	at ch.qos.logback.core.model.processor.DefaultProcessor.traversalLoop(DefaultProcessor.java:88)
+	at 	at ch.qos.logback.core.model.processor.DefaultProcessor.process(DefaultProcessor.java:104)
+	at 	at ch.qos.logback.core.joran.GenericXMLConfigurator.processModel(GenericXMLConfigurator.java:229)
+	at 	at ch.qos.logback.core.joran.GenericXMLConfigurator.doConfigure(GenericXMLConfigurator.java:185)
+	at 	at ch.qos.logback.core.joran.GenericXMLConfigurator.doConfigure(GenericXMLConfigurator.java:129)
+	at 	at ch.qos.logback.core.joran.GenericXMLConfigurator.doConfigure(GenericXMLConfigurator.java:76)
+	at 	at ch.qos.logback.classic.util.DefaultJoranConfigurator.configureByResource(DefaultJoranConfigurator.java:82)
+	at 	at ch.qos.logback.classic.util.DefaultJoranConfigurator.configure(DefaultJoranConfigurator.java:49)
+	at 	at ch.qos.logback.classic.util.ContextInitializer.invokeConfigure(ContextInitializer.java:161)
+	at 	at ch.qos.logback.classic.util.ContextInitializer.autoConfig(ContextInitializer.java:109)
+	at 	at ch.qos.logback.classic.util.ContextInitializer.autoConfig(ContextInitializer.java:67)
+	at 	at ch.qos.logback.classic.spi.LogbackServiceProvider.initializeLoggerContext(LogbackServiceProvider.java:65)
+	at 	at ch.qos.logback.classic.spi.LogbackServiceProvider.initialize(LogbackServiceProvider.java:58)
+	at 	at org.slf4j.LoggerFactory.bind(LoggerFactory.java:201)
+	at 	at org.slf4j.LoggerFactory.performInitialization(LoggerFactory.java:187)
+	at 	at org.slf4j.LoggerFactory.getProvider(LoggerFactory.java:511)
+	at 	at org.slf4j.LoggerFactory.getILoggerFactory(LoggerFactory.java:497)
+	at 	at org.slf4j.LoggerFactory.getLogger(LoggerFactory.java:446)
+	at 	at org.slf4j.LoggerFactory.getLogger(LoggerFactory.java:472)
+	at 	at org.apache.cassandra.utils.JavaVersionDependent.<clinit>(JavaVersionDependent.java:21)
+	at 	at com.datastax.bdp.tools.DseTool.<clinit>(DseTool.java:43)
+
+DC: Cassandra       Workload: Cassandra       Graph: no     
+======================================================
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--   Address          Load             Effective-Ownership  VNodes                                       Rack         Health [0,1] 
+UN   127.0.0.1        266.1 KiB        100.00%              8                                            rack1        0.60         
+
