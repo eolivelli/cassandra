@@ -128,3 +128,14 @@ attempt is already correct.
 | Q16.06 SAI class: 6.8 `com.datastax.bdp.index.StorageAttachedIndex` aliased to `org.apache.cassandra.index.sai.StorageAttachedIndex` in 6.9 | USEFUL: our `IndexMetadata` has no such alias → WP7 item (indexes created on 6.8 keep the old `class_name`). Component naming example in this answer (`mc-1-big-sai-idx1-Data.db`) contradicts A06.09 (`SAI+ca+…`) and is not credible; ignored. → `Q22.04` |
 | Q16.07 DSE never writes big format; `upgradesstables` converts `me` → `bb` | USEFUL | Preflight: run `upgradesstables` on DSE before the swap so no big files remain. |
 | Q16.08 no numeric-generation `cc` fixture in DSE tests | USEFUL | Our lab test is the only proof. |
+
+## A17 — node metadata files (received 2026-09-24)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q17.01 `<metadata_directory>/nodes/local` and `nodes/peers`, msgpack via Jackson, `.txn`/`.old` transactional writes, no lock or version marker | CONFIRMED (identical mechanism in HCD 1.2's `Nodes` and in our `CC4NodesFileReader`, which handles the same `.old` recovery) | |
+| Q17.02 field lists | MOSTLY PLAUSIBLE; one error | `release_version` is **not** the DSE version: HCD 1.2's `NodesTest.testDse6Compat` reads the DSE 6.8 fixture and asserts `4.0.0.6855` (Cassandra-compatible version with the DSE build number as 4th component). Our `CassandraVersion` regex accepts a 4th component. Field names differ from CC4's: DSE has `native_transport_address` + `native_transport_port`, `storage_port`, `jmx_port`, `dse_version`, `graph`, `server_id`, `workloads`, `last_nodesync_checkpoint_time`; CC4 has `native_transport_address_and_port`, `broadcast_address_and_port`, `listen_address_and_port`. Our reader must learn the DSE names. |
+| Q17.03 read behaviour: missing file → fresh node; unknown fields ignored (Jackson default); corrupt → `FSReadError`; authoritative fields host id, tokens, bootstrap state, cluster name, partitioner, truncation records | PLAUSIBLE (read) | |
+| Q17.04 local record written synchronously for bootstrap/truncation/cluster/partitioner changes, asynchronously otherwise; peers on gossip changes | PLAUSIBLE | |
+| Q17.05 DSE ignores `system.local`/`system.peers` sstables; on restart `nodes/` files win | IMPORTANT, PLAUSIBLE | **Rollback blocker found in our own code**: `CC4UpgradeNodesPersistence` reads the files then `archiveCC4NodesDirectory()` **moves** `nodes/` to `nodes.migrated`. A DSE restarted after that finds no `nodes/` and would start as a fresh node (no host id, no tokens). WP7/WP9 fix below. |
+| Q17.06 other local state: system key files, leases (in `system_distributed`), insights/audit keyspaces, NodeSync checkpoint and truncation records inside `nodes/local` | USEFUL | Truncations performed while on CC5 live in our `system.local` only; after a rollback DSE does not know them (harmless once commit logs are deleted and the truncated sstables are gone). |

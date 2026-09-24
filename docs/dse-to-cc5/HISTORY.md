@@ -208,3 +208,14 @@ key-provider factory package differs (alias) and KMIP is unsupported here (prefl
 for the DSE 6.8 class name needed. Contradictions in the capability matrix (`hasLegacyMinMax`,
 `hasKeyRange`, `hasImplicitlyFrozenTuples`) and the byte-comparable enum names re-asked in
 `collect/round2/Q22-sstable-flags-followup.md`. Plan §6.8.
+
+## 2026-09-24 — A17 received (node metadata files)
+
+**What happened.** Bob pushed `badfac011f` with `A17-node-metadata-files.md`.
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). Confirmed the `nodes/` msgpack model against HCD 1.2's
+`Nodes` and our `CC4NodesFileReader`; corrected `release_version` (it is `4.0.0.<build>`, per HCD
+1.2's DSE 6.8 fixture assertions, not the DSE version). Found a rollback blocker in **our** code:
+the CC4 importer moves `nodes/` to `nodes.migrated`, which would leave a rolled-back DSE node
+without identity; compat mode must leave the directory in place (plan §6.9). Follow-up
+`collect/round2/Q23-nodes-file-followup.md` (encodings, exact field names, a 6.9 fixture).

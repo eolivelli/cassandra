@@ -451,3 +451,20 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
 * Tuple frozen-ness in `cc` headers: DSE and our reader disagree on the rule (`Q22.01`); impact
   limited to non-frozen tuples, which DSE schemas cannot contain; verify nested UDT/tuple columns in
   the lab data set.
+
+### 6.9 Update after A17 (2026-09-24)
+
+* WP7 (node identity import): extend `CC4NodesFileReader` to the DSE field names
+  (`native_transport_address` + `native_transport_port`, `storage_port`, …; ignore `dse_version`,
+  `graph`, `server_id`, `workloads`, `last_nodesync_checkpoint_time`). Test fixture available now:
+  `origin/hcd-1.2.3:test/data/legacy-metadata/dse-6.8/nodes/{local,peers}` (release version
+  `4.0.0.6855`, 256 tokens, two peers); a 6.9 fixture requested (`Q23.04`) or produced in the lab.
+* WP9 (rollback): in `DSE_6` mode the importer must **not** move `nodes/` to `nodes.migrated`
+  (today's `CC4UpgradeNodesPersistence` does); it leaves the directory untouched and writes a marker
+  (e.g. `nodes/.imported-by-cc5-<host id>`) to stay idempotent. The rollback procedure verifies
+  `nodes/local` is present before starting DSE, and restores `nodes.migrated` if a non-compat build
+  ever moved it. When the flag is dropped, the normal archive behaviour applies.
+* R11 stays open until the fixture test passes; it is no longer "unknown format" but "known
+  field-name differences".
+* Runbook: after a rollback, DSE restarts from its pre-upgrade `nodes/local` (stale schema version
+  and gossip generation are recomputed; truncations done on CC5 are unknown to DSE).
