@@ -285,3 +285,17 @@ Initiate breaks DSE", inconsistent ordinal correction, recommendation to publish
 `*-v2-rewrite-unreviewed.md`, documented the regressions in `REVIEW-ROUND2.md`, and added a rule to
 `AGENTS.md`: reviewed answer files are never overwritten; corrections go into `A<nn>-v2-…` files.
 Decisions unchanged (handshake design, `NET_VERSION` 12).
+
+## 2026-09-24 — Lab design
+
+**Decision (user).** Prepare a real lab: scripts to launch a DSE cluster on VMs and perform the
+upgrade, to run on a Fedora machine; DSE 6.9 will be built there once the collection is done. An
+existing in-house Ansible framework (`opensearch-ansible`: DSE/HCD tarball deployments, libvirt
+Vagrant test environment, rolling restarts, tools box) is the template.
+
+**What we did.** Surveyed the template (DSE and HCD roles, health-gated rolling restart, Vagrant
+scripts, host setup for Fedora) and wrote `plan/lab-design.md`: a separate `dse-to-cc5-lab`
+repository derived from it, a new `cc5` role for our Apache-layout tarballs, the CC5 config
+derivation table, playbooks for data set, canary, captures, preflight, per-node upgrade, cluster
+upgrade, rollback and flag drop, phases L0–L6 with exit criteria. Started the lab repository from
+the template.
