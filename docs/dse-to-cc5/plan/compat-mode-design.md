@@ -110,3 +110,31 @@ current messaging layer; the removal ticket is filed at M8 with the list of guar
   (first start after the swap) and must refuse to start if neither exists.
 * **Handshake constants** (`net/DseCompat.java`): `DSE_VERSION_BYTE = 255`, relative versions 4/5/6
   accepted, first-attempt reply 10, retry reply 11, per HCD 1.2; to be revisited after `Q12.02`.
+
+## 7. Decisions after A12/A14 (2026-09-24)
+
+* **No `DSE_GOSSIP_STATE` is published.** DSE processes SYN/ACK/ACK2/ECHO/SHUTDOWN from a peer
+  without it; `maybeBelongsInCluster` returns true when the state is absent (A14 Q14.03).
+* **`NET_VERSION` in `DSE_6` mode.** DSE parses our value with `updateNetVersion`; an unknown value
+  such as our real `110` raises an `AssertionError` on the DSE side (A14 Q14.09). Two candidate values,
+  decision pending `Q19.04`:
+  * publish `11`: DSE maps it to `OSS_3014` and would initiate to us with version byte 11. Side
+    effect on CC5 peers: their `updateNetVersion` would store 11 for us and their first outbound
+    attempt to us would be a pre-4.0 Initiate at 11 (a CC5↔CC5 connection in the old dialect). To
+    avoid it, CC5 nodes in `DSE_6` mode ignore `NET_VERSION` from peers whose `RELEASE_VERSION` major
+    is 5 (they learn the real version from the 4.0 handshake).
+  * publish `12`: DSE maps it to `OSS_40` (same framing as 3014 in DSE) and would initiate with
+    version byte 12; we answer 11 in msg2 (pre-4.0 branch) and DSE settles on 11. CC5 peers store 12
+    and their 4.0-style Initiate negotiates up to 110 through min/max, so nothing special is needed on
+    the CC5 side. Preferred if `Q19.02/Q19.04` confirm DSE accepts "peer answered lower than my
+    target" without a reconnect storm.
+* **`updateNetVersion` on CC5 in `DSE_6` mode** maps any peer value ≥ 256 (DSE marker) to 11 before
+  storing, so our first outbound Initiate to a DSE node is already the pre-4.0 one at 11 (DSE closes
+  a 4.0-style Initiate without answering, A12 Q12.03). `StartupClusterConnectivityChecker` keeps
+  recognising DSE peers through the stored value < 40.
+* **Inbound reply to the DSE-flagged first message.** HCD 1.2 answers 10 and relies on a doomed
+  connection plus two reconnects. Target for CC5: answer 11 directly and set up the pipeline at 11
+  after msg3, if `Q19.02` confirms DSE sends msg3 at 11 on the same socket. Otherwise replicate HCD 1.2.
+* **`RELEASE_VERSION`** published to pre-4.0 peers stays `5.0.7.0` (sha suffix stripped, HCD-241).
+* **Port states**: DSE never uses gossip port states to choose our port (A12 Q12.06); HCD-241's
+  translation still writes numeric ports at 15/17 to keep DSE's parser happy (A14 Q14.02).

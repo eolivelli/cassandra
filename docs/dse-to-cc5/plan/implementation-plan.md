@@ -377,3 +377,16 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
 | R5 | Confirmed as real by the `DataLimits` precedent; mitigated by `Q13` tables + captures. |
 | new R11 | DSE node metadata files: CC5 may fail to import DSE 6.9 `nodes/` files (unknown fields) → node starts with no host id/tokens. Gate: fixture test before M1. |
 | new R12 | LZ4 internode compression towards DSE with `internode_compression: dc/all` in multi-DC clusters: our pre-4.0 path must implement DSE's exact block framing. Mitigation: preflight can set `none` on DSE (rolling restart) if the framing is not reproduced in time. |
+
+### 6.4 Update after A12/A14 (2026-09-24)
+
+* R1a retired: gossip works without `DSE_GOSSIP_STATE` (A14 Q14.03).
+* WP2 outbound: a 4.0-style Initiate is closed by DSE without a reply (A12 Q12.03); the outbound side
+  must already know the peer is DSE. Source of that knowledge: gossip `NET_VERSION ≥ 256` mapped to 11
+  in `updateNetVersion` (compat mode), or the inbound handshake. HCD 1.2's `≥ 256` reply branch is kept
+  only if `Q19.01` shows a case where DSE does reply with its own version.
+* WP2 inbound: try "answer 11 at once" instead of HCD 1.2's 10-then-11 dance (`Q19.02`).
+* WP2: legacy LZ4 frame decoder for pre-4.0 peers exists on HCD 1.2 (`FrameDecoderLegacyLZ4`); port it.
+* WP5: value of `NET_VERSION` we publish is the last open gossip decision (`compat-mode-design.md` §7).
+* WP6: DSE's repeated "incompatible peer" schema logging during the whole mixed period must be
+  documented for operators (`Q19.05`).

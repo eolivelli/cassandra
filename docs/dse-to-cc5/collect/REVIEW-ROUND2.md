@@ -1,0 +1,66 @@
+# Review of the round-2 answers
+
+Same method and verdict scale as `REVIEW-ROUND1.md`. Updated as answers arrive.
+
+## A12 — handshake exact bytes (received 2026-09-24)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q12.01 bits 24–31 hold the DSE relative version; exact hex `CA 55 2D FA 0N 00 FF 00` (N = 4/5/6), compression `…FF 04`, streaming `…03 00 FF 08`; connection type not encoded | CONFIRMED (matches HCD 1.2 decoder and its `dse == max` check) | Header says the DSE commit is `6f37ac4200`, which is **our** commit: sloppy, but harmless. |
+| Q12.02 per-value table | PARTLY CONTRADICTED | Row "110 → `DSE_681`" is impossible (110 < 256 is an OSS value; Q12.03 says `MessagingVersion.from(oss(110))` is null). Row "13 → `OSS_40`" conflicts with A02.04 ("13 → null → reply 1536"). The HCD 1.2 explanation describes HCD initiating, which is not the scenario; the real sequence (DSE initiates, HCD answers 10, DSE reconnects with 10, HCD answers 11, …) is reconstructed below and must be confirmed. → `Q19.01–Q19.03` |
+| Q12.03 our 4.0-style Initiate (version byte 110) → DSE closes at once, log "Unable to read obsolete handshake version 110 …", no msg2 | IMPORTANT, CONTRADICTS A02.04 step 4 (reply 1536) | HCD 1.2 has an outbound branch for a `≥ 256` reply, so DSE replies with its own version in *some* case. Which one? → `Q19.01` |
+| Q12.03 pre-4.0 Initiate with version byte 11 → msg2 = 11, waits msg3 (rpc timeout), msg3 must equal 11 | CONFIRMED against HCD 1.2's outbound pre-4.0 path (`ConfirmOutboundPre40(11)`) | This is the path our outbound will use once the peer version is known. |
+| Q12.04 msg3: version re-derived, parameters block absent for OSS versions, extra bytes make decode fail | PLAUSIBLE | |
+| Q12.05 LZ4: lz4-java block stream, 64 KB, no checksum, starts after msg3, `dc` = only cross-DC | PLAUSIBLE | HCD 1.2 has `FrameDecoderLegacyLZ4` for pre-4.0 peers: the port covers it (WP2). |
+| Q12.06 port: `storage_port` unless legacy SSL port for pre-6.9.7 peers; gossip ports not used | USEFUL | Simplifies WP5: our port states are irrelevant to DSE's connection logic. |
+| Q12.07 identity = msg3 address | CONFIRMED (same as 3.x) | Our msg3 must carry the broadcast address, no port (HCD 1.2 does). |
+| Q12.08 timeouts | PLAUSIBLE | |
+| Q12.09 streaming | PLAUSIBLE | |
+| Q12.10 tests: no golden bytes, round-trip only | USEFUL | Golden bytes will come from our lab captures only. |
+
+### Reconstructed DSE → HCD 1.2 handshake sequence (from our code + A12; to be confirmed by `Q19`)
+
+1. DSE opens a connection, msg1 = `0x0600FF00` (relative 6). HCD 1.2 decodes requested = 255, min = 0,
+   max = 6; with `-Dcassandra.dse.messaging.version=6` it takes the DSE branch and replies msg2 = **10**
+   (`Accept.respondPre40(accept.min)`).
+2. DSE (A12 Q12.02, msg2 = 10): `compatibleVersion` = `OSS_30`, sends msg3 (version 10, address, no
+   parameters) on the same socket, stores `OSS_30` for the peer.
+3. HCD 1.2 `confirmPre40` reads msg3 and calls `setupMessagingPipeline(from, useMessagingVersion = 255,
+   maxMessagingVersion = 10)`: it records version 10 for the peer, but because 255 ≥ 40 it installs the
+   4.0 frame decoders, so the first real message from DSE kills this connection. This is the
+   "intentionally failed first attempt" in the HCD 1.2 comment.
+4. DSE reconnects; its target is now the stored `OSS_30`, so msg1 = `(10,0,0)` (version byte 10, no
+   DSE marker). HCD 1.2 takes the pre-4.0 branch and replies msg2 = **11** (`max(min, 3014)`).
+5. DSE has target 10 and receives 11 (peer newer). Either it accepts 11 and sends msg3 at 11, or it
+   closes and reconnects with 11 (A12 says "peer > local → close and reconnect" for 1536; unknown for
+   this case). Either way it ends with msg3 = 11 and HCD 1.2 sets up the pipeline at 11.
+
+For our port we want to know whether replying **11 directly at step 1** would work (DSE would send
+msg3 at 11 on the same socket; we could set up the pipeline at 11 immediately) — that removes two
+reconnects and the fragile "install the wrong decoder" trick. `Q19.02`.
+
+### HCD 1.2 → DSE (our outbound), from our code
+
+`OutboundConnection` requests `EndpointMessagingVersions.get(peer)` = `min(stored, current_version)`.
+The stored value comes either from gossip `NET_VERSION` (`updateNetVersion`, raw 1536 → clamped to
+`current_version` → a 4.0-style Initiate that DSE closes, per Q12.03) or from the inbound handshake
+(`versions.set(from, 11)` in `setupMessagingPipeline`). In practice DSE connects to us first, so the
+inbound handshake sets 11 and our outbound then sends a pre-4.0 Initiate at 11, DSE replies 11, we
+send `ConfirmOutboundPre40(11)`. Design consequence for CC5 (`compat-mode-design.md` §7): in `DSE_6`
+mode, `updateNetVersion` must map any `NET_VERSION ≥ 256` to 11 immediately, so our first outbound
+attempt is already correct.
+
+## A14 — gossip collisions and checks (received 2026-09-24)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q14.01 ordinals 0–21 + padding 22–31; readers named; A04.07 error acknowledged | CONFIRMED | |
+| Q14.02 ordinal ≥ 32 → AIOOBE, state dropped; 22–31 ignored; non-numeric in 15–19 or 20 → `NumberFormatException` → `AssertionError` → gossip processing for that message fails | IMPORTANT, PLAUSIBLE (read from code) | Confirms why HCD-241 translates. In `DSE_6` mode nothing non-numeric may ever reach DSE at 15–20; already the case with HCD-241's filter (17/15 get port numbers, 18/20 dropped, 19→21). |
+| Q14.03 `maybeBelongsInCluster` returns true when ordinal 9 is absent; SYN/ACK/ACK2/ECHO/SHUTDOWN do not call it | **R1a retired** | Gossip with a CC5 node that publishes no `DSE_GOSSIP_STATE` works. We will not publish one. |
+| Q14.04 ordinal 20 absent → incompatible → no pulls, pushes ignored; log every ~10 s "(or similar)" | PLAUSIBLE, log text not read | → `Q19.05` exact text and frequency (operators will see it for the whole upgrade). |
+| Q14.05 minimal state keys | USEFUL, not needed now | |
+| Q14.06 `5.0.7.0[-x]` parses; parse failure would break gossip for the peer | PLAUSIBLE | Keep HCD-241's sha stripping; publish `5.0.7.0`. |
+| Q14.07 `INTERNAL_IP` absence tolerated; STATUS extra components tolerated | PLAUSIBLE | |
+| Q14.08 ECHO response suffices to be marked UP | PLAUSIBLE | |
+| Q14.09 `NET_VERSION`: `updateNetVersion` parses and **stores** the version (`MessagingService.setVersion`), used as the initial outbound target; `110` → `AssertionError` → gossip processing of our state fails | **CONTRADICTS A02.03** ("gossip not used before handshake") but is read from code | Decides what we publish. Options in `compat-mode-design.md` §7. → `Q19.04` to confirm the initial-target rule and what happens if the stored gossip version disagrees with the handshake. |
+| Q14.10 shadow round | PLAUSIBLE | |

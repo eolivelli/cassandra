@@ -119,3 +119,29 @@ Blocking for M2: Q13. Blocking for rollback design: Q16.02/03, Q17.
 
 This file was created and committed (this entry). From now on every round, decision, experiment
 and code change on the branch gets an entry here on the day it happens.
+
+## 2026-09-24 — Round 2, first delivery (A12, A14)
+
+**What happened.** Bob pushed `b0201df052` with `A12-handshake-exact-bytes.md` and
+`A14-gossip-collisions-and-checks.md` (587 lines), about two hours after the prompt.
+
+**What we did.**
+1. Reviewed both in `collect/REVIEW-ROUND2.md`. Settled: DSE's relative version is in bits 24–31
+   (exact first-message hex per release); connection type is not encoded; DSE closes a 4.0-style
+   Initiate without answering; msg3 carries the negotiated version and the peer's broadcast address;
+   LZ4 block-stream compression after msg3; DSE never uses gossip port states to pick our port;
+   gossip works without `DSE_GOSSIP_STATE` (risk R1a retired); non-numeric values at ordinals 15–20
+   crash DSE's gossip processing of that message; an unparseable `NET_VERSION` does the same.
+2. Found new contradictions between rounds: A02.04 "unknown version → reply 1536" vs A12 "unknown
+   version → close"; A02.03 "gossip does not seed the outbound version" vs A14 "`updateNetVersion`
+   stores it and the outbound uses it"; four different results for `MessagingVersion.from` on OSS
+   values above 12; a nonsensical "110 → DSE_681" row.
+3. Reconstructed, from HCD 1.2's inbound code, the three-attempt DSE → HCD 1.2 sequence (HCD answers
+   10, installs 4.0 decoders on purpose so the connection dies, DSE reconnects at 10, HCD answers 11,
+   DSE settles on 11) and recorded it in the review for Bob to confirm.
+4. Wrote `collect/round2/Q19-handshake-followup.md` (check order in `handleStart`, per-attempt
+   sequence, `MessagingVersion.from` algorithm, gossip seeding of the outbound target, exact schema
+   incompatibility logging, stale version entries).
+5. Recorded design decisions in `plan/compat-mode-design.md` §7 (no `DSE_GOSSIP_STATE`; `NET_VERSION`
+   candidates 11 vs 12 with their side effects on CC5 peers; `updateNetVersion` maps ≥ 256 → 11;
+   answer 11 directly on inbound if DSE allows; keep numeric port states at 15/17) and plan §6.4.
