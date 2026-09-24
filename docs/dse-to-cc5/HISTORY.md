@@ -299,3 +299,16 @@ repository derived from it, a new `cc5` role for our Apache-layout tarballs, the
 derivation table, playbooks for data set, canary, captures, preflight, per-node upgrade, cluster
 upgrade, rollback and flag drop, phases L0–L6 with exit criteria. Started the lab repository from
 the template.
+
+## 2026-09-24 — A20, A22-v2, A23-v2, A25 received; sstable version decision changed to `bb`
+
+**What happened.** Bob pushed `6215b32289` with four answers. Two of them contained pasted Java
+snippets, removed by us before committing (rule reminder issued).
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). A20 confirms the write-path wire format at version 11
+is Apache 3.0's. A25 confirms `system.local`/`peers` are virtual views over the `nodes/` files (A21
+was wrong). A23-v2 confirms the gossip ordinals (A23.01 was wrong). A22-v2, now read from the DSE
+tree, revealed that DSE decodes every trie index with its `DSE6` encoding, so `cc` files written by
+CC5 are unsafe on rollback: **decision changed — CC5 in `DSE_6` mode writes trie `bb`**, which our
+`BtiFormat` already supports (plan §6.14, design §9). One last question to the collector (`Q26`,
+SAI directory listing). Lab repository: template adaptation committed and syntax-checked.

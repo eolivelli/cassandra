@@ -511,3 +511,23 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   messaging and gossip layers as DSE). Tier 2 (M4+, runbook rehearsal, config translation, snitch,
   TDE key providers): the released DSE 6.9.25 tarball. Both are obtained by the user (account or
   build access); the collector cannot supply binaries.
+
+### 6.14 Update after A20, A22-v2, A23-v2, A25 (2026-09-24)
+
+* WP4 (writes): the mutation/row/cell/marker wire format at version 11 is Apache 3.0's, no DSE-only
+  flags (A20). HCD 1.2's pre-4.0 serializers are the implementation; lab captures confirm at M0.
+* **WP7 / R4 (rollback of sstables), decision changed:** DSE reads every trie index with its `DSE6`
+  byte-comparable encoding regardless of the file version (A22-v2 Q22.03), so a `cc` file written by
+  CC5 (encoded with `OSS41`) is unsafe to hand back to DSE. In `DSE_6` mode CC5 therefore writes
+  **trie `bb`**, DSE's own current version: `cassandra.trie_index_format_version=bb` (our `BtiFormat`
+  supports it: `LEGACY` encoding, implicit frozen tuples, DSE-only stats fields emitted as
+  absent/empty), `sstable.selected_format: bti`, `storage_compatibility_mode: HCD_1`. The startup
+  checks refuse `DSE_6` with any other trie version. When the flag is dropped, the version moves to
+  `cc` (HCD 1.2 compatible) or `da` per the existing storage-mode sequence. Gate at M0: a `bb`
+  sstable written by CC5 (all data types, SAI index, partition deletions, wide rows) is opened,
+  scrubbed and fully read by DSE 6.9 (`sstablescrub`, `sstabledump`, then a node start).
+* R4 residual: `bb`'s DSE-only fields we cannot compute (NodeSync info written as `Long.MAX_VALUE`,
+  empty max-column-value-lengths, no zero-copy metadata) must be accepted by DSE's reader; the same
+  M0 test covers it.
+* WP7 importer / WP9 rollback: confirmed on the `nodes/` files (A25).
+* Open with the collector: only `Q26` (a directory listing to settle the SAI citations).

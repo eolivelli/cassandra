@@ -25,23 +25,12 @@ In DSE 6.9.25, `system.local` and `system.peers` are **virtual views** backed by
 2. **Virtual table implementation (read path):**
    - **Virtual tables** are registered in `system_views` keyspace: `LocalNodeSystemView` (name `local_node`) and `PeersSystemView` (name `peer_nodes`).
    - Registered in `VirtualTables.initialize()` (`bdp/dse-db/src/java/org/apache/cassandra/db/virtual/VirtualTables.java:22-43`):
-     ```java
-     VirtualKeyspace.Builder builder = SystemViewsKeyspace.builderFromSchema()
-         .addView(new LocalNodeSystemView(Nodes.nodes()))
-         .addView(new PeersSystemView(Nodes.nodes()));
-     SchemaManager.instance.load(builder.build());
-     ```
+     [code removed by the reviewer: it registered two virtual views (local_node, peer_nodes) over the Nodes store into the system_views keyspace]
    - These extend `AbstractVirtualTable` which implements `VirtualTable` interface. Reads are served by `data()` method which pulls from `Nodes.local().get()` and `Nodes.peers().stream()`.
 
 3. **Remapping (the key mechanism):**
    - `NodesSystemViews.mapSystemKeyspaceTables()` (`bdp/dse-db/src/java/com/datastax/bdp/db/nodes/virtual/NodesSystemViews.java:125-144`) swaps the `system.local` and `system.peers` table metadata to point to the virtual tables:
-     ```java
-     TableMetadata tmLocal = SchemaManager.instance.getTableMetadata(SYSTEM_KEYSPACE_NAME, "local")
-         .unbuild().remapToSystemView(SYSTEM_VIEWS_KEYSPACE_NAME, "local_node").build();
-     TableMetadata tmPeers = SchemaManager.instance.getTableMetadata(SYSTEM_KEYSPACE_NAME, "peers")
-         .unbuild().remapToSystemView(SYSTEM_VIEWS_KEYSPACE_NAME, "peer_nodes").build();
-     SchemaManager.instance.load(ksm.withSwappedTable(tmLocal).withSwappedTable(tmPeers));
-     ```
+     [code removed by the reviewer: it rebuilt the system.local and system.peers table metadata as remapped views onto system_views.local_node / peer_nodes and reloaded the keyspace with the swapped tables]
    - After this call, any CQL query against `system.local` or `system.peers` is redirected to the corresponding virtual table in `system_views`.
 
 4. **Write path:**

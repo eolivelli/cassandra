@@ -145,3 +145,11 @@ Specified in `plan/wp2-handshake-design.md`: inbound answers **11** directly to 
 message; outbound detects DSE from the 4-byte `≥ 256` reply to our normal first message, or from
 gossip; we publish `NET_VERSION = 12` and map DSE values ≥ 256 to 11 on receipt. The candidates
 listed in §7 are closed.
+
+## 9. SSTable version in `DSE_6` mode (2026-09-24, from A22-v2)
+
+`DSE_6` forces trie version `bb` (DSE's native format) for every sstable the node writes, because
+DSE decodes trie indexes with its own byte-comparable encoding only. `cc` is written again only after
+the flag is dropped. Startup refuses `DSE_6` if `cassandra.trie_index_format_version` is not `bb`,
+if the selected format is not `bti`, or if any `c*`/`d*`/`nb`/`oa` file is present in the data
+directories (it means the node already ran without the flag; rollback is then snapshot-only).

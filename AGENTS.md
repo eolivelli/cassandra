@@ -43,3 +43,8 @@ Temporary file for the DSE 6.9 → CC5 upgrade project; it will be removed when 
   writing; if it does, stop and report instead of rewriting it.
 * Do not edit: `docs/dse-to-cc5/HISTORY.md`, `REVIEW-*.md`, anything under `plan/` or
   `background/`, the questionnaires, `README.md` files, or any code in this repository.
+
+## Reminder (2026-09-24)
+
+Two answers pasted Java snippets "for illustration". They were deleted by the reviewer. The rule has
+no exceptions: describe what the code does, never show it.

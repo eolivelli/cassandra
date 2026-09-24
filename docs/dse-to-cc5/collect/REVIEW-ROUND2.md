@@ -219,3 +219,40 @@ Action: the reviewed originals (commit `b0201df052`) are restored as `A12-…` a
 rewrites are kept as `A12-v2-rewrite-unreviewed.md` and `A14-v2-rewrite-unreviewed.md` and are not
 used. Rule added to `AGENTS.md`: a reviewed answer file is never overwritten; corrections go into a
 new file (`A<nn>-v2-…`) that states what changed and why.
+
+## A20, A22-v2, A23-v2, A25 (received 2026-09-24, commit `6215b32289`)
+
+**Rule breach.** A25 and A22-v2 pasted Java snippets from the DSE tree. They were removed by the
+reviewer before the files were committed here (replaced by one-line descriptions); the rule in
+`collect/README.md` and `AGENTS.md` stands: no code, not even as illustration.
+
+### A20 — row, cell, partition wire format at `OSS_30`
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Partition layout (table id, header flags 0x01…0x10, key, `SerializationHeader` with `EncodingStats` deltas and column subsets, partition deletion, static row, row estimate, interleaved unfiltereds, `END_OF_PARTITION`) | ACCEPTED, identical to Apache 3.0 and to `origin/hcd-1.2.3`'s pre-4.0 serializers | "Apache 3.0 does not write the table id in the partition payload" is wrong (Apache 3.0 writes the cf id first as well); the bytes are the same either way. |
+| Column subset encoding (0 = all, bitmap under 64 columns, delta list otherwise) | ACCEPTED | |
+| Row flags, extended flags, cell flags, marker kinds and ordinals, delta rules, sentinels, counter context | ACCEPTED, identical to Apache 3.0; no DSE-only flags; no unsigned deletion times at `OSS_30` | Closes WP4's remaining doubt on the write path: our v11 serializers ported from HCD 1.2 are the reference; golden captures confirm at M0. |
+| Tests: round trip only | as expected | |
+
+### A22-v2 — sstable capabilities, now read from the DSE tree
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q22.01 no `hasImplicitlyFrozenTuples` in DSE; DSE headers always write tuples without a frozen wrapper (3.x behaviour) | ACCEPTED | Equivalent to our "implicitly frozen" rule for versions below `cc`. A `cc` header written by us with an explicit `FrozenType(TupleType…)` wrapper is still parseable by DSE; a `bb` header written by us uses the implicit form (our `BtiFormat` says `bb` is implicit). |
+| Q22.02 field order #1–#27 for DSE's serializer | ACCEPTED (same as A16 #1–#28) | The capability table contradicts its own rule text and A06.02: `supportsZeroCopy`, `hasIncrementalNodeSyncMetadata`, `hasMaxColumnValueLengths` are given as "Yes" for `ca/cb/cc` while the quoted rule is "`>= b` and `< c`" (i.e. No). The rule text, A06.02 and our writer agree: absent for `c*`. |
+| Q22.03 **DSE reads every trie partition/row index with the constant `PartitionIndex.BYTE_COMPARABLE_VERSION = DSE6`**, for `ca/cb/cc` too; `DSE68` is the converged encoding (no trailing escape byte for values ending in an escaped zero, empty value = single 0x00) and is used only for trie memtables | **IMPORTANT, ACCEPTED** | Our `cc` writer encodes partition keys with `OSS41` (which is the `DSE68` behaviour: our `ByteSource` adds the extra escape only for `LEGACY`). A `cc` file written by CC5 would be looked up by DSE with the wrong encoding for keys ending in 0x00 or with empty components: silent misses on rollback. **Decision: in `DSE_6` mode CC5 writes trie `bb`, DSE's native version.** Our `BtiFormat` accepts `cassandra.trie_index_format_version=bb`; `bb` selects `LEGACY` (= DSE6), implicit frozen tuples, and our `StatsMetadata` writer already emits the DSE-only fields for `bb` (zero-copy absent byte, NodeSync `Long.MAX_VALUE`, empty max-column-lengths map), matching field order #1–#27. Plan §6.14. |
+| Q22.04 "no SAI classes under `bdp/dse-db`" | CONTRADICTS A06.09/A16/A22 v1, which cited `bdp/dse-db/src/java/org/apache/cassandra/index/sai/disk/format/Version.java` with line numbers | One of them is fabricated. → `Q26.01` (a directory listing settles it). SAI alias item unchanged. |
+| Q22.05 sub-structure encodings | CONTRADICTS A16 and Apache 3.x (histogram counts as vints, `CommitLogPosition` as long+long) | Not trusted either way; the `bb` decision plus the M0 lab test (DSE opens a CC5-written file) make it moot. |
+
+### A23-v2 — Q23.06
+
+| Item | Verdict |
+|---|---|
+| `gossip/GossipState.java` does not exist in DSE; peers' `release_version` comes from ordinal 5, `dse_version` from the `DSE_GOSSIP_STATE` JSON; A23.01 was wrong, A14.01 right | ACCEPTED |
+
+### A25 — `system.local`/`system.peers`
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Virtual views (`system_views.local_node`, `peer_nodes`) remapped onto `system.local`/`system.peers`, backed by the `nodes/` files; CQL writes rejected; no `peers_v2`; pre-6.0 sstables migrated once by `LegacySystemKeyspaceToNodes` and then ignored; A21.02 wrong, A17 right | ACCEPTED (matches HCD 1.2's design) | WP7 importer and WP9 rollback design confirmed: `nodes/` is the only identity store DSE reads. The note "`metadata_directory` default `$DSE_HOME/data/metadata`" contradicts A23.05 (no default); the automation carries the configured value either way. |

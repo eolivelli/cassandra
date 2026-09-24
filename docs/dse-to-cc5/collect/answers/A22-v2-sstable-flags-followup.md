@@ -103,12 +103,7 @@ A16 Q16.03 listed the StatsMetadata field order as written by the serializer. Th
 
 **DSE's `ByteComparable.Version` enum** (`bdp/dse-db/src/java/org/apache/cassandra/utils/bytecomparable/ByteComparable.java:34-38`):
 
-```java
-enum Version {
-    DSE6,   // 6.0 encoding, used in trie-based indices
-    DSE68   // 6.8 encoding, used in trie memtables
-}
-```
+[code removed by the reviewer: an enum with two constants, DSE6 (6.0 encoding, trie-based indices) and DSE68 (6.8 encoding, trie memtables)]
 
 **Trie sstable version → ByteComparable mapping:**
 
