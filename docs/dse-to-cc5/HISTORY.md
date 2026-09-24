@@ -319,3 +319,10 @@ Bob pushed `0122b67e1d` (A26): the SAI module does exist in the DSE tree; A06.09
 stands. No open questionnaire remains; everything else is settled in the lab. Collection rounds:
 1 (Q01–Q11), 2 (Q12–Q18), follow-ups (Q19–Q26). Next for the collector: DSE build instructions
 from the user, then lab support.
+
+## 2026-09-24 — Q27: build-and-run artefacts requested from the collector
+
+With the questionnaires complete, the collector's next task is to build DSE 6.9.25 (instructions
+from the project owner), run one or two nodes, and collect the lab artefacts no source reading can
+provide: build layout, minimal configuration, gossip values, `nodes/` files, schema dumps, sstable
+and commit-log samples, captures, and a script to regenerate them (`collect/round2/Q27`).
