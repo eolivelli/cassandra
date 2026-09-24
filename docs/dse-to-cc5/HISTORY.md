@@ -172,3 +172,13 @@ DSE's `DataLimits.Kind` ordinals equal the `dseCompatibilityOrdinal` values alre
 DSE asserts on OSS verb ids 36–41 (so HCD 1.2's "map to 37" trick is unsafe), and DSE's `Operator`
 codes 15–17 (OR/NOT/ANN) collide with ours (ANN/NOT_IN/NOT_CONTAINS): codes above 14 must never be
 sent at version 11. Plan §6.5 updated (WP3 fail-fast, WP4 items).
+
+## 2026-09-24 — A13 part 2 received (write/LWT/hint/operation layouts, types, digest)
+
+**What happened.** Bob pushed `49f6a5895e` with `A13-…-part2.md` (Q13.04–Q13.08).
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). Hint, batch, paxos, truncate and snapshot layouts
+match Apache 3.0; type class names match ours; parameter keys confirmed; read digest feed described.
+Two errors: the row/cell "wire format" is actually the digest feed (re-asked as
+`collect/round2/Q20-row-and-cell-wire-format.md` with the Apache 3.0 flag values given inline), and
+"Apache writes the counter consistency level as an int" is false (both write the UTF name). Plan §6.6.

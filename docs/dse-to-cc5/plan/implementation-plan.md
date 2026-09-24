@@ -401,3 +401,16 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   `RowFilter` kinds ≥ 100 must never be sent, and the `ColumnFilter` 3.0.14 branches must be restored
   from `origin/hcd-1.2.3` (`main-5.0` dropped them).
 * Parts 2+ of A13 (WRITES/LWT/HINTS/OPERATIONS layouts, type names, read digest) still pending.
+
+### 6.6 Update after A13 part 2 (2026-09-24)
+
+* WP4: WRITES/LWT/HINTS/OPERATIONS/GOSSIP/SCHEMA at 11 are DSE's `OSS_30` serializers. Verified
+  layouts: hint, batch, paxos, truncate (3-field response at OSS), snapshot. The row/cell wire
+  format answer was wrong (digest feed instead of serializer); re-asked as `Q20`. Until answered,
+  rely on `origin/hcd-1.2.3`'s serializers, which are in production against DSE 6.8/6.9.
+* WP4: type names in headers/schema are the same class names on both sides (`DateRangeType`,
+  `PointType`, `LineStringType`, `PolygonType`, `VectorType` exist here).
+* WP4/R3: read digest feed at 11 matches Apache 3.0 except DSE's "hidden column ldt" rule (MV-internal
+  columns only); verify in the lab through read-repair counters.
+* WP2/WP3: keep messages to DSE peers under 64 KB on the small connection (`LARGE_MESSAGE_THRESHOLD`
+  on DSE) or route larger ones to the large connection as today.
