@@ -354,3 +354,11 @@ that DSE 6.8's offline tools and a live DSE node read completely and identically
 Along the way CC5's own startup checks showed that `bb` cannot coexist with `c*` files and that
 UUID sstable identifiers cannot be switched off after the fact; both are now compat-mode rules.
 The collector replayed and overwrote A12/A14 again; restored.
+
+## 2026-09-24 — DSE 6.9 builds
+
+**What happened.** The collector built DSE from the 6.9.25 branch with `./gradlew artifacts` in
+`bdp/` (about 7.5 minutes, 205 tasks): `dse-6.9.26-0c77b67-bin.tar.gz` (1.6 GB, snapshot version
+with the git sha, same branch as the tag), a standalone `cqlsh` tarball and a DDAC tarball. The
+build is the first product we can actually run; Q27 continues with the single-node run and the
+artefact collection, and the lab's `e2e.sh` accepts the tarball name as is.

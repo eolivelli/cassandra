@@ -4,7 +4,14 @@ The questionnaires are done. This task produces **data files and facts from a bu
 which no source reading can replace. Build instructions come separately from the project owner;
 this file says what to report and what to collect once the build exists. Same rules as always:
 no code; paths, names, hex dumps, captures and command outputs are fine. Put files under
-`docs/dse-to-cc5/collect/answers/captures/dse-6.9.25/` and describe them in `A27-….md`.
+`docs/dse-to-cc5/collect/answers/captures/dse-<version>/` (the version string of the build product,
+e.g. `dse-6.9.26-0c77b67`) and describe them in `A27-….md`.
+
+**Build done (2026-09-24):** `./gradlew artifacts` in `bdp/` produced `bdp/build/dse-6.9.26-0c77b67-bin.tar.gz`
+(1.6 GB, ~7.5 min, 205 tasks) plus `cqlsh-6.9.26-0c77b67-bin.tar.gz` and
+`dse-db/build/ddac-6.9.26-0c77b67-bin.tar.gz`. It is a snapshot of the 6.9.25 branch, not the exact
+tag. Q27.01 needs only the remaining facts (SHA-256, layout, Java version). Do **not** commit the
+tarballs; large binaries stay out of git (pcaps and msgpack files are small enough).
 
 ### Q27.01 — The build product
 Which Gradle task you ran, how long it took, the output file name, size and SHA-256, and the
