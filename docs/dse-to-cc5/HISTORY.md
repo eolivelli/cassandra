@@ -393,6 +393,11 @@ SAI files will be imported into the lab's CC5 cluster once it is complete, as th
 **What happened.** With the complete `t` sstable from A29, we loaded DSE 6.9.26's output into the
 lab's CC5 cluster twice: through `nodetool import` (data correct, index rebuilt by the importer) and
 cold, copied into the table directory of stopped nodes as an upgrade leaves it (data correct and the
-SAI index served from DSE's own `ca` files, no rebuild). Both are lab playbooks now. Together with
-the rollback-format gate this closes the storage question in both directions for 6.9 (plan §6.17).
+SAI index served from DSE's own `ca` files, no rebuild). Both are lab playbooks now, and the cold one was repeated with
+a sstable written by the lab's DSE 6.8 (SAI version `aa`) with the same result. Together with the
+rollback-format gate this closes the storage question in both directions for 6.8 and 6.9 (plan §6.17).
 The questionnaire rounds are complete (A01–A29); the next phase is the code work.
+
+**Next.** The project owner asked to let the collector run the lab on the collector's machine with the
+DSE builds available there; the lab repository got a runbook for that and a playbook producing the
+DSE-side test sstable from any build (`Q30`, to be sent once the lab repository has a remote).

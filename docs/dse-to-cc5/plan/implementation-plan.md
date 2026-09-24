@@ -599,7 +599,8 @@ two ways, both automated in the lab repository:
 | hot: `nodetool import` from a staging directory on every node | `playbooks/read-dse-sstable-check.yml` | data read on all nodes (count 197 at `ALL`; tombstones, static row, UDT/tuple/collection values correct); the importer moved only the data components, left the `ca` files behind and **rebuilt** the index in CC5's `ec` version ("building secondary indexes" is part of import). |
 | cold: nodes stopped, the whole set copied into the table directory, nodes restarted (the in-place upgrade situation) | `playbooks/read-dse-sstable-cold-check.yml` | data read on all nodes, **SAI queries answered from DSE's `ca` files in place** (`WHERE v = 'val50'` → one row, no build logged, no `ec` files created), on the node running with trie version `bb` and on the two running with `cc`. |
 
-Consequences: WP7's SAI part is confirmed at the file level for the `ca` version produced by 6.9
-(no rebuild at upgrade time); the 6.8 `aa` version still has to be tested the same way when a 6.8
-build is available to the collector. The import path is not the upgrade path and must not be used
-by the automation for SAI-indexed tables.
+| cold, same table written by the lab's **DSE 6.8.65** (`playbooks/dse-write-t-sstable.yml`: SAI components in the old `SAI_<…>` naming of the `aa` version) | `read-dse-sstable-cold-check.yml -e lab_read_ks=test_ks3` | same result: count 197, SAI query served from the `aa` files in place, no rebuild, on all three nodes. |
+
+Consequences: WP7's SAI part is confirmed at the file level for both index versions DSE ships
+(`aa` from 6.8, `ca` from 6.9): no rebuild at upgrade time. The import path is not the upgrade path
+and must not be used by the automation for SAI-indexed tables.
