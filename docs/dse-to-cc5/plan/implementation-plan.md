@@ -479,3 +479,11 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   `cassandra.yaml` keys); `cqlsh --protocol-version 4` during the mixed period.
 * A14.03 vs A18.03: DSE's ACK/ACK2/ECHO handlers do run the cross-cluster check, but a peer without
   `DSE_GOSSIP_STATE` passes it (tested in DSE's `CrossClusterNodesTest`). Decision unchanged.
+
+### 6.11 Update after A23 (2026-09-24)
+
+* WP7 importer: DSE `nodes/` files use the same msgpack encodings our `CC4NodesFileReader` already
+  decodes (tokens, UUIDs, versions, truncation records); the work is limited to the DSE field names
+  and plain `InetAddress` fields. Test with the DSE 6.8 fixture now, a lab-generated 6.9 fixture at M0.
+* WP11 config generator: copy `metadata_directory` from the DSE `cassandra.yaml` (no default in DSE).
+* Note: A22 was rejected because it described our own tree; the sstable flag questions are re-asked.

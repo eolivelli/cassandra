@@ -246,3 +246,12 @@ no longer repeat them. To be removed when the project ends.
 `bdp/` prefix, a DSE file name that does not exist). Rejected those parts in `REVIEW-ROUND2.md`,
 accepted the SAI part (Q22.04) and the DSE `ByteComparable.Version` constants, reissued `Q22` as
 version 2 with an explicit "DSE tree only" rule, and added that rule to `AGENTS.md`.
+
+## 2026-09-24 — A23 received (node metadata encodings)
+
+**What happened.** Bob pushed `a9f071184c` with `A23-nodes-file-followup.md`.
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`): DSE's msgpack encodings match our CC4 deserializers;
+only field names and plain `InetAddress` fields differ (importer work is small). `release_version`
+for 6.9.25 is `4.0.0.6925`. Two errors noted (`partitioner` is written; gossip ordinals 15/21 for
+release/DSE version contradict A14.01) → `Q23.06` appended. Plan §6.11.

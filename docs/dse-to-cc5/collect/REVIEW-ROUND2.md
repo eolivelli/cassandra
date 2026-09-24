@@ -167,3 +167,16 @@ Proof: the "exact rule" quoted for `hasImplicitlyFrozenTuples` is `src/java/org/
 New standing rule (added to `AGENTS.md`): only files under `bdp/` are evidence about DSE; a citation
 without the `bdp/` prefix is invalid; if a class exists in both trees under different names, the DSE
 name must be used.
+
+## A23 — node metadata files follow-up (received 2026-09-24)
+
+Citations are under `bdp/` (one legitimate cross-reference to our `CC4NodesFileReader` for
+compatibility). Accepted with two corrections.
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q23.01 `release_version` = `4.0.0.6925` for 6.9.25, `dse_version` = `6.9.25`, both `ProductVersion.Version` strings | PLAUSIBLE (pattern confirmed by the DSE 6.8 fixture `4.0.0.6855`) | **Error**: "populated from gossip `RELEASE_VERSION` (ordinal 15)" and "`DSE_VERSION` (ordinal 21)" from a `gossip/GossipState.java` contradict A14.01 (`RELEASE_VERSION` is ordinal 5; 21 is `DISK_USAGE`; `dse_version` comes from the `DSE_GOSSIP_STATE` JSON). → `Q23.06` |
+| Q23.02 encodings: token raw partitioner bytes, `InetAddress` raw 4/16 bytes, UUID as array of two int64, version as string, truncation record as `[truncatedAt, segmentId, position]`, workloads as array of enum names | CONFIRMED compatible with our `CC4NodesFileReader` deserializers (`TokenDeserializer` uses `fromByteArray`, `UUIDDeserializer` reads a two-long array, `TruncationRecordDeserializer` reads the same triple, `CassandraVersionDeserializer` parses the string) | Only gap: DSE address fields are plain `InetAddress` (raw bytes) under different names, while ours expects `[bytes, port]` arrays under `*_address_and_port` names. WP7 importer: add the DSE field names and an `InetAddress` deserializer. |
+| Q23.03 field tables (18 shared + 11 local-only + 2 peer fields; deprecated `rpc_address`, `workload` accepted on read) | ACCEPTED | "`partitioner` not written (no `@JsonProperty`)" is wrong: HCD 1.2's fixture test reads `partitioner` from the DSE 6.8 `local` file (Jackson serializes the getter). |
+| Q23.04 no fixture in DSE | UNANSWERED, acceptable | We generate a 6.9 fixture in the lab; the DSE 6.8 fixture from `origin/hcd-1.2.3` is used meanwhile. |
+| Q23.05 `metadata_directory` has no built-in default (must be set in `cassandra.yaml` or via `-Dcassandra.storagedir`); packages set it | USEFUL | Automation: carry `metadata_directory` from the DSE `cassandra.yaml` into the generated CC5 one. |

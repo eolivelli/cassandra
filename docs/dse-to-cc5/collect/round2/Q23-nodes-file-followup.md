@@ -27,3 +27,11 @@ JSON rendering. They become our test fixture for the CC5 importer.
 ### Q23.05 — `metadata_directory` default
 The exact default path rule when `metadata_directory` is unset (relative to which data directory?
 `$DSE_HOME/data/metadata`?), and whether packaged installs set it explicitly in `cassandra.yaml`.
+
+### Q23.06 — Reconcile A23.01 with A14.01 (added after A23)
+A23.01 says peers' `release_version` comes from gossip ordinal 15 and `dse_version` from a
+`DSE_VERSION` state at ordinal 21, citing `org/apache/cassandra/gossip/GossipState.java`. A14.01 (read
+from `gms/ApplicationState.java`) has `RELEASE_VERSION` at 5, `DISK_USAGE` at 21 and no `DSE_VERSION`
+state. Does `gossip/GossipState.java` exist in `bdp/dse-db`? Which class actually fills
+`NodeInfo.releaseVersion` and `NodeInfo.dseVersion` for a peer (cite `bdp/` file:line), and from
+which gossip state or JSON key each value is taken? State which of A23.01 or A14.01 was wrong.
