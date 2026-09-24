@@ -1,0 +1,6 @@
+
+ [json]
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"keyspace_name": "test_ks", "table_name": "t", "index_name": "t_v_sai", "kind": "CUSTOM", "options": {"class_name": "StorageAttachedIndex", "target": "v"}}
+
+(1 rows)

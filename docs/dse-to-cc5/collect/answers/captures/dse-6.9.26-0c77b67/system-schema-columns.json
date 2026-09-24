@@ -1,0 +1,17 @@
+
+ [json]
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+               {"keyspace_name": "test_ks", "table_name": "c", "column_name": "cnt", "clustering_order": "none", "column_name_bytes": "0x636e74", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "counter"}
+                 {"keyspace_name": "test_ks", "table_name": "c", "column_name": "id", "clustering_order": "none", "column_name_bytes": "0x6964", "kind": "partition_key", "position": 0, "required_for_liveness": false, "type": "int"}
+                    {"keyspace_name": "test_ks", "table_name": "t", "column_name": "ck", "clustering_order": "asc", "column_name_bytes": "0x636b", "kind": "clustering", "position": 0, "required_for_liveness": false, "type": "text"}
+             {"keyspace_name": "test_ks", "table_name": "t", "column_name": "fu", "clustering_order": "none", "column_name_bytes": "0x6675", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "frozen<addr>"}
+                 {"keyspace_name": "test_ks", "table_name": "t", "column_name": "id", "clustering_order": "none", "column_name_bytes": "0x6964", "kind": "partition_key", "position": 0, "required_for_liveness": false, "type": "int"}
+                   {"keyspace_name": "test_ks", "table_name": "t", "column_name": "l", "clustering_order": "none", "column_name_bytes": "0x6c", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "list<int>"}
+              {"keyspace_name": "test_ks", "table_name": "t", "column_name": "m", "clustering_order": "none", "column_name_bytes": "0x6d", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "map<text, int>"}
+                      {"keyspace_name": "test_ks", "table_name": "t", "column_name": "n", "clustering_order": "none", "column_name_bytes": "0x6e", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "bigint"}
+                          {"keyspace_name": "test_ks", "table_name": "t", "column_name": "s", "clustering_order": "none", "column_name_bytes": "0x73", "kind": "static", "position": -1, "required_for_liveness": false, "type": "int"}
+ {"keyspace_name": "test_ks", "table_name": "t", "column_name": "tp", "clustering_order": "none", "column_name_bytes": "0x7470", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "frozen<tuple<int, text>>"}
+                        {"keyspace_name": "test_ks", "table_name": "t", "column_name": "u", "clustering_order": "none", "column_name_bytes": "0x75", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "addr"}
+                        {"keyspace_name": "test_ks", "table_name": "t", "column_name": "v", "clustering_order": "none", "column_name_bytes": "0x76", "kind": "regular", "position": -1, "required_for_liveness": false, "type": "text"}
+
+(12 rows)

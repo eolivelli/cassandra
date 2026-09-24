@@ -1,0 +1,68 @@
+SSTable: /tmp/dse-node/data/data/test_ks/t-43cae8d0b82811f19f9f754297a7ef99/bb-1-bti
+Partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+Bloom Filter FP chance: 0.01
+Minimum timestamp: 1790261877105771 (09/24/2026 16:57:57)
+Maximum timestamp: 1790261984402935 (09/24/2026 16:59:44)
+SSTable min local deletion time: 1790261877 (09/24/2026 16:57:57)
+SSTable max local deletion time: 2147483647 (no tombstones)
+Compressor: org.apache.cassandra.io.compress.LZ4Compressor
+Compression ratio: 0.39254563769931944
+TTL min: 0
+TTL max: 0
+First token: -9157060164899361011 (23)
+Last token: 9010454139840013625 (3)
+covered clusterings: [ck1, ck2]
+Estimated droppable tombstones: 0.24666666666666667
+SSTable Level: 0
+Repaired at: 0
+Pending repair: --
+Replay positions covered: {CommitLogPosition(segmentId=1790256233261, position=28045)=CommitLogPosition(segmentId=1790256233261, position=253237)}
+totalColumnsSet: 1471
+totalRows: 295
+Estimated tombstone drop times: 
+   Drop Time                        | Count  (%)  Histogram 
+   1790261880 (09/24/2026 16:58:00) |     6 (  1) .
+   1790261940 (09/24/2026 16:59:00) |   438 ( 73) OOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+   1790262000 (09/24/2026 17:00:00) |   148 ( 25) OOOOOOOOOO
+   Percentiles
+   50th      1996099046 (04/03/2033 01:57:26)
+   75th      1996099046 (04/03/2033 01:57:26)
+   95th      1996099046 (04/03/2033 01:57:26)
+   98th      1996099046 (04/03/2033 01:57:26)
+   99th      1996099046 (04/03/2033 01:57:26)
+   Min       1663415873 (09/17/2022 13:57:53)
+   Max       1996099046 (04/03/2033 01:57:26)
+Partition Size: 
+   Size (bytes) | Count  (%)  Histogram 
+   24 (24 B)    |     1 (  1) .
+   72 (72 B)    |     1 (  1) .
+   446 (446 B)  |    98 ( 98) OOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+   Percentiles
+   50th      446 (446 B)
+   75th      446 (446 B)
+   95th      446 (446 B)
+   98th      446 (446 B)
+   99th      446 (446 B)
+   Min       21 (21 B)
+   Max       446 (446 B)
+Column Count: 
+   Columns | Count  (%)  Histogram 
+   1       |     2 (  2) .
+   20      |     1 (  1) .
+   24      |    97 ( 97) OOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+   Percentiles
+   50th      24
+   75th      24
+   95th      24
+   98th      24
+   99th      24
+   Min       0
+   Max       24
+Estimated cardinality: 100
+EncodingStats minTTL: 0
+EncodingStats minLocalDeletionTime: 1790261867 (09/24/2026 16:57:47)
+EncodingStats minTimestamp: 1790261867297185 (09/24/2026 16:57:47)
+KeyType: org.apache.cassandra.db.marshal.Int32Type
+ClusteringTypes: [org.apache.cassandra.db.marshal.UTF8Type]
+StaticColumns: s:org.apache.cassandra.db.marshal.Int32Type
+RegularColumns: m:org.apache.cassandra.db.marshal.MapType(org.apache.cassandra.db.marshal.UTF8Type,org.apache.cassandra.db.marshal.Int32Type), v:org.apache.cassandra.db.marshal.UTF8Type, n:org.apache.cassandra.db.marshal.LongType, tp:org.apache.cassandra.db.marshal.FrozenType(org.apache.cassandra.db.marshal.TupleType(org.apache.cassandra.db.marshal.Int32Type,org.apache.cassandra.db.marshal.UTF8Type)), fu:org.apache.cassandra.db.marshal.FrozenType(org.apache.cassandra.db.marshal.UserType(test_ks,61646472,737472656574:org.apache.cassandra.db.marshal.UTF8Type,7a6970:org.apache.cassandra.db.marshal.Int32Type)), l:org.apache.cassandra.db.marshal.ListType(org.apache.cassandra.db.marshal.Int32Type), u:org.apache.cassandra.db.marshal.UserType(test_ks,61646472,737472656574:org.apache.cassandra.db.marshal.UTF8Type,7a6970:org.apache.cassandra.db.marshal.Int32Type)
