@@ -343,3 +343,14 @@ role and `dataset.yml`/`verify.yml` written; CC5 tarball build started for the `
 Commit `f490f92b6a` from the collector's restarted queue rewrote the reviewed A12 and A14 once more.
 Restored the reviewed versions (`b0201df052`), kept the rewrite as `*-v3-rewrite-unreviewed.md`. The
 collector's queue replays finished tasks after a restart; the operator has been told.
+
+## 2026-09-24 — Lab phases L2 and the first hard evidence: DSE reads CC5-written `bb` sstables
+
+**What we did.** Built the CC5 tarball from the branch, wrote the `cc5` Ansible role, the standalone
+`cc5.yml`, `upgrade-node.yml` (with a `cc5_start=false` mode), `rollback-node.yml`, capture playbooks
+and the lab README; deployed a standalone three-node CC5 cluster (phase L2 green). Then ran the
+rollback-format experiment: a CC5 node writing trie `bb` with numeric generations produced an sstable
+that DSE 6.8's offline tools and a live DSE node read completely and identically (plan §6.15).
+Along the way CC5's own startup checks showed that `bb` cannot coexist with `c*` files and that
+UUID sstable identifiers cannot be switched off after the fact; both are now compat-mode rules.
+The collector replayed and overwrote A12/A14 again; restored.

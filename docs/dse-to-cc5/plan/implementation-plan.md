@@ -531,3 +531,22 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   M0 test covers it.
 * WP7 importer / WP9 rollback: confirmed on the `nodes/` files (A25).
 * Open with the collector: only `Q26` (a directory listing to settle the SAI citations).
+
+### 6.15 Lab result: rollback gate R4 passed on DSE 6.8 (2026-09-24)
+
+Experiment (lab, phase L2 cluster): a CC5 node started with
+`-Dcassandra.trie_index_format_version=bb` and `uuid_sstable_identifiers_enabled: false` wrote a
+table with all tricky cases (int/text/bigint, list, map, frozen and non-frozen UDT, frozen tuple,
+static column, partition tombstone, cell tombstone, range tombstone, empty value, empty clustering
+key). The resulting `bb-1-bti-*` sstable was placed under the same table on a DSE 6.8.65 node:
+`sstablemetadata` and `sstabledump` read every field and all 202 partitions; `nodetool import`
+loaded it live; `SELECT count(*)` returned 201 on both products; the tricky rows read identically;
+`nodetool verify -e` passed. Conclusion: **compat mode writes trie `bb` with numeric sstable
+generations**, and DSE reads the result. To repeat against DSE 6.9.25 with
+`playbooks/rollback-format-check.yml` at M0 (the `bb` reader is the same in 6.8 and 6.9 per A16).
+
+Two facts learned from CC5's own startup checks, both to be written into the `DSE_6` mode rules:
+* with current trie version `bb`, CC5 refuses to start on a data directory containing `c*` files
+  ("Detected unreadable sstables"), which is the guard "the node already ran without the flag";
+* `uuid_sstable_identifiers_enabled` cannot be turned off once UUID-named files exist, so compat
+  mode must set it from the first CC5 start on DSE data (which only has numeric generations).

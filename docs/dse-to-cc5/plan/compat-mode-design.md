@@ -148,8 +148,10 @@ listed in §7 are closed.
 
 ## 9. SSTable version in `DSE_6` mode (2026-09-24, from A22-v2)
 
-`DSE_6` forces trie version `bb` (DSE's native format) for every sstable the node writes, because
-DSE decodes trie indexes with its own byte-comparable encoding only. `cc` is written again only after
+`DSE_6` forces trie version `bb` (DSE's native format) **and numeric sstable generations**
+(`uuid_sstable_identifiers_enabled: false`) for every sstable the node writes, because DSE decodes
+trie indexes with its own byte-comparable encoding only and parses numeric generations only.
+Verified in the lab against DSE 6.8.65 (plan §6.15). `cc` is written again only after
 the flag is dropped. Startup refuses `DSE_6` if `cassandra.trie_index_format_version` is not `bb`,
 if the selected format is not `bti`, or if any `c*`/`d*`/`nb`/`oa` file is present in the data
 directories (it means the node already ran without the flag; rollback is then snapshot-only).
