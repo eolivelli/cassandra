@@ -376,3 +376,14 @@ from the lab) to main-5.0's node-metadata reader showed that it aborts on the 6.
 msgpack map where an array is expected) and silently drops every address on both versions. The
 identity fields (host id, tokens, DC, rack, versions) decode correctly. This turns risk R11 into a
 known defect with fixtures (plan §6.16).
+
+## 2026-09-24 — A28: the peers file is an array, the truncation record decodes, SAI is there
+
+**What happened.** The collector ran two 6.9.26 nodes and committed both nodes' metadata files, the
+requested test schema (with the SAI index created under the name `StorageAttachedIndex`, reversing A27),
+and a truncation record. We fed the files to main-5.0's reader again: the two-node peers file and the
+truncation record decode correctly, so the node-identity work is reduced to the DSE address keys, the
+empty-map case and not renaming the directory (plan §6.16). The committed sstable components are
+inconsistent (old data files next to new SAI files) and the two log files were silently skipped by
+the repository's `*.log` ignore rule; Q29 asks for both fixes. The DSE-written `t` sstable with its
+SAI files will be imported into the lab's CC5 cluster once it is complete, as the read-direction test.

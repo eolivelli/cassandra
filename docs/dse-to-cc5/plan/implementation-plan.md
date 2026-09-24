@@ -579,3 +579,10 @@ Also confirmed by A27: `NET_VERSION` gossips `1536`; `SCHEMA_COMPATIBILITY_VERSI
 (we still do not publish it); `DseSimpleSnitch` names the DC after the workload (`Cassandra`), so the
 generated CC5 `cassandra-rackdc.properties` must carry `dc=Cassandra`, `rack=rack1` in that case
 (A09.04); DSE's `cassandra.yaml` rejects `start_rpc` and deprecates `rpc_address`.
+
+Update after A28 (same day): a 6.9.26 `nodes/peers` file with a peer is an array like 6.8's, and our
+reader decoded it, plus a `truncated_at` record written by 6.9.26 (string UUID key, `[ms, segment,
+position]`). The WP7 work is therefore exactly: DSE address keys, the empty-map case, and not renaming
+`nodes/`. Fixtures: `captures/dse-6.9.26-0c77b67/node{1,2}-nodes-{local,peers}.msgpack`,
+`node1-nodes-local-after-truncate.msgpack`, `nodes-peers.msgpack` (empty map), and the 6.8.65 lab
+files. DSE writes `local` in place (no `.old`/`.txn`).
