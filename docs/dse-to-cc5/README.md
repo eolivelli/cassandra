@@ -27,6 +27,7 @@ collector.
 
 | Path | What it is | Audience |
 |---|---|---|
+| `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
 | `background/what-we-already-know.md` | DSE-compatibility code that already exists in `main-5.0` and in `origin/hcd-1.2.3`, so nobody re-collects it. | everyone |

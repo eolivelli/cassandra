@@ -1,0 +1,121 @@
+# Project history: DSE 6.9 → CC5 in-place upgrade
+
+Chronological log of every step taken on this project, kept so that the final report can be
+written from it. Owned by the engineer driving the work on `dse-to-cc5`; the collector (Bob)
+does not edit this file. Every entry says what was done, why, what came out of it, and where the
+artefact lives (commit hashes are on branch `dse-to-cc5` of `eolivelli/cassandra` unless noted).
+
+Conventions: dates are absolute (YYYY-MM-DD). "We" = the engineering side working in this
+repository; "Bob" = the collector agent with read access to the private DSE source tree.
+
+---
+
+## 2026-09-22 — Feasibility study (before this branch existed)
+
+**Question asked.** Can a cluster on Cassandra 3.x, DSE 5.1 or DSE 6.8/6.9 be upgraded in place
+to `main-5.0` (HCD 2.0) with no service interruption and a rollback option?
+
+**What we did.** Inspected `main-5.0` (at `0df4e744c4`), `origin/hcd-1.2.3` (HCD 1.2, Cassandra
+4.0 line), Apache Cassandra 3.11.19 source, DataStax public upgrade documentation, and a fact sheet
+produced from the DSE 6.9 source ("DSE 6.9 vs Apache Cassandra 3.11").
+
+**Outcome.** Single hop judged not feasible on `main-5.0` as it stands: `MessagingService
+.minimum_version = VERSION_40` (CASSANDRA-18314) and the pre-4.0 handshake was removed, while
+DSE 6.x talks to non-DSE peers only in the Cassandra 3.0.14 dialect. HCD 1.2 still has that
+dialect plus DSE detection (HCD-136), so the documented two-hop path (DSE → HCD 1.2 → HCD 2.0) was
+recommended. Report: `docs/dse-to-cc5/background/feasibility-report-2026-09-22.md` (copied onto
+this branch on 2026-09-23).
+
+## 2026-09-23 — Decision to build the single hop; branch and planning documents
+
+**Decision (user).** Build the single-hop rolling upgrade DSE 6.9 → `main-5.0` in this
+repository, behind a configuration flag that enforces wire compatibility during the mixed period
+and is dropped with one more rolling restart afterwards. DSE source is not accessible to us; a
+collector agent (Bob) will extract facts without sharing code. The end product must include a
+real, automated upgrade procedure, not only tests.
+
+**What we did.**
+1. Re-surveyed both branches for existing DSE-compatibility code: HCD 1.2's pre-4.0 handshake and
+   DSE detection (`net/HandshakeProtocol.java`, `net/InboundConnectionInitiator.java`), the
+   `VERSION_DSE_68 = 168` constant and commit-log version 680 mapping on both branches, HCD-241's
+   pre-4.0 gossip tolerance on `main-5.0`, `DataLimits` DSE ordinal remap, `StorageCompatibilityMode`
+   (`HCD_1` keeps sstables `nb`/`cc`), sstable readers (`ma`+, `aa`+), `MigrationCoordinator` pull
+   rules, in-JVM upgrade test infrastructure (`UpgradeTestBase` models only 4.0/4.1/5.0).
+2. Created branch `dse-to-cc5` from `main-5.0` at `bd3b503745`.
+3. Wrote `docs/dse-to-cc5/`:
+   * `README.md` (ground rules: no DSE code in the repo, every fact traceable),
+   * `background/` (feasibility report, DSE-vs-3.11 fact sheet, `what-we-already-know.md`),
+   * `collect/README.md` (collector rules: what may be shared, answer format, output files),
+     `collect/ANSWER-TEMPLATE.md`, questionnaires `Q01`–`Q11`,
+   * `plan/implementation-plan.md` (strategy: port the pre-4.0 dialect from `origin/hcd-1.2.3`
+     behind a flag; work packages WP0–WP12; milestones M0–M8; risks R1–R10; decision log),
+   * `plan/compat-mode-design.md` (proposed `internode_compatibility_mode: NONE | DSE_6`, its
+     runtime effects, lifecycle and startup safety net),
+   * `plan/upgrade-automation.md` (requirements for the upgrade tool: lab mode and real mode,
+     preflight, canary, per-node procedure, rollback, reports).
+4. Committed as `c12a704b51` and pushed to `eolivelli/dse-to-cc5`.
+
+**Key idea recorded.** HCD 1.2 already lives in a mixed cluster with DSE 6.8/6.9 by speaking
+messaging version 11 through DSE's OSS-compatibility serializer; that code is in our own history,
+so the port is mostly from `origin/hcd-1.2.3`. An HCD 1.2 dtest jar started with
+`-Dds.current_messaging_version=11` speaks exactly that dialect, which gives in-JVM tests without
+any DSE artefact. Lab captures of DSE ↔ HCD 1.2 traffic give golden bytes without DSE source.
+
+## 2026-09-24 — Collection round 1 received
+
+**What happened.** Bob worked from DSE tag `6.9.25` (commit `aad46d0e2c…`) and pushed two commits
+to the branch: `6145e1f61a` (adds `bdp/` to `.gitignore`, his private working directory) and
+`7aa6dc82c9` (answers `collect/answers/A01`–`A11`, about 3,300 lines). No captures (Q11.06): he
+had no running DSE node.
+
+**Instruction (user).** Do not trust the collector; challenge findings; iterate as many rounds as
+needed to reach a concrete plan.
+
+## 2026-09-24 — Review of round 1, round-2 questionnaires, plan update
+
+**What we did.**
+1. Read all eleven answer files and cross-checked them against code we own that already
+   interoperates with DSE: HCD 1.2's handshake decoder (bits 8–15 requested, 16–23 min, 24–31 max;
+   DSE recognised when `max == cassandra.dse.messaging.version`, default 4), HCD-136, HCD-241's
+   gossip ordinal translation on `main-5.0` (`gms/EndpointState.java:534-625`), the CC4 node
+   metadata reader (`nodes/CC4NodesFileReader.java`, msgpack `nodes/local` and `nodes/peers`), the
+   DSE 6.8 `nodes/` fixture used by HCD 1.2's `NodesTest`, our `BtiFormat` capability flags for `cc`,
+   our `StatsMetadata` field order, our schema digest, and the TDE classes present in this tree.
+2. Wrote `collect/REVIEW-ROUND1.md`: per-answer verdicts (CONFIRMED / PLAUSIBLE / CONTRADICTED /
+   NOT ANSWERED). Errors found in Bob's answers: DSE version byte position (16–23 vs 24–31),
+   `INTERNAL_RESPONSE` verb id (21 vs 23), "OSS 4.0 ordinal 18 = STATUS_WITH_PORT" (it is 17),
+   "payloads identical to Apache 3.0.14" (our `DataLimits` remap proves otherwise), TDE not read
+   and wrongly declared unreadable by CC5, `system.paxos` columns wrongly called DSE-only, several
+   answers inferred instead of read (A05.02, A05.08, A05.09, A06.07, A09.01, A09.07, A11.01).
+3. Wrote round-2 questionnaires `collect/round2/Q12`–`Q18` with a README adding three rules
+   (read don't infer; "identical to Apache" needs enum/flag tables; resolve each flagged
+   contradiction). Topics: exact handshake bytes and state machine; serializer enums and layouts
+   at version 11 with Apache 3.0.14 values given inline; gossip ordinal collisions,
+   `maybeBelongsInCluster` without `DSE_GOSSIP_STATE`, `SCHEMA_COMPATIBILITY_VERSION`; schema
+   digest byte feed and pull/push rules; sstable capability matrix for `bb/ca/cb/cc`, byte-comparable
+   encoding, TDE class names; DSE `nodes/` metadata files (new topic); tests, fixtures, binaries.
+4. Updated the plan with the facts settled by round 1 (`plan/implementation-plan.md` §6,
+   `plan/compat-mode-design.md` §6, `background/what-we-already-know.md` §4):
+   * dialect stays 11 (DSE's `OSS_40` keeps pre-4.0 framing);
+   * repair and streaming are impossible while mixed (REPAIR group version null at 11; DSE refuses
+     stream init to lower versions) → refused in code;
+   * DSE pulls schema only from peers publishing `SCHEMA_COMPATIBILITY_VERSION`; we will not publish
+     it → no schema traffic across the dialect, DDL guard on CC5 nodes, two schema versions tolerated;
+   * DSE does not exclude non-DSE replicas from reads/writes; NodeSync stops by itself;
+   * rollback deletes CC5 commit logs (DSE refuses version 7) after a clean drain; hints ignored;
+     trie `cc` readable pending the `StatsMetadata` matrix;
+   * new work item: import DSE 6.9 `nodes/` metadata files at first CC5 start;
+   * new risks R11 (nodes-file import) and R12 (LZ4 internode compression toward DSE);
+   * lab note: HCD 1.2 reference node needs `-Dcassandra.dse.messaging.version=6` for DSE 6.9.7+.
+5. Committed as `6f37ac4200`, pushed. Wrote the prompt for Bob (delivery order Q12, Q14, Q13,
+   Q15, Q16, Q17, Q18; commit only under `collect/answers/`).
+6. Started polling `eolivelli/dse-to-cc5` once a minute for Bob's round-2 commits.
+
+**Open at this point.** Everything in `collect/round2/`. Blocking for milestone M1: Q12 (handshake
+bytes), Q14 (gossip: ACK/ECHO without `DSE_GOSSIP_STATE`, unknown-value handling in port slots).
+Blocking for M2: Q13. Blocking for rollback design: Q16.02/03, Q17.
+
+## 2026-09-24 — History file created
+
+This file was created and committed (this entry). From now on every round, decision, experiment
+and code change on the branch gets an entry here on the day it happens.
