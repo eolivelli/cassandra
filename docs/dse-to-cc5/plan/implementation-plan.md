@@ -586,3 +586,20 @@ position]`). The WP7 work is therefore exactly: DSE address keys, the empty-map 
 `nodes/`. Fixtures: `captures/dse-6.9.26-0c77b67/node{1,2}-nodes-{local,peers}.msgpack`,
 `node1-nodes-local-after-truncate.msgpack`, `nodes-peers.msgpack` (empty map), and the 6.8.65 lab
 files. DSE writes `local` in place (no `.old`/`.txn`).
+
+### 6.17 Read-direction gate: CC5 reads a DSE 6.9.26 sstable with its SAI index (2026-09-24)
+
+The `t` sstable written by DSE 6.9.26 (A29: trie `bb`, numeric generation, 18 components including
+the `SAI+ca+…` files of index `t_v_sai`; 100 partitions, one partition, one cell and one range
+deleted, static column, UDTs, tuple, list, map) was loaded into the lab's three-node CC5 cluster in
+two ways, both automated in the lab repository:
+
+| Variant | Playbook | Result |
+|---|---|---|
+| hot: `nodetool import` from a staging directory on every node | `playbooks/read-dse-sstable-check.yml` | data read on all nodes (count 197 at `ALL`; tombstones, static row, UDT/tuple/collection values correct); the importer moved only the data components, left the `ca` files behind and **rebuilt** the index in CC5's `ec` version ("building secondary indexes" is part of import). |
+| cold: nodes stopped, the whole set copied into the table directory, nodes restarted (the in-place upgrade situation) | `playbooks/read-dse-sstable-cold-check.yml` | data read on all nodes, **SAI queries answered from DSE's `ca` files in place** (`WHERE v = 'val50'` → one row, no build logged, no `ec` files created), on the node running with trie version `bb` and on the two running with `cc`. |
+
+Consequences: WP7's SAI part is confirmed at the file level for the `ca` version produced by 6.9
+(no rebuild at upgrade time); the 6.8 `aa` version still has to be tested the same way when a 6.8
+build is available to the collector. The import path is not the upgrade path and must not be used
+by the automation for SAI-indexed tables.

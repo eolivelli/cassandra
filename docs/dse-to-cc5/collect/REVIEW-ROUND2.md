@@ -293,3 +293,12 @@ our own code by execution (§6.16 of the plan). Missing pieces go to `Q28`.
 | Q28.03 `truncated_at`: string UUID key → `[timestamp ms, segment id, position]`; DSE rewrites `local` in place, no `.old`/`.txn` | ACCEPTED, verified by execution | Our reader decoded the record (segment `1790256233261`, position `253237`, truncated at `1790262194516`, which is milliseconds, not microseconds as written). The `.old`/`.txn` recovery branch of the reader is harmless for DSE files. |
 | Q28.04 `startup.log`, `commitlog-sample.log` | STILL MISSING | Both names match the repository's `.gitignore` rule `*.log`, so `git add` skipped them silently. Rename to `.txt` (`Q29.02`). Commit log header bytes as quoted: version `0x2a8` = 680, id, `"{}"`, CRC, consistent with A27. |
 | Q28.04 `reproduce.sh` | ACCEPTED | Stock configuration copied before the minimal yaml, real inserts, artefacts directory and tarball as arguments. It hard-codes a `pyenv` Python path for `cqlsh`; acceptable for a lab script. |
+
+## A29 — sstable components and logs (received 2026-09-24, commit `9d1454ea20`)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q29.01 `test-sstable-t/` with the 18 components of one flush (`TOC.txt` lists all of them, sizes match A28) | ACCEPTED, used | This sstable was imported into the lab's CC5 cluster the same day, hot and cold (plan §6.17). |
+| Q29.02 `startup.txt` (124 lines), `commitlog-sample.txt` | ACCEPTED | |
+
+The artefact collection is complete. Further questions to the collector will be code-driven (during the work packages), not part of the questionnaire rounds.
