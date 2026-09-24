@@ -1,0 +1,124 @@
+16:44:37,613 |-INFO in ch.qos.logback.classic.LoggerContext[default] - Found logback-core version 1.6.3
+16:44:37,615 |-INFO in ch.qos.logback.classic.util.ContextInitializer@4e93dcb9 - No custom configurators were discovered as a service.
+16:44:37,617 |-INFO in ch.qos.logback.classic.util.ContextInitializer@4e93dcb9 - Trying to configure with ch.qos.logback.classic.util.DefaultJoranConfigurator
+16:44:37,618 |-INFO in ch.qos.logback.classic.util.ContextInitializer@4e93dcb9 - Constructed configurator of type class ch.qos.logback.classic.util.DefaultJoranConfigurator
+16:44:37,626 |-INFO in ch.qos.logback.classic.LoggerContext[default] - Found resource [logback.xml] at [file:/tmp/dse-node2/conf/logback.xml]
+16:44:37,696 |-WARN in ch.qos.logback.core.joran.action.ConversionRuleAction - [converterClass] attribute is deprecated and replaced by [class]. See element [conversionRule] near line 123
+16:44:37,749 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - Scan attribute set to true. Will scan for configuration file changes.
+16:44:37,753 |-WARN in ch.qos.logback.core.model.processor.conditional.IfModelHandler - The 'condition' attribute in <if> element is deprecated and slated for removal. Use <condition> element instead.
+16:44:37,753 |-WARN in ch.qos.logback.core.model.processor.conditional.IfModelHandler - See also https://logback.qos.ch/codes.html#conditionAttributeDeprecation
+16:44:37,754 |-WARN in ch.qos.logback.core.model.processor.conditional.IfModelHandler - The 'condition' attribute in <if> element is deprecated and slated for removal. Use <condition> element instead.
+16:44:37,754 |-WARN in ch.qos.logback.core.model.processor.conditional.IfModelHandler - See also https://logback.qos.ch/codes.html#conditionAttributeDeprecation
+16:44:37,763 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "SPARK_SERVER_LOGBACK_CONF_FILE_IS_UNDEFINED" substituted for "${SPARK_SERVER_LOGBACK_CONF_FILE}"
+16:44:37,767 |-INFO in ch.qos.logback.core.joran.util.ConfigurationWatchListUtil@4a34e9f - Will add [file:/tmp/dse-lab/dse-6.9.26-0c77b67/SPARK_SERVER_LOGBACK_CONF_FILE_IS_UNDEFINED] to configuration watch list.
+16:44:37,767 |-WARN in ch.qos.logback.core.model.processor.IncludeModelHandler - Failed to open [file:/tmp/dse-lab/dse-6.9.26-0c77b67/SPARK_SERVER_LOGBACK_CONF_FILE_IS_UNDEFINED]
+16:44:37,767 |-WARN in ch.qos.logback.core.model.processor.IncludeModelHandler - Failed to build include model from included file
+16:44:37,768 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-lab/dse-6.9.26-0c77b67/resources/graph/conf/logback-gremlin-server.xml" substituted for "${GREMLIN_SERVER_LOGBACK_CONF_FILE}"
+16:44:37,768 |-INFO in ch.qos.logback.core.joran.util.ConfigurationWatchListUtil@4a34e9f - Will add [file:/tmp/dse-lab/dse-6.9.26-0c77b67/resources/graph/conf/logback-gremlin-server.xml] to configuration watch list.
+16:44:37,768 |-INFO in ch.qos.logback.core.model.processor.IncludeModelHandler - Including configuration file [file:/tmp/dse-lab/dse-6.9.26-0c77b67/resources/graph/conf/logback-gremlin-server.xml]
+16:44:37,777 |-INFO in ch.qos.logback.core.model.processor.ConversionRuleModelHandler - registering conversion word logErrorCode with class [com.datastax.bdp.cassandra.audit.logcodes.LogCodeConverter]
+16:44:37,781 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - Registering a new ReconfigureOnChangeTask ReconfigureOnChangeTask(born:1790261077779)
+16:44:37,783 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - Will scan for changes in [/tmp/dse-node2/conf/logback.xml, /tmp/dse-lab/dse-6.9.26-0c77b67/SPARK_SERVER_LOGBACK_CONF_FILE_IS_UNDEFINED, /tmp/dse-lab/dse-6.9.26-0c77b67/resources/graph/conf/logback-gremlin-server.xml] 
+16:44:37,784 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - Setting ReconfigureOnChangeTask scanning period to 1 minutes
+16:44:37,788 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - Main configuration file URL: file:/tmp/dse-node2/conf/logback.xml
+16:44:37,788 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - FileWatchList= {/tmp/dse-node2/conf/logback.xml, /tmp/dse-lab/dse-6.9.26-0c77b67/SPARK_SERVER_LOGBACK_CONF_FILE_IS_UNDEFINED, /tmp/dse-lab/dse-6.9.26-0c77b67/resources/graph/conf/logback-gremlin-server.xml}
+16:44:37,789 |-INFO in ch.qos.logback.classic.model.processor.ConfigurationModelHandlerFull - URLWatchList= {}
+16:44:37,794 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/system.log" substituted for "${cassandra.logdir}/system.log"
+16:44:37,794 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/system.log.%i.zip" substituted for "${cassandra.logdir}/system.log.%i.zip"
+16:44:37,800 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/debug.log" substituted for "${cassandra.logdir}/debug.log"
+16:44:37,800 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/debug.log.%i.zip" substituted for "${cassandra.logdir}/debug.log.%i.zip"
+16:44:37,801 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/gremlin.log" substituted for "${GREMLIN_LOG_DIR}/gremlin.log"
+16:44:37,801 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/audit.log" substituted for "${cassandra.logdir}/audit/audit.log"
+16:44:37,801 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/audit.log.%i.zip" substituted for "${cassandra.logdir}/audit/audit.log.%i.zip"
+16:44:37,801 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/dropped-events.log" substituted for "${cassandra.logdir}/audit/dropped-events.log"
+16:44:37,801 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/dropped-events.log.%i.zip" substituted for "${cassandra.logdir}/audit/dropped-events.log.%i.zip"
+16:44:37,802 |-INFO in ch.qos.logback.classic.model.processor.CallerInstructionLogic@6f6621e3 - No contradictions in caller extraction instruction were detected
+16:44:37,803 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - Processing appender named [SYSTEMLOG]
+16:44:37,803 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - About to instantiate appender of type [ch.qos.logback.core.rolling.RollingFileAppender]
+16:44:37,817 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/system.log" substituted for "${cassandra.logdir}/system.log"
+16:44:37,819 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/system.log.%i.zip" substituted for "${cassandra.logdir}/system.log.%i.zip"
+16:44:37,819 |-INFO in ch.qos.logback.core.rolling.FixedWindowRollingPolicy@3fc05ea2 - Will use zip compression
+16:44:37,849 |-INFO in ch.qos.logback.core.model.processor.ImplicitModelHandler - Assuming default type [ch.qos.logback.classic.encoder.PatternLayoutEncoder] for [encoder] property
+16:44:37,887 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[SYSTEMLOG] - Active log file name: /tmp/dse-node2/logs/system.log
+16:44:37,887 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[SYSTEMLOG] - File property is set to [/tmp/dse-node2/logs/system.log]
+16:44:37,889 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - Processing appender named [DEBUGLOG]
+16:44:37,889 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - About to instantiate appender of type [ch.qos.logback.core.rolling.RollingFileAppender]
+16:44:37,889 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/debug.log" substituted for "${cassandra.logdir}/debug.log"
+16:44:37,889 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/debug.log.%i.zip" substituted for "${cassandra.logdir}/debug.log.%i.zip"
+16:44:37,889 |-INFO in ch.qos.logback.core.rolling.FixedWindowRollingPolicy@7c891ba7 - Will use zip compression
+16:44:37,890 |-INFO in ch.qos.logback.core.model.processor.ImplicitModelHandler - Assuming default type [ch.qos.logback.classic.encoder.PatternLayoutEncoder] for [encoder] property
+16:44:37,890 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[DEBUGLOG] - Active log file name: /tmp/dse-node2/logs/debug.log
+16:44:37,890 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[DEBUGLOG] - File property is set to [/tmp/dse-node2/logs/debug.log]
+16:44:37,890 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - Processing appender named [ASYNCDEBUGLOG]
+16:44:37,890 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - About to instantiate appender of type [ch.qos.logback.classic.AsyncAppender]
+16:44:37,893 |-INFO in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Attaching appender named [DEBUGLOG] to ch.qos.logback.classic.AsyncAppender[ASYNCDEBUGLOG]
+16:44:37,894 |-INFO in ch.qos.logback.classic.AsyncAppender[ASYNCDEBUGLOG] - Attaching appender named [DEBUGLOG] to AsyncAppender.
+16:44:37,894 |-INFO in ch.qos.logback.classic.AsyncAppender[ASYNCDEBUGLOG] - Setting discardingThreshold to 0
+16:44:37,894 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - Processing appender named [GremlinServerFileAppender]
+16:44:37,894 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - About to instantiate appender of type [ch.qos.logback.core.rolling.RollingFileAppender]
+16:44:37,895 |-INFO in ch.qos.logback.core.model.processor.ImplicitModelHandler - Assuming default type [ch.qos.logback.classic.boolex.StubEventEvaluator] for [evaluator] property
+16:44:37,895 |-WARN in ch.qos.logback.classic.boolex.StubEventEvaluator@6240651f - This class is a stub for JaninoEventEvaluator which was removed in logback version 1.5.13
+16:44:37,895 |-WARN in ch.qos.logback.classic.boolex.StubEventEvaluator@6240651f - You can migrate existing configurations to Java-only equivalents with the "Janino Expression migrator" tool at:
+16:44:37,895 |-WARN in ch.qos.logback.classic.boolex.StubEventEvaluator@6240651f - https://logback.qos.ch/translator/services/janinoExpressionMigrator.html
+16:44:37,896 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/gremlin.log" substituted for "${GREMLIN_LOG_DIR}/gremlin.log"
+16:44:37,896 |-INFO in ch.qos.logback.core.rolling.FixedWindowRollingPolicy@3cf7298d - Will use zip compression
+16:44:37,896 |-INFO in ch.qos.logback.core.model.processor.ImplicitModelHandler - Assuming default type [ch.qos.logback.classic.encoder.PatternLayoutEncoder] for [encoder] property
+16:44:37,896 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[GremlinServerFileAppender] - Active log file name: /tmp/dse-node2/logs/gremlin.log
+16:44:37,896 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[GremlinServerFileAppender] - File property is set to [/tmp/dse-node2/logs/gremlin.log]
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "INFO" substituted for "${logback.root.level:-INFO}"
+16:44:37,897 |-INFO in ch.qos.logback.classic.model.processor.RootLoggerModelHandler - Setting level of ROOT logger to INFO
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Attaching appender named [SYSTEMLOG] to Logger[ROOT]
+16:44:37,897 |-WARN in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Appender named [STDOUT] could not be found. Skipping attachment to Logger[ROOT].
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Attaching appender named [ASYNCDEBUGLOG] to Logger[ROOT]
+16:44:37,897 |-WARN in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Appender named [SparkMasterFileAppender] could not be found. Skipping attachment to Logger[ROOT].
+16:44:37,897 |-WARN in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Appender named [SparkWorkerFileAppender] could not be found. Skipping attachment to Logger[ROOT].
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Attaching appender named [GremlinServerFileAppender] to Logger[ROOT]
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - Processing appender named [SLF4JAuditWriterAppender]
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - About to instantiate appender of type [ch.qos.logback.core.rolling.RollingFileAppender]
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/audit.log" substituted for "${cassandra.logdir}/audit/audit.log"
+16:44:37,897 |-INFO in ch.qos.logback.core.model.processor.ImplicitModelHandler - Assuming default type [ch.qos.logback.classic.encoder.PatternLayoutEncoder] for [encoder] property
+16:44:38,302 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/audit.log.%i.zip" substituted for "${cassandra.logdir}/audit/audit.log.%i.zip"
+16:44:38,302 |-INFO in ch.qos.logback.core.rolling.FixedWindowRollingPolicy@1ff55ff - Will use zip compression
+16:44:38,302 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[SLF4JAuditWriterAppender] - Active log file name: /tmp/dse-node2/logs/audit/audit.log
+16:44:38,302 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[SLF4JAuditWriterAppender] - File property is set to [/tmp/dse-node2/logs/audit/audit.log]
+16:44:38,303 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [SLF4JAuditWriter] to INFO
+16:44:38,303 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting additivity of logger [SLF4JAuditWriter] to false
+16:44:38,303 |-INFO in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Attaching appender named [SLF4JAuditWriterAppender] to Logger[SLF4JAuditWriter]
+16:44:38,303 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - Processing appender named [DroppedAuditEventAppender]
+16:44:38,303 |-INFO in ch.qos.logback.core.model.processor.AppenderModelHandler - About to instantiate appender of type [ch.qos.logback.core.rolling.RollingFileAppender]
+16:44:38,303 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/dropped-events.log" substituted for "${cassandra.logdir}/audit/dropped-events.log"
+16:44:38,303 |-INFO in ch.qos.logback.core.model.processor.ImplicitModelHandler - Assuming default type [ch.qos.logback.classic.encoder.PatternLayoutEncoder] for [encoder] property
+16:44:38,304 |-INFO in ch.qos.logback.core.model.processor.ModelInterpretationContext@188b6035 - value "/tmp/dse-node2/logs/audit/dropped-events.log.%i.zip" substituted for "${cassandra.logdir}/audit/dropped-events.log.%i.zip"
+16:44:38,304 |-INFO in ch.qos.logback.core.rolling.FixedWindowRollingPolicy@351f2244 - Will use zip compression
+16:44:38,304 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[DroppedAuditEventAppender] - Active log file name: /tmp/dse-node2/logs/audit/dropped-events.log
+16:44:38,304 |-INFO in ch.qos.logback.core.rolling.RollingFileAppender[DroppedAuditEventAppender] - File property is set to [/tmp/dse-node2/logs/audit/dropped-events.log]
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [DroppedAuditEventLogger] to INFO
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting additivity of logger [DroppedAuditEventLogger] to false
+16:44:38,304 |-INFO in ch.qos.logback.core.model.processor.AppenderRefModelHandler - Attaching appender named [DroppedAuditEventAppender] to Logger[DroppedAuditEventLogger]
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.cassandra] to DEBUG
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.bdp.db] to DEBUG
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.driver.core.NettyUtil] to ERROR
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.bdp.search.solr.metrics.SolrMetricsEventListener] to DEBUG
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.solr.core.CassandraSolrConfig] to WARN
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.solr.core.SolrCore] to WARN
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.solr.core.RequestHandlers] to WARN
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.solr.handler.component] to WARN
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.solr.search.SolrIndexSearcher] to WARN
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.solr.update] to WARN
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.lucene.index] to INFO
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.cryptsoft] to OFF
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.spark.rpc] to ERROR
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.bdp.util.process.ServiceRunner] to DEBUG
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.bdp.util.process.InternalServiceRunner] to DEBUG
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.bdp.analytics.rm] to TRACE
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [com.datastax.bdp.rm] to TRACE
+16:44:38,304 |-INFO in ch.qos.logback.classic.model.processor.LoggerModelHandler - Setting level of logger [org.apache.spark.analytics.rm] to TRACE
+16:44:38,305 |-INFO in ch.qos.logback.core.model.processor.DefaultProcessor@5496c165 - End of configuration.
+16:44:38,305 |-INFO in ch.qos.logback.classic.joran.JoranConfigurator@51a8313b - Registering current configuration as safe fallback point
+16:44:38,308 |-INFO in ch.qos.logback.classic.util.ContextInitializer@4e93dcb9 - ch.qos.logback.classic.util.DefaultJoranConfigurator.configure() call lasted 688 milliseconds. ExecutionStatus=DO_NOT_INVOKE_NEXT_IF_ANY
+
+SLF4J(W): A number (73) of logging calls during the initialization phase have been intercepted and are
+SLF4J(W): now being replayed. These are subject to the filtering rules of the underlying logging system.
+SLF4J(W): See also https://www.slf4j.org/codes.html#replay
+Sep 24, 2026 4:57:39 PM io.github.jbellis.jvector.vector.VectorizationProvider lookup
+WARNING: You are running with Java 19 or earlier, which do not support the required incubating Vector API. Falling back to slower defaults.
