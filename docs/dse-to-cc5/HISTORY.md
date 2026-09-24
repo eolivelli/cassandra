@@ -403,3 +403,12 @@ DSE builds available there; the lab repository got a runbook for that and a play
 DSE-side test sstable from any build (`Q30`). The lab repository was pushed to `eolivelli/dse-to-cc5-lab` (private) the same day and mounted as a
 git submodule at `docs/dse-to-cc5/lab`, so the collector works inside the Cassandra checkout and we
 control which lab commit is used.
+
+## 2026-09-24 — First lab attempt on the collector's machine fails on libvirt, fixed in the lab
+
+**What happened.** The collector's Fedora host ran Vagrant against the per-user libvirt session daemon
+(no private networks there), while the network he created by hand lived in the system daemon. The lab
+now forces `qemu:///system` in the Vagrantfile, creates the system default storage pool in the host
+setup, ships a host doctor script, adapts the JVM heaps to smaller VMs and lets the storage gates run
+with one node per product, so a 16 GB host can run the phases one at a time. The prescription is in
+Q30 ("Fix after the first attempt"); the submodule pointer moved to the fixed lab commit.

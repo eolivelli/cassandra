@@ -31,3 +31,29 @@ On the 6.9.26 cluster: `capture-start.yml -e capture_tag=l1-6926`, run `verify.y
 `cqlsh` writes and reads at `QUORUM` from the tools box, `capture-stop.yml -e capture_tag=l1-6926`.
 Commit the `.pcap` files under `docs/dse-to-cc5/collect/answers/captures/l1-6926/` in the Cassandra
 repository if they are below 5 MB each; otherwise report their sizes and keep them on the machine.
+
+## Fix after the first attempt (A30, 2026-09-24)
+
+Diagnosis accepted: Vagrant was talking to the per-user **session** daemon (images under
+`~/.local/share/libvirt/images/`, private network not created, then "Network not found"); the network
+you made by hand lives in the system daemon, hence the mismatch. Answers to the three questions:
+1. The lab must use `qemu:///system`, always. The Vagrantfile now forces it (`lv.uri`,
+   `qemu_use_session = false`), so `LIBVIRT_DEFAULT_URI` is not needed.
+2. No `libvirt__network_name`: in system mode vagrant-libvirt creates the lab network itself.
+3. Modular libvirt is fine as long as the **system** side is used; nothing to change in the daemons.
+
+Do, in this order (then `git submodule update --init` is replaced by the pull below):
+1. `git pull` in the Cassandra checkout, then `git submodule update --init --remote docs/dse-to-cc5/lab`
+   is **not** what we want; run `git submodule update --init docs/dse-to-cc5/lab` (pulls the commit we
+   pinned, `f3bdb23` or later) and check `git -C docs/dse-to-cc5/lab log --oneline -1`.
+2. Clean the first attempt: in `docs/dse-to-cc5/lab/test-env`: `vagrant destroy -f`; then
+   `rm -f ~/.local/share/libvirt/images/dselab_*`;
+   `virsh -c qemu:///system net-destroy lab-57; virsh -c qemu:///system net-undefine lab-57`.
+3. Re-run `test-env/scripts/setup-host.sh` (it now creates the system `default` storage pool), then
+   `test-env/scripts/check-host.sh` and paste its output in A30; every line must start with `ok`
+   (`note`/`info` lines are fine).
+4. Memory on your machine (about 16 GB free): follow the README runbook item 1, i.e. phase L0 with
+   `LAB_MEM=4096 TOOLS_MEM=2048`, destroy, then the gates with
+   `LAB_NODES=1 CC5_NODES=1 LAB_MEM=4096 TOOLS_ENABLED=false`. The heaps adapt to the VM size.
+5. Continue with Q30.01 to Q30.05; for each failure paste the exact error and the output of
+   `check-host.sh` at that moment.
