@@ -400,4 +400,4 @@ The questionnaire rounds are complete (A01–A29); the next phase is the code wo
 
 **Next.** The project owner asked to let the collector run the lab on the collector's machine with the
 DSE builds available there; the lab repository got a runbook for that and a playbook producing the
-DSE-side test sstable from any build (`Q30`, to be sent once the lab repository has a remote).
+DSE-side test sstable from any build (`Q30`). The lab repository was pushed to `eolivelli/dse-to-cc5-lab` (private) the same day.

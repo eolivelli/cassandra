@@ -1,6 +1,6 @@
 # Q30 — Run the lab on the collector's machine with the local DSE builds
 
-The lab is a separate repository (Vagrant/libvirt + Ansible; its URL comes with the prompt). Clone it
+The lab is a separate repository, `https://github.com/eolivelli/dse-to-cc5-lab` (Vagrant/libvirt + Ansible). Clone it
 next to the Cassandra checkout and follow the section "Runbook for the collector's machine" of its
 `README.md`. Nothing from the DSE tree is needed beyond the tarballs you built; never commit a tarball,
 `ansible/artifacts/` or VM images anywhere. Report in `A30-….md` with the `Report` messages and the
