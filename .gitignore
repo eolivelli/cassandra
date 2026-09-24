@@ -100,3 +100,7 @@ cassandra-builds/
 cassandra-dtest/
 
 conf/triggers/trigger-example.jar
+
+
+# DSE source tree (collector workdir -- remove when done)
+bdp/
