@@ -432,3 +432,22 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   revoke-all). Exact strings from `Q21.03`. `roles.credentials` column (if real) is opaque to us.
 * WP7: the physical home of DSE node identity (`nodes/` files vs `dse_system.local/peers`) is
   unresolved between A15.06 and A04.11 → `Q21.02` / `Q17`.
+
+### 6.8 Update after A16 (2026-09-24)
+
+* R4 (rollback of `cc` sstables): the `StatsMetadata` field order DSE reads for `cc` equals what our
+  writer emits in `HCD_1` mode. Remaining unknowns are sub-structure encodings and the trie
+  byte-comparable encoding (`Q22.03/05`); the decisive check is a lab test at M0: CC5 writes `cc`,
+  DSE 6.9 `sstablemetadata`/`sstabledump` and a DSE start must read every row.
+* WP7 TDE: same `Encryptor` class name and option keys; add an alias for
+  `com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory` → our
+  `org.apache.cassandra.crypto.LocalFileSystemKeyProviderFactory`; no KMIP support here → preflight
+  refuses clusters with KMIP-managed keys; compare commit-log/hints `EncryptionContext` parameter
+  names.
+* WP7 SAI: alias `com.datastax.bdp.index.StorageAttachedIndex` (indexes created on DSE 6.8) to our
+  `StorageAttachedIndex`.
+* WP7/WP11 preflight: run `nodetool upgradesstables` on DSE first so no big-format `me` files remain
+  (DSE converts them to trie `bb`; CC5 would otherwise rewrite them as `nb`, unreadable on rollback).
+* Tuple frozen-ness in `cc` headers: DSE and our reader disagree on the rule (`Q22.01`); impact
+  limited to non-frozen tuples, which DSE schemas cannot contain; verify nested UDT/tuple columns in
+  the lab data set.

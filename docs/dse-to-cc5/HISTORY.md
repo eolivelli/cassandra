@@ -196,3 +196,15 @@ concrete stretch design (DSE table order + DSE-shaped schema metadata). Doubtful
 `collect/round2/Q21-keyspaces-and-auth-followup.md`: keyspace replication strategies, the
 `dse_system.local/peers` vs `nodes/` contradiction, invented-looking auth resource strings. New WP7
 item: tolerate DSE-only auth resource strings in `CassandraAuthorizer`. Plan §6.7.
+
+## 2026-09-24 — A16 received (sstable matrix, byte-comparable encoding, TDE)
+
+**What happened.** Bob pushed `1b5f0b402c` with `A16-sstable-matrix-and-tde.md`.
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). The ordered `StatsMetadata` field list DSE reads for
+`cc` matches our writer field by field — the rollback gate R4 is reduced to sub-structure encodings
+plus one lab test. TDE: same `Encryptor` class and option keys and key-file format as ours; only the
+key-provider factory package differs (alias) and KMIP is unsupported here (preflight). SAI: alias
+for the DSE 6.8 class name needed. Contradictions in the capability matrix (`hasLegacyMinMax`,
+`hasKeyRange`, `hasImplicitlyFrozenTuples`) and the byte-comparable enum names re-asked in
+`collect/round2/Q22-sstable-flags-followup.md`. Plan §6.8.
