@@ -219,3 +219,14 @@ for the DSE 6.8 class name needed. Contradictions in the capability matrix (`has
 the CC4 importer moves `nodes/` to `nodes.migrated`, which would leave a rolled-back DSE node
 without identity; compat mode must leave the directory in place (plan §6.9). Follow-up
 `collect/round2/Q23-nodes-file-followup.md` (encodings, exact field names, a 6.9 fixture).
+
+## 2026-09-24 — A18 received (tests, fixtures, binaries)
+
+**What happened.** Bob pushed `bffd0abdc6` with `A18-tests-fixtures-binaries.md`.
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). DSE has no golden bytes for the OSS dialect and only
+weak server-side coverage of `c*` sstables, so our lab produces both. DSE's `CrossClusterNodesTest`
+confirms a peer without `DSE_GOSSIP_STATE` passes the cross-cluster check (even though the handlers
+do run it, contrary to A14.03). `cassandra.yaml` unknown keys are rejected by DSE (A09.01 corrected).
+`:dse-db:distTar` builds a Cassandra-only DDAC tarball, not DSE. Follow-up
+`collect/round2/Q24-lab-binaries-followup.md`. Plan §6.10.

@@ -139,3 +139,16 @@ attempt is already correct.
 | Q17.04 local record written synchronously for bootstrap/truncation/cluster/partitioner changes, asynchronously otherwise; peers on gossip changes | PLAUSIBLE | |
 | Q17.05 DSE ignores `system.local`/`system.peers` sstables; on restart `nodes/` files win | IMPORTANT, PLAUSIBLE | **Rollback blocker found in our own code**: `CC4UpgradeNodesPersistence` reads the files then `archiveCC4NodesDirectory()` **moves** `nodes/` to `nodes.migrated`. A DSE restarted after that finds no `nodes/` and would start as a fresh node (no host id, no tokens). WP7/WP9 fix below. |
 | Q17.06 other local state: system key files, leases (in `system_distributed`), insights/audit keyspaces, NodeSync checkpoint and truncation records inside `nodes/local` | USEFUL | Truncations performed while on CC5 live in our `system.local` only; after a rollback DSE does not know them (harmless once commit logs are deleted and the truncated sstables are gone). |
+
+## A18 — tests, fixtures, binaries (received 2026-09-24)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q18.01 `MessageSerializerTest` covers `OSS_30`, `OSS_3014`, `OSS_40`, `DSE_60`, current; round-trip only | USEFUL (corrects A11.05, which omitted 3014) | "`current_version` maps to `DSE_60`" is wrong (it is `DSE_697`, A01.05); harmless. No golden bytes anywhere in DSE for the OSS dialect: our lab captures remain the only reference. |
+| Q18.02 `AbstractSerializationsTester` fixtures exist for `3.0/` (repair messages only) | NOT USEFUL | Repair cannot cross the dialect. |
+| Q18.03 `CrossClusterNodesTest`: ACK/ACK2/ECHO handlers **do** reject a peer whose `DSE_GOSSIP_STATE` names a foreign cluster, and `testMaybeBelongsInCluster` asserts `true` for "no state" | CONTRADICTS A14.03's handler table (which said the handlers do not call the check) but **confirms the conclusion we rely on**: a peer without `DSE_GOSSIP_STATE` is accepted. | Design unchanged: publish no `DSE_GOSSIP_STATE`. |
+| Q18.04 `LegacySSTableTest`: `ca`/`cb` fixtures have ULID generations, load only with the tool property, excluded from the upgrade/downgrade round trip | USEFUL | DSE's own evidence for reading `c*` files on a server is weak; our M0 lab test is the proof (already planned). DSE also has an sstable *downgrade* path to big `me` (not needed by us). |
+| Q18.05 `cassandra.yaml` unknown keys rejected ("Invalid yaml. Please remove properties … from your cassandra.yaml"); `dse.yaml` unknown keys ignored | CONFIRMED (A09.01 was wrong, as suspected) | Automation: the rollback config must be the backed-up original, never a generated one. |
+| Q18.06 DSE Java driver 1.10.0 / 2.1.1 bundled; `cqlsh` does not pin a protocol version | USEFUL | Runbook: run `cqlsh --protocol-version 4` during the mixed period. |
+| Q18.07 `:dse-db:distTar` builds a Cassandra-only "DDAC" tarball (`ddac-<version>-bin.tar.gz`), not the DSE release; full DSE needs the root `distTar` | USEFUL | Lab: prefer the released DSE 6.9.25 tarball (A11.01); DDAC is a fallback if it contains the DSE gossip/version-barrier classes (→ `Q24.01`). |
+| Q18.08 no production Dockerfile in the tree | USEFUL | Lab uses tarballs or the private registry image. |

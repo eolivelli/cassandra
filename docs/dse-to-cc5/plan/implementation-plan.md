@@ -468,3 +468,14 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   field-name differences".
 * Runbook: after a rollback, DSE restarts from its pre-upgrade `nodes/local` (stale schema version
   and gossip generation are recomputed; truncations done on CC5 are unknown to DSE).
+
+### 6.10 Update after A18 (2026-09-24)
+
+* WP0 lab: DSE has no golden bytes for the OSS dialect and no server-side test reading `c*` sstables
+  with numeric generations; both are produced by our lab (captures at M0, `cc` read test at M0).
+* WP0 lab binaries: released DSE 6.9.25 tarball first; the Cassandra-only DDAC build from
+  `:dse-db:distTar` only if `Q24.01` shows it carries the DSE gossip/version classes.
+* WP11/WP12: rollback restores the backed-up `cassandra.yaml`/`dse.yaml` (DSE rejects unknown
+  `cassandra.yaml` keys); `cqlsh --protocol-version 4` during the mixed period.
+* A14.03 vs A18.03: DSE's ACK/ACK2/ECHO handlers do run the cross-cluster check, but a peer without
+  `DSE_GOSSIP_STATE` passes it (tested in DSE's `CrossClusterNodesTest`). Decision unchanged.
