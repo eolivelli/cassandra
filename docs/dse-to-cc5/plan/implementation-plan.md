@@ -503,3 +503,11 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   is forced to `EverywhereStrategy` by DSE at startup: CC5 must not "fix" it while mixed.
 * Node identity storage: A21.02 contradicts A17 (physical vs virtual `system.local`); `Q25` settles
   it before WP7's importer is written. Design unchanged meanwhile (`nodes/` files are authoritative).
+
+### 6.13 Update after A24 (2026-09-24)
+
+* WP0 lab: two tiers of DSE binaries. Tier 1 (M1/M2): a DDAC build from `:dse-db:distTar` is
+  sufficient for handshake, gossip, reads/writes, LWT, hints, schema and `nodes/` import tests (same
+  messaging and gossip layers as DSE). Tier 2 (M4+, runbook rehearsal, config translation, snitch,
+  TDE key providers): the released DSE 6.9.25 tarball. Both are obtained by the user (account or
+  build access); the collector cannot supply binaries.

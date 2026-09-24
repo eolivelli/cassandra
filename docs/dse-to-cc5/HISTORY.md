@@ -265,3 +265,12 @@ creation code (A15.06 corrected); DSE auth resource prefixes and permission name
 which turns "tolerate DSE-only auth rows" into a mandatory WP7 item (our authorizer would otherwise
 fail every request of a role holding a DSE-only grant). A21.02's claim that `system.local`/`peers`
 are physical tables contradicts A17 and HCD 1.2's virtual views → `Q25`. Plan §6.12.
+
+## 2026-09-24 — A24 received (lab binaries)
+
+**What happened.** Bob pushed `7746265ff0` with `A24-lab-binaries-followup.md`.
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`): a DDAC build carries the same messaging and gossip
+layers as DSE 6.9 (usable for milestones M1/M2), while full DSE is needed later; the released tarball
+needs a DataStax account; DSE's serializer test is round-trip only. Plan §6.13 (two-tier lab
+binaries). Still expected from Bob: A20 (row/cell wire format), then A22 v2, A23.06, A25.
