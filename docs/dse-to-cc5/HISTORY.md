@@ -255,3 +255,13 @@ version 2 with an explicit "DSE tree only" rule, and added that rule to `AGENTS.
 only field names and plain `InetAddress` fields differ (importer work is small). `release_version`
 for 6.9.25 is `4.0.0.6925`. Two errors noted (`partitioner` is written; gossip ordinals 15/21 for
 release/DSE version contradict A14.01) → `Q23.06` appended. Plan §6.11.
+
+## 2026-09-24 — A21 received (keyspaces and auth)
+
+**What happened.** Bob pushed `5a9742697e` with `A21-keyspaces-and-auth-followup.md`.
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). Keyspace replication strategies now read from the
+creation code (A15.06 corrected); DSE auth resource prefixes and permission names known exactly,
+which turns "tolerate DSE-only auth rows" into a mandatory WP7 item (our authorizer would otherwise
+fail every request of a role holding a DSE-only grant). A21.02's claim that `system.local`/`peers`
+are physical tables contradicts A17 and HCD 1.2's virtual views → `Q25`. Plan §6.12.

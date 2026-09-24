@@ -487,3 +487,19 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   and plain `InetAddress` fields. Test with the DSE 6.8 fixture now, a lab-generated 6.9 fixture at M0.
 * WP11 config generator: copy `metadata_directory` from the DSE `cassandra.yaml` (no default in DSE).
 * Note: A22 was rejected because it described our own tree; the sstable flag questions are re-asked.
+
+### 6.12 Update after A21 (2026-09-24)
+
+* WP7 auth (now mandatory, exact strings known): in `DSE_6` mode and after, `CassandraAuthorizer`
+  and `Resources.fromName` must tolerate DSE-only content in `system_auth`:
+  resource prefixes `rows/`, `rpc/`, `authentication_schemes/`, `any_work_pool_in_any_dc/`,
+  `any_submission_in_any_workpool_in_any_dc/`, `search/` (skip the row, log once), and permission
+  names `UPDATE`, `TRUNCATE`, `BACKUP`, `READ`, `WRITE`, `PROXY.EXECUTE`, `PROXY.LOGIN`, `SEARCH.*`
+  (ignore the name, keep the others). Without this, one DSE-only grant makes every request of that
+  role fail with an authorization error on CC5. Preflight lists roles holding such grants; the
+  runbook says DSE-only grants are dropped on CC5 (they have no meaning there).
+* WP6 stretch (digest equality): include `hidden_columns` rows when materialized views exist.
+* Keyspace replication of DSE keyspaces is known (A21.01); all strategies exist here. `dse_system`
+  is forced to `EverywhereStrategy` by DSE at startup: CC5 must not "fix" it while mixed.
+* Node identity storage: A21.02 contradicts A17 (physical vs virtual `system.local`); `Q25` settles
+  it before WP7's importer is written. Design unchanged meanwhile (`nodes/` files are authoritative).
