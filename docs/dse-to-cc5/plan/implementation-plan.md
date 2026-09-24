@@ -414,3 +414,21 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   columns only); verify in the lab through read-repair counters.
 * WP2/WP3: keep messages to DSE peers under 64 KB on the small connection (`LARGE_MESSAGE_THRESHOLD`
   on DSE) or route larger ones to the large connection as today.
+
+### 6.7 Update after A15 (2026-09-24)
+
+* WP6 (primary): unchanged — no schema traffic across the dialect. New hard requirement: the
+  automation watches the DSE-side schema version during the whole mixed period and aborts the
+  upgrade step (and alarms) if it changes, because a DDL run on a DSE node never reaches CC5 nodes
+  (A15 Q15.08) and CC5 nodes never pull.
+* WP6 (stretch, now concrete): digest equality is possible if, in `DSE_6` mode, CC5 computes the
+  digest with DSE's table order (columns, hidden_columns, triggers, types, functions, aggregates,
+  indexes, vertex_labels, edge_labels, tables, views, keyspaces; dropped_columns skipped) and
+  DSE-shaped schema table metadata (a `TablesDse`/`ViewsDse` variant like `TablesLegacy`), reading the
+  rows as DSE wrote them. Pending `Q21.04` (`hidden_columns`, graph tables) and a lab comparison of
+  `nodetool describecluster` on both sides. Not on the critical path.
+* WP7: `CassandraAuthorizer`/`Resources.fromName` must tolerate DSE-only resource strings and
+  permission names in `system_auth` rows (they surface on `LIST ALL PERMISSIONS`, `DROP ROLE`,
+  revoke-all). Exact strings from `Q21.03`. `roles.credentials` column (if real) is opaque to us.
+* WP7: the physical home of DSE node identity (`nodes/` files vs `dse_system.local/peers`) is
+  unresolved between A15.06 and A04.11 → `Q21.02` / `Q17`.

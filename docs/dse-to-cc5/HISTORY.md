@@ -182,3 +182,17 @@ match Apache 3.0; type class names match ours; parameter keys confirmed; read di
 Two errors: the row/cell "wire format" is actually the digest feed (re-asked as
 `collect/round2/Q20-row-and-cell-wire-format.md` with the Apache 3.0 flag values given inline), and
 "Apache writes the counter consistency level as an int" is false (both write the UTF name). Plan §6.6.
+
+## 2026-09-24 — A15 received (schema agreement, exchange, DDL)
+
+**What happened.** Bob pushed `9fcf1eec6d` with `A15-schema-agreement.md`. My A13-part-2 commit had
+to be rebased on it (`2b060a44f6`).
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). Settled: at OSS versions the schema pull request is
+empty and pull/push payloads are `int count + mutations` (Apache 3.x layout); DSE pushes only to
+compatible peers and does not wait for agreement, so a DDL on a DSE node never reaches CC5 nodes —
+the automation must watch the DSE schema version and abort on change. Digest equality is now a
+concrete stretch design (DSE table order + DSE-shaped schema metadata). Doubtful items sent back as
+`collect/round2/Q21-keyspaces-and-auth-followup.md`: keyspace replication strategies, the
+`dse_system.local/peers` vs `nodes/` contradiction, invented-looking auth resource strings. New WP7
+item: tolerate DSE-only auth resource strings in `CassandraAuthorizer`. Plan §6.7.
