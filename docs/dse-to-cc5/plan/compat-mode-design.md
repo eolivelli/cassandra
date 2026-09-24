@@ -91,3 +91,22 @@ and the count of requests refused because of the mode. Same over JMX
 The mode is deleted (code and yaml key) one release after DSE 6.9 leaves support, or when the
 product decides no DSE → CC5 single hop is offered any more. Deleting it restores `main-5.0`'s
 current messaging layer; the removal ticket is filed at M8 with the list of guarded call sites.
+
+## 6. Decisions after round 1 (2026-09-24)
+
+* **Gossip in `DSE_6` mode.** Per-peer serialization at version 11 uses the translation already in
+  `gms/EndpointState.java` (HCD-241): our 15/16/17/19 → DSE 7+17/15/0/21, 18 and 20 dropped, release
+  version sha suffix stripped. Incoming 15/17/21 from DSE map back. Pending `Q14`: value of
+  `NET_VERSION` we publish, and whether a minimal `DSE_GOSSIP_STATE` is required for ACK/ECHO.
+* **No schema traffic across the dialect.** CC5 does not publish `SCHEMA_COMPATIBILITY_VERSION`, so
+  DSE neither pulls from nor pushes to CC5 (A05.04); CC5 does not pull from DSE (release major).
+  `nodetool compatstatus` shows both schema versions; the DDL guard on CC5 is mandatory.
+* **Repair, streaming: refused in code** while any DSE peer is in gossip (REPAIR group is `null` at
+  11; DSE refuses stream init to lower versions).
+* **Rollback cleanup list** (automation, per node, after `nodetool drain` and stop): delete
+  `CommitLog-7-*.log` (DSE cannot read version 7); leave hints (ignored); leave `cc` sstables
+  (readable, pending `Q16`); restore `cassandra.yaml`/`dse.yaml`; do not touch `nodes/`.
+* **Startup in `DSE_6` mode must import DSE `nodes/` files** if `system.local` sstables are absent
+  (first start after the swap) and must refuse to start if neither exists.
+* **Handshake constants** (`net/DseCompat.java`): `DSE_VERSION_BYTE = 255`, relative versions 4/5/6
+  accepted, first-attempt reply 10, retry reply 11, per HCD 1.2; to be revisited after `Q12.02`.

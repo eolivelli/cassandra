@@ -68,3 +68,16 @@ filter bug on system tables `select *` queries during startup."
 * Whether DSE 6.9 can read the bti `cc` files this tree writes in `HCD_1` mode (rollback) → `Q06`.
 * DSE's streaming/repair/NodeSync behaviour towards OSS peers → `Q07`.
 * DSE test infrastructure and how to obtain and run DSE 6.9 binaries for the lab → `Q11`.
+
+## 4. Added after round 1 (2026-09-24)
+
+| Fact | Where |
+|---|---|
+| HCD-241 gossip translation for pre-4.0 peers on `main-5.0`: outgoing `INTERNAL_ADDRESS_AND_PORT`→ordinals 7+17, `NATIVE_ADDRESS_AND_PORT`→15, `STATUS_WITH_PORT`→0, `DISK_USAGE`→21, `SSTABLE_VERSIONS`/`INDEX_STATUS` dropped, `RELEASE_VERSION` `-<sha>` suffix stripped; incoming 15/17/21 mapped back, 16/18/20 ignored | `gms/EndpointState.java:534-625`, test `gms/EndpointStateDeserializationEdgeCasesTest.java` |
+| Our release version string comes from `version.properties` (`CassandraVersion`, e.g. `5.0.7.0`), git sha separate (`GitSHA`) | `utils/FBUtilities.java:460-470`, `build.xml:596-601` |
+| CC4 node metadata files (`<metadata_directory>/nodes/local`, `nodes/peers`, msgpack via Jackson) are imported at first start; fields: host_id, data_center, rack, release_version, schema_version, tokens, native_transport_address_and_port, broadcast_address_and_port, listen_address_and_port, cluster_name, bootstrapped, truncated_at, partitioner (local); peer, preferred_ip, … (peers) | `nodes/CC4NodesFileReader.java`, tests `nodes/CC4NodesFileReaderTest.java`, `nodes/CC4UpgradeNodesPersistenceTest.java` |
+| HCD 1.2 stores node metadata the same way (`nodes/Nodes.java`, `nodes/virtual/NodesSystemViews.java`) and its `NodesTest` loads a DSE 6.8 fixture `test/data/legacy-metadata/dse-6.8/nodes/{local,peers}` | `origin/hcd-1.2.3` |
+| HCD 1.2 pre-4.0 handshake decoder: bits 8–15 requested version, 16–23 min, 24–31 max; DSE recognised when `max == cassandra.dse.messaging.version` (default 4) | `origin/hcd-1.2.3:net/HandshakeProtocol.java:158-200`, `net/InboundConnectionInitiator.java:236-300` |
+| HCD 1.2 legacy parameter names: `FWD_TO`, `FWD_FRM`, `FAIL`, `FAIL_REASON`, `CAL_BAC`, `TraceSession`, `TraceType`, `TrackRepaired`, `TraceKeyspace`, `CUSTOM` | `origin/hcd-1.2.3:net/ParamType.java:45-66` |
+| TDE building blocks present here: `io/compress/Encryptor.java`, `io/compress/EncryptionConfig.java`, `crypto/IKeyProviderFactory.java`, `crypto/LocalFileSystemKeyProviderFactory.java`, `security/EncryptionContext.java` | `src/java/org/apache/cassandra/{io/compress,crypto,security}` |
+| `DataLimits.Kind` DSE ordinal remap exists on both branches (proof that DSE's OSS dialect is not byte-identical to Apache 3.0.14) | `db/filter/DataLimits.java:119-160` |

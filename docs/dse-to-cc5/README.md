@@ -4,7 +4,7 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
-Status: **planning**. No product code has been changed yet on this branch.
+Status: **planning, collection round 2 in progress**. No product code has been changed yet on this branch.
 
 ## Why this directory exists
 
@@ -33,7 +33,9 @@ collector.
 | `collect/README.md` | Rules of engagement for the collector: what may be shared, how to answer, how to name files. | collector |
 | `collect/ANSWER-TEMPLATE.md` | The answer skeleton. One copy per questionnaire. | collector |
 | `collect/Q01` … `collect/Q11` | The questionnaires, one topic each, questions numbered `Qnn.mm`. | collector |
-| `collect/answers/` | Where the collector's answers go (created by the collector). | collector |
+| `collect/answers/` | The collector's round-1 answers (`A01`–`A11`). | everyone |
+| `collect/REVIEW-ROUND1.md` | Our review of round 1: confirmed, contradicted, unanswered items. Read before trusting an answer. | everyone |
+| `collect/round2/` | Round-2 questionnaires (`Q12`–`Q18`): contradictions to resolve and byte-level gaps. | collector |
 | `plan/implementation-plan.md` | Work packages, sequencing, milestones, risks. | engineers |
 | `plan/compat-mode-design.md` | Design of the configuration flag and its lifecycle. | engineers |
 | `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |

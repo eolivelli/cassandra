@@ -307,3 +307,73 @@ much of WP4/WP10/WP11 can run in parallel once M1 is reached.
 * 2026-09-23: rollback is a requirement; rollback of unflushed data is out of scope (drain first).
 * 2026-09-23: DDL during the mixed period is frozen by the CC5 nodes themselves (guard), not only by
   documentation.
+
+## 6. Update after round 1 of collection (2026-09-24)
+
+Source: `collect/answers/A01–A11`, reviewed in `collect/REVIEW-ROUND1.md`. Only facts rated
+CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points are in
+`collect/round2/`.
+
+### 6.1 Facts that are now settled enough to design on
+
+| Fact | Source | Effect on plan |
+|---|---|---|
+| DSE 6.9 talks to non-DSE peers in the pre-4.0 raw-stream dialect; its `OSS_40` entry keeps the same framing and 3-message handshake (no CRC frames) | A02.01, A02.07 | Dialect stays 11. The `OSS_40` fallback of §1 is dropped. |
+| DSE's first handshake message carries `0xFF` in the version byte and its relative version (4 = 6.8.1+, 5 = 6.9.0–6.9.6, 6 = 6.9.7+) in the byte HCD 1.2 reads as `acceptVersions.max` | A01.05, HCD 1.2 decoder | WP2: accept any relative version ≥ 1, not only 4. Lab reference HCD 1.2 node needs `-Dcassandra.dse.messaging.version=6`. |
+| OSS verb ids equal Apache 3.11 ordinals; unmappable verbs throw on the DSE side before sending; REPAIR group version is `null` at 11 | A03.02, A03.14 | WP3/WP7: repair impossible while mixed; enforce. `MULTI_RANGE_READ`, `AUTH`, `NODESYNC`, `BACKUP`, `CHANGE_FORWARDING` never cross. |
+| Gossip ordinals 15–21 are DSE port/schema-compat/disk states; our ordinals 15–20 collide | A04.01, HCD-241 code | WP5 builds on `EndpointState.filterOutgoingState/filterIncomingStates` already on `main-5.0`. |
+| A peer without `DSE_GOSSIP_STATE` is treated as an OSS node; reads/writes are not gated; NodeSync refuses to start; `VersionDependentFeature`s stay off | A04.03, A07.04, A10.02, A10.04 | R1 downgraded from "fatal" to "verify `maybeBelongsInCluster`" (`Q14.03`). |
+| DSE pulls schema only from peers whose `SCHEMA_COMPATIBILITY_VERSION` (ordinal 20) equals its own; incompatible pushes are ignored | A05.04 | WP6: we do not publish ordinal 20 → DSE never pulls from us and ignores our pushes; we never pull from DSE (release major differs). Digest equality becomes optional (`Q15.01/02`). |
+| Hints for a CC5 peer are re-serialized by DSE at `HintsVersion.OSS_30` at delivery time; unknown peer version defers delivery | A07.05 | WP4 item 5 unchanged; confirms hints flow after upgrade. |
+| Commit log: DSE writes version 680 and refuses unknown versions at replay; CC5 in `HCD_1` writes 7 | A06.05 | WP9: rollback deletes CC5 commit logs after a clean drain. CC5 must replay 680 segments (already mapped). |
+| Hints files of unknown version are ignored with a WARN by DSE | A06.06 | WP9: nothing to do; document lost hints. |
+| Trie `cc` passes DSE's startup check; big `nb`/`oa` and trie `da` do not | A06.01 | WP7: `HCD_1` + bti `cc` is the only rollback-compatible output, pending the `StatsMetadata` matrix (`Q16.02`). |
+| Streaming to a peer below `DSE_68` is refused by DSE; CC5 never streams to DSE | A07.01 | WP7: bootstrap/decommission/rebuild/repair blocked in code while any DSE peer exists. |
+| Native protocol: DSE_V1/V2 rejected by us; drivers must pin V4; PLAIN SASL identical | A08.01–A08.05 | WP12 runbook. |
+| `DseSimpleSnitch` yields DC `Cassandra`, rack `rack1` for a plain node | A09.04 | WP11 config generator. |
+| DSE (6.8 lineage) keeps node identity in `nodes/local`, `nodes/peers` msgpack files; `system.local`/`peers` are virtual | HCD 1.2 code, A04.11 | New WP7 item: migrate DSE 6.9 `nodes/` files at first CC5 start (extend `CC4NodesFileReader`), and define what DSE sees on rollback (`Q17`). |
+
+### 6.2 Work-package changes
+
+* **WP2**: DSE detection = `requestMessagingVersion == 255 && min == 0 && 1 ≤ max ≤ 255`; reply
+  sequence exactly as HCD 1.2 (answer 10 to the DSE-flagged attempt, 11 on the pre-4.0 retry), to be
+  explained by `Q12.02` before we simplify it. Add LZ4 block-stream support for pre-4.0 peers when
+  `internode_compression` applies (`Q12.05`); lab runs with `none` first.
+* **WP3**: keep HCD 1.2's `toPre40Verb` mapping to id 37 for unsendable verbs only if `Q13.01`
+  confirms DSE ignores 37–41; otherwise fail fast on our side.
+* **WP4**: the "identical to Apache 3.0.14" assumption is withdrawn. Every serializer at 11 is
+  validated against DSE's enum/flag tables from `Q13` and against lab captures. Known deviation:
+  `DataLimits.Kind` ordinals (already handled in our `DataLimits`).
+* **WP5**: start from HCD-241's translation; add: never publish ordinal 20 (`INDEX_STATUS`) or 18
+  (`SSTABLE_VERSIONS`) to pre-4.0 peers (already dropped), map 19→21 (already), decide the `NET_VERSION`
+  value after `Q14.09`, decide whether to publish a minimal `DSE_GOSSIP_STATE` after `Q14.03/Q14.05`.
+  Because DSE relays what it stored, the same rules must hold for states that reach a CC5 node via a
+  DSE node (`filterIncomingStates` already translates 15/17/21 back).
+* **WP6**: primary strategy is *no schema traffic across the dialect* (ordinal 20 absent, release
+  major mismatch) plus a DDL guard on CC5 nodes. Digest equality is pursued only if `Q15.02` shows
+  DSE-only cells are absent or stable and `Q15.01` gives a byte-level spec. Our tooling
+  (`nodetool describecluster`, automation health checks) must accept exactly two schema versions
+  during the mixed period: one shared by all DSE nodes, one by all CC5 nodes.
+* **WP7**: add "DSE node metadata files" (read at first start; verify `CC4NodesFileReader` against
+  a DSE 6.9 fixture; for rollback, document that DSE restarts from its stale `nodes/` files and
+  re-learns peers from gossip). Add the `StatsMetadata`-for-`cc` diff (`Q16.02/03`) as a gate before
+  choosing `cc` as the compat-mode sstable version. TDE: keep `Encryptor`; map DSE class names once
+  `Q16.05` arrives.
+* **WP9**: rollback procedure = drain → stop → delete commit log segments → restore config → start
+  DSE. Hints written by CC5 are lost (DSE ignores them), which is acceptable after a drain because
+  hints only exist for down peers; the runbook says so.
+* **WP10**: add DSE's own tests as an executable spec once `Q18` names fixtures; if
+  `AbstractSerializationsTester` golden files for `OSS_30/3014` exist in the DSE tree, ask the
+  collector to export the **fixture bytes** (data, not code).
+
+### 6.3 Risk table changes
+
+| # | Change |
+|---|---|
+| R1 | Split: R1a "ACK/ECHO dropped without `DSE_GOSSIP_STATE`" (open, `Q14.03`); R1b "reads/writes gated on DSE identity" → retired (A10.04). |
+| R2 | Reframed: schema disagreement is expected and tolerated; new sub-risk "DSE logs/retries pulls every N seconds towards an incompatible peer" (`Q14.04`). |
+| R3 | Unchanged; `Q13.06` gives the digest feed. |
+| R4 | Narrowed: `cc` is readable by DSE if the `StatsMetadata` layout and byte-comparable encoding match (`Q16.01–03`). |
+| R5 | Confirmed as real by the `DataLimits` precedent; mitigated by `Q13` tables + captures. |
+| new R11 | DSE node metadata files: CC5 may fail to import DSE 6.9 `nodes/` files (unknown fields) → node starts with no host id/tokens. Gate: fixture test before M1. |
+| new R12 | LZ4 internode compression towards DSE with `internode_compression: dc/all` in multi-DC clusters: our pre-4.0 path must implement DSE's exact block framing. Mitigation: preflight can set `none` on DSE (rolling restart) if the framing is not reproduced in time. |
