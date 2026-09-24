@@ -542,8 +542,9 @@ key). The resulting `bb-1-bti-*` sstable was placed under the same table on a DS
 `sstablemetadata` and `sstabledump` read every field and all 202 partitions; `nodetool import`
 loaded it live; `SELECT count(*)` returned 201 on both products; the tricky rows read identically;
 `nodetool verify -e` passed. Conclusion: **compat mode writes trie `bb` with numeric sstable
-generations**, and DSE reads the result. To repeat against DSE 6.9.25 with
-`playbooks/rollback-format-check.yml` at M0 (the `bb` reader is the same in 6.8 and 6.9 per A16).
+generations**, and DSE reads the result. The lab automates it as
+`playbooks/rollback-format-check.yml` (green end to end on 2026-09-24: 201 rows, tricky rows identical,
+`sstabledump` 202 partitions, `nodetool verify` clean); to be repeated against the 6.9.26 build at M0.
 
 Two facts learned from CC5's own startup checks, both to be written into the `DSE_6` mode rules:
 * with current trie version `bb`, CC5 refuses to start on a data directory containing `c*` files
