@@ -550,3 +550,31 @@ Two facts learned from CC5's own startup checks, both to be written into the `DS
   ("Detected unreadable sstables"), which is the guard "the node already ran without the flag";
 * `uuid_sstable_identifiers_enabled` cannot be turned off once UUID-named files exist, so compat
   mode must set it from the first CC5 start on DSE data (which only has numeric generations).
+
+### 6.16 Node metadata files: reader probe on real DSE files (2026-09-24)
+
+Executed, not read: main-5.0's `CC4NodesFileReader` was fed the 6.9.26 files from A27 and the
+6.8.65 files from the lab (`collect/answers/captures/dse-6.8.65-lab/`) through a throwaway unit
+test.
+
+| Input | Result |
+|---|---|
+| 6.9.26 `nodes/local` (single node) | host id, DC `Cassandra`, rack, release `4.0.0.6926`, schema version, 8 tokens, cluster name, `COMPLETED`, partitioner all correct; **broadcast, listen and native transport addresses null** (DSE keys are `broadcast_address`, `listen_address`, `native_transport_address` + `native_transport_port`, `rpc_address`, not the `*_and_port` keys the reader knows). |
+| 6.9.26 `nodes/peers` (empty, bytes `80`) | **abort**: "Failed to read CC4 peers metadata … aborting upgrade" (expects an array, got a map). As the code stands, a CC5 build started on this node would not come up. |
+| 6.8.65 `nodes/local` (lab, three nodes) | same as above, addresses null. |
+| 6.8.65 `nodes/peers` (array of two 20-key maps) | both peers read with correct host id, DC, rack, release, 8 tokens; `peer` becomes address + the **configured storage port**; `preferred_ip` nil → null; native address null. |
+
+Consequences for WP7 (`DSE_6` mode importer):
+* map the DSE keys: `native_transport_address`+`native_transport_port` → native, `broadcast_address`
+  and `listen_address` + `storage_port` → broadcast/listen, `peer` + `storage_port` → peer address;
+  tolerate an **empty map** as "no peers" and, if `Q28.01` shows 6.9 writes a map keyed by address,
+  accept both layouts;
+* never rename `nodes/` while the flag is on (§6.9); write the idempotence marker instead;
+* the committed msgpack captures become unit-test fixtures for the importer (both versions, plus the
+  two-node 6.9 file from `Q28.01` and the `truncated_at` case from `Q28.03`);
+* R11 is confirmed as a real defect, no longer a risk: today's code aborts on a real DSE 6.9 node.
+
+Also confirmed by A27: `NET_VERSION` gossips `1536`; `SCHEMA_COMPATIBILITY_VERSION` gossips `2`
+(we still do not publish it); `DseSimpleSnitch` names the DC after the workload (`Cassandra`), so the
+generated CC5 `cassandra-rackdc.properties` must carry `dc=Cassandra`, `rack=rack1` in that case
+(A09.04); DSE's `cassandra.yaml` rejects `start_rpc` and deprecates `rpc_address`.

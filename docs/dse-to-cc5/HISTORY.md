@@ -362,3 +362,17 @@ The collector replayed and overwrote A12/A14 again; restored.
 with the git sha, same branch as the tag), a standalone `cqlsh` tarball and a DDAC tarball. The
 build is the first product we can actually run; Q27 continues with the single-node run and the
 artefact collection, and the lab's `e2e.sh` accepts the tarball name as is.
+
+## 2026-09-24 — A27: first artefacts from a running DSE 6.9, and a defect found by execution
+
+**What happened.** The collector ran a 6.9.26 node and committed gossip, version, schema, sstable
+and node-metadata artefacts (A27). We reviewed them (REVIEW-ROUND2, section A27): the gossip values
+confirm the handshake and schema decisions (`NET_VERSION` 1536, schema compatibility `2`); the test
+schema and the reproduction script fell short and the SAI conclusion was wrong (`'sai'` is not a class
+name), so Q28 asks for a redo plus a two-node run.
+
+**What we verified ourselves.** Feeding the real `nodes/{local,peers}` files (6.9.26 from A27, 6.8.65
+from the lab) to main-5.0's node-metadata reader showed that it aborts on the 6.9 peers file (an empty
+msgpack map where an array is expected) and silently drops every address on both versions. The
+identity fields (host id, tokens, DC, rack, versions) decode correctly. This turns risk R11 into a
+known defect with fixtures (plan §6.16).

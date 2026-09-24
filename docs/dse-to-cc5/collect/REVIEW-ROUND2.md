@@ -265,3 +265,20 @@ reviewer before the files were committed here (replaced by one-line descriptions
 
 With A26 the collection is complete for the current plan. Remaining unknowns are lab-only (golden
 captures, the `bb` rollback gate, read digest equality).
+
+## A27 — build and run artefacts (received 2026-09-24, commit `a55ea2bd52`)
+
+The first answer backed by a running DSE. The artefacts are real and several were verified against
+our own code by execution (§6.16 of the plan). Missing pieces go to `Q28`.
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q27.01 build: full DSE distribution, JDK 11, SHA-256 given, layout | ACCEPTED | `resources/cassandra/conf`, `resources/dse/conf`, `bin/dse`, `resources/cassandra/tools/bin` confirmed by the paths in the outputs. |
+| Q27.02 minimal `cassandra.yaml` (`metadata_directory`, `endpoint_snitch: DseSimpleSnitch`, `commitlog_sync`, `partitioner` mandatory; `start_rpc` rejected; `rpc_address` deprecated for `native_transport_address`) | ACCEPTED, useful for WP11 | Stock DSE yaml keys must be filtered when we generate the CC5 yaml, and the reverse on rollback. `startup.log` is cited but was not committed. |
+| Q27.03 `nodetool gossipinfo`: `RELEASE_VERSION 4.0.0.6926`, `NET_VERSION 1536`, `SCHEMA_COMPATIBILITY_VERSION 2`, `DSE_GOSSIP_STATE` JSON with `dse_version`, `workload(s)`, `server_id`, `health`, `active`, `graph`, `cluster_name`, `partitioner_name`; `NATIVE_TRANSPORT_PORT_SSL` equals the plain port when TLS is off | ACCEPTED | Confirms A01.06/A12 (`NET_VERSION` 1536 = relative version 6), A05.04 (schema compatibility value `2`), A14/A23 (state names and JSON keys). `gossipinfo` prints names, not ordinals, so the ordinal table stays on A14. `system.local.native_protocol_version` = `66` (`DSE_V2`), `cql_version 3.4.5`, `release_version 4.0.0.6926`. |
+| Q27.04 `nodes/local` 29 keys, `nodes/peers` empty | ACCEPTED, with a finding | Same 29 keys as the lab's 6.8.65 file (`captures/dse-6.8.65-lab/`). The empty peers file is a **msgpack empty map** (`80`), whereas a 6.8.65 peers file with two peers is an **array** (`92 de 00 14 …`). Our reader aborts on the `80` file (plan §6.16). Whether 6.9 writes a map keyed by address when peers exist is unknown → `Q28.01`. |
+| Q27.05 schema dump | PARTIAL | The requested test table (int partition key, text clustering, frozen and non-frozen UDT, tuple, list, map, static column, counter table, SAI) was replaced by a four-column `uuid` table, so `Rows.db` is empty and no UDT/tuple/collection/counter rows appear in `system_schema.columns`/`types`. The `system_schema` dump itself (tables `edges`, `vertices`, `hidden_columns` are DSE-only, `nodesync` table option, `additional_write_policy`) is useful for WP6. Redo in `Q28.02`. |
+| Q27.05 "SAI not available: `USING 'sai'` fails" | REJECTED | `'sai'` is not a DSE class name; A16.06/A26 give `org.apache.cassandra.index.sai.StorageAttachedIndex` (short form `StorageAttachedIndex`). Retry in `Q28.02`. |
+| Q27.06 sstable components and hex dumps; commit log `CommitLog-680-<id>.log`, header `version 680, id, "{}" parameters, CRC` | ACCEPTED | `Statistics.db` header has the count-then-CRC layout our `bb` reader expects (the lab already showed CC5 reads and writes `bb` compatibly). `commitlog-sample.log` is cited but was not committed; `Rows.db` hex is missing because the table has no clustering. |
+| Q27.07 two nodes | UNANSWERED (was optional) | Now needed for the peers file → `Q28.01`. |
+| Q27.08 `reproduce.sh` | REJECTED as is | Step 5 copies the stock `resources/cassandra/conf/*` over the minimal `cassandra.yaml` written in step 4 (order bug); step 11 is a placeholder; the tarball path is relative to the captures directory. Fix in `Q28.04`. |
