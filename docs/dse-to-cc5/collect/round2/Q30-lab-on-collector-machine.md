@@ -42,10 +42,10 @@ you made by hand lives in the system daemon, hence the mismatch. Answers to the 
 2. No `libvirt__network_name`: in system mode vagrant-libvirt creates the lab network itself.
 3. Modular libvirt is fine as long as the **system** side is used; nothing to change in the daemons.
 
-Do, in this order (then `git submodule update --init` is replaced by the pull below):
-1. `git pull` in the Cassandra checkout, then `git submodule update --init --remote docs/dse-to-cc5/lab`
-   is **not** what we want; run `git submodule update --init docs/dse-to-cc5/lab` (pulls the commit we
-   pinned, `f3bdb23` or later) and check `git -C docs/dse-to-cc5/lab log --oneline -1`.
+Do, in this order:
+1. `git pull` in the Cassandra checkout, then `git submodule update --init docs/dse-to-cc5/lab` (never
+   with `--remote`; it checks out the commit we pinned, `151ab86` or later). Check with
+   `git -C docs/dse-to-cc5/lab log --oneline -1`.
 2. Clean the first attempt: in `docs/dse-to-cc5/lab/test-env`: `vagrant destroy -f`; then
    `rm -f ~/.local/share/libvirt/images/dselab_*`;
    `virsh -c qemu:///system net-destroy lab-57; virsh -c qemu:///system net-undefine lab-57`.
