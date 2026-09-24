@@ -1,0 +1,95 @@
+# WP2 design: internode handshake with DSE 6.9 peers (CC5 side)
+
+Status: specified 2026-09-24 from A02, A12, A19 and `origin/hcd-1.2.3`. To be validated by lab
+captures before M1. All behaviour below is active only in `internode_compatibility_mode: DSE_6`.
+
+## 1. Constants (`net/DseCompat.java`)
+
+| Name | Value | Source |
+|---|---|---|
+| `DSE_VERSION_BYTE` | 255 (`0xFF` in flags bits 8–15) | A12 Q12.01 |
+| `DSE_RELATIVE_MIN`, `DSE_RELATIVE_MAX` | 1, 255 (bits 24–31; 4 = 6.8.1+, 5 = 6.9.0–6.9.6, 6 = 6.9.7+) | A01.05, A12 Q12.01 |
+| `DSE_HANDSHAKE_MIN` | 256 (a 4-byte msg2 ≥ 256 is a DSE version `relative << 8`) | A01.05, HCD 1.2 `Accept.maybeDecode` |
+| `DSE_DIALECT` | `VERSION_3014` = 11 | HCD-136, A19 Q19.02 |
+| `NET_VERSION_PUBLISHED` | `"12"` | §4 |
+
+## 2. Inbound (a DSE node connects to us)
+
+Message 1 decoding (existing `Initiate.maybeDecode`, HCD 1.2 layout): requested = bits 8–15,
+min = bits 16–23, max = bits 24–31, framing bits 2 and 4, streaming bit 3.
+
+| Case | Condition | Our reply (msg2) | Then |
+|---|---|---|---|
+| DSE-flagged | requested == 255, min == 0, 1 ≤ max ≤ 255 | 4-byte int **11** (`Accept.respondPre40(11)`) | wait for msg3 (`ConfirmOutboundPre40`): 4-byte version (must be 11) + address (1-byte length + IP, no port). Set `versions.set(from, 11)`, install the pre-4.0 pipeline at 11 (legacy frame decoder, or `FrameDecoderLegacyLZ4` if the CMP bit was set). |
+| pre-4.0 style, 10 ≤ requested ≤ 12, min == max == 0 | DSE reconnecting with its stored OSS target (or a real 3.x/HCD peer) | 4-byte int **11** | same msg3 handling; DSE with target 12 accepts the lower 11 on the same socket (A19 Q19.02). |
+| pre-4.0 style, requested < 10 | | 4-byte int 11, then close ("obsolete message version") | |
+| 4.0-style, requested ≥ 12 with min/max set | CC5/HCD peer | unchanged 4.0 negotiation | |
+| streaming bit set with requested < 12 or DSE-flagged | DSE streaming attempt | close, WARN "streaming from DSE peers is not supported in DSE_6 mode" | never expected (A07.01) |
+
+Why answer 11 and not 10: DSE sends msg3 at whatever we answer (A19 Q19.02); 10 hits the
+`select *` column-filter bug (HCD-136). HCD 1.2's 10-then-11 sequence came from its
+`setupMessagingPipeline(from, 255, 10)` call installing 4.0 decoders on the first attempt; we do not
+reproduce it.
+
+Timeouts: keep the existing handshake timeout for msg3. DSE waits `request_timeout` for msg3 on its
+inbound side (A12 Q12.08).
+
+## 3. Outbound (we connect to a DSE node)
+
+Requested version = `versions.get(peer)` as today. Two paths:
+
+1. **Version already known as 11** (from gossip mapping §4 or a previous inbound handshake): send a
+   pre-4.0 Initiate (`flags = 11 << 8` plus framing/streaming bits, no min/max, no CRC, no address).
+   DSE replies msg2 = 11 (A19 Q19.01, exact match). Send msg3 `ConfirmOutboundPre40(11, broadcastAddress)`,
+   then the pre-4.0 pipeline at 11.
+2. **Version unknown or ≥ 12**: send the normal 4.0-style Initiate (requested 110, min 12, max 110).
+   DSE answers with a 4-byte msg2 = 1536 (or 1024/1280) and waits for msg3 (A19 Q19.01). We read the
+   first 4 bytes: value ≥ 256 → `Result.retry(11)`: close this socket (DSE times out its msg3 wait
+   after `request_timeout`, harmless), `versions.set(peer, 11)`, reconnect through path 1.
+   Existing HCD 1.2 code: `Accept.maybeDecode` "`256 <= maxMessagingVersion` → `Accept(0, 3014)`" then
+   the retry branch in `OutboundConnectionInitiator`.
+
+Edge: msg2 in 13..255 from a real 4.0+ peer is impossible (they answer with 8 bytes and CRC); the
+existing decoder's 4-byte peek before reading the full `Accept` stays as in HCD 1.2.
+
+## 4. Gossip `NET_VERSION` (WP5 item, decided here)
+
+* We **publish `12`** in `DSE_6` mode. DSE parses it as `OSS_40` and uses version byte 12 for its
+  first outbound attempt; we answer 11 (§2 row 2) and DSE settles on 11 on the same socket.
+  CC5 peers store 12 for us and send a 4.0-style Initiate (12 ≥ `VERSION_40`), which negotiates up to
+  110 through min/max; nothing else changes for CC5 ↔ CC5. Publishing `11` was rejected because
+  CC5 peers would open pre-4.0 connections to each other; publishing `110` makes DSE throw
+  (A19 Q19.04).
+* We **map any peer `NET_VERSION` ≥ 256 to 11** in `updateNetVersion` before storing, so path 3.1
+  applies from the first attempt. `StartupClusterConnectivityChecker` skips PING for stored
+  versions < 40 (already the case).
+* When the flag is dropped, both rules disappear with it.
+
+## 5. Address and identity
+
+msg3 carries our broadcast address without port; DSE keys its version map and gossip on that
+address (A12 Q12.07). Peers behind NAT are out of scope (same as DSE ↔ DSE).
+
+## 6. Compression and TLS
+
+* `CMP` bit set by DSE when `internode_compression: all`, or `dc` across DCs. We honour it with
+  `FrameDecoderLegacyLZ4`/legacy encoder (lz4-java block stream, 64 KB, no checksum) from the first
+  byte after msg3 (A12 Q12.05). Our own outbound pre-4.0 Initiate sets `CMP` under the same rule.
+* TLS: DSE 6.9.7+ uses the single `storage_port` with optional TLS; we connect to `storage_port`
+  and accept TLS per `server_encryption_options` as today. Legacy `ssl_storage_port` only if the DSE
+  cluster still enables `enable_legacy_ssl_storage_port` (preflight check).
+
+## 7. Tests
+
+* Unit: encode/decode of every row in §2 and §3 with the exact bytes from A12 Q12.01
+  (`CA 55 2D FA 06 00 FF 00`, `…FF 04`, `…03 00 FF 08`) and the msg2/msg3 layouts.
+* In-JVM: HCD 1.2 jar with `-Dds.current_messaging_version=11` as the "DSE-like" peer for the
+  pre-4.0 pipeline; it does not emit the DSE-flagged msg1, so §2 row 1 is unit- and lab-tested only.
+* Lab: capture DSE → CC5 and CC5 → DSE connection setup; expect exactly one socket per connection
+  type per direction after the first retry (§3.2).
+
+## 8. Open
+
+* `Q13`/lab: first real message after the handshake (gossip SYN) must decode on both sides.
+* Whether DSE reuses the doomed 4.0-style socket's msg3 wait to log an ERROR once per connection
+  type; acceptable, but the runbook should list the message text (A12 Q12.10).

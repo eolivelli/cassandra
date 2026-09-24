@@ -145,3 +145,19 @@ and code change on the branch gets an entry here on the day it happens.
 5. Recorded design decisions in `plan/compat-mode-design.md` §7 (no `DSE_GOSSIP_STATE`; `NET_VERSION`
    candidates 11 vs 12 with their side effects on CC5 peers; `updateNetVersion` maps ≥ 256 → 11;
    answer 11 directly on inbound if DSE allows; keep numeric port states at 15/17) and plan §6.4.
+
+## 2026-09-24 — A19 received: handshake state machine settled
+
+**What happened.** Bob pushed `f30afc83c2` with `A19-handshake-followup.md`, withdrawing two of his
+earlier statements (A12 "unknown version → close": wrong for OSS 13–255; A02.03 "gossip does not seed
+the outbound target": wrong) and giving the `MessagingVersion.from` algorithm that explains all
+earlier discrepancies.
+
+**What we did.**
+1. Reviewed in `collect/REVIEW-ROUND2.md` (A19 section). All six items consistent with HCD 1.2 code.
+2. Wrote `plan/wp2-handshake-design.md`: our inbound answers 11 immediately to the DSE-flagged first
+   message (DSE then sends msg3 at 11 on the same socket), our outbound recognises DSE from the
+   4-byte `≥ 256` reply to our normal first message and retries at 11, we publish `NET_VERSION = 12`
+   and map DSE gossip versions to 11 on receipt, legacy LZ4 framing when the CMP bit is set.
+3. Closed the `NET_VERSION` question in `plan/compat-mode-design.md` §8.
+4. Remaining from Bob: A13, A15, A16, A17, A18.

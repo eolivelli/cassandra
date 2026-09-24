@@ -64,3 +64,15 @@ attempt is already correct.
 | Q14.08 ECHO response suffices to be marked UP | PLAUSIBLE | |
 | Q14.09 `NET_VERSION`: `updateNetVersion` parses and **stores** the version (`MessagingService.setVersion`), used as the initial outbound target; `110` → `AssertionError` → gossip processing of our state fails | **CONTRADICTS A02.03** ("gossip not used before handshake") but is read from code | Decides what we publish. Options in `compat-mode-design.md` §7. → `Q19.04` to confirm the initial-target rule and what happens if the stored gossip version disagrees with the handshake. |
 | Q14.10 shadow round | PLAUSIBLE | |
+
+## A19 — handshake follow-up (received 2026-09-24)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q19.01 check order: unknown enum (OSS 0–9) → close without msg2; known-but-no-exact-match (OSS 13–255, future DSE) → msg2 = local version (1536); exact match → that version | CONFIRMED against HCD 1.2's outbound `≥ 256` branch (it exists because DSE answers 1536 to our 4.0-style Initiate) | A12 Q12.03 withdrawn by Bob; A02.04 was right for 13–255. Our default first message (version byte 110) therefore gets a 1536 reply: DSE detection on the outbound side works before gossip. |
+| Q19.02 inbound DSE, peer answers 11 to the DSE-flagged msg1 → DSE sends msg3 at 11 on the same socket, stores `OSS_3014`; same for 10 | CONFIRMED consistent with the HCD 1.2 reconstruction (step 2) | We can answer 11 immediately and install the pre-4.0 pipeline after msg3. HCD 1.2's 10-then-11 sequence is an artefact of its `setupMessagingPipeline(255, …)` bug, not a DSE requirement. |
+| Q19.02 outbound DSE with a lower msg1 receiving a higher msg2 → close and reconnect | PLAUSIBLE | Not a case we produce. |
+| Q19.03 `MessagingVersion.from`: largest known version ≤ requested, null below 10 | CONFIRMED (explains every earlier discrepancy) | |
+| Q19.04 gossip `NET_VERSION` seeds the initial outbound target; handshake result overwrites it; unparseable value → `AssertionError` logged by the executor, gossip stage survives, that message's remaining states may be partially applied | CONFIRMED (A02.03 withdrawn) | Decides `NET_VERSION`: publish `12` (see design §8). |
+| Q19.05 incompatible-schema peer: DEBUG log every ~10 s, no push, no warning at DDL time, no metric | USEFUL | Operator-invisible; documented in the runbook only. |
+| Q19.06 version map is in memory only; overwritten by gossip or handshake; cleared on endpoint removal | CONFIRMED | |

@@ -138,3 +138,10 @@ current messaging layer; the removal ticket is filed at M8 with the list of guar
 * **`RELEASE_VERSION`** published to pre-4.0 peers stays `5.0.7.0` (sha suffix stripped, HCD-241).
 * **Port states**: DSE never uses gossip port states to choose our port (A12 Q12.06); HCD-241's
   translation still writes numeric ports at 15/17 to keep DSE's parser happy (A14 Q14.02).
+
+## 8. Handshake and `NET_VERSION` decisions (final, 2026-09-24, from A19)
+
+Specified in `plan/wp2-handshake-design.md`: inbound answers **11** directly to the DSE-flagged first
+message; outbound detects DSE from the 4-byte `≥ 256` reply to our normal first message, or from
+gossip; we publish `NET_VERSION = 12` and map DSE values ≥ 256 to 11 on receipt. The candidates
+listed in §7 are closed.
