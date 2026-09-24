@@ -326,3 +326,14 @@ With the questionnaires complete, the collector's next task is to build DSE 6.9.
 from the project owner), run one or two nodes, and collect the lab artefacts no source reading can
 provide: build layout, minimal configuration, gossip values, `nodes/` files, schema dumps, sstable
 and commit-log samples, captures, and a script to regenerate them (`collect/round2/Q27`).
+
+## 2026-09-24 — Lab phase L0: DSE cluster up on VMs
+
+**What we did.** Created the `dse-to-cc5-lab` repository from the Ansible template (DSE role switched
+to the Cassandra workload and Java 11, TLS optional, OpenSearch parts removed, `cc5`/`ref` groups,
+own libvirt domain prefix and subnet), and ran its end-to-end script locally: three DSE 6.8 VMs
+(Cassandra workload, internal authentication, security bootstrap) plus a tools box with cqlsh and a
+Java driver configuration pinned to protocol v4. Result: all nodes `UN`, one schema version, release
+version `4.0.0.6865` (confirms the `4.0.0.<build>` pattern). Two template leftovers fixed on the way
+(a variable dropped while trimming the tools defaults, a colliding libvirt domain name). Data-set
+role and `dataset.yml`/`verify.yml` written; CC5 tarball build started for the `cc5` role test.
