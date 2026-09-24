@@ -1,0 +1,3 @@
+[submodule "docs/dse-to-cc5/lab"]
+	path = docs/dse-to-cc5/lab
+	url = https://github.com/eolivelli/dse-to-cc5-lab.git

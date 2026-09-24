@@ -1,8 +1,11 @@
 # Q30 — Run the lab on the collector's machine with the local DSE builds
 
-The lab is a separate repository, `https://github.com/eolivelli/dse-to-cc5-lab` (Vagrant/libvirt + Ansible). Clone it
-next to the Cassandra checkout and follow the section "Runbook for the collector's machine" of its
-`README.md`. Nothing from the DSE tree is needed beyond the tarballs you built; never commit a tarball,
+The lab is a separate repository (`https://github.com/eolivelli/dse-to-cc5-lab`, Vagrant/libvirt +
+Ansible) mounted as a git submodule at `docs/dse-to-cc5/lab`. In the Cassandra checkout run
+`git submodule update --init docs/dse-to-cc5/lab` once, then work inside `docs/dse-to-cc5/lab` following
+the section "Runbook for the collector's machine" of its `README.md`. Never commit inside the submodule
+and never commit the submodule pointer (`git status` must not show `docs/dse-to-cc5/lab` as modified
+when you commit). Nothing from the DSE tree is needed beyond the tarballs you built; never commit a tarball,
 `ansible/artifacts/` or VM images anywhere. Report in `A30-….md` with the `Report` messages and the
 `PLAY RECAP` of each playbook, plus `system.log` excerpts when something fails.
 

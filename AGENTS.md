@@ -48,3 +48,9 @@ Temporary file for the DSE 6.9 → CC5 upgrade project; it will be removed when 
 
 Two answers pasted Java snippets "for illustration". They were deleted by the reviewer. The rule has
 no exceptions: describe what the code does, never show it.
+
+## The lab submodule
+`docs/dse-to-cc5/lab` is a git submodule (the lab). Initialise it with
+`git submodule update --init docs/dse-to-cc5/lab`, run things inside it, but never commit inside it and
+never commit the submodule pointer; only the project owner changes it. Tarballs, `ansible/artifacts/`,
+`captures/` and VM state stay out of git.

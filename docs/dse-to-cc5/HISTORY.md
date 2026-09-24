@@ -400,4 +400,6 @@ The questionnaire rounds are complete (A01–A29); the next phase is the code wo
 
 **Next.** The project owner asked to let the collector run the lab on the collector's machine with the
 DSE builds available there; the lab repository got a runbook for that and a playbook producing the
-DSE-side test sstable from any build (`Q30`). The lab repository was pushed to `eolivelli/dse-to-cc5-lab` (private) the same day.
+DSE-side test sstable from any build (`Q30`). The lab repository was pushed to `eolivelli/dse-to-cc5-lab` (private) the same day and mounted as a
+git submodule at `docs/dse-to-cc5/lab`, so the collector works inside the Cassandra checkout and we
+control which lab commit is used.
