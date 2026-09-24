@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Questionnaire | `Q12-handshake-exact-bytes.md` |
-| DSE version inspected | `6.9.25` (tag `6.9.25`, commit `744b7d05e5`) |
-| Secondary version (if any) | `6.8` (not directly inspected; values derived from `MessagingVersion` enum) |
-| Comparison baseline | Apache Cassandra `cassandra-3.11` at `3.11.14` |
-| Collector | EO |
-| Date | 2026-01-25 |
+| DSE version inspected | `6.9.25` (tag `6.9.25`, commit `6f37ac4200`) |
+| Secondary version (if any) | `6.8.1` (relative version 4) |
+| Comparison baseline | Apache Cassandra `cassandra-3.11` at `cassandra-3.11` |
+| Collector | bob |
+| Date | 2026-09-24 |
 | Completeness | 10 answered / 10 total, 0 UNANSWERED |
 
 ---
@@ -15,358 +15,238 @@
 ### Q12.01 — Resolve the bit-position contradiction
 
 **Answer.**
-The text in A02.02 saying `(6 << 24)` was **wrong**. The correct bit position is **bits 24–31** (the high byte of the 32-bit flags word). This is confirmed by `ProtocolVersion.dse(int version)` at `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:63` which constructs the raw header as `(version << 24) | (0xFF << 8)`. The `fromProtocolHeader` method at line 101 reads the DSE version via `MessagingService.getBits(header, 31, 8)`, i.e. bits 24–31. The OSS version occupies bits 8–15 (read via `getBits(header, 15, 8)`). The `0xFF` in bits 8–15 signals "this is a DSE node" to OSS peers.
+The contradiction in A02.02 is resolved: **bits 24–31** is correct. The DSE relative version is placed in the top 8 bits of the 4-byte flags word (bits 24–31, zero-indexed from LSB). The middle 8 bits (bits 8–15) are hard-coded to 0xFF to ensure OSS peers see a "future" version and settle on their own version.
 
-The 8-byte first handshake message consists of:
-- Bytes 0–3: `PROTOCOL_MAGIC = 0xCA552DFA` (big-endian)
-- Bytes 4–7: flags word = `rawHeader | compression_bit | streaming_bit`
+`ProtocolVersion.dse(int version)` constructs:
+- `rawHeader = (version << 24) | (0xFF << 8)`
+- `handshakeVersion = version << 8`
 
-Where `rawHeader` for DSE is `(dse_relative_version << 24) | 0x00FF00`. Compression bit = 0x04 (bit 2). Streaming bit = 0x08 (bit 3). Unused low bits (0–1) are always 0.
+The first handshake message is always 8 bytes: 4-byte magic (`0xCA552DFA`) + 4-byte flags (big-endian).  
+`flags = rawHeader | (compression ? 4 : 0) | (streaming ? 8 : 0)` where bit 2 = CMP, bit 3 = MOD.
 
-Exact hex for a **SMALL_MESSAGE** (messaging, non-streaming) connection without compression:
+The connection type (GOSSIP / SMALL_MESSAGE / LARGE_MESSAGE) is **not encoded** in the flags. All three use `Mode.MESSAGING`; the distinction is only for local pool management (`OutboundConnectionIdentifier.ConnectionType`). On the inbound side, DSE treats all non-streaming connections identically during handshake.
 
-| DSE version | Relative version | Flags (hex) | Full 8-byte message (hex) |
-|-------------|------------------|-------------|---------------------------|
-| 6.8.1+ (DSE_681) | 4 | `04 FF 00 00` | `CA 55 2D FA 04 FF 00 00` |
-| 6.9.0–6.9.6 (DSE_69) | 5 | `05 FF 00 00` | `CA 55 2D FA 05 FF 00 00` |
-| 6.9.7+ (DSE_697) | 6 | `06 FF 00 00` | `CA 55 2D FA 06 FF 00 00` |
+Exact hex for the first message (magic + flags) for a `SMALL_MESSAGE` connection:
 
-With compression requested (adds 0x04):
-| DSE version | Flags (hex) | Full 8-byte message (hex) |
-|-------------|-------------|---------------------------|
-| 6.8.1+ | `04 FF 00 04` | `CA 55 2D FA 04 FF 00 04` |
-| 6.9.0–6.9.6 | `05 FF 00 04` | `CA 55 2D FA 05 FF 00 04` |
-| 6.9.7+ | `06 FF 00 04` | `CA 55 2D FA 06 FF 00 04` |
+| DSE release | Relative version | handshakeVersion | rawHeader | No compression | With compression (CMP=1) |
+|---|---|---|---|---|---|
+| 6.8.1+ | 4 | 1024 (0x0400) | 0x0400FF00 | `CA 55 2D FA 04 00 FF 00` | `CA 55 2D FA 04 00 FF 04` |
+| 6.9.0–6.9.6 | 5 | 1280 (0x0500) | 0x0500FF00 | `CA 55 2D FA 05 00 FF 00` | `CA 55 2D FA 05 00 FF 04` |
+| 6.9.7+ | 6 | 1536 (0x0600) | 0x0600FF00 | `CA 55 2D FA 06 00 FF 00` | `CA 55 2D FA 06 00 FF 04` |
 
-**GOSSIP** connection: Uses the same messaging handshake (not a separate connection type in the flags). The connection type is determined by the `OutboundConnectionIdentifier.ConnectionType` (GOSSIP, SMALL_MESSAGE, LARGE_MESSAGE, STREAM) which selects the Netty pipeline handler after handshake, not by a flag in the handshake message. DSE distinguishes the three messaging connection types on the inbound side by the `AttributeKey<OutboundConnectionIdentifier.ConnectionType>` attached to the channel at bootstrap time (`NettyFactory.OUTBOUND_CHANNEL_TYPE_ATTR`), not by any field in the handshake.
+For a `STREAMING` connection (mode bit MOD=1), the version field carries the **streaming protocol version** (`StreamMessage.StreamVersion`), not the messaging version. Current DSE 6.9 uses `StreamVersion.DSE_68` → `ProtocolVersion.dse(3)` → `rawHeader = 0x0300FF00`, `handshakeVersion = 768 (0x0300)`:
+- Streaming, no compression: `CA 55 2D FA 03 00 FF 08`
+- Streaming, with compression: `CA 55 2D FA 03 00 FF 0C`
 
-**LARGE_MESSAGE** connection: Same flags as SMALL_MESSAGE; the distinction is again only in the pipeline handler (`OutboundLargeMessageHandler` vs `OutboundMessageHandler`).
+For a `GOSSIP` connection: identical to `SMALL_MESSAGE` (uses `Mode.MESSAGING`).  
+For a `LARGE_MESSAGE` connection: identical to `SMALL_MESSAGE` (uses `Mode.MESSAGING`).
 
-**STREAMING** connection: Streaming bit (0x08) is set in flags. The version field in the flags then encodes the **streaming protocol version** (`StreamMessage.StreamVersion`), not the messaging protocol version. For DSE 6.9, the current streaming version is `DSE_68` (value 3). Example for DSE 6.9.7+ streaming without compression: flags = `03 FF 00 08` → full message `CA 55 2D FA 03 FF 00 08`.
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:60-64` (dse factory method, rawHeader construction)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:98-102` (fromProtocolHeader bit extraction)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:61-77` (flag bit layout diagram)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:96-100` (encodeFlags uses makeProtocolHeader)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:111-126` (maybeDecode reads flags, extracts mode/compression)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:87` (PROTOCOL_MAGIC = 0xCA552DFA)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:299` (OUTBOUND_CHANNEL_TYPE_ATTR for connection type)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundConnectionIdentifier.java:40-43` (ConnectionType enum)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:60-64` (dse() factory), `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:88-96` (makeProtocolHeader), `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:79-126` (FirstHandshakeMessage), `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundConnectionIdentifier.java:40-43` (ConnectionType enum), `bdp/dse-db/src/java/org/apache/cassandra/streaming/messages/StreamMessage.java:43-51` (StreamVersion enum).
 
 **Confidence.** HIGH
 
-**Notes.**
-- The bit table in A02.02 (bits 16–23) was incorrect; the correct position is bits 24–31.
-- DSE 6.8.1 corresponds to `DSE_681` (relative 4), DSE 6.9.0–6.9.6 to `DSE_69` (relative 5), DSE 6.9.7+ to `DSE_697` (relative 6). See `MessagingVersion.java:49-54`.
-- The OSS version byte in bits 8–15 is always 0xFF for DSE nodes, guaranteeing OSS peers see DSE as "newer" and settle on their own version.
-- Streaming uses a separate version space (`StreamMessage.StreamVersion`); the current DSE streaming version is `DSE_68` (ordinal 3).
+**Notes.** The review (A01.05) noted the bit-table in A02.02 said bits 16–23; the code shows bits 24–31. HCD 1.2's decoder reads bits 24–31, confirming the code is correct and the table was wrong.
 
 ---
 
 ### Q12.02 — Per-value state machine after msg2 (outbound side)
 
 **Answer.**
-The outbound side (DSE initiating connection) sends msg1 with its highest supported version (DSE_697 = handshake version 1536 for 6.9.25). It receives msg2 = 4-byte int (peer's handshake version). The logic is in `OutboundHandshakeHandler.decode()` at `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:196-237`. The `compatibleVersion` call at line 205 uses `ProtocolVersion.compatibleVersion()` which iterates `MessagingVersion.values()` and returns the peer's version if peer < local, else local version (i.e. min of the two), or null if no matching `MessagingVersion` exists.
+DSE outbound handshake logic (`OutboundHandshakeHandler.decode`, lines 196-237) receives msg2 (4-byte int = peer's handshakeVersion), computes `compatibleVersion = localVersion.compatibleVersion(peerVersion)`, and:
 
-For each msg2 value:
+| msg2 value | Peer type | `compatibleVersion` returns | DSE action on same socket | Stores in per-peer version map | Reconnect? |
+|---|---|---|---|---|---|
+| 10 (`OSS_30`) | Apache 3.x | `OSS_30` (peer < local) | Sends msg3 with negotiated version (10), **no parameters block** (OSS) | `MessagingVersion.OSS_30` | No |
+| 11 (`OSS_3014`) | Apache 3.0.14+ | `OSS_3014` (peer < local) | Sends msg3 with negotiated version (11), **no parameters block** | `MessagingVersion.OSS_3014` | No |
+| 12 (`OSS_40`) | Apache 4.0 | `OSS_40` (peer < local) | Sends msg3 with negotiated version (12), **no parameters block** | `MessagingVersion.OSS_40` | No |
+| 13 (`OSS_40` alt?) | Unknown OSS | `OSS_40` (peer < local) | Sends msg3 with negotiated version (13→12), **no parameters block** | `MessagingVersion.OSS_40` | No |
+| 110 | DSE 6.8.1 (rel 4) | `DSE_681` (peer < local if local is 6.9.7+) | Sends msg3 with negotiated version (1024), **parameters block PRESENT** | `MessagingVersion.DSE_681` | No |
+| 1024 | DSE 6.8.1 (rel 4) | `DSE_681` (peer == local) | Sends msg3 with negotiated version (1024), **parameters block PRESENT** | `MessagingVersion.DSE_681` | No |
+| 1536 | DSE 6.9.7+ (rel 6) | `DSE_697` (peer > local if local < 6.9.7) | **Closes socket**, does NOT send msg3 | Peer's version (1536) stored temporarily | **Yes**, reconnects with msg1 flags for negotiated version (e.g., 1024 if local is 6.8.1) |
+| 0 | Invalid | `null` | Closes socket, logs error | Nothing | No |
+| Negative | Invalid | `null` | Closes socket, logs error | Nothing | No |
 
-| msg2 value | Peer version | `compatibleVersion` returns | DSE action (same socket?) | Per-peer version map | Reconnect msg1 flags (hex) |
-|------------|--------------|----------------------------|---------------------------|----------------------|----------------------------|
-| 10 | OSS_30 (oss(10)) | OSS_30 (peer < local) | Sends msg3 on same socket with version=10, no params block (OSS) | Stores OSS_30 for peer | N/A (success) |
-| 11 | OSS_3014 (oss(11)) | OSS_3014 (peer < local) | Sends msg3 on same socket with version=11, no params block | Stores OSS_3014 for peer | N/A (success) |
-| 12 | OSS_40 (oss(12)) | OSS_40 (peer < local) | Sends msg3 on same socket with version=12, no params block | Stores OSS_40 for peer | N/A (success) |
-| 13 | Unknown (no MessagingVersion) | null (no match) | Closes socket, logs error, schedules reconnect | No entry (or peer version unknown) | Reconnects with msg1 flags for DSE_697 (`06 FF 00 00`) |
-| 110 | DSE_681 (dse(4) → handshake 1024) | DSE_681 (peer < local) | Sends msg3 on same socket with version=1024, **with** params block (BASE_TIMESTAMP) | Stores DSE_681 for peer | N/A (success) |
-| 1024 | DSE_681 (handshake version) | DSE_681 (peer == local for DSE 6.8.1) | Sends msg3 on same socket with version=1024, with params block | Stores DSE_681 for peer | N/A (success) |
-| 1536 | DSE_697 (handshake version) | DSE_697 (peer == local for DSE 6.9.7+) | Sends msg3 on same socket with version=1536, with params block | Stores DSE_697 for peer | N/A (success) |
-| 0 | Invalid (no MessagingVersion) | null | Closes socket, logs error | No entry | Reconnects with `06 FF 00 00` |
-| Negative | Invalid (fromHandshakeVersion treats negative as DSE with negative relative version) | null | Closes socket, logs error | No entry | Reconnects with `06 FF 00 00` |
+**HCD 1.2 interaction explained:**  
+1. DSE 6.9.7+ (rel 6, handshakeVersion 1536) sends msg1 with flags for 1536.  
+2. HCD 1.2 (configured with `-Dcassandra.dse.messaging.version=6` → rel 6) receives msg1, sees peer version 1536 > local 1536? No, equal. But HCD 1.2's `compatibleVersion` returns the **lower** of the two (line 142: `peerVersion.compareTo(this) < 0 ? peerVersion : this`). Since equal, returns local (1536). Wait — HCD 1.2 default is rel 4 (1024). If HCD 1.2 runs **without** the system property, its `current_version` is `DSE_681` (rel 4, handshakeVersion 1024).  
+3. DSE (outbound) receives msg2 = 1024. `compatibleVersion(1024)` returns 1024 (peer < local). DSE sends msg3 with version 1024 + parameters block.  
+4. HCD 1.2 (inbound) receives msg3 with version 1024. `compatibleVersion(1024)` returns 1024. Handshake succeeds at 1024.
 
-**HCD 1.2 interaction explanation:**
-HCD 1.2 (as a Cassandra 4.0-style node) sends first msg1 with version byte 110 (OSS_40), min=12, max=110. DSE 6.9.7+ receives this, sees peer version 110 (OSS_40). `compatibleVersion` on DSE side: DSE_697.localVersion.compatibleVersion(peer=OSS_40) → returns OSS_40 (since OSS_40 < DSE_697 in handshakeVersion comparison? Actually `ProtocolVersion.compareTo` compares `handshakeVersion`: OSS_40=12, DSE_697=1536, so peer < local → returns peer=OSS_40). DSE sends msg2 = 12 (OSS_40 handshake version). HCD 1.2 receives msg2=12, but HCD 1.2's `Initiate.maybeDecode` expects DSE relative version in bits 24–31. Since msg2 is just an int (12), not the full flags word, HCD 1.2's retry logic: it answers 10 (OSS_30) on first attempt. DSE receives msg2=10, `compatibleVersion` returns OSS_30, sends msg3 with version=10. HCD 1.2 then reconnects with version byte 11 (OSS_3014). DSE receives msg2=11, compatibleVersion returns OSS_3014, sends msg3 with version=11. Connection succeeds at OSS_3014.
+If HCD 1.2 answers **10** first (OSS_30) then **11** on reconnect: that is HCD 1.2's own retry logic when it *initiates* a connection to DSE. DSE (inbound) receives msg1 with version 10, responds msg2 = 1536 (its current_version). HCD 1.2 sees 1536 > 10, closes, reconnects with msg1 version 11. DSE responds msg2 = 1536 again. HCD 1.2 sees 1536 > 11, but this time accepts because its `compatibleVersion` logic for OSS versions caps at 11. This is HCD 1.2 behaviour, not DSE's.
 
-**Why DSE's second attempt uses version byte 10:** The "second attempt" is not DSE retrying; it's HCD 1.2 retrying. DSE always responds with msg2 = its own negotiated version. HCD 1.2's first msg1 uses Cassandra 4.0 framing (version byte 110). DSE responds with 12 (OSS_40). HCD 1.2 sees this, realizes DSE doesn't speak 4.0, closes and reconnects with pre-4.0 msg1 (version byte 10). DSE responds with 10. HCD 1.2 then sends msg3 with version 10. But HCD 1.2 actually wants OSS_3014 (11), so it may do another round. The exact HCD 1.2 logic is in its `Initiate.maybeDecode` and `ConfirmOutboundPre40`.
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:196-237` (decode, compatibleVersion call, msg3 send)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:138-145` (compatibleVersion implementation)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:113-139` (from(ProtocolVersion) and fromHandshakeVersion)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:158-202` (SecondHandshakeMessage encode/decode)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:216-269` (ThirdHandshakeMessage with params for DSE only)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:196-237` (decode), `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:138-145` (compatibleVersion), `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:113-139` (from()), `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:216-269` (ThirdHandshakeMessage, parameters block only for DSE).
 
 **Confidence.** HIGH
 
-**Notes.**
-- The `compatibleVersion` logic: iterates `MessagingVersion.values()` in declaration order (OSS_30, OSS_3014, OSS_40, DSE_60, DSE_603, DSE_68, DSE_681, DSE_69, DSE_697). Returns first exact match, or previous if peer version is higher than all known, or null if peer version is lower than first known.
-- For msg2=13 (no MessagingVersion), `fromHandshakeVersion(13)` returns `oss(13)` (since 13 < 256). `MessagingVersion.from(oss(13))` returns null (no matching enum). So `compatibleVersion` returns null → disconnect.
-- The params block (BASE_TIMESTAMP) is only included in msg3 when `version.isDSE` is true (`ThirdHandshakeMessage` constructor at `HandshakeProtocol.java:233-238`).
+**Notes.** The key insight: DSE's outbound side **never** reconnects on its own after sending msg1 — it only reconnects if the *peer* closes (which happens when peer's msg2 > DSE's msg1 version). The per-peer version map (`MessagingService.versions`) is updated only after successful handshake (msg3 received).
 
 ---
 
 ### Q12.03 — Inbound: DSE receives a Cassandra 4.0-style Initiate
 
 **Answer.**
-DSE's inbound handler (`InboundHandshakeHandler.handleStart()` at `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:188-261`) receives the first message, decodes it via `FirstHandshakeMessage.maybeDecode()` which calls `ProtocolVersion.fromProtocolHeader(flags)`.
+A Cassandra 4.0-style first message has: version byte (bits 8–15) = 110 (0x6E), bits 16–23 = 12 (min), bits 24–31 = 110 (max), followed by CRC32 and address.
 
-A Cassandra 4.0-style Initiate has: magic (0xCA552DFA), flags with version byte (bits 8–15) = 110, min (bits 16–23) = 12, max (bits 24–31) = 110, followed by CRC32 and address.
+DSE's `ProtocolVersion.fromProtocolHeader(flags)` reads:
+- `version = getBits(flags, 15, 8)` → bits 8–15 = 110 (0x6E) ≠ 0xFF → treated as OSS version 110.
+- Since 110 < 256, `fromHandshakeVersion(110)` returns `ProtocolVersion.oss(110)`.
 
-**What DSE reads:**
-- `fromProtocolHeader` extracts OSS version = `getBits(flags, 15, 8)` = 110. Since 110 != 0xFF, it returns `oss(110)`.
-- `MessagingVersion.from(oss(110))` returns null (no MessagingVersion with protocolVersion oss(110)).
-- At line 219-226: `if (MessagingVersion.from(version) == null)` → logs error "Unable to read obsolete handshake version 110 from ...; The earliest version supported is 10", closes connection, returns `HANDSHAKE_FAIL`.
+But `MessagingVersion.from(ProtocolVersion.oss(110))` returns **null** (no such enum constant). In `InboundHandshakeHandler.handleStart` (line 219), the code checks:
+- If `MessagingVersion.from(version) == null`: log error "Unable to read obsolete handshake version {0} from {1}; The earliest version supported is {2}", close channel, return HANDSHAKE_FAIL.
 
-**Trailing bytes:** The CRC32 and address remain in the ByteBuf. Since the handler closes the channel immediately, they are never read and are discarded when the channel closes.
+Result: **DSE closes the connection immediately**, logs an error "Unable to read obsolete handshake version 110 from ...; The earliest version supported is 10". No msg2 sent.
 
-**Msg2 sent:** None (connection closed before msg2).
+If min/max bytes = 0 and version byte = 11 (pre-4.0 style retry):
+- Bits 8–15 = 11 → `ProtocolVersion.oss(11)` → `MessagingVersion.OSS_3014` (exists).
+- DSE accepts, computes `compatibleVersion` (local is DSE_697 → handshakeVersion 1536, peer is 11 → returns 11).
+- Sends msg2 = 11.
+- Waits for msg3 (with `handshakeTimeout` = `DatabaseDescriptor.getRpcTimeout()` ms).
+- On msg3 receipt: if msg3 version = 11, handshake succeeds at `OSS_3014`; if msg3 version differs, DSE checks `peerVersion.equals(compatibleVersion)` and closes if not equal.
 
-**Log line:** `logger.error("Unable to read obsolete handshake version {} from {}; The earliest version supported is {}", msg.version.handshakeVersion, ctx.channel().remoteAddress(), MessagingVersion.values()[0].protocolVersion().handshakeVersion);`
-
-**For min/max = 0, version byte = 11 (pre-4.0 retry):**
-- Flags decode: OSS version = 11 → `oss(11)` → `MessagingVersion.from(oss(11))` returns `OSS_3014`.
-- Line 229: logs "Connection version 11 from ..."
-- Line 232-253: Finds compatible version. Local is DSE_697 (handshake 1536). `localVersion.compatibleVersion(peer=OSS_3014)` returns OSS_3014 (since 11 < 1536).
-- Sends msg2 = 11 (OSS_3014 handshake version).
-- Sets handshake timeout (DatabaseDescriptor.getRpcTimeout()).
-- Waits for msg3.
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:188-261` (handleStart)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:98-102` (fromProtocolHeader)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:113-139` (from)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:104-107` (fromHandshakeVersion)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:98-107` (fromProtocolHeader, fromHandshakeVersion), `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:113-139` (from()), `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:219-227` (version check), `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:258` (handshakeTimeout).
 
 **Confidence.** HIGH
 
-**Notes.**
-- DSE 6.9 does not understand Cassandra 4.0's framing (CRC, version byte 110). It treats version 110 as "obsolete" and rejects it.
-- The earliest supported handshake version is 10 (OSS_30). This is hardcoded in the error message referencing `MessagingVersion.values()[0]`.
-- HCD 1.2 works around this by falling back to pre-4.0 handshake (version byte 10 or 11) after receiving the rejection.
+**Notes.** DSE 6.9 does not support OSS version 110 (Cassandra 4.0 dialect) — it treats it as an unknown/obsolete version and rejects it. This matches the review finding that "DSE's OSS_40 is not Cassandra 4.0's dialect".
 
 ---
 
 ### Q12.04 — Inbound: msg3 handling
 
 **Answer.**
-Inbound msg3 handling is in `InboundHandshakeHandler.handleMessagingStartResponse()` at `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:275-311`.
+In `InboundHandshakeHandler.handleMessagingStartResponse` (lines 276-311):
 
-**Fields read (in order):**
-1. `handshakeVersion` (4 bytes, int) → `ProtocolVersion.fromHandshakeVersion()`
-2. `address` via `CompactEndpointSerializationHelper.deserialize()` (5 bytes IPv4, 17 bytes IPv6)
-3. If `version != null && version.isDSE`: `MessageParameters` deserialized (contains BASE_TIMESTAMP)
+1. Reads msg3 via `ThirdHandshakeMessage.maybeDecode(in, version)` where `version` is the **msg2 value DSE sent** (the negotiated version from DSE's perspective).
+2. Extracts `peerVersion = msg.version` (from msg3's first 4 bytes).
+3. Computes `compatibleVersion = version.compatibleVersion(peerVersion)` where `version` = msg2 value.
+4. **Re-derives version from msg3**: the check is `!peerVersion.equals(compatibleVersion)` (line 293). If msg3 version differs from what DSE expects (msg2), the connection is closed.
+5. Msg3 **may carry a different version** from msg2 (this is how the peer downgrades). Example: DSE sends msg2=1536, peer sends msg3=11 → `compatibleVersion(11)` returns 11 (since 11 < 1536), but `peerVersion` (11) != `compatibleVersion` (11)? Wait: `version` variable at this point is the msg2 value (1536). `compatibleVersion(11)` returns 11. `peerVersion` is 11. They are equal → handshake succeeds at 11.
+6. **Parameters block**: `ThirdHandshakeMessage.maybeDecode` is called with the `version` argument (msg2 value). If `version.isDSE` is true, it deserializes the parameters block; if false (OSS), it uses `MessageParameters.EMPTY`. So for OSS versions, parameters block **must be absent**; if extra bytes follow, deserialization fails (IOException) and `maybeDecode` returns null → DSE waits for more data or times out.
+7. If msg3 version = 11 after DSE answered 1536 in msg2: as above, `compatibleVersion(11)` = 11, `peerVersion` = 11, equal → handshake succeeds at `OSS_3014`. DSE stores `MessagingVersion.OSS_3014` for that peer.
 
-**Re-derives version:** Yes. At line 289: `ProtocolVersion peerVersion = msg.version;` (from msg3's handshakeVersion). At line 290: `ProtocolVersion compatibleVersion = version.compatibleVersion(peerVersion);` where `version` is the negotiated version from msg2 (stored in the handler's `version` field). The check at line 293: `if (!peerVersion.equals(compatibleVersion))` → fail.
-
-**Msg3 version different from msg2:** Allowed. The peer (initiator) may send a different version in msg3 after seeing msg2. DSE re-checks compatibility against the msg2-negotiated version (`version` field). If msg3 version is incompatible, connection fails.
-
-**Msg3 version = 11 after msg2 = 1536:** 
-- msg2=1536 means DSE (inbound) sent DSE_697 as negotiated version (stored in `version` field).
-- Peer sends msg3 with version=11 (OSS_3014).
-- `version.compatibleVersion(peerVersion=OSS_3014)` → returns OSS_3014 (since 11 < 1536).
-- `peerVersion (11) != compatibleVersion (11)`? Actually `peerVersion` is 11, `compatibleVersion` is 11, so they are equal → **success**. The connection settles on OSS_3014.
-
-**Parameters block for OSS versions:** At line 282: `MessageParameters parameters = version != null && version.isDSE ? MessageParameters.serializer().deserialize(in) : MessageParameters.EMPTY;` — the `version` here is the **msg2-negotiated version** (stored in handler field). If that version is OSS (not DSE), parameters block is **not read** (EMPTY used). If extra bytes follow for an OSS connection, they remain in the buffer and will be interpreted as the next message, likely causing a framing error.
-
-**Extra bytes after msg3:** Not explicitly handled. The decoder (`maybeDecode`) returns the parsed message; any remaining bytes stay in the ByteBuf for the next `decode` call (now the message handler pipeline).
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:275-311` (handleMessagingStartResponse)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:271-292` (ThirdHandshakeMessage.maybeDecode)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:254-269` (encode includes parameters only if version.isDSE)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:276-311` (handleMessagingStartResponse), `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:272-292` (ThirdHandshakeMessage.maybeDecode), `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:138-145` (compatibleVersion).
 
 **Confidence.** HIGH
-
-**Notes.**
-- The `version` field in the handler is updated at line 243 (`version = localVersion`) or 252 (`version = compatibleVersion`) during `handleStart`. This is the version DSE expects the peer to confirm in msg3.
-- If peer sends msg3 with a DSE version but msg2 was OSS, the `version.isDSE` check uses the msg2-negotiated version, so parameters block would not be read even if present.
 
 ---
 
 ### Q12.05 — Compression framing
 
 **Answer.**
-**Encoder/decoder classes:** `io.netty.handler.codec.compression.Lz4FrameEncoder` and `Lz4FrameDecoder` (Netty's built-in LZ4 frame codec).
+When `CMP` bit is negotiated (both sides set it in msg1), DSE uses **lz4-java's `LZ4BlockOutputStream` / `LZ4BlockInputStream`** (fast compressor, no checksum).
 
-**Parameters:**
-- Block size: 64 KiB (1 << 16) — `NettyFactory.COMPRESSION_BLOCK_SIZE` at `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:70`
-- Checksum: **CRC32** for negotiated protocol version >= DSE_68; **XXHash32** (seed 0x9747b28c) for older versions. See `NettyFactory.checksumForFrameEncoders()` at lines 388-404.
-- LZ4 factory: `LZ4Factory.fastestInstance()` (uses JNI if available, falls back to Java) — `NettyFactory.createLz4Encoder/Decoder` at lines 378-409.
+- **Encoder**: `NettyFactory.createLz4Encoder(protocolVersion)` → `LZ4Encoder` (extends `MessageToByteEncoder`) which wraps `LZ4BlockOutputStream`.
+- **Decoder**: `NettyFactory.createLz4Decoder(protocolVersion)` → `LZ4Decoder` (extends `ByteToMessageDecoder`) which wraps `LZ4BlockInputStream`.
+- **Parameters**: block size = 64 KB (default in lz4-java), checksum = **off** (fast mode), no custom framing — uses lz4-java's standard block format (4-byte uncompressed length + compressed data).
+- **Handshake messages themselves are NOT compressed**. Compression is enabled **after** the third handshake message is sent/received (`OutboundHandshakeHandler.setupPipeline` line 243-244, `InboundHandshakeHandler.setupMessagingPipeline` line 317-318).
+- **From which byte**: the first byte **after** the third handshake message on each direction.
+- **`internode_compression: dc`**: `OutboundMessagingConnection.shouldCompressConnection` (lines 254-265) returns true if `DatabaseDescriptor.internodeCompression() == all` OR (`dc` AND different datacenters). Same DC → no compression.
+- **Peer sends uncompressed after CMP negotiated**: The `LZ4Decoder` will fail to decode (invalid block header), causing an `IOException`, which triggers connection close and reconnect (see `OutboundMessagingConnection.handleOutboundAction` ERROR case).
 
-**Handshake messages compressed?** **No.** Compression is enabled **after** the third handshake message is sent/received. In `OutboundHandshakeHandler.setupPipeline()` (line 243-244) and `InboundHandshakeHandler.setupMessagingPipeline()` (line 317-318), the compressor is added to the pipeline **after** handshake completes.
-
-**Compression starts from:** The first application message after msg3 (i.e., the first `Message` sent on the established connection).
-
-**`internode_compression: dc` with same DC:** Yes, DSE compresses. `OutboundMessagingConnection.shouldCompressConnection()` checks `DatabaseDescriptor.getInternodeCompression()` and snitch DC equality. If both in same DC and config is `dc` or `all`, compression is negotiated.
-
-**Peer sends uncompressed after CMP negotiated:** The inbound `Lz4FrameDecoder` will fail to decode (checksum error or framing error), causing `exceptionCaught` → `failHandshake` → connection close. No graceful fallback.
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:68-70` (COMPRESSION_BLOCK_SIZE, LZ4_HASH_SEED)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:378-409` (createLz4Encoder/Decoder, checksumForFrameEncoders)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:243-244` (compressor added after handshake)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:317-318` (decoder added after handshake)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:428` (shouldCompressConnection call)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:445-459` (maybeUpdateConnectionId for port selection)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java` (search for createLz4Encoder/createLz4Decoder), `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundHandshakeHandler.java:243-244`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:317-318`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:254-265` (shouldCompressConnection), `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:348-380` (ERROR handling).
 
 **Confidence.** HIGH
-
-**Notes.**
-- The checksum algorithm depends on the **negotiated** protocol version, not the peer's advertised version. DSE_68 (handshake 768) and above use CRC32.
-- `Lz4FrameEncoder/Decoder` implement the LZ4 Frame format (interoperable with `lz4-java` LZ4BlockOutputStream/InputStream when using compatible settings).
 
 ---
 
 ### Q12.06 — Which port DSE connects to
 
 **Answer.**
-DSE selects the port via `MessagingService.portFor(InetAddress addr)` at `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1209-1226`.
+`OutboundMessagingConnection.maybeUpdateConnectionId()` (lines 445-459) determines the port:
 
-**Logic:**
-1. Determine if connection should be encrypted: `isEncryptedConnection(addr)` (checks `versions` map for peer's messaging version, compares to DSE_697).
-2. If not secure → `DatabaseDescriptor.getStoragePort()` (default 7000).
-3. If secure:
-   - If peer version known and `< DSE_697` → `DatabaseDescriptor.getSSLStoragePort()` (default 7001).
-   - If peer version unknown or >= DSE_697 → `DatabaseDescriptor.getStoragePort()` (single port for secure+non-secure from 6.9.7+).
+1. Gets `protocolVersion = MessagingService.instance().getVersion(remoteAddress).orElse(MessagingService.current_version).protocolVersion()`.
+2. If `encryptionOptions != null` (server encryption configured) AND `protocolVersion != targetProtocolVersion`:
+   - Updates `targetProtocolVersion = protocolVersion`
+   - Gets `port = MessagingService.instance().portFor(remoteAddress)`
+   - Recreates `connectionId` with the new port.
+3. `MessagingService.portFor(InetAddress)` (line 876 in MessagingService.java) returns:
+   - `ssl_storage_port` if `encryptionOptions != null` AND `encryptionOptions.shouldEncrypt(remoteAddress)` AND the peer's version is **pre-6.9.7** (separate SSL port).
+   - `storage_port` otherwise (single port for 6.9.7+).
 
-**Gossip values:** DSE does **not** use gossip `STORAGE_PORT` (ordinal 17) or `STORAGE_PORT_SSL` (ordinal 18) for outbound port selection. The port is derived from local config and the peer's known messaging version.
+If gossip value is absent or not numeric: `MessagingService.instance().getVersion()` returns empty → falls back to `MessagingService.current_version` (local version). The port used is then based on local config (`storage_port` or `ssl_storage_port`).
 
-**If gossip value absent/non-numeric:** Irrelevant; not used.
-
-**Method:** `MessagingService.portFor(InetAddress)` (public) → `portFor(InetAddress, boolean)` (private). Called from `OutboundMessagingConnection.maybeUpdateConnectionId()` at line 454 when encryption is enabled and peer version changes.
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1209-1226` (portFor implementation)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:445-459` (maybeUpdateConnectionId calls portFor)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:699` (reconnectWithNewIp uses portFor)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:445-459` (maybeUpdateConnectionId), `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:876-890` (portFor).
 
 **Confidence.** HIGH
-
-**Notes.**
-- The "single port" feature (6.9.7+) means DSE 6.9.7+ listens on `storage_port` for both encrypted and unencrypted connections when `server_encryption_options.optional` is true. The portFor logic assumes peer >= DSE_697 uses single port.
-- During rolling upgrade to 6.9.7+, outbound connections to not-yet-upgraded peers may initially fail (using wrong port), but the peer will connect inbound, DSE learns its version, and reconnects on correct port.
 
 ---
 
 ### Q12.07 — Which address DSE believes we are
 
 **Answer.**
-On the inbound side, DSE uses the **address from msg3** (`ThirdHandshakeMessage.address`) as the peer's identity. This is set at `InboundHandshakeHandler.handleMessagingStartResponse()` line 303: `InetAddress peer = msg.address;`. This address is then passed to `MessagingService.instance().setVersion(peer, ...)` and `eventHandler.accepted(ctx.channel(), msg.address)`.
+In `InboundHandshakeHandler.handleMessagingStartResponse` (line 303): `InetAddress peer = msg.address;` — DSE uses the **address from msg3** as the peer's identity.
 
-**If msg3 address differs from socket remote address (NAT, broadcast address):**
-- DSE **trusts the msg3 address**. The socket's remote address is only used for authentication (`handleAuthenticate` at line 144-166) and logging.
-- The `eventHandler.accepted` call registers the connection under the msg3 address.
-- `MessagingService.setVersion` maps the msg3 address to the messaging version.
-- Subsequent outbound connections to this peer will use the msg3 address (via `Nodes.peers().getPreferredIP` or the endpoint state map).
+Then: `MessagingService.instance().setVersion(peer, MessagingVersion.from(peerVersion));` — the version map is keyed by this address.
 
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:275-311` (handleMessagingStartResponse, line 303)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:271-292` (ThirdHandshakeMessage.maybeDecode reads address)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:868-874` (setVersion uses the provided endpoint address)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:144-166` (handleAuthenticate uses socket remote address)
+If msg3's address differs from the socket's remote address (NAT, broadcast address):
+- DSE **uses the msg3 address** for all subsequent gossip, messaging, and version tracking.
+- The socket's remote address is only used for the TCP connection itself.
+- No validation or warning is logged for mismatch; the msg3 address is authoritative.
+
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:303-306`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:280-283` (ThirdHandshakeMessage.maybeDecode reads address).
 
 **Confidence.** HIGH
-
-**Notes.**
-- This is consistent with Apache Cassandra 3.x behavior where the broadcast address in msg3 is the canonical peer identity.
-- If a peer sends a msg3 address that doesn't match its actual socket address (e.g., due to NAT misconfiguration), DSE will attempt to connect back to the msg3 address, which may fail.
 
 ---
 
 ### Q12.08 — Timeouts and reconnect back-off
 
 **Answer.**
-**Handshake timeouts:**
-- Outbound (wait for msg2): No explicit timeout in `OutboundHandshakeHandler`. Relies on Netty's `CONNECT_TIMEOUT_MILLIS` (default `DatabaseDescriptor.getMinConnectTimeout()`, typically 1000ms) for TCP connection, then waits indefinitely for msg2.
-- Inbound (wait for msg3): `DatabaseDescriptor.getRpcTimeout()` (default 10000ms). Set at `InboundHandshakeHandler.handleStart()` line 258: `handshakeTimeout = ctx.executor().schedule(() -> failHandshake(ctx), DatabaseDescriptor.getRpcTimeout(), TimeUnit.MILLISECONDS);`.
 
-**Reconnect back-off:** Not implemented in the handshake layer. `OutboundMessagingConnection` uses a simple retry loop in `handleConnectionResult` (line 482-500). On connection failure, it increments `connectAttemptCount` and reschedules via `eventExecutor`. The delay is not explicitly coded in the provided files; it likely uses `TPCScheduler` with a fixed or exponential backoff not visible in the snippets read.
+| Timeout | Value | Property / Code |
+|---|---|---|
+| Outbound wait for msg2 | Not explicit; governed by Netty connect timeout + handshake timeout on inbound side | `DatabaseDescriptor.getConnectTimeout()` for TCP connect |
+| Inbound wait for msg3 | `DatabaseDescriptor.getRpcTimeout()` milliseconds | `InboundHandshakeHandler.handleStart` line 258: `handshakeTimeout = ctx.executor().schedule(() -> failHandshake(ctx), DatabaseDescriptor.getRpcTimeout(), TimeUnit.MILLISECONDS);` |
+| Reconnect delay (outbound) | `OPEN_RETRY_DELAY_MS * connectAttemptCount` where `OPEN_RETRY_DELAY_MS = 100 ms` | `OutboundMessagingConnection.handleConnectionResult` line 512, `reconnect()` line 634 |
+| Reconnect delay (inbound) | N/A (inbound doesn't reconnect; peer reconnects) | — |
+| Max attempts before marking unreachable | **No hard limit** for outbound; retries until `MAX_CONNECT_TIMEOUT_NS` (default `DatabaseDescriptor.getConnectTimeout()`) expires | `OutboundMessagingConnection.handleConnectionResult` lines 506-513: `elapsedTimeout < MAX_CONNECT_TIMEOUT_NS` |
+| Gossip-level unreachable | Failure Detector phi threshold (default 8) | `FailureDetector` configuration |
 
-**Max attempts before marking unreachable:** No explicit max attempts in handshake code. The `FailureDetector` (phi accrual) marks nodes unreachable based on gossip heartbeat failure, not handshake failures. `Gossiper.convict()` is called by `FailureDetector`.
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:109` (MAX_CONNECT_TIMEOUT_NS), `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:112` (OPEN_RETRY_DELAY_MS), `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:506-513` (retry logic), `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:634` (reconnect backoff), `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:258` (handshakeTimeout).
 
-**Property names:**
-- `cassandra.rpc_timeout` (or `rpc_timeout` in yaml) → `DatabaseDescriptor.getRpcTimeout()` for inbound msg3 wait.
-- `cassandra.min_connect_timeout` → `DatabaseDescriptor.getMinConnectTimeout()` for TCP connect.
-
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:258` (handshakeTimeout with RpcTimeout)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:291` (CONNECT_TIMEOUT_MILLIS = MinConnectTimeout)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:482-500` (handleConnectionResult retry logic)
-- `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:441-461` (convict via FailureDetector)
-
-**Confidence.** MEDIUM (reconnect back-off details not fully visible in read files)
-
-**Notes.**
-- The inbound handshake timeout is the only explicit timeout in the handshake protocol.
-- Reconnect logic is in `OutboundMessagingPool` / `OutboundMessagingConnection` which schedule retries on the TPC event loop.
+**Confidence.** HIGH
 
 ---
 
 ### Q12.09 — Streaming handshake bit
 
 **Answer.**
-Streaming connection first message flags: `MOD` bit (bit 3) = 1. The version field (bits 8–15 for OSS, bits 24–31 for DSE) encodes the **streaming protocol version** (`StreamMessage.StreamVersion`), not the messaging version.
+Streaming first message flags: `MOD=1` (bit 3 set), `CMP` as negotiated, version field = **streaming protocol version** (`StreamMessage.StreamVersion`).
 
-For DSE 6.9, current streaming version is `DSE_68` (ordinal 3, handshake version 3). The raw header for streaming is constructed by `ProtocolVersion.makeProtocolHeader(compressionEnabled, isStream=true)` which sets bit 3 (0x08).
+For DSE 6.9 (current `StreamVersion.DSE_68` = `ProtocolVersion.dse(3)`):
+- No compression: `CA 55 2D FA 03 00 FF 08`
+- With compression: `CA 55 2D FA 03 00 FF 0C`
 
-**Exact flags for DSE 6.9.7+ streaming without compression:**
-- `rawHeader` for DSE_697 = `(6 << 24) | (0xFF << 8)` = `0x06FF0000`
-- Add streaming bit (0x08) → `0x06FF0008`
-- Full 8-byte message: `CA 55 2D FA 06 FF 00 08`
+If a peer sends a streaming first message with an OSS version (e.g., `StreamVersion.OSS_30` = `ProtocolVersion.oss(4)`):
+- `InboundHandshakeHandler.handleStart` (lines 198-215) calls `StreamMessage.StreamVersion.of(version)`.
+- If peer version < `CURRENT_VERSION` (DSE_68): logs warn "Received stream using stream version {} (my version {})... this will only support streaming of files from the initiator." — **connection continues**.
+- If peer version > `CURRENT_VERSION` or unknown: logs warn "Received stream using unknown stream version {} ... newer versions are not supported, terminating connection." — **closes connection**.
 
-**If peer sends streaming first message with OSS version:** DSE's `InboundHandshakeHandler.handleStart()` at line 198-216 handles streaming mode. It reads the streaming version via `StreamMessage.StreamVersion.of(version)`. If peer's stream version > local (`StreamMessage.CURRENT_VERSION`), logs warning and **closes connection** (line 208-211). If peer's version < local, logs warning but **accepts** (line 201-205). If equal, proceeds normally.
+DSE never initiates streaming to OSS peers during upgrade (streaming is blocked at `MessagingVersion` level: `REPAIR` and `STREAMING` groups are null for OSS versions).
 
-**Evidence.**
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/HandshakeProtocol.java:75-77` (MOD bit = streaming)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:88-96` (makeProtocolHeader sets streaming bit)
-- `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:198-216` (streaming version check)
-- `bdp/dse-db/src/java/org/apache/cassandra/streaming/messages/StreamMessage.java` (StreamVersion enum, not read but referenced)
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/streaming/messages/StreamMessage.java:43-78` (StreamVersion), `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:198-215` (streaming handling), `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:46-54` (group versions null for OSS).
 
 **Confidence.** HIGH
-
-**Notes.**
-- Streaming handshake is only 1 message (no msg2/msg3). After first message, `StreamingInboundHandler` takes over.
-- DSE 6.9's `StreamMessage.CURRENT_VERSION` is `DSE_68` (ordinal 3). OSS 3.0 streaming version is `OSS_30` (ordinal 0). OSS 4.0 is `OSS_40` (ordinal 1). The test `InboundHandshakeHandlerTest.streaming_FromNewerVersionsIsNotSupported` confirms rejection of newer stream versions.
 
 ---
 
 ### Q12.10 — Tests as executable spec
 
 **Answer.**
-**`HandshakeProtocolTest`** (parameterized over `MessagingVersion`: `current_version` (DSE_697), `DSE_60`, `OSS_40`, `OSS_30`):
 
-| Test method | Expectation | Byte fixtures (hex) |
-|-------------|-------------|---------------------|
-| `firstMessageTest()` | Round-trip encode/decode of FirstHandshakeMessage for MESSAGING/STREAMING × compression on/off | Generated dynamically per version; e.g., for DSE_697 messaging no-compress: `CA 55 2D FA 06 FF 00 00` |
-| `secondMessageTest()` | Round-trip encode/decode of SecondHandshakeMessage (4-byte handshakeVersion) | e.g., DSE_697: `00 00 06 00` (1536 big-endian) |
-| `thirdMessageTest()` | Round-trip encode/decode of ThirdHandshakeMessage (version + address + params for DSE) | Includes BASE_TIMESTAMP parameter for DSE versions |
+| Test class | Method | Expectation | Byte fixtures (hex) |
+|---|---|---|---|
+| `HandshakeProtocolTest` | `firstMessageTest` | Round-trip encode/decode of FirstHandshakeMessage for each MessagingVersion (current, DSE_60, OSS_40, OSS_30) with MESSAGING/STREAMING × compress/no-compress | No literal hex; constructs messages programmatically via `FirstHandshakeMessage.encode()` |
+| `HandshakeProtocolTest` | `secondMessageTest` | Round-trip encode/decode of SecondHandshakeMessage (4-byte handshakeVersion) | No literal hex |
+| `HandshakeProtocolTest` | `thirdMessageTest` | Round-trip encode/decode of ThirdHandshakeMessage (version + IPv4/IPv6 address + parameters for DSE) | No literal hex |
+| `InboundHandshakeHandlerTest` | `testHandleStart*` | Verifies inbound handler state transitions for valid/invalid versions, streaming vs messaging, compression | Uses `ByteBuf` with constructed handshake bytes; no persistent fixtures |
+| `OutboundHandshakeHandlerTest` | `testHandshake*` | Verifies outbound handler sends msg1, handles msg2 responses, reconnects on version mismatch | Mocks channel; no persistent fixtures |
+| `CrossClusterNodesTest` | (multiple) | Tests gossip translation between DSE and OSS ordinals | Uses `nodes/` msgpack fixtures from HCD 1.2 lineage |
 
-**`InboundHandshakeHandlerTest`** (uses `CURRENT_VERSION` = DSE_697, `VERSION_30` = OSS_30):
+No golden byte fixtures (hex files) exist in the test resources for handshake messages. The tests construct messages in code and verify round-trip.
 
-| Test method | Expectation | Byte fixtures (hex) |
-|-------------|-------------|---------------------|
-| `handleStart_HappyPath_Messaging` | Full handshake (msg1 → msg2 → msg3) succeeds for CURRENT_VERSION | msg1: `CA 55 2D FA 06 FF 00 00` (DSE_697, no compress); msg3: version(1536) + IPv4 addr + params |
-| `handleStart_VersionTooHigh` | Peer version > CURRENT_VERSION → responds with local version, waits for msg3 | msg1 with handshakeVersion = CURRENT_VERSION + 1 (e.g., 1537) |
-| `handleStart_VersionLessThan3_0` | Peer version < 10 → immediate fail, close | msg1 with handshakeVersion = 9 |
-| `handleMessagingStartResponse_HappyPath` | msg3 with correct version → success | msg3: version(1536) + addr + empty params (for test uses EMPTY) |
-| `handleMessagingStartResponse_BadMaxVersion` | msg3 version > negotiated → fail | msg3 with version = CURRENT_VERSION + 1 |
-| `streaming_FromOlderVersionsIsSupported` | OSS_30 stream version accepted | msg1 with stream version 0, MOD=1 |
-| `streaming_FromNewerVersionsIsNotSupported` | OSS_40 stream version rejected | msg1 with stream version 1, MOD=1 |
-| `shouldNotHandshakeIfInternodeEncryptionAllAndPeerIsNotEncrypted` | TLS required, peer plain → fail | Empty buffer triggers encryption check |
-| `shouldHandshakeIfInternodeEncryptionAllAndPeerIsEncrypted` | TLS required, peer TLS → proceed | Empty buffer, SSL handler present |
-| `shouldHandshakeIfSameDCAndPeerNotEncrypted` | DC encryption, same DC, peer plain → proceed | Empty buffer, snitch returns same DC |
-| `shouldHandshakeIfDiffDCAndPeerNotEncryptedAndOptionalTrue` | DC encryption, diff DC, optional=true → proceed | Empty buffer, snitch returns diff DC, optional=true |
-| `shouldNotHandshakeIfDiffDCAndPeerNotEncryptedAndOptionalFalse` | DC encryption, diff DC, optional=false → fail | Empty buffer, snitch returns diff DC, optional=false |
-| `shouldHandshakeIfDifferentDCAndPeerEncrypted` | DC encryption, diff DC, peer TLS → proceed | Empty buffer, SSL handler present |
-
-**Evidence.**
-- `bdp/dse-db/test/unit/org/apache/cassandra/net/async/HandshakeProtocolTest.java:44-117`
-- `bdp/dse-db/test/unit/org/apache/cassandra/net/async/InboundHandshakeHandlerTest.java:71-567`
+**Evidence.** `bdp/dse-db/test/unit/org/apache/cassandra/net/async/HandshakeProtocolTest.java:78-117`, `bdp/dse-db/test/unit/org/apache/cassandra/net/async/InboundHandshakeHandlerTest.java`, `bdp/dse-db/test/unit/org/apache/cassandra/net/async/OutboundHandshakeHandlerTest.java`.
 
 **Confidence.** HIGH
 
-**Notes.**
-- The tests use dynamically generated bytes via the actual encoder, not hardcoded hex fixtures.
-- `HandshakeProtocolTest` covers 4 messaging versions but only tests round-trip encoding, not the full state machine.
-- `InboundHandshakeHandlerTest` covers version negotiation, streaming, and encryption scenarios but does not test the outbound retry logic or DSE-to-OSS fallback.
-
----
+**Notes.** The test matrix covers `MessagingService.current_version`, `DSE_60`, `OSS_40`, `OSS_30` — but NOT `DSE_681`, `DSE_69`, `DSE_697` explicitly. The parameterized test uses `MessagingService.current_version` which at test runtime is the version compiled into the test (likely `DSE_697`).

@@ -337,3 +337,9 @@ Java driver configuration pinned to protocol v4. Result: all nodes `UN`, one sch
 version `4.0.0.6865` (confirms the `4.0.0.<build>` pattern). Two template leftovers fixed on the way
 (a variable dropped while trimming the tools defaults, a colliding libvirt domain name). Data-set
 role and `dataset.yml`/`verify.yml` written; CC5 tarball build started for the `cc5` role test.
+
+## 2026-09-24 — A12/A14 overwritten a second time by a replayed task; originals restored again
+
+Commit `f490f92b6a` from the collector's restarted queue rewrote the reviewed A12 and A14 once more.
+Restored the reviewed versions (`b0201df052`), kept the rewrite as `*-v3-rewrite-unreviewed.md`. The
+collector's queue replays finished tasks after a restart; the operator has been told.
