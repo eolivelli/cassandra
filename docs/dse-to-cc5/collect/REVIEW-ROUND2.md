@@ -199,3 +199,23 @@ All citations under `bdp/`. Accepted except Q21.02.
 | Q24.01 DDAC tarball (`:dse-db:distTar`) contains `DseState`, `ClusterVersionBarrier`, NodeSync, `NodesSystemViews`, publishes the same `DSE_GOSSIP_STATE`/`NET_VERSION 1536`/`RELEASE_VERSION 4.0.0.6925`, same `DSE_697` handshake; lacks `dse.yaml` loading, `DseSimpleSnitch`, `bin/dse`, Search/Graph/Analytics | ACCEPTED (cites `bdp/dse-db/build.gradle`, `bin/cassandra`) | A DDAC build is a valid stand-in for M1/M2 (handshake, gossip, reads/writes, schema, `nodes/` files). Full DSE is still needed for `dse.yaml` translation, `DseSimpleSnitch` DC naming, TDE key providers in `dse-core`, and the runbook rehearsal. Whether a DDAC build may be produced for our lab is a licensing question for the user, not for this review. |
 | Q24.02 released tarball URL pattern (`downloads.datastax.com/enterprise/dse-6.9.25.tar.gz`, account required); collector cannot provide binaries | ACCEPTED | Lab binaries are the user's responsibility (M0 prerequisite). |
 | Q24.03 `MessageSerializerTest` at `OSS_3014`: header round trips for gossip verbs, forwards, tracing, failure responses, partial data; `SINGLE_READ` request/response round trip with a digest equality check; repair skipped | ACCEPTED | Round-trip only; it does not validate against Apache bytes. Our lab captures remain the reference. |
+
+## A12/A14 rewrite (received 2026-09-24, commit `a3a3529272`) — NOT ACCEPTED
+
+Bob re-ran Q12 and Q14 after a restart and overwrote the reviewed answers. The rewrite is worse than
+the originals and contradicts facts settled by A19 and by our code:
+
+* Q12.01: first-message hex given as `CA 55 2D FA 06 FF 00 00` (0xFF in bits 16–23), contradicting
+  its own bit table (0xFF in bits 8–15) and HCD 1.2's decoder (requested version byte = 255). The
+  original `CA 55 2D FA 06 00 FF 00` is consistent with both.
+* Q12.03: claims a 4.0-style Initiate "breaks DSE's inbound handshake" and that DSE answers 12; A19
+  (read from `handleStart`) established that DSE answers its own version (1536) to version byte 110.
+* Q14.01: the "correction" paragraph now lists 17 = `NATIVE_TRANSPORT_PORT`, 19 = `STORAGE_PORT`,
+  contradicting the table above it and HCD-241's translation (15 native port, 17 storage port).
+* Q14.09: recommends publishing `NET_VERSION = 1536`, i.e. impersonating DSE 6.9.7, which would make
+  DSE open connections in its own dialect towards us. Rejected; decision stays `12`.
+
+Action: the reviewed originals (commit `b0201df052`) are restored as `A12-…` and `A14-…`; the
+rewrites are kept as `A12-v2-rewrite-unreviewed.md` and `A14-v2-rewrite-unreviewed.md` and are not
+used. Rule added to `AGENTS.md`: a reviewed answer file is never overwritten; corrections go into a
+new file (`A<nn>-v2-…`) that states what changed and why.

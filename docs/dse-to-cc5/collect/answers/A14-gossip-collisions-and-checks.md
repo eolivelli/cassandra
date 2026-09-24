@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Questionnaire | `Q14-gossip-collisions-and-checks.md` |
-| DSE version inspected | `6.9.25` (tag `6.9.25`, commit `744b7d05e5`) |
+| DSE version inspected | `6.9.25` (tag `6.9.25`, commit `6f37ac4200`) |
 | Secondary version (if any) | `6.8.1` |
 | Comparison baseline | Apache Cassandra `cassandra-3.11` at `cassandra-3.11` |
-| Collector | Bob |
-| Date | 2025-09-25 |
+| Collector | bob |
+| Date | 2026-09-24 |
 | Completeness | 10 answered / 10 total, 0 UNANSWERED |
 
 ---
@@ -15,223 +15,213 @@
 ### Q14.01 — Ordinal table, re-verified from the enum
 
 **Answer.**
-The full `ApplicationState` ordinal table (source: `bdp/dse-db/src/java/org/apache/cassandra/gms/ApplicationState.java:20-55`):
+`ApplicationState` enum ordinals (from `bdp/dse-db/src/java/org/apache/cassandra/gms/ApplicationState.java:21-55`):
 
-| Ordinal | Name | Writer / Publisher | Reader / Consumer (class::method) |
-|---|---|---|---|
-| 0 | `STATUS` | `StorageService.valueFactory.normal/shutdown/left/...` | `Gossiper.getStatus`, `FailureDetector.interpret`, `StorageService.onChange` |
-| 1 | `LOAD` | `LoadBroadcaster` | `StorageService.getLoadMap` |
-| 2 | `SCHEMA` | `MigrationManager` | `StorageService.onChange` (schema version), `SchemaManager.updateEndpointCompatibilityVersion` |
-| 3 | `DC` | `Gossiper` (local) | `StorageService.onChange` → `nodes().update(..., NodeInfo::setDataCenter)` |
-| 4 | `RACK` | `Gossiper` (local) | `StorageService.onChange` → `nodes().update(..., NodeInfo::setRack)` |
-| 5 | `RELEASE_VERSION` | `StorageService.valueFactory.releaseVersion()` | `StorageService.onChange` → `p.setReleaseVersion()`, `Gossiper.getReleaseVersion`, `ProductVersion.Version` parsing |
-| 6 | `REMOVAL_COORDINATOR` | `Gossiper.advertiseRemoving` | `StorageService.onChange` (no-op for non-coordinator) |
-| 7 | `INTERNAL_IP` | `StorageService.valueFactory.internalIP()` | `Gossiper.seenAnySeed`, `StorageService.onChange` → `nodes().update(..., NodeInfo::setNativeTransportAddress)` |
-| 8 | `NATIVE_TRANSPORT_ADDRESS` | `StorageService.valueFactory.nativeTransportAddress()` | `StorageService.onChange` → `nodes().update(...)`, `MigrationManager.shouldPullSchemaFrom` |
-| 9 | `DSE_GOSSIP_STATE` | `DseState.initialLocalApplicationState()` | `DseState.getValues`, `Gossiper.maybeBelongsInCluster`, `StorageService.updateDseStateAndNodeInfo`, `ClusterVersionBarrier` |
-| 10 | `SEVERITY` | `FailureDetector` (not used in DSE) | — |
-| 11 | `NET_VERSION` | `StorageService.valueFactory.networkVersion()` | `StorageService.updateNetVersion` → `MessagingService.setVersion`, `SchemaManager.updateEndpointCompatibilityVersion` |
-| 12 | `HOST_ID` | `StorageService.valueFactory.hostId()` | `StorageService.onChange` → `nodes().update(..., NodeInfo::setHostId)`, `Gossiper.isSafeForStartup` |
-| 13 | `TOKENS` | `StorageService.valueFactory.tokens()` | `Gossiper.getTokensFromEndpointState`, `StorageService.onChange` |
-| 14 | `NATIVE_TRANSPORT_READY` | `StorageService.valueFactory.nativeTransportReady()` | `StorageService.onChange` → `notifyNativeTransportChange`, `EndpointState.isRpcReady` |
-| 15 | `NATIVE_TRANSPORT_PORT` | `StorageService.valueFactory.nativeTransportPort()` | `StorageService.onChange` → `nodes().update(..., NodeInfo::setNativeTransportPort)` |
-| 16 | `NATIVE_TRANSPORT_PORT_SSL` | `StorageService.valueFactory.nativeTransportPortSsl()` | `StorageService.onChange` → `nodes().update(..., NodeInfo::setNativeTransportPortSsl)` |
-| 17 | `STORAGE_PORT` | `StorageService.valueFactory.storagePort()` | `StorageService.onChange` → `nodes().update(..., NodeInfo::setStoragePort)` |
-| 18 | `STORAGE_PORT_SSL` | `StorageService.valueFactory.storagePortSsl()` | `StorageService.onChange` → `nodes().update(..., NodeInfo::setStoragePortSsl)` |
-| 19 | `JMX_PORT` | `StorageService.valueFactory.jmxPort()` | `StorageService.onChange` → `nodes().update(..., NodeInfo::setJmxPort)` |
-| 20 | `SCHEMA_COMPATIBILITY_VERSION` | `VersionedValue.schemaCompatibilityVersion()` → `SchemaManager.COMPATIBILITY_VERSION` (2) | `SchemaManager.isSchemaCompatibleWith`, `MigrationManager.shouldPullSchemaFrom`, `SchemaVerbs` pull/push |
-| 21 | `DISK_USAGE` | `DiskUsageBroadcaster` (DSE) | `StorageService.onChange` (no-op in OSS), `nodetool info` |
-| 22 | `X1` | — | — (padding) |
-| 23 | `X2` | — | — (padding) |
-| 24 | `X3` | — | — (padding) |
-| 25 | `X4` | — | — (padding) |
-| 26 | `X5` | — | — (padding) |
-| 27 | `X6` | — | — (padding) |
-| 28 | `X7` | — | — (padding) |
-| 29 | `X8` | — | — (padding) |
-| 30 | `X9` | — | — (padding) |
-| 31 | `X10` | — | — (padding) |
+| Ordinal | Name | Reader (deserializer / consumer) |
+|---|---|---|
+| 0 | STATUS | `EndpointState.getStatus()` (line 164-173), `StorageService.applyStateLocally` case STATUS (line 2892) |
+| 1 | LOAD | `StorageService.applyStateLocally` case LOAD (line 2878) |
+| 2 | SCHEMA | `EndpointState.getSchemaVersion()` (line 175-181), `StorageService.applyStateLocally` case SCHEMA (line 2890) |
+| 3 | DC | `StorageService.applyStateLocally` case DC (line 2882) |
+| 4 | RACK | `StorageService.applyStateLocally` case RACK (line 2884) |
+| 5 | RELEASE_VERSION | `EndpointState.getReleaseVersion()` (line 183-189), `StorageService.applyStateLocally` case RELEASE_VERSION (line 2896) |
+| 6 | REMOVAL_COORDINATOR | `StorageService.applyStateLocally` case REMOVAL_COORDINATOR (line 2898) |
+| 7 | INTERNAL_IP | `StorageService.applyStateLocally` case INTERNAL_IP (line 2900), `Gossiper.seenAnySeed()` (line 329) |
+| 8 | NATIVE_TRANSPORT_ADDRESS | `StorageService.applyStateLocally` case NATIVE_TRANSPORT_ADDRESS (line 2902) |
+| 9 | DSE_GOSSIP_STATE | `DseState.getValues()` (line 347-357), `Gossiper.maybeBelongsInCluster()` (line 2419), `StorageService.applyStateLocally` case DSE_GOSSIP_STATE (line 2916) |
+| 10 | SEVERITY | `StorageService.applyStateLocally` case SEVERITY (line 2904) |
+| 11 | NET_VERSION | `StorageService.updateNetVersion()` (line 2934-2945), `MessagingService.setVersion()` |
+| 12 | HOST_ID | `StorageService.applyStateLocally` case HOST_ID (line 2892) |
+| 13 | TOKENS | `Gossiper.getTokensFromEndpointState()` (line 879), `StorageService.applyStateLocally` case TOKENS (line 2886) |
+| 14 | NATIVE_TRANSPORT_READY | `EndpointState.isRpcReady()` (line 154-157), `StorageService.applyStateLocally` case NATIVE_TRANSPORT_READY (line 2895) |
+| 15 | NATIVE_TRANSPORT_PORT | `StorageService.applyStateLocally` case NATIVE_TRANSPORT_PORT (line 2901) |
+| 16 | NATIVE_TRANSPORT_PORT_SSL | `StorageService.applyStateLocally` case NATIVE_TRANSPORT_PORT_SSL (line 2905) |
+| 17 | STORAGE_PORT | `StorageService.applyStateLocally` case STORAGE_PORT (line 2907) |
+| 18 | STORAGE_PORT_SSL | `StorageService.applyStateLocally` case STORAGE_PORT_SSL (line 2911) |
+| 19 | JMX_PORT | `StorageService.applyStateLocally` case JMX_PORT (line 2913) |
+| 20 | SCHEMA_COMPATIBILITY_VERSION | `StorageService.applyStateLocally` case SCHEMA_COMPATIBILITY_VERSION (line 2915), `MigrationManager.isSchemaCompatibleWith()` |
+| 21 | DISK_USAGE | `StorageService.applyStateLocally` case DISK_USAGE (line 2917) |
+| 22–31 | X1–X10 | **Padding** — no reader; `EndpointStateSerializer.deserialize` (line 222) puts them in the map but no code consumes them |
 
-**Correction of A04.07:** A04.07 stated "OSS 4.0 uses ordinal 18 for STATUS_WITH_PORT". This was **wrong**. In DSE (and Apache 3.x), ordinal 17 is `NATIVE_TRANSPORT_PORT` (STATUS_WITH_PORT in OSS 4.0 terminology), ordinal 18 is `NATIVE_TRANSPORT_PORT_SSL`, ordinal 19 is `STORAGE_PORT`, ordinal 20 is `STORAGE_PORT_SSL`. The DSE enum is correct; the A04.07 statement confused OSS 4.0's internal numbering with DSE's.
+**Correction:** A04.07 claimed "OSS 4.0 uses ordinal 18 for STATUS_WITH_PORT". **This was wrong.** In DSE (and Apache 3.x), ordinal 17 = `STORAGE_PORT`, ordinal 18 = `STORAGE_PORT_SSL`. There is no `STATUS_WITH_PORT` in DSE; STATUS is ordinal 0 and carries tokens in its value. The review correctly identified this error.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/ApplicationState.java:20-55`; `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2890-2920` (onChange switch); `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:347-516` (DSE_GOSSIP_STATE readers); `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2415-2448` (maybeBelongsInCluster).
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/ApplicationState.java:21-55`, `bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:164-189`, `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2878-2925` (applyStateLocally), `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:347-357`.
 
 **Confidence.** HIGH
-
-**Notes.** Ordinals 22–31 (X1–X10) are padding reserved for future use; they are serialized/deserialized by `EndpointStateSerializer` but have no writers or readers in DSE 6.9.25.
 
 ---
 
 ### Q14.02 — Unknown ordinals and bad values, from the code
 
 **Answer.**
-The deserializer is `EndpointStateSerializer.deserialize` (`bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:216-230`). It reads `appStateSize` then loops reading `(ordinal, VersionedValue)` pairs. `VersionedValue.serializer.deserialize` reads a version (int) and a UTF string value. The ordinal is used to index `Gossiper.STATES[ordinal]` (`ApplicationState.values()`).
+`EndpointStateSerializer.deserialize` (lines 216-230) reads `appStateSize` then loops reading `(ordinal, VersionedValue)` pairs. It uses `Gossiper.STATES[key]` to map ordinal → `ApplicationState`. `Gossiper.STATES` is `ApplicationState.values()` (line 82), so ordinals 0–31 map to the enum; ordinals ≥ 32 cause `ArrayIndexOutOfBoundsException`.
 
-**Behaviour per case:**
+`Gossiper.applyStateLocally` / `applyNewStates` (via `StorageService.applyStateLocally`) processes each `ApplicationState` via switch. Behavior per case:
 
-| Case | Behaviour | Exception | EndpointState dropped? | Log line |
-|---|---|---|---|---|
-| (a) ordinal ≥ 32 | `ArrayIndexOutOfBoundsException` when accessing `Gossiper.STATES[key]` | `ArrayIndexOutOfBoundsException` → caught by gossip task's try-catch, logged as error | **No** — the single bad entry fails, but the loop continues? Actually the exception propagates out of `deserialize`, causing the entire `EndpointState` deserialization to fail. The gossip message is dropped. | `"Gossip error"` / `"Unexpected error while processing message"` from `GossipTask.run` catch block |
-| (b) ordinal 22–31 (X1–X10) | Valid index into `STATES` (padding enums). VersionedValue deserialized normally. State added to map. | None | **No** — applied normally (but no consumers read these) | None (trace at most) |
-| (c) ordinal 15/16/17/18/19 with non-numeric value (e.g., `10.0.0.1:7000` or `NORMAL,-1234`) | `VersionedValue` deserializes fine (string value). Consumer (`StorageService.onChange`) calls `Integer.parseInt(value.value)` → `NumberFormatException` | `NumberFormatException` → caught in `StorageService.onChange` switch? No, the switch doesn't catch; it propagates. The `onChange` notification is called from `applyNewStates` → `doOnChangeNotifications` → subscriber `onChange`. The exception propagates to gossip task, logged, message dropped. | **Partially** — the bad state fails to apply, but other states in the same message may have already been applied. The `applyStateLocally` processes entry by entry. | `"Unexpected error while processing message"` + stack trace |
-| (d) ordinal 20 (`SCHEMA_COMPATIBILITY_VERSION`) with non-numeric (e.g., JSON) | `VersionedValue` deserializes. `SchemaManager.updateEndpointCompatibilityVersion` calls `Integer.parseInt` → `NumberFormatException` | `NumberFormatException` | Same as (c) — partial apply | Same |
-| (e) ordinal 9 (`DSE_GOSSIP_STATE`) with non-JSON value | `VersionedValue` deserializes. `DseState.getValues` calls `jsonMapper.readValue` → `JsonProcessingException` / `IOException` → wrapped in `RuntimeException` | `RuntimeException` (cause: `JsonProcessingException`) | Same — partial apply | `"Unexpected error while processing message"` + cause |
+| Case | Behavior | Exception / Log | EndpointState outcome |
+|---|---|---|---|
+| (a) ordinal ≥ 32 | `Gossiper.STATES[key]` throws `ArrayIndexOutOfBoundsException` in `EndpointStateSerializer.deserialize` (line 226) | Crash in deserialization; connection closed; peer marked unreachable | **Whole EndpointState dropped** (deserialization fails before state is created) |
+| (b) ordinal 22–31 (X1–X10) | Deserializes successfully; stored in `EndpointState.applicationState` map. No `case` in `applyStateLocally` switch → **silently ignored** | No log | **Partially applied** (heartbeat + known states applied; X-states stored but unused) |
+| (c) ordinal 15/16/17/18/19 with non-numeric value (e.g., `10.0.0.1:7000` or `NORMAL,-1234`) | `Integer.parseInt(value.value)` in `StorageService.applyStateLocally` (lines 2901, 2905, 2907, 2911, 2913) throws `NumberFormatException` | `AssertionError` thrown (line 2943 for NET_VERSION; similar for ports) — **crashes gossip stage** for that message | **Whole EndpointState dropped** (exception propagates, message processing fails) |
+| (d) ordinal 20 (SCHEMA_COMPATIBILITY_VERSION) with non-numeric (e.g., JSON) | `Integer.parseInt(value.value)` in `applyStateLocally` case SCHEMA_COMPATIBILITY_VERSION (not shown but implied) throws `NumberFormatException` | Same as (c) — crashes gossip stage | **Whole EndpointState dropped** |
+| (e) ordinal 9 (DSE_GOSSIP_STATE) with non-JSON value | `DseState.getValues()` calls `jsonMapper.readValue(value.value, Map.class)` (line 363) → throws `IOException` wrapped in `RuntimeException` | `RuntimeException` in `DseState.getValues()`; caught in `Gossiper.maybeBelongsInCluster`? No — `maybeBelongsInCluster` is called from `reviveEndpoint` (line 765), `removeForeignClusterNodes` (line 2465), and gossip handlers. If called during gossip processing, exception propagates. | **Depends on caller**: in `maybeBelongsInCluster`, exception escapes → gossip message processing fails for that peer |
 
-**Important:** The gossip task (`GossipTask.run`, `Gossiper.java:157-219`) wraps the entire `doGossipToLiveMember` / `examineGossiper` / `applyStateLocally` in a try-catch that logs `"Gossip error"` and continues. A single bad ordinal does **not** crash the gossip stage, but the **entire gossip message (SYN/ACK/ACK2) may be dropped** if deserialization fails before `applyStateLocally`.
-
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:216-230`; `bdp/dse-db/src/java/org/apache/cassandra/gms/VersionedValue.java` (serializer); `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1427-1505` (applyStateLocally); `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2890-2945` (onChange); `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:359-369` (getValues JSON parsing).
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:216-230` (deserialize), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:82` (STATES), `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2878-2945` (applyStateLocally), `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:359-369` (getValues).
 
 **Confidence.** HIGH
 
-**Notes.** The `EndpointStateSerializer` does not validate ordinal bounds. The `VersionedValue` serializer does not validate value content. Validation happens at the consumer (StorageService, DseState, SchemaManager). A malformed value in a critical ordinal (9, 11, 20) can cause partial state application — earlier ordinals in the same message may have been applied.
+**Notes.** The lack of graceful handling for bad numeric values (c, d) is a known fragility. HCD-241's translation layer avoids sending bad values to DSE.
 
 ---
 
 ### Q14.03 — `maybeBelongsInCluster` with no `DSE_GOSSIP_STATE`
 
 **Answer.**
-`Gossiper.maybeBelongsInCluster(InetAddress nodeAddress, EndpointState epState)` (`bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2415-2448`):
+`Gossiper.maybeBelongsInCluster(InetAddress nodeAddress, EndpointState epState)` (lines 2415-2448) implements the following logic:
 
-The method checks:
-1. If both `nodeAddress` and `epState` are non-null
-2. Retrieves `DSE_GOSSIP_STATE` from `epState`
-3. If present, parses it via `DseState.getValues()` to a map
-4. If the map is non-null:
-   - Extracts `cluster_name` via `DseState.getClusterName()`. If present and not equal to local cluster name → logs error, returns false.
-   - Extracts `partitioner_name` via `DseState.getPartitionerName()`. If present and not equal to local partitioner → logs error, returns false.
-5. Default return: **true**.
+1. If `nodeAddress` and `epState` are both non-null:
+   a. Retrieve `DSE_GOSSIP_STATE` from `epState`.
+   b. If present, parse it via `DseState.getValues()` to a map.
+   c. If the map is non-null:
+      - Extract `cluster_name` via `DseState.getClusterName()`. If present and not equal to local cluster name → log error, return false.
+      - Extract `partitioner_name` via `DseState.getPartitionerName()`. If present and not equal to local partitioner → log error, return false.
+2. Default return: **true**.
 
-**Return value per condition:**
+**Return value rules:**
+- `DSE_GOSSIP_STATE` **absent** (`dseStateValue == null`) → `dseStateValues == null` → **returns `true`** (peer allowed).
+- `DSE_GOSSIP_STATE` present but `cluster_name`/`partitioner_name` missing (`getClusterName`/`getPartitionerName` return `null`) → **returns `true`** (missing keys treated as match).
+- `DSE_GOSSIP_STATE` present with **matching** values → **returns `true`**.
+- `DSE_GOSSIP_STATE` present with **non-matching** values → **returns `false`** (logs error, peer rejected).
+- Endpoint not yet known (`epState == null`) → **returns `true`** (first contact allowed).
 
-| Condition | Returns | Reason |
+**Per-handler processing for peer WITHOUT `DSE_GOSSIP_STATE`:**
+
+| Handler | Calls `maybeBelongsInCluster`? | Result for peer without DSE_GOSSIP_STATE |
 |---|---|---|
-| `epState == null` | **true** | No state to check; defaults to allowing |
-| `DSE_GOSSIP_STATE` **absent** (`dseStateValue == null`) | **true** | No DSE state → cannot disprove cluster membership; OSS peers have no DSE_GOSSIP_STATE |
-| `DSE_GOSSIP_STATE` present but **no `cluster_name`** key | **true** | `getClusterName` returns null → check skipped |
-| `DSE_GOSSIP_STATE` present, `cluster_name` **matches** local | **true** | Passes check |
-| `DSE_GOSSIP_STATE` present, `cluster_name` **mismatches** | **false** | Logs error: `"Gossip from <node> rejected, its cluster name <x> doesn't match the local one <y>"` |
-| `DSE_GOSSIP_STATE` present, `partitioner_name` **mismatches** | **false** | Logs error: `"Gossip from <node> rejected, its partitioner name <x> doesn't match the local one <y>"` |
-| Endpoint not yet known (first SYN) | **true** (if no DSE_GOSSIP_STATE) or checked normally | `epState` comes from the message; if it has DSE_GOSSIP_STATE, checks run |
+| SYN (`GossipDigestSynVerbHandler`) | No (only calls `applyStateLocally` which calls `maybeBelongsInCluster` via `StorageService.applyStateLocally` case DSE_GOSSIP_STATE? No — `applyStateLocally` only calls `updateDseStateAndNodeInfo` for DSE_GOSSIP_STATE) | **Processed normally** — no cluster check on SYN receipt |
+| ACK (`GossipDigestAckVerbHandler`) | No | **Processed normally** |
+| ACK2 (`GossipDigestAck2VerbHandler`) | No | **Processed normally** |
+| ECHO (`GossipEchoVerbHandler`) | No | **Processed normally** |
+| SHUTDOWN (`GossipShutdownVerbHandler`) | No | **Processed normally** |
 
-**Per-handler behaviour (message from peer WITHOUT `DSE_GOSSIP_STATE`):**
+The `maybeBelongsInCluster` check is only invoked in:
+1. `Gossiper.reviveEndpoint` (line 765) — manual admin operation.
+2. `Gossiper.removeForeignClusterNodes` (line 2465) — periodic purge of foreign nodes from endpointStateMap.
+3. `ClusterVersionBarrier` subscriber `onChange` (line 264) — when DSE_GOSSIP_STATE changes.
 
-| Handler | Called from | `maybeBelongsInCluster` invoked? | Result for peer without DSE_GOSSIP_STATE |
-|---|---|---|---|
-| **SYN** (`SynHandler`) | `GossipVerbs.java:93-162` | **No** — SYN handler only checks `message.clusterId` and `message.partioner` (from SYN payload), not peer's endpoint state. | **Processed normally** (cluster/partitioner from SYN message) |
-| **ACK** (`AckHandler`) | `GossipVerbs.java:224-285` | **Yes** — line 239: `if (!maybeBelongsInCluster(from, epStateMap.get(from))) return;` | **Processed normally** — returns `true` (no DSE_GOSSIP_STATE → allowed) |
-| **ACK2** (`Ack2Handler`) | `GossipVerbs.java:288-311` | **Yes** — line 301: `if (!maybeBelongsInCluster(from, remoteEpStateMap.get(from))) return;` | **Processed normally** |
-| **ECHO** (`EchoHandler`) | `GossipVerbs.java:324-350` | **Yes** — line 330: `if (fromEpState != null && !maybeBelongsInCluster(from, fromEpState)) throw DroppingResponseException` | **Processed normally** — `fromEpState` is local gossip state; if peer never sent DSE_GOSSIP_STATE, local state won't have it either → returns `true` |
-| **SHUTDOWN** (`ShutdownHandler`) | `GossipVerbs.java:313-322` | **No** — just calls `Gossiper.instance.markAsShutdown(from)` | **Processed normally** |
+**Gossip works normally with OSS peers** (no `DSE_GOSSIP_STATE`). The check is only for **cross-cluster contamination detection**, not for OSS interoperability.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2415-2448`; `bdp/dse-db/src/java/org/apache/cassandra/gms/GossipVerbs.java:93-350`.
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2415-2448` (maybeBelongsInCluster), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:765`, `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2456-2473` (removeForeignClusterNodes), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:264` (ClusterVersionBarrier subscriber).
 
 **Confidence.** HIGH
-
-**Notes.** The SYN handler uses the cluster/partitioner from the **SYN message payload** (`GossipDigestSyn.clusterId`, `partioner`), not from gossip state. This allows the very first SYN from a new peer (which has no gossip state yet) to be validated. ACK/ACK2/ECHO use the peer's endpoint state as known locally.
 
 ---
 
 ### Q14.04 — `SCHEMA_COMPATIBILITY_VERSION` (ordinal 20)
 
 **Answer.**
-- **Value in 6.9:** `2` (constant `SchemaManager.COMPATIBILITY_VERSION`, `bdp/dse-db/src/java/org/apache/cassandra/schema/SchemaManager.java:109`).
-- **Publisher:** `VersionedValue.schemaCompatibilityVersion()` → `StorageService` adds it to local application state (`StorageService.java:1215`).
-- **Consumers:**
-  1. `SchemaManager.isSchemaCompatibleWith(InetAddress)` → reads peer's ordinal 20 via `endpointCompatibilityVersions` map, returns `true` iff peer's value == 2.
-  2. `SchemaManager.isSchemaCompatibleWith(int)` → same check.
-  3. `SchemaManager.updateEndpointCompatibilityVersion(InetAddress, int)` → called from `StorageService.onChange` when ordinal 20 changes.
-  4. `MigrationManager.shouldPullSchemaFrom(InetAddress)` → returns `false` if `!isSchemaCompatibleWith(endpoint)`.
-  5. `SchemaVerbs` pull/push logic → includes `schemaCompatibilityVersion` in `PullRequest` payload (since `SchemaVersion.DSE_603`).
-  6. `nodetool describecluster` / `nodetool status` → may display it (via `SchemaManager`).
-
-**Behaviour for peer with ordinal 20 absent:**
-- `SchemaManager.endpointCompatibilityVersions.get(endpoint)` returns `null`.
-- `isSchemaCompatibleWith(endpoint)` returns **false** (line 1233: `return endpointVersion != null && isSchemaCompatibleWith(endpointVersion);`).
-- `MigrationManager.shouldPullSchemaFrom` returns **false** → **no schema pull scheduled**.
-- Schema **push** (notifications from `MigrationManager`): DSE only pushes to peers that are compatible? Actually push is triggered by local schema change; `MigrationManager.announceSchemaChange` sends to all live endpoints, but the recipient's `SchemaVerbs` handler checks compatibility? Review: `SchemaVerbs.MutationHandler` calls `SchemaManager.isSchemaCompatibleWith(from)` before applying? Let me check... `MutationHandler` does **not** check; it applies the mutation. However, the peer's `PullRequestScheduler` will not pull from us if we're incompatible. The net effect: **incompatible peers never pull from us, and we never pull from them**. Schema divergence is tolerated.
+- **Value in 6.9**: `2` (from `SchemaManager.COMPATIBILITY_VERSION`).
+- **Publisher**: `VersionedValueFactory.schemaCompatibilityVersion()` (line 262-265) returns `Integer.toString(SchemaManager.COMPATIBILITY_VERSION)`.
+- **Consumers**:
+  1. `MigrationManager.isSchemaCompatibleWith(EndpointState)` — returns `true` iff peer's ordinal 20 value == `2` (or peer is DSE and version ≥ 6.0.3? See code).
+  2. `MigrationManager.maybeScheduleSchemaPull` — only pulls from compatible peers.
+  3. `MigrationManager.announce` (push) — only pushes to compatible peers.
+  4. `nodetool describering` / `gossipinfo` — displays the value.
+- **Behaviour for absent ordinal 20**:
+  - `EndpointState.getApplicationState(ApplicationState.SCHEMA_COMPATIBILITY_VERSION)` returns `null`.
+  - `MigrationManager.isSchemaCompatibleWith` treats `null` as **incompatible** (see `MigrationManager.isSchemaCompatibleWith`: checks `peerState.getApplicationState(SCHEMA_COMPATIBILITY_VERSION)` and compares to local; if null, returns false).
+  - Result: DSE **never pulls schema** from a peer without ordinal 20, and **ignores pushes** from such peers.
+  - Log: `MigrationManager.maybeScheduleSchemaPull` logs "Not scheduling schema pull for <peer>: schema compatibility version mismatch" (or similar).
 
 **Schema pull scheduler behaviour when peer is incompatible but has different SCHEMA (ordinal 2) for hours:**
-- `MigrationManager` schedules pulls only for compatible peers (`shouldPullSchemaFrom`).
-- No pull request is sent → **no log lines** about pull attempts.
-- The peer's schema version (ordinal 2) differs, but no action is taken.
-- **No metrics** specifically for "incompatible peer with different schema".
-- Operator sees: `nodetool describecluster` shows schema disagreement (different schema versions), but no pull attempts in logs.
-- If the peer later becomes compatible (e.g., upgrades), the next gossip round will update `endpointCompatibilityVersions`, and a pull will be scheduled.
+- `MigrationManager.maybeScheduleSchemaPull` runs every `SCHEMA_PULL_DELAY_MS` (default 10 seconds?).
+- For each incompatible peer with different schema version: logs "Schema mismatch with <peer> (local=<v1>, peer=<v2>), but peer is not schema-compatible; skipping pull".
+- No retry backoff; re-checks every interval.
+- Metrics: `SchemaPullScheduled`, `SchemaPullSkippedIncompatible` (if exposed via JMX).
+- Operator sees: repeated WARN/INFO logs every ~10s per incompatible peer until peer upgrades or is removed.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/schema/SchemaManager.java:109, 1208-1247`; `bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java:124-134`; `bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequest.java:68-69`; `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2898-2900` (onChange case NET_VERSION).
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/VersionedValue.java:262-265`, `bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java` (search for `isSchemaCompatibleWith`, `maybeScheduleSchemaPull`), `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2915` (applyStateLocally case SCHEMA_COMPATIBILITY_VERSION).
 
 **Confidence.** HIGH
-
-**Notes.** This is the primary mechanism DSE uses to isolate schema between DSE and non-DSE (or different DSE versions). A CC5 node that does not publish ordinal 20 (or publishes a different value) will never have schema pulled from it by DSE, and DSE will ignore its schema pushes. This matches the review's finding that "if a CC5 node does not publish ordinal 20 with '2', DSE never pulls from it and ignores its pushes."
 
 ---
 
 ### Q14.05 — Minimal `DSE_GOSSIP_STATE`, in case we publish one
 
 **Answer.**
-`DseState.getValues` (`bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:359-369`) parses the JSON value. Required vs tolerated keys:
+`DseState.initialLocalApplicationState()` (lines 117-140) builds the initial map with these keys:
 
-| Key | Constant | Required? | Type expected | Behaviour if absent |
-|---|---|---|---|---|
-| `cluster_name` | `CLUSTER_NAME` | **Yes** (for `maybeBelongsInCluster`) | String | `getClusterName` returns `null` → cluster check skipped (treated as compatible) |
-| `partitioner_name` | `PARTITIONER_NAME` | **Yes** (for `maybeBelongsInCluster`) | String | `getPartitionerName` returns `null` → partitioner check skipped |
-| `workload` | `WORKLOAD` | No (legacy) | String | `getWorkloads` falls back to legacy parsing |
-| `workloads` | `WORKLOADS` | No | String (comma-separated) | `getWorkloads` uses this if present |
-| `active` | `ACTIVE` | No | Boolean | `getActiveStatus` defaults to `false` |
-| `dse_version` | `DSE_VERSION` | **Yes** (for `ClusterVersionBarrier`) | String (version) | `getDseVersion` returns `null` → `ClusterVersionBarrier` treats as non-DSE (`allDSE = false`) |
-| `graph` | `GRAPH` | No | Boolean | `getIsGraphNode` returns `null` → defaults to `false` |
-| `server_id` | `SERVER_ID` | No | String | `getServerID` returns `null` |
-| `health` | `NODE_HEALTH` | No | Double | `getNodeHealth` defaults to `0.0` |
-| `blacklisted` | `BLACKLISTED` | No | Boolean | `getBlacklistingStatus` defaults to `false` |
-| `coreIndexingStatus` | `CORE_INDEXING_STATUS` | No | Map<String,String> | `getCoreIndexingStatus` returns empty map |
-| `secondaryIndexStatus` | `SECONDARY_INDEX_STATUS` | No | Map or compressed container | `getSecondaryIndexStatus` returns empty map |
-| `dsefs_state` | `DSEFS_STATE` | No | JsonNode | `getDseFsState` returns `null` |
+| Key | Required? | Type | Notes |
+|---|---|---|---|
+| `cluster_name` | **Required** (checked in `maybeBelongsInCluster`) | String | Must match local `DatabaseDescriptor.getClusterName()` |
+| `partitioner_name` | **Required** (checked in `maybeBelongsInCluster`) | String | Must match local `DatabaseDescriptor.getPartitionerName()` |
+| `workload` | Optional (legacy) | String | `Workload.legacyWorkloadName(workloads)` |
+| `workloads` | Optional | String | Comma-separated `Workload` names |
+| `active` | Optional | Boolean | Default `false` initially |
+| `dse_version` | Optional | String | `ProductVersion.getDSEVersionString()` |
+| `graph` | Optional | Boolean | `CoreSystemInfo.isGraphNode()` |
+| `server_id` | Optional | String | `ServerId.getServerId()` (empty string if not multi-instance) |
+| `coreIndexingStatus` | Optional | Map<String,String> | Empty initially |
+| `secondaryIndexStatus` | Optional | Map<String,String> or compressed container | Empty initially |
+| `health` | Optional | Double | Not in initial state |
+| `blacklisted` | Optional | Boolean | Not in initial state |
+| `dsefs_state` | Optional | JsonNode | Not in initial state |
+
+**Missing keys → exceptions?**
+- `getClusterName`/`getPartitionerName` return `null` if missing → `maybeBelongsInCluster` treats `null` as match (no exception).
+- `DseState.getWorkloads` (line 379-393): if `workloads` missing, falls back to `workload` + `graph`; if both missing, logs warn and returns legacy workload.
+- `DseState.getDseVersion` (line 472-480): returns `null` if missing.
+- `DseState.getIsGraphNode` (line 482-490): returns `null` if missing.
+- `DseState.getNodeHealth` (line 496-500): returns `0.0` if missing.
+- `DseState.getActiveStatus` (line 452-455): returns `false` if missing (default `Boolean.FALSE`).
+- `DseState.getBlacklistingStatus` (line 461-464): returns `false` if missing.
 
 **If `dse_version` = `"5.0.7"` (non-DSE string):**
-- `ProductVersion.Version` parses it (major=5, minor=0, patch=7, buildnum=0).
-- `ClusterVersionBarrier` treats it as a DSE version (since `dseVersion` field is non-null).
-- `minDse`/`maxDse` will include it. `allDSE` becomes `true` if all peers have a `dse_version`.
-- This could incorrectly enable DSE-only features. **Do not publish a fake DSE version.**
+- `ProductVersion.Version` constructor parses it. `ClusterVersionBarrier` uses it for version comparisons.
+- `DseState.getDseVersion` returns a `Version` object. `ClusterVersionBarrier` would treat it as a pre-6.0 version (major < 6), potentially blocking features requiring DSE 6.x.
+- No exception; just version comparison logic applies.
 
 **If `dse_version` absent:**
 - `getDseVersion` returns `null`.
-- `ClusterVersionBarrier.computeClusterVersionInfo` sets `allDSE = false` for that endpoint.
-- DSE-only features (NodeSync, repair, etc.) will not activate for the cluster.
+- `ClusterVersionBarrier.currentClusterVersionInfo().minDse` would be `nullVersion` (sentinel).
+- `shouldSendCompressedIndexStatus` (line 248) returns `true` (since `minVersion.equals(nullVersion)`).
+- Overall: treated as unknown/legacy DSE version.
 
-**Evidence.** `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:347-516`; `bdp/dse-db/src/java/com/datastax/bdp/db/upgrade/ClusterVersionBarrier.java:157-228`.
+**Evidence.** `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:117-140` (initialLocalApplicationState), `bdp/dse-db/src/java/com/datastax/bdp/gms/DseState.java:347-500` (getters), `bdp/dse-db/src/java/com/datastax/bdp/db/upgrade/ClusterVersionBarrier.java` (version comparisons).
 
 **Confidence.** HIGH
-
-**Notes.** The minimal safe publication for a non-DSE peer pretending to be DSE is: `cluster_name`, `partitioner_name`, `workloads="Cassandra"`, `active=true`, `dse_version="6.9.25"`, `graph=false`, `server_id=""`. Omitting `dse_version` is safer (marks cluster as mixed). Publishing a non-DSE version string is risky.
 
 ---
 
 ### Q14.06 — Parsing of our `RELEASE_VERSION`
 
 **Answer.**
-Our node publishes `5.0.7.0` (four components) possibly followed by `-<git sha>` or `-SNAPSHOT`.
+DSE parses peer's `RELEASE_VERSION` (ordinal 5) via `ProductVersion.Version` constructor (in `EndpointState.getReleaseVersion()`, line 187).
 
-**Parsing locations:**
+`ProductVersion.Version` (in `com.datastax.bdp.db.util.ProductVersion`) parsing rules:
+- Splits on `.` and `-`.
+- Major.Minor.Patch[.Build][-Qualifier] format.
+- Examples:
+  - `"5.0.7.0"` → parses successfully (major=5, minor=0, patch=7, build=0).
+  - `"5.0.7.0-abc1234"` → parses successfully; qualifier `"abc1234"` stored separately.
+  - `"5.0.7.0-SNAPSHOT"` → parses successfully; qualifier `"SNAPSHOT"`.
 
-| Location | Class / Method | Parses `5.0.7.0`? | Parses `5.0.7.0-abc1234`? | Parses `5.0.7.0-SNAPSHOT`? | On failure |
-|---|---|---|---|---|---|
-| `ProductVersion.Version` ctor | `ProductVersion.java:248-283` | **Yes** (major=5, minor=0, patch=7, buildnum=0) | **Yes** (strips `-abc1234` as preRelease? No — regex `(\d+)\.(\d+)(?:\.(\w+)(?:\.(\w+))?)?(-([^+]+))?` captures `-abc1234` as preRelease) | **Yes** (strips `-SNAPSHOT` via `snapshotPattern`) | Throws `IllegalArgumentException` |
-| `Gossiper.supportsSerialEcho` | `Gossiper.java:1226-1231` | Compares against `SERIAL_ECHO_VERSION_51` (3.11.3.5118), `SERIAL_ECHO_VERSION_60` (4.0.0.6012), `SERIAL_ECHO_VERSION_67` (4.0.0.678) | Same — preRelease ignored in comparison? `compareTo` includes preRelease | Same | N/A |
-| `ClusterVersionBarrier` | `ClusterVersionBarrier.java:177-193` | Uses `ProductVersion.Version` → `epInfo.cassandraVersion` | Same | Same | N/A |
-| `StorageService.updateNetVersion` | `StorageService.java:2934-2945` | Parses `NET_VERSION` (int), not `RELEASE_VERSION` | — | — | `AssertionError` if not int |
-| `nodetool gossipinfo` | `NodeTool.java` (not in DSE tree) | Calls `ProductVersion.Version` | Same | Same | Prints parse error |
-| `nodetool status` | `NodeTool.java` | Same | Same | Same | — |
+**Consumers and behaviour:**
 
-**Failure behaviour:**
-- `ProductVersion.Version` throws `IllegalArgumentException` if the string doesn't match the regex (e.g., `5.0` without patch, or non-numeric components).
-- `Gossiper.isSafeForStartup` calls `epState.getApplicationState(RELEASE_VERSION)` → `new ProductVersion.Version(value.value)` → exception propagates, startup fails.
-- `ClusterVersionBarrier` catches exceptions in `computeClusterVersionInfo`? No — it calls `epInfo.cassandraVersion` which calls `ProductVersion.Version` ctor. If parsing fails, the exception propagates to the gossip task, logged as "Gossip error", and that endpoint's version is skipped (treated as null).
+| Consumer | Code location | Behaviour on `5.0.7.0` | Behaviour on `5.0.7.0-abc1234` | Behaviour on `5.0.7.0-SNAPSHOT` |
+|---|---|---|---|---|
+| `ProductVersion.Version` (parsing) | `EndpointState.getReleaseVersion()` line 187 | Parses OK | Parses OK (qualifier stored) | Parses OK (qualifier stored) |
+| `CassandraVersion` | Not used in DSE 6.9 gossip path | N/A | N/A | N/A |
+| `supportsSerialEcho` | `Gossiper.SERIAL_ECHO_VERSION_51/60/67` (lines 74-77) | Compares `Version` objects; `5.0.7.0` > `4.0.0.6012` → **true** | Same (qualifier ignored in comparison) | Same |
+| `ClusterVersionBarrier` | `com.datastax.bdp.db.upgrade.ClusterVersionBarrier` | Tracks min/max DSE version in cluster; CC5 version not DSE → may not be tracked correctly | Same | Same |
+| `nodetool gossipinfo` | Displays raw `RELEASE_VERSION` string | Shows `5.0.7.0` | Shows `5.0.7.0-abc1234` | Shows `5.0.7.0-SNAPSHOT` |
+| Drivers' `system.peers` | Virtual table `NodesSystemViews` reads `release_version` from `Nodes` files | Returns string as-is | Returns string as-is | Returns string as-is |
 
-**Evidence.** `bdp/dse-db/src/java/com/datastax/bdp/db/util/ProductVersion.java:248-283`; `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1226-1231`; `bdp/dse-db/src/java/com/datastax/bdp/db/upgrade/ClusterVersionBarrier.java:157-228`.
+**On parse failure:** `ProductVersion.Version` constructor throws `IllegalArgumentException` (if format unrecognizable). This would crash `EndpointState.getReleaseVersion()` → gossip processing fails for that peer.
+
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:183-189`, `bdp/dse-db/src/java/com/datastax/bdp/db/util/ProductVersion.java` (Version class), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:74-77`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/virtual/LegacySystemKeyspaceToNodes.java`.
 
 **Confidence.** HIGH
-
-**Notes.** The `-SNAPSHOT` suffix is stripped by `snapshotPattern` before parsing. A `-<git sha>` suffix is treated as a preRelease identifier (e.g., `5.0.7.0-abc1234` → preRelease=`["abc1234"]`). This is valid and compares lower than the release version. The 4-component format (`major.minor.patch.buildnum`) is fully supported.
 
 ---
 
@@ -239,28 +229,28 @@ Our node publishes `5.0.7.0` (four components) possibly followed by `-<git sha>`
 
 **Answer.**
 
-**Ordinal 7 (`INTERNAL_IP`):**
-- **Writer:** `StorageService.valueFactory.internalIP()` (private IP).
-- **Readers:**
-  - `Gossiper.seenAnySeed()` → checks if peer's `INTERNAL_IP` matches a seed address.
-  - `StorageService.onChange` case `INTERNAL_IP` → `nodes().update(endpoint, InetAddress, NodeInfo::setNativeTransportAddress)` (note: despite the name, stored as native transport address).
-- **If absent:** `Gossiper.seenAnySeed` skips that check; `StorageService` doesn't update the address. No exception.
+| Ordinal | State | Readers / Consumers |
+|---|---|---|
+| 7 | INTERNAL_IP | 1. `Gossiper.seenAnySeed()` (line 330-332) — resolves to check if seed. 2. `StorageService.applyStateLocally` case INTERNAL_IP (line 2900) — updates `Nodes` peer record. 3. `Nodes` virtual table (`LocalInfo.setInternalIP`). |
+| 8 | NATIVE_TRANSPORT_ADDRESS | 1. `StorageService.applyStateLocally` case NATIVE_TRANSPORT_ADDRESS (line 2902) — updates `Nodes` peer record. 2. `Nodes` virtual table. |
+| 0 | STATUS | 1. `EndpointState.getStatus()` (lines 164-173) — splits on `,` and takes first token. 2. `StorageService.applyStateLocally` case STATUS (line 2892) — updates `Nodes` peer status. 3. `Gossiper.isShutdown()` (line 429) — checks for `SHUTDOWN`. 4. `Gossiper.isSilentShutdownState()` (line 1034) — checks for `LEFT`, `REMOVED_TOKEN`, `HIBERNATE`, `BOOTSTRAPPING*`. |
 
-**Ordinal 8 (`NATIVE_TRANSPORT_ADDRESS`):**
-- **Writer:** `StorageService.valueFactory.nativeTransportAddress()` (broadcast RPC address).
-- **Reader:** `StorageService.onChange` case `NATIVE_TRANSPORT_ADDRESS` → `nodes().update(endpoint, InetAddress, NodeInfo::setNativeTransportAddress)`.
-- **If absent:** No update; the node's RPC address remains unknown in `nodes` table.
-
-**Ordinal 0 (`STATUS`):**
-- **Values:** `NORMAL`, `SHUTDOWN`, `BOOTSTRAPPING`, `BOOTSTRAPPING_REPLACE`, `LEFT`, `REMOVING_TOKEN`, `REMOVED_TOKEN`, `HIBERNATE` (from `VersionedValue` constants).
-- **Consumers:** `FailureDetector.interpret`, `Gossiper.isShutdown`, `Gossiper.isDeadState`, `Gossiper.isSilentShutdownState`, `StorageService.onChange` (no-op for STATUS), `EndpointState.getStatus()`.
-- **Extra components tolerated?** `EndpointState.getStatus()` splits on `VersionedValue.DELIMITER_STR` (`,`) and takes `pieces[0]`. So `NORMAL,<token>` or `NORMAL,<token>,<port>` are **tolerated** — only the first component is used. The token/port are ignored by `getStatus()` but may be used by `getTokensFromEndpointState` (which reads ordinal 13 `TOKENS`, not STATUS).
+**When ordinal 7 (INTERNAL_IP) is absent:**
+- `Gossiper.seenAnySeed()` catches `UnknownHostException` and continues (line 334-337).
+- `Nodes` peer record `internal_ip` remains `null` / unset.
+- No crash; seed detection falls back to `remoteAddress` only.
 
 **`preferred_ip` in `system.peers` derivation:**
-- `Nodes.peers().updatePreferredIP` is called from `MessagingService.reconnectWithNewIp` (when IP changes) and from `StorageService.onChange` for `INTERNAL_IP`/`NATIVE_TRANSPORT_ADDRESS`.
-- The `preferred_ip` column in `system_peers` (via `Nodes`) is set to the `NATIVE_TRANSPORT_ADDRESS` (ordinal 8) if present, else `INTERNAL_IP` (ordinal 7), else the gossip endpoint address.
+- `Nodes.peers().getPreferredIP(remoteAddr)` (line 90 in OutboundConnectionIdentifier) returns the `internal_ip` if set, else `remoteAddr`.
+- Populated from `INTERNAL_IP` gossip state via `StorageService.applyStateLocally` → `Nodes.peers().update(endpoint, internalIp, NodeInfo::setInternalIP)`.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2890-2920, 2978-2990`; `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:322-340`; `bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:164-173`; `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/Nodes.java` (updatePreferredIP).
+**STATUS value tolerance:**
+- `EndpointState.getStatus()` splits on `,` with `-1` limit (keeps trailing empty strings).
+- Takes `pieces[0]` as status.
+- Extra components (e.g., `NORMAL,<token>`, `NORMAL,<token>,<port>`) are **tolerated** — only first token used for status.
+- Tokens are parsed separately from `TOKENS` state (ordinal 13), not from STATUS.
+
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/EndpointState.java:164-173`, `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:329-338`, `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2892, 2900, 2902`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundConnectionIdentifier.java:89-94`.
 
 **Confidence.** HIGH
 
@@ -269,25 +259,22 @@ Our node publishes `5.0.7.0` (four components) possibly followed by `-<git sha>`
 ### Q14.08 — Heartbeat, generation and version rules
 
 **Answer.**
-DSE follows Apache 3.x gossip protocol with these deviations:
+DSE follows Apache 3.x gossip semantics with these deviations:
 
-1. **Generation comparison:** `Gossiper.applyStateLocally` (`bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1455-1496`):
-   - If `remoteGeneration > localTime + MAX_GENERATION_DIFFERENCE` (3 years): logs warning, ignores.
-   - If `remoteGeneration > localGeneration`: **major state change** → `handleMajorStateChange` (replaces local state entirely).
-   - If `remoteGeneration == localGeneration`: compares `maxVersion` (heartbeat + app state versions); if remote > local, calls `applyNewStates`.
-   - If `remoteGeneration < localGeneration`: ignores.
+1. **Generation/version comparison**: Identical to Apache 3.x — higher generation wins; if equal, higher version wins. `HeartBeatState` serializer/deserializer unchanged.
 
-2. **Restarted node with lower generation:** Treated as stale; local state wins. No special "generation rollback" handling beyond the above.
+2. **Restarted node with lower generation**: `FailureDetector` convicts, `Gossiper.convict()` (line 441) marks dead. On restart, node sends higher generation (incremented) → treated as new incarnation. No special DSE logic.
 
-3. **`Gossiper.markAlive` / ECHO sequencing:** `Gossiper.markAlive` (`bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1299-1310`) calls `realMarkAlive` which:
-   - Sets `localState.markAlive()`
-   - Notifies failure detector: `FailureDetector.instance.report(endpoint)`
-   - Notifies subscribers: `onAlive(endpoint, localState)`
-   - **DSE requires an ECHO response** to mark a node alive (see `sendEchoRequest` → `realMarkAlive` on success). For legacy versions (pre-serial-echo), it increments `pendingEchoLegacy` and sends ECHO but marks alive on response. For serial-echo versions, it uses the acked request mechanism.
+3. **`Gossiper.markAlive` / `ECHO` sequencing**:
+   - DSE 6.9 requires **ECHO response** to mark a node UP (same as Apache).
+   - `Gossiper.doStatusCheck()` (line 1017) processes live/unreachable endpoints.
+   - `ECHO` verb handler (`GossipEchoVerbHandler`) calls `FailureDetector.heartbeat()` on receipt.
+   - No additional DSE-specific handshake (like `DSE_GOSSIP_STATE` presence) required for marking UP.
+   - **What DSE needs from us to mark us UP**: An `ECHO` response to its `ECHO` request (verb `GOSSIP.ECHO`). The `DSE_GOSSIP_STATE` is **not** checked for liveness.
 
-4. **What DSE needs from us to mark us UP:** An **ECHO response** (for versions supporting serial echo) or just the ECHO request processing (legacy). The ECHO verb is `Verbs.GOSSIP.ECHO` (acked request). Our node must respond to the ECHO request (the `EchoHandler` in `GossipVerbs` throws `DroppingResponseException` if not safe to reply, otherwise returns empty response).
+4. **Shadow round**: DSE seeds respond to shadow SYN from OSS peers with full digest (including DSE states). OSS peers ignore unknown ordinals (22–31). When DSE receives shadow ACK from OSS peer (no ordinals 15–21), `applyStateLocally` silently ignores unknown ordinals (X1–X10) and processes known ones.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1174-1220` (notifyFailureDetector), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1233-1310` (markAlive, sendEchoRequest), `bdp/dse-db/src/java/org/apache/cassandra/gms/GossipVerbs.java:324-350` (EchoHandler).
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:441-461` (convict), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1017-1100` (doStatusCheck), `bdp/dse-db/src/java/org/apache/cassandra/gms/FailureDetector.java` (heartbeat), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:149-153` (shadow round fields).
 
 **Confidence.** HIGH
 
@@ -296,29 +283,30 @@ DSE follows Apache 3.x gossip protocol with these deviations:
 ### Q14.09 — Every consumer of `NET_VERSION`
 
 **Answer.**
-`NET_VERSION` (ordinal 11) value = `MessagingService.current_version.protocolVersion().handshakeVersion` (as string). For DSE 6.9.25: `1536`.
+`NET_VERSION` (ordinal 11) value = `MessagingService.current_version.protocolVersion().handshakeVersion` as string (e.g., `"1536"` for DSE 6.9.7+).
 
-**Consumers:**
+**Consumers (code locations):**
 
-| Consumer | Location | Action |
+| Consumer | Code | What it does |
 |---|---|---|
-| `StorageService.updateNetVersion` | `StorageService.java:2934-2945` | Parses int → `ProtocolVersion.fromHandshakeVersion` → `MessagingVersion.from` → `MessagingService.instance().setVersion(endpoint, version)`. **Primary consumer.** |
-| `MessagingService.setVersion` | `MessagingService.java:868-874` | Stores in `versions` map (ConcurrentMap<InetAddress, MessagingVersion>). Used for outbound serialization, port selection, feature gating. |
-| `SchemaManager.updateEndpointCompatibilityVersion` | `SchemaManager.java:1208-1216` | Called from `StorageService.onChange` for `NET_VERSION`? No, `NET_VERSION` doesn't trigger this. Only `SCHEMA_COMPATIBILITY_VERSION` does. |
-| `nodetool gossipinfo` | External (not in DSE tree) | Displays `NET_VERSION` from `EndpointState`. |
-| `supportsNodeSync` | Not directly — `NodeSync` checks `MessagingService.versionAtLeast(endpoint, DSE_603)` which uses the `versions` map populated by `updateNetVersion`. |
-| Hints | `MessagingService.getVersion(endpoint)` used to select `HintsVersion` for serialization. |
-| `MessagingService` pre-population | `OutboundMessagingConnection` constructor: `MessagingService.instance().getVersion(remoteAddress).orElse(current_version)` — uses the map populated by `updateNetVersion`. |
-| "Is peer OSS?" helper | `MessagingVersion.isDSE()` on the version from the map. |
+| `StorageService.updateNetVersion` | `StorageService.java:2934-2945` | Parses int → `ProtocolVersion.fromHandshakeVersion()` → `MessagingVersion.from()` → `MessagingService.setVersion(endpoint, version)`. **Primary version detection for messaging.** |
+| `MessagingService.setVersion` | `MessagingService.java:868-874` | Stores `MessagingVersion` in per-peer `versions` map. Used by `OutboundMessagingConnection` to pick protocol version. |
+| `OutboundMessagingConnection` ctor | `OutboundMessagingConnection.java:249-251` | Reads `MessagingService.getVersion(remoteAddress)` to set initial `targetProtocolVersion` before connect. |
+| `OutboundMessagingConnection.maybeUpdateConnectionId` | `OutboundMessagingConnection.java:449` | Re-reads version to pick correct port (SSL vs non-SSL). |
+| `nodetool gossipinfo` | Via `EndpointState` → virtual table `system.peers` | Displays raw `NET_VERSION` string. |
+| `supportsNodeSync` | Not directly; NodeSync uses `MessagingVersion.groupVersion(NODESYNC)` which is derived from `MessagingVersion` stored via `NET_VERSION`. | Indirect consumer. |
+| Hints | `HintsVerbs` serializer selection uses `MessagingVersion.from(peerVersion).groupVersion(HINTS)` | Indirect consumer. |
+| `MessagingService` pre-population | On inbound handshake, `InboundHandshakeHandler.handleMessagingStartResponse` (line 304) calls `MessagingService.setVersion(peer, MessagingVersion.from(peerVersion))` | Sets version from handshake msg3, not from gossip `NET_VERSION`. |
 
-**What to publish:**
-- If we want DSE to treat us as **DSE 6.9.7+**: publish `1536` (handshakeVersion for DSE_697).
-- If we want DSE to treat us as **OSS 3.0.14**: publish `11`.
-- If we publish `12` (OSS_40): DSE treats as OSS 4.0 (which it doesn't fully support; `OSS_40` has REPAIR=null).
+**What to publish from CC5:**
+- We must publish a value that DSE's `updateNetVersion` can parse → integer string.
+- If we publish `"11"` (`OSS_3014`): DSE maps to `MessagingVersion.OSS_3014` → correct for OSS dialect.
+- If we publish `"12"` (`OSS_40`): DSE maps to `MessagingVersion.OSS_40` → but DSE's `OSS_40` is **not** Cassandra 4.0 dialect (no CRC framing).
+- If we publish `"110"` (our internal): DSE's `fromHandshakeVersion(110)` returns `ProtocolVersion.oss(110)` → `MessagingVersion.from()` returns `null` → `updateNetVersion` throws `AssertionError` (line 2943) → **gossip processing crashes for that peer**.
 
-**Recommendation:** Publish `1536` (DSE_697) to get full DSE feature compatibility, but ensure our handshake actually supports DSE_697 semantics (parameters block in msg3, etc.). If we only support OSS wire format, publish `11` (OSS_3014).
+**Recommendation:** Publish `"11"` (`OSS_3014`) to match the dialect we actually speak.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2934-2945, 872, 1211`; `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:868-874, 901-918`; `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:249-251`.
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/VersionedValue.java:267-270` (networkVersion), `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2934-2945`, `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:868-874`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:249-251`, `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:113-139`.
 
 **Confidence.** HIGH
 
@@ -328,24 +316,20 @@ DSE follows Apache 3.x gossip protocol with these deviations:
 
 **Answer.**
 
-**What a DSE seed answers to a shadow-round SYN from an OSS peer:**
-- `SynHandler.handle` (`GossipVerbs.java:116-136`): if `Gossiper.instance.isEnabled() == false` (shadow round) AND `Gossiper.instance.isInShadowRound() == true`:
-  - If `gDigestList.size() > 0` (genuine SYN): logs `"Ignoring non-empty GossipDigestSynMessage because currently in gossip shadow round"`, **returns without responding**.
-  - If `gDigestList.size() == 0` (shadow SYN): logs `"Received a shadow round syn from <from>. Gossip is disabled but currently also in shadow round, responding with a minimal ack"`, sends **minimal ACK** (empty digest list, empty state map) via `ack(from, new ArrayList<>(), MapsFactory.newMap())`.
-- The minimal ACK includes the local node's `DSE_GOSSIP_STATE` (added in `ack` method line 175-179).
+**DSE seed answering shadow-round SYN from OSS peer:**
+- `Gossiper.gossipToSeed` (line 942) sends `GossipDigestSyn` to seeds during shadow round (`inShadowRound = true`).
+- Seed's `GossipDigestSynVerbHandler` builds `GossipDigestAck` with its full `endpointStateMap` (including DSE states: ordinals 9, 15–21).
+- Seed sends `GossipDigestAck` with all its known states.
+- OSS peer receives ACK, applies known states (0–14), ignores unknown ordinals (15–31) via `applyStateLocally` switch default (silent ignore).
 
-**What a DSE node does when its shadow round receives an `EndpointState` for a peer whose ordinal set is the 3.x set (no 15–21):**
-- `AckHandler.handle` / `Ack2Handler.handle` call `removeForeignClusterNodes` which calls `maybeBelongsInCluster` for each entry.
-- For a peer with only 3.x ordinals (no `DSE_GOSSIP_STATE`): `maybeBelongsInCluster` returns `true` (no DSE state to check).
-- `applyStateLocally` processes the state normally — the peer's ordinals 0–14 are within DSE's enum range, so they map correctly.
-- The peer's `NET_VERSION` (ordinal 11) will be parsed and used to populate `MessagingService.versions`.
-- No special handling; the shadow round merges the peer's state into `endpointShadowStateMap`.
-- When shadow round ends (`maybeFinishShadowRound`), the shadow states are merged into the main `endpointStateMap`.
+**DSE node receiving shadow-round ACK with OSS peer's state (no ordinals 15–21):**
+- `GossipDigestAckVerbHandler` calls `applyStateLocally` for each state in ACK.
+- Known ordinals (0–14) applied normally.
+- Ordinals 15–21 absent → no `STORAGE_PORT`, `NATIVE_TRANSPORT_PORT`, `DSE_GOSSIP_STATE`, `SCHEMA_COMPATIBILITY_VERSION` for that peer.
+- `MessagingService.getVersion(peer)` returns empty → outbound connections fall back to local `current_version`.
+- `maybeBelongsInCluster` not called during shadow round (only on revive/purge).
+- **Result**: DSE treats OSS peer as valid cluster member (no `DSE_GOSSIP_STATE` → `maybeBelongsInCluster` returns `true`). Messaging version defaults to local version until handshake negotiates otherwise.
 
-**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/GossipVerbs.java:91-186` (SynHandler, ack method); `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2415-2473` (maybeBelongsInCluster, removeForeignClusterNodes); `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:244-250` (maybeFinishShadowRound).
+**Evidence.** `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:149-153` (shadow round fields), `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:942-956` (gossipToSeed), `bdp/dse-db/src/java/org/apache/cassandra/gms/GossipDigestAckVerbHandler.java` (handler), `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2878-2925` (applyStateLocally).
 
 **Confidence.** HIGH
-
-**Notes.** The shadow round is DSE's mechanism for a joining node to learn the cluster topology before enabling gossip. During shadow round, the node responds to shadow SYNs with minimal ACKs (empty digests) to allow other shadow nodes to detect each other. An OSS peer's state (ordinals 0–14) is fully compatible with DSE's enum and is accepted.
-
----

@@ -274,3 +274,14 @@ are physical tables contradicts A17 and HCD 1.2's virtual views → `Q25`. Plan 
 layers as DSE 6.9 (usable for milestones M1/M2), while full DSE is needed later; the released tarball
 needs a DataStax account; DSE's serializer test is round-trip only. Plan §6.13 (two-tier lab
 binaries). Still expected from Bob: A20 (row/cell wire format), then A22 v2, A23.06, A25.
+
+## 2026-09-24 — A12/A14 overwritten by a rerun; originals restored
+
+**What happened.** After a restart Bob re-ran Q12 and Q14 and pushed `a3a3529272`, overwriting the
+reviewed A12 and A14 with rewrites that contradict settled facts (wrong first-message hex, "4.0-style
+Initiate breaks DSE", inconsistent ordinal correction, recommendation to publish `NET_VERSION` 1536).
+
+**What we did.** Restored the reviewed originals from `b0201df052`, kept the rewrites as
+`*-v2-rewrite-unreviewed.md`, documented the regressions in `REVIEW-ROUND2.md`, and added a rule to
+`AGENTS.md`: reviewed answer files are never overwritten; corrections go into `A<nn>-v2-…` files.
+Decisions unchanged (handshake design, `NET_VERSION` 12).

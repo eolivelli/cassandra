@@ -37,5 +37,9 @@ Temporary file for the DSE 6.9 → CC5 upgrade project; it will be removed when 
   `docs/dse-to-cc5/collect/answers/captures/`.
 * Commit **only** files under `docs/dse-to-cc5/collect/answers/`, one commit per answer file, and
   push after each. Never commit anything from the DSE tree (`bdp/` is ignored on purpose).
+* **Never overwrite an answer file that already has a section in a `REVIEW-*.md` file.** If you
+  need to correct a reviewed answer, write a new file `A<nn>-v2-<name>.md` that lists only what
+  changed and why. If a task is restarted, check whether its answer file already exists before
+  writing; if it does, stop and report instead of rewriting it.
 * Do not edit: `docs/dse-to-cc5/HISTORY.md`, `REVIEW-*.md`, anything under `plan/` or
   `background/`, the questionnaires, `README.md` files, or any code in this repository.
