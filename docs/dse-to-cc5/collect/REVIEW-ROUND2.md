@@ -256,3 +256,12 @@ reviewer before the files were committed here (replaced by one-line descriptions
 | Item | Verdict | Notes |
 |---|---|---|
 | Virtual views (`system_views.local_node`, `peer_nodes`) remapped onto `system.local`/`system.peers`, backed by the `nodes/` files; CQL writes rejected; no `peers_v2`; pre-6.0 sstables migrated once by `LegacySystemKeyspaceToNodes` and then ignored; A21.02 wrong, A17 right | ACCEPTED (matches HCD 1.2's design) | WP7 importer and WP9 rollback design confirmed: `nodes/` is the only identity store DSE reads. The note "`metadata_directory` default `$DSE_HOME/data/metadata`" contradicts A23.05 (no default); the automation carries the configured value either way. |
+
+## A26 — SAI tree check (received 2026-09-24)
+
+| Item | Verdict |
+|---|---|
+| `bdp/dse-db/src/java/org/apache/cassandra/index/sai/` exists, including `disk/format/Version.java` with `AA` (6.8, `SAI_<component>.db`), `BA` (never shipped), `CA` (6.9, `SAI+ca+<index>+<component>.db`); A22-v2's Q22.04 was wrong | ACCEPTED; closes the SAI naming question (A06.09 stands). |
+
+With A26 the collection is complete for the current plan. Remaining unknowns are lab-only (golden
+captures, the `bb` rollback gate, read digest equality).

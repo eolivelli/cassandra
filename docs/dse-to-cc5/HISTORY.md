@@ -312,3 +312,10 @@ tree, revealed that DSE decodes every trie index with its `DSE6` encoding, so `c
 CC5 are unsafe on rollback: **decision changed — CC5 in `DSE_6` mode writes trie `bb`**, which our
 `BtiFormat` already supports (plan §6.14, design §9). One last question to the collector (`Q26`,
 SAI directory listing). Lab repository: template adaptation committed and syntax-checked.
+
+## 2026-09-24 — A26 received; collection complete for the plan
+
+Bob pushed `0122b67e1d` (A26): the SAI module does exist in the DSE tree; A06.09's file naming
+stands. No open questionnaire remains; everything else is settled in the lab. Collection rounds:
+1 (Q01–Q11), 2 (Q12–Q18), follow-ups (Q19–Q26). Next for the collector: DSE build instructions
+from the user, then lab support.
