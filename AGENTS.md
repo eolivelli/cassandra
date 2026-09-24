@@ -17,6 +17,10 @@ Temporary file for the DSE 6.9 → CC5 upgrade project; it will be removed when 
 * Rules of `docs/dse-to-cc5/collect/README.md` apply in full. In short: **no source code** in the
   answers (not a line, not a comment); names, constants, ordinals, layouts as tables, behaviour as
   numbered steps, hex dumps and fixture files are fine.
+* **Only files under `bdp/` (the DSE tree) are evidence about DSE.** This repository contains a
+  different code line; its `BtiFormat.java`, `StatsMetadata.java`, `ByteComparable.java` and so on say
+  nothing about DSE. A citation without the `bdp/` prefix is invalid. When a class exists in both
+  trees under different names (DSE `TrieIndexFormat` vs ours `BtiFormat`), use the DSE one.
 * Read the code and cite `file:line` for every answer. "Matches Apache", "by convention",
   "general knowledge" and "inspection needed" count as UNANSWERED; write `UNANSWERED` and where you
   looked instead of inferring.

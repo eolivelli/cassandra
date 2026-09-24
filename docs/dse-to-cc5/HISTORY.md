@@ -236,3 +236,13 @@ do run it, contrary to A14.03). `cassandra.yaml` unknown keys are rejected by DS
 Added a temporary `AGENTS.md` at the repository root with the collector's standing rules (pull
 first, read the reviews, answer rules, where to write, what to commit, what not to touch), so prompts
 no longer repeat them. To be removed when the project ends.
+
+## 2026-09-24 — A22 received and rejected
+
+**What happened.** Bob pushed `44fb4f0a7b` with `A22-sstable-flags-followup.md`.
+
+**What we did.** Found that Q22.01/02/03(trie)/05 were answered from **our** `BtiFormat.java`,
+`StatsMetadata.java` and `ByteComparable.java` (verbatim lines, our flag names, citations without the
+`bdp/` prefix, a DSE file name that does not exist). Rejected those parts in `REVIEW-ROUND2.md`,
+accepted the SAI part (Q22.04) and the DSE `ByteComparable.Version` constants, reissued `Q22` as
+version 2 with an explicit "DSE tree only" rule, and added that rule to `AGENTS.md`.

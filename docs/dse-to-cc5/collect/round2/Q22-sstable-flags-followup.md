@@ -1,4 +1,13 @@
-# Q22 — SSTable capability follow-up (after A16)
+# Q22 — SSTable capability follow-up (after A16) — version 2
+
+**A22 was rejected** (see `../REVIEW-ROUND2.md`): Q22.01, Q22.02, Q22.03 (trie part) and Q22.05 were
+answered from this repository's `BtiFormat.java`/`StatsMetadata.java`, not from DSE. Answer again,
+reading **only** `bdp/dse-db/src/java/org/apache/cassandra/io/sstable/format/trieindex/TrieIndexFormat.java`,
+`bdp/dse-db/src/java/org/apache/cassandra/io/sstable/format/big/BigFormat.java`,
+`bdp/dse-db/src/java/org/apache/cassandra/io/sstable/metadata/StatsMetadata.java` and the DSE
+classes they call. Every citation must start with `bdp/`. If DSE has no equivalent of a method we
+named (e.g. `hasMisplacedPartitionLevelDeletionsPresenceMarker`, `hasKeyRange`, `hasUIntDeletionTime`),
+say "no such method in DSE" instead of describing ours. Q22.04 (SAI) is accepted and need not be redone.
 
 ### Q22.01 — `hasImplicitlyFrozenTuples`, exact rule
 Give, in words, the exact version rule DSE's `TrieIndexVersion` (and `BigVersion`) uses for

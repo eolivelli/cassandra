@@ -152,3 +152,18 @@ attempt is already correct.
 | Q18.06 DSE Java driver 1.10.0 / 2.1.1 bundled; `cqlsh` does not pin a protocol version | USEFUL | Runbook: run `cqlsh --protocol-version 4` during the mixed period. |
 | Q18.07 `:dse-db:distTar` builds a Cassandra-only "DDAC" tarball (`ddac-<version>-bin.tar.gz`), not the DSE release; full DSE needs the root `distTar` | USEFUL | Lab: prefer the released DSE 6.9.25 tarball (A11.01); DDAC is a fallback if it contains the DSE gossip/version-barrier classes (→ `Q24.01`). |
 | Q18.08 no production Dockerfile in the tree | USEFUL | Lab uses tarballs or the private registry image. |
+
+## A22 — sstable capability follow-up (received 2026-09-24) — REJECTED except Q22.04
+
+**A22 answers Q22.01, Q22.02, Q22.03 (trie part) and Q22.05 by reading this repository, not DSE.**
+Proof: the "exact rule" quoted for `hasImplicitlyFrozenTuples` is `src/java/org/apache/cassandra/io/sstable/format/bti/BtiFormat.java:400` of `main-5.0` word for word, including our comment about `da`; the flags `bOrLater/cOrLater/dOrLater`, `hasMisplacedPartitionLevelDeletionsPresenceMarker`, `hasKeyRange = dOrLater`, the `StatsMetadata.java:549-581` positions and the `ByteComparable.Version` names `LEGACY/OSS41/OSS50` are all ours; several citations have no `bdp/` prefix at all, and the DSE file is `trieindex/TrieIndexFormat.java` (cited correctly in A06 and A16), not `bti/BtiFormat.java`, which does not exist in DSE. The "corrections" to A16 are therefore corrections of DSE facts using CC5 code: invalid. Nothing from Q22.01/02/03(trie)/05 is used.
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q22.04 SAI versions `AA`/`BA`/`CA`, component names, file patterns (`SAI_<comp>.db` for `AA`, `SAI+ca+[<index>+]<comp>.db` for `CA`), A16's pattern withdrawn | ACCEPTED (cites `bdp/…/index/sai/disk/format/Version.java`, `IndexComponent.java`, `V1/V2/V3OnDiskFormat.java`) | Consistent with A06.09. |
+| Q22.03 DSE-specific `ByteComparable.Version` enum `DSE6`, `DSE68` (cites `bdp/…/utils/bytecomparable/ByteComparable.java:34-38`); SAI mapping | ACCEPTED for those two facts | The trie-version mapping and the "OSS41 changes" list are from our tree and rejected. Open question remains: which DSE encoding constant DSE's `TrieIndexFormat` uses for `ca/cb/cc`, and whether it equals our `OSS41`. |
+| Q22.01, Q22.02, Q22.05 | REJECTED | Re-asked unchanged with the "DSE tree only" rule (`Q22` v2). |
+
+New standing rule (added to `AGENTS.md`): only files under `bdp/` are evidence about DSE; a citation
+without the `bdp/` prefix is invalid; if a class exists in both trees under different names, the DSE
+name must be used.
