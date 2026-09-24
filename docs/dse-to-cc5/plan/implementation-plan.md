@@ -390,3 +390,14 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
 * WP5: value of `NET_VERSION` we publish is the last open gossip decision (`compat-mode-design.md` §7).
 * WP6: DSE's repeated "incompatible peer" schema logging during the whole mixed period must be
   documented for operators (`Q19.05`).
+
+### 6.5 Update after A13 part 1 (2026-09-24)
+
+* WP3: never emit OSS verb ids 36–41 to a DSE peer (DSE asserts on them); replace HCD 1.2's
+  `toPre40Verb → PING_REQ(37)` trick by a fail-fast on our side for unmappable verbs.
+* WP4: at version 11 DSE uses its `OSS_30` serializers for WRITES/LWT/HINTS/OPERATIONS/GOSSIP/SCHEMA and
+  `ReadVersion.OSS_3014` for reads. Confirmed deviations from Apache 3.0.14 so far: `DataLimits.Kind`
+  ordinals (already remapped in our `DataLimits`), no bytes-limit field, `Operator` codes > 14 and
+  `RowFilter` kinds ≥ 100 must never be sent, and the `ColumnFilter` 3.0.14 branches must be restored
+  from `origin/hcd-1.2.3` (`main-5.0` dropped them).
+* Parts 2+ of A13 (WRITES/LWT/HINTS/OPERATIONS layouts, type names, read digest) still pending.

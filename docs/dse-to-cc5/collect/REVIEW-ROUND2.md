@@ -76,3 +76,14 @@ attempt is already correct.
 | Q19.04 gossip `NET_VERSION` seeds the initial outbound target; handshake result overwrites it; unparseable value → `AssertionError` logged by the executor, gossip stage survives, that message's remaining states may be partially applied | CONFIRMED (A02.03 withdrawn) | Decides `NET_VERSION`: publish `12` (see design §8). |
 | Q19.05 incompatible-schema peer: DEBUG log every ~10 s, no push, no warning at DDL time, no metric | USEFUL | Operator-invisible; documented in the runbook only. |
 | Q19.06 version map is in memory only; overwritten by gossip or handshake; cleared on endpoint removal | CONFIRMED | |
+
+## A13 part 1 — verb ids, group-version matrix, READS enums (received 2026-09-24)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q13.01 `OSSVerb` ordinals 0–41; `INTERNAL_RESPONSE` = 23; ids 36–41 → `AssertionError` in DSE's deserializer, ≥ 42 → `IllegalArgumentException`, message skipped and connection possibly closed | CONFIRMED (Apache 3.11 ordinals) | **WP3 change**: HCD 1.2 maps unsendable verbs to id 37 assuming the peer ignores it; DSE does not. We must fail fast on our side and never emit 36–41 towards a DSE peer. |
+| Q13.02 group-version matrix: at `OSS_3014` only READS differs from `OSS_30` (`ReadVersion.OSS_3014`); WRITES/LWT/HINTS/OPERATIONS/GOSSIP/SCHEMA use their `OSS_30` serializers; REPAIR/AUTH/NODESYNC/BACKUP null | USEFUL | Reduces WP4 to "3.0 serializers + the 3.0.14 `ColumnFilter` fix", plus the ordinal deviations below. |
+| Q13.03 `DataLimits.Kind` ordinals at 11: CQL_LIMIT 0, CQL_PAGING_LIMIT 1, CQL_GROUP_BY_LIMIT 2, CQL_GROUP_BY_PAGING_LIMIT 3 | CONFIRMED: identical to the `dseCompatibilityOrdinal` values in our `DataLimits.java` | Bytes limit not written at OSS versions. |
+| Q13.03 `ReadCommand.Kind`, flags byte, `ClusteringIndexFilter.Kind`, `RowFilter.Expression.Kind` 0–4, `Operator` 0–14, `AbstractBounds`, `PagingState`, no repaired-data fields at 11 | PLAUSIBLE (read, with line refs) | Our `RowFilter` kinds are 0,1,(2 unused),3,4 plus `VECTOR_RADIUS = 100`; our `Operator` codes 0–14 match, but **15+ collide**: ours ANN 15, NOT_IN 16, NOT_CONTAINS 17…, DSE 6.9's OR 15, NOT 16, ANN 17. At 11 DSE refuses codes > 14. WP4: refuse to serialize any operator > 14 or kind ≥ 100 towards a DSE replica (fail the request with a clear message before sending). |
+| Q13.03 `ColumnFilter`: same header bits; CASSANDRA-13004 semantics at 3014; meaning changes again at DSE's `OSS_40` | IMPORTANT | `main-5.0`'s `ColumnFilter` serializer has **no** version branches; `origin/hcd-1.2.3` has the `>= VERSION_3014` branches (`ColumnFilter.java:984-1037,1106`). WP4 must restore them and cross-check the 5.0 `isFetchAll`/`queried` semantics against 3.0.14's. |
+| Digest version written as the messaging version int (11) | PLAUSIBLE | Same as Apache 3.x. |

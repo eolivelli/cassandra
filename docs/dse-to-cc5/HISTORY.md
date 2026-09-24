@@ -161,3 +161,14 @@ earlier discrepancies.
    and map DSE gossip versions to 11 on receipt, legacy LZ4 framing when the CMP bit is set.
 3. Closed the `NET_VERSION` question in `plan/compat-mode-design.md` §8.
 4. Remaining from Bob: A13, A15, A16, A17, A18.
+
+## 2026-09-24 — A13 part 1 received (verb ids, group versions, READS enums)
+
+**What happened.** Bob pushed `5463fce1f5` with `A13-…-part1.md` (Q13.01–Q13.03).
+
+**What we did.** Reviewed (`REVIEW-ROUND2.md`). Confirmed against our tree: `INTERNAL_RESPONSE` is 23;
+DSE's `DataLimits.Kind` ordinals equal the `dseCompatibilityOrdinal` values already in our code;
+`main-5.0` lost the `ColumnFilter` 3.0.14 branches that `origin/hcd-1.2.3` still has. New facts:
+DSE asserts on OSS verb ids 36–41 (so HCD 1.2's "map to 37" trick is unsafe), and DSE's `Operator`
+codes 15–17 (OR/NOT/ANN) collide with ours (ANN/NOT_IN/NOT_CONTAINS): codes above 14 must never be
+sent at version 11. Plan §6.5 updated (WP3 fail-fast, WP4 items).
