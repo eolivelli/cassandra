@@ -454,3 +454,13 @@ upgrade marker file instead of release-version heuristics for the "DSE peers pre
 check; DS-only read features fail fast in compatibility mode; DDL is refused during the mixed
 period; the legacy LZ4 codec is restored now and validated in the lab with compression on. Coding
 starts with stage 0.
+
+## 2026-09-25 — Stage 0 delivered: the fixtures
+
+**What happened.** Branch `dse-to-cc5-s0-fixtures`, pull request #14 on the fork: every artefact the
+later stages are tested against, under `test/data/dse-compat/` with a provenance README, a typed
+loader and a sanity test (five tests green). Node metadata files of 6.8.65 and 6.9.26, one `bb`
+sstable with SAI components per version, the handshake bytes of both versions extracted from the
+packet captures with a small pcap parser kept under `docs/dse-to-cc5/tools/`, and a DSE 6.8.65
+commit log segment plus hints file with known rows produced by a new lab playbook. Q32 asks the
+collector for the 6.9.26 segment and hints file with the same playbook. No product code changed.
