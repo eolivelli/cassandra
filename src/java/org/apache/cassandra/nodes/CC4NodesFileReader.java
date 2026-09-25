@@ -159,6 +159,17 @@ final class CC4NodesFileReader
             Collection<CC4PeerInfo> cc4Peers;
             try (InputStream in = new BufferedInputStream(Files.newInputStream(peersPath, StandardOpenOption.READ)))
             {
+                in.mark(1);
+                int first = in.read();
+                in.reset();
+                if (first == MSGPACK_EMPTY_FIXMAP)
+                {
+                    // DSE 6.9 writes an empty map, not an empty array, before the node has any peer (A27)
+                    logger.info("CC4 peers metadata file {} holds an empty map: no peers to migrate", peersPath);
+                    return Stream.empty();
+                }
+                if (isMsgpackMap(first))
+                    throw new IllegalStateException("unexpected layout: a msgpack map with entries; an array of peer entries was expected");
                 cc4Peers = reader.readValue(in);
             }
 
@@ -181,6 +192,12 @@ final class CC4NodesFileReader
         Path nodesDir = getCC4NodesDirectory();
         if (nodesDir == null)
             return;
+        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        {
+            // a rolled-back DSE node restarts from these files: leave them exactly where they are
+            logger.info("Leaving the DSE node metadata directory {} in place (internode_compatibility_mode DSE_6)", nodesDir);
+            return;
+        }
 
         Path archivedDir = nodesDir.resolveSibling("nodes.migrated");
         try
@@ -259,6 +276,7 @@ final class CC4NodesFileReader
         module.addDeserializer(CassandraVersion.class, new CassandraVersionDeserializer());
         module.addDeserializer(Token.class, new TokenDeserializer());
         module.addDeserializer(InetAddressAndPort.class, new InetAddressAndPortDeserializer());
+        module.addDeserializer(InetAddress.class, new InetAddressDeserializer());
         module.addDeserializer(UUID.class, new UUIDDeserializer());
         module.addDeserializer(CC4TruncationRecord.class, new TruncationRecordDeserializer());
         return module;
@@ -284,12 +302,18 @@ final class CC4NodesFileReader
             info.setTokens(cc4.tokens);
         if (cc4.nativeTransportAddressAndPort != null)
             info.setNativeTransportAddressAndPort(cc4.nativeTransportAddressAndPort);
+        else if (cc4.nativeTransportAddress != null)
+            info.setNativeTransportAddressAndPort(withPort(cc4.nativeTransportAddress, cc4.nativeTransportPort, DatabaseDescriptor.getNativeTransportPort()));
 
         // LocalInfo-specific fields
         if (cc4.broadcastAddressAndPort != null)
             info.setBroadcastAddressAndPort(cc4.broadcastAddressAndPort);
+        else if (cc4.broadcastAddress != null)
+            info.setBroadcastAddressAndPort(withPort(cc4.broadcastAddress, cc4.storagePort, DatabaseDescriptor.getStoragePort()));
         if (cc4.listenAddressAndPort != null)
             info.setListenAddressAndPort(cc4.listenAddressAndPort);
+        else if (cc4.listenAddress != null)
+            info.setListenAddressAndPort(withPort(cc4.listenAddress, cc4.storagePort, DatabaseDescriptor.getStoragePort()));
         if (cc4.clusterName != null)
             info.setClusterName(cc4.clusterName);
         if (cc4.bootstrapped != null)
@@ -350,6 +374,8 @@ final class CC4NodesFileReader
             info.setTokens(cc4.tokens);
         if (cc4.nativeTransportAddressAndPort != null)
             info.setNativeTransportAddressAndPort(cc4.nativeTransportAddressAndPort);
+        else if (cc4.nativeTransportAddress != null)
+            info.setNativeTransportAddressAndPort(withPort(cc4.nativeTransportAddress, cc4.nativeTransportPort, DatabaseDescriptor.getNativeTransportPort()));
 
         // PeerInfo-specific fields
         if (cc4.peer != null)
@@ -358,6 +384,19 @@ final class CC4NodesFileReader
             info.setPreferredAddressAndPort(cc4.preferred);
 
         return info;
+    }
+
+    private static final int MSGPACK_EMPTY_FIXMAP = 0x80;
+
+    private static boolean isMsgpackMap(int firstByte)
+    {
+        return (firstByte >= 0x80 && firstByte <= 0x8f) || firstByte == 0xde || firstByte == 0xdf;
+    }
+
+    /** DSE stores addresses and ports in separate keys; CC4 stored them together. */
+    private static InetAddressAndPort withPort(InetAddress address, Integer port, int defaultPort)
+    {
+        return InetAddressAndPort.getByAddressOverrideDefaults(address, port != null ? port : defaultPort);
     }
 
     // ---- CC4 deserialization target classes ----
@@ -383,6 +422,17 @@ final class CC4NodesFileReader
         InetAddressAndPort broadcastAddressAndPort;
         @JsonProperty("listen_address_and_port")
         InetAddressAndPort listenAddressAndPort;
+        // DSE 6 keys (A17, A25, A28): plain addresses, ports in their own keys
+        @JsonProperty("native_transport_address")
+        InetAddress nativeTransportAddress;
+        @JsonProperty("native_transport_port")
+        Integer nativeTransportPort;
+        @JsonProperty("broadcast_address")
+        InetAddress broadcastAddress;
+        @JsonProperty("listen_address")
+        InetAddress listenAddress;
+        @JsonProperty("storage_port")
+        Integer storagePort;
         @JsonProperty("cluster_name")
         String clusterName;
         @JsonProperty("bootstrapped")
@@ -410,6 +460,11 @@ final class CC4NodesFileReader
         Collection<Token> tokens;
         @JsonProperty("native_transport_address_and_port")
         InetAddressAndPort nativeTransportAddressAndPort;
+        // DSE 6 keys (A28)
+        @JsonProperty("native_transport_address")
+        InetAddress nativeTransportAddress;
+        @JsonProperty("native_transport_port")
+        Integer nativeTransportPort;
         @JsonProperty("peer")
         InetAddressAndPort peer;
         @JsonProperty("preferred_ip")
@@ -484,6 +539,23 @@ final class CC4NodesFileReader
             {
                 jsonParser.nextToken();
                 return InetAddressAndPort.getByName(jsonParser.getText());
+            }
+        }
+    }
+
+    /** DSE writes a plain address as its raw bytes (4 for IPv4, 16 for IPv6). */
+    private static final class InetAddressDeserializer extends JsonDeserializer<InetAddress>
+    {
+        @Override
+        public InetAddress deserialize(JsonParser jsonParser, DeserializationContext ctx) throws IOException
+        {
+            try
+            {
+                return InetAddress.getByAddress(jsonParser.getBinaryValue());
+            }
+            catch (JsonParseException e)
+            {
+                return InetAddress.getByName(jsonParser.getText());
             }
         }
     }
