@@ -464,3 +464,75 @@ sstable with SAI components per version, the handshake bytes of both versions ex
 packet captures with a small pcap parser kept under `docs/dse-to-cc5/tools/`, and a DSE 6.8.65
 commit log segment plus hints file with known rows produced by a new lab playbook. Q32 asks the
 collector for the 6.9.26 segment and hints file with the same playbook. No product code changed.
+
+## 2026-09-25 — Stage 1 delivered: the flag
+
+**What happened.** Branch `dse-to-cc5-s1-flag`, pull request #15: `internode_compatibility_mode`
+(`NONE`/`DSE_6`) in the configuration and as a system property, the `DSE_6` requirements (storage mode
+`HCD_1`, `bti` format, Paxos v1, refused otherwise), what it forces (numeric sstable generations, trie
+version `bb`, with a second check after the formats load because the trie version is read once at class
+initialisation), the single gate `isDse6CompatibilityMode()`, and `nodetool compatstatus` with the
+per-peer messaging versions over JMX. Tests: ten configuration tests, two nodetool tests, an in-JVM
+smoke test proving a fresh `DSE_6` node writes `bb` files with numeric generations, the existing
+configuration suites unchanged, and the three in-JVM invariance tests of the ground rules green.
+The smoke test caught an ordering mistake (the trie check ran before the formats were loaded) before
+review did.
+
+## 2026-09-25 — Stage 2 delivered: startup checks and the upgrade marker
+
+**What happened.** Branch `dse-to-cc5-s2-startup-checks`, pull request #16 (stacked on #15): the
+explicit marker file `<metadata_directory>/dse-upgrade-in-progress` decided at the plan review, a
+startup check that refuses `DSE_6` when the data directories already hold files DSE could not read
+after a rollback (trie newer than `bb`, big newer than `me`, UUID-named sstables, commit logs above
+the 4.0 line) and writes the marker, and a check that refuses `NONE` while the marker exists, with an
+override property. Nine unit tests, the existing startup-check suite unchanged, the in-JVM smoke test
+green with the marker. The lab's `upgrade-node.yml` writes the marker before the first CC5 start and
+`rollback-node.yml` removes it.
+
+## 2026-09-25 — Stage 3 delivered: the DSE node-metadata import
+
+**What happened.** Branch `dse-to-cc5-s3-nodes-import`, pull request #17 (stacked on #16, with the
+stage-0 fixtures merged in): the reader accepts DSE's address keys, treats the empty peers map of a
+single 6.9 node as "no peers", refuses an unexpected map layout clearly, and in `DSE_6` mode leaves
+the DSE files where they are with an import marker instead of renaming the directory. Eight tests
+over the real 6.8.65 and 6.9.26 files (two of my expectations were wrong at first: the 6.9 file comes
+from the two-node run, whose second node listened on another port); the two existing node-file
+suites unchanged. The defect found on 24 September, a start aborted by the empty peers file, is closed.
+
+## 2026-09-25 — Stage 4 delivered: DSE grants and index classes
+
+**What happened.** Branch `dse-to-cc5-s4-auth-index`, pull request #18 (stacked on #17): the
+authorizer skips, and logs once, the permission names and resource types DSE leaves in
+`system_auth` (until now one such row broke every request of the role), the DSE 6.8 SAI class name
+is an alias of ours, and in `DSE_6` mode an index type this software lacks loads as a no-op index.
+Four new tests (one caught the permissions cache masking a revoke in the test itself), the existing
+authorizer and index suites unchanged. Stages 1 to 4 are now up for review as four stacked pull
+requests; stage 5, the mixed-dialect test harness on the HCD 1.2 dtest jar, is next.
+
+## 2026-09-25 — Stage 5 delivered: the mixed-dialect harness
+
+**What happened.** Branch `dse-to-cc5-s5-harness`, pull request #19: HCD 1.2 nodes play the DSE
+cluster inside the in-JVM dtest framework (messaging version 11, trie `bb`, numeric generations),
+nodes are upgraded in place to `DSE_6`. Getting there took a chain of small discoveries, each now
+handled by the harness or its build script: the HCD 1.2 dtest jar carries the signature files of a
+merged signed dependency and the JDK silently refuses all its classes; HCD 1.2's older memory meter
+needs module opens on JDK 17; a shared native-library interface has a different shape on the 4.0
+line; the in-JVM defaults carry keys the 4.0 line rejects, and its exit on a bad configuration is
+silent; HCD 1.2 names sstables with UUIDs by default, which `DSE_6` rightly refuses. With all that
+in place the harness ran stages 1 to 4 end to end on a former "DSE" node. The only remaining failure
+is the one stage 7 removes: the upgraded node cannot yet serialize a gossip shutdown for a version-11
+peer.
+
+## 2026-09-25 — Stage 6 delivered: the handshake
+
+**What happened.** Branch `dse-to-cc5-s6-handshake`, pull request #20: the pre-4.0 handshake ported
+from HCD 1.2 and gated by the mode. DSE's first message and plain pre-4.0 ones are decoded only in
+`DSE_6` mode and answered with version 11 at once; the third message completes the handshake and the
+legacy frame codecs are installed; towards a DSE peer we send the pre-4.0 first message when we know
+it, and a DSE reply to our 4.0-style one makes us reconnect at 11. Twelve unit tests, several over
+real sockets with the captured bytes; the harness now shows the upgraded node recording the HCD 1.2
+peer at version 11; the invariance suites unchanged. The pre-4.0 address encoding had to be
+restored in the endpoint serializer, and the message-size inference gained the version-aware form
+the legacy decoder needs, whose pre-4.0 body comes with stage 7. An umbrella pull request against
+`main-5.0` of the fork, from an integration branch advanced at every stage, lets the owner review the
+whole while the stages progress.
