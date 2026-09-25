@@ -428,3 +428,12 @@ restart the last node, trim, fetch); two silent failure modes were found and fix
 capture file blocked `tcpdump` after it dropped privileges, and systemd's start-rate limit refused the
 restart). The 6.8.65 handshake captures are committed under `captures/hs-6865-lab/`; the 6.9.26 ones
 are Q31 for the collector.
+
+## 2026-09-25 — Collection complete: the 6.9.26 handshake on the wire
+
+**What happened.** The collector ran the handshake capture on his 6.9.26 cluster and committed the
+trimmed files (A31). The bytes match A12 exactly (msg1 flags for relative version 6, msg2 = 1536,
+msg3 = version + address + DSE parameters block), which closes the last open question of the
+handshake design with evidence from the wire. The artefact collection (A01–A31) is complete; the
+remaining work is code (WP1–WP12) with the lab as the regression harness, and the collector's next
+tasks will be lab runs of the mixed cluster once the compatibility code exists.

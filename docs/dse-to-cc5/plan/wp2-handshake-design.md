@@ -93,3 +93,19 @@ address (A12 Q12.07). Peers behind NAT are out of scope (same as DSE ↔ DSE).
 * `Q13`/lab: first real message after the handshake (gossip SYN) must decode on both sides.
 * Whether DSE reuses the doomed 4.0-style socket's msg3 wait to log an ERROR once per connection
   type; acceptable, but the runbook should list the message text (A12 Q12.10).
+
+## Confirmed by capture (2026-09-25, A31 and `captures/hs-6926/`, `captures/hs-6865-lab/`)
+
+Real DSE-to-DSE handshakes on the storage port, taken while a node restarted:
+
+| | DSE 6.9.26 | DSE 6.8.65 |
+|---|---|---|
+| msg1 | `CA 55 2D FA 06 00 FF 00` | `CA 55 2D FA 04 00 FF 00` |
+| msg2 | `00 00 06 00` (1536) | (in the 6.8 files, same layout) |
+| msg3 | `00 00 06 00`, `04 C0 A8 39 0B` (address, no port), then the DSE parameters block (`02 00 0E BASE_TIMESTAMP …`) | same layout |
+
+This matches the table in §2 byte for byte for the DSE-flagged msg1 and confirms the msg3 shape we
+rely on (4-byte version + 1-byte-length address). The parameters block only appears between DSE
+peers; at version 11 DSE sends msg3 without it (A12, A19), so WP2 never parses it. These captures are
+the fixtures for the WP2 unit tests (msg1 parsing, msg2 choice, msg3 parsing) and the reference for
+the lab's mixed-cluster capture check at M1.

@@ -313,3 +313,12 @@ The artefact collection is complete. Further questions to the collector will be 
 | Q30.03 rollback-format gate: **DSE 6.9.26 reads the CC5-written `bb` sstable** (201 rows, tricky rows identical, 202 partitions dumped) | ACCEPTED, important | Closes the rollback direction for 6.9 (until now only 6.8 had confirmed it). |
 | Q30.03 `dse-write-t-sstable.yml` + cold read check: CC5 reads the 6.9.26 sstable and its `ca` SAI index in place (197 rows, `val50` → `(25, ck2)`, tombstones and static row correct, `ca` files untouched) | ACCEPTED | Same result as on the project owner's lab, on a second host and with the collector's own build. |
 | Q30.04 captures `l1-6926` (5–7 MB per node, kept on the machine) | ACCEPTED, but incomplete for our purpose | The capture started on a running cluster, so the internode **handshake** (what WP2 needs) is not in it. `Q31` asks for a capture around a node restart, trimmed to a committable size. |
+
+## A31 — 6.9.26 internode handshake capture (received 2026-09-25, commit `9b4c5d017e`)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q31.01/02 three trimmed captures (0.7–0.8 MB each, 6/6/16 handshakes) | ACCEPTED | Reproduced the counts from the files. |
+| Q31.03 bytes: msg1 `CA 55 2D FA 06 00 FF 00`; msg2 `00 00 06 00`; msg3 `00 00 06 00` + `04 C0 A8 39 0B` (address, 1-byte length + IPv4) + parameters block starting `02 00 0E "BASE_TIMESTAMP" 10 00 00 01 A0 D8 1D 0E 86` | ACCEPTED, matches A12 exactly | First real bytes of a DSE 6.9 handshake: msg1 flags for relative version 6, msg2 = 1536 as a 4-byte int, msg3 repeats the version and carries the sender address without port, then the DSE-only parameters block (present only between DSE peers; at version 11 msg3 has no block, A12/A19). The block's layout is not needed by WP2, which only ever receives msg3 at 11; the leading `02` and the `10` before the 8-byte `BASE_TIMESTAMP` value are left undecoded on purpose. The first frame after msg3 is DSE's own framing (gossip SYN with cluster name and partitioner), also irrelevant at 11. |
+
+With A31 the artefact collection is complete. The lab pointer for this capture: `9f8cebb`.
