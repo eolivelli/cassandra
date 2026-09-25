@@ -19,9 +19,10 @@ package org.apache.cassandra.service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.util.List;
 
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -31,52 +32,83 @@ import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The two startup checks of the DSE 6 compatibility mode: what {@code DSE_6} refuses to find on disk, the
- * upgrade marker it writes, and the refusal of {@code NONE} while the marker exists.
+ * upgrade marker it writes once every check has passed, and the refusal of {@code NONE} while the marker exists.
+ * <p>
+ * The JVM of this class (unit tests fork per class) initialises the trie format at version {@code bb}, as
+ * {@code DSE_6} does on a real node, so that {@link StartupChecks#checkSSTablesFormat} rejects newer trie files the
+ * way it does in production. Every test works in data, commit log and metadata directories of its own.
  */
 public class Dse6StartupChecksTest
 {
     private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
+    private static final String DSE_REFUSAL = "cannot enter internode_compatibility_mode DSE_6: the node already ran without it";
+    private static WithProperties trieVersion;
+
+    private File[] dataDirectoriesBefore;
+    private File commitLogBefore;
+    private File metadataBefore;
+    private InternodeCompatibilityMode modeBefore;
+
+    private Path root;
+    private Path dataDir1;
+    private Path dataDir2;
     private Path sstableDir;
     private Path commitLogDir;
-    private InternodeCompatibilityMode modeBefore;
 
     @BeforeClass
     public static void init()
     {
+        trieVersion = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
         DatabaseDescriptor.daemonInitialization();
+        assertThat(DatabaseDescriptor.getSSTableFormats().get(BtiFormat.NAME).getLatestVersion().version)
+        .isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+    }
+
+    @AfterClass
+    public static void tearDownClass()
+    {
+        trieVersion.close();
     }
 
     @Before
     public void setUp() throws IOException
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
-        File dataDir = DatabaseDescriptor.getAllDataFileLocations()[0];
-        sstableDir = Paths.get(dataDir.absolutePath(), "dse6checks", "t-269b3740b8d411f1acb39d12a1a4d70a");
-        Files.createDirectories(sstableDir);
-        commitLogDir = DatabaseDescriptor.getCommitLogLocation().toPath();
-        Files.createDirectories(commitLogDir);
-        DseUpgradeMarker.delete();
+        dataDirectoriesBefore = DatabaseDescriptor.getAllDataFileLocations();
+        commitLogBefore = DatabaseDescriptor.getCommitLogLocation();
+        metadataBefore = DatabaseDescriptor.getMetadataDirectory();
+
+        root = Files.createTempDirectory("dse6checks");
+        dataDir1 = Files.createDirectories(root.resolve("data1"));
+        dataDir2 = Files.createDirectories(root.resolve("data2"));
+        sstableDir = Files.createDirectories(dataDir1.resolve("ks").resolve("t-269b3740b8d411f1acb39d12a1a4d70a"));
+        commitLogDir = Files.createDirectories(root.resolve("commitlog"));
+        DatabaseDescriptor.setDataDirectories(new File[]{ new File(dataDir1), new File(dataDir2) });
+        DatabaseDescriptor.setCommitLogLocation(new File(commitLogDir));
+        DatabaseDescriptor.setMetadataDirectory(new File(Files.createDirectories(root.resolve("metadata"))));
     }
 
     @After
-    public void tearDown() throws IOException
+    public void tearDown()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        new File(sstableDir.getParent()).deleteRecursive();
-        for (String name : new String[]{ "CommitLog-8-1.log", "CommitLog-7-1.log", "CommitLog-680-1.log" })
-            Files.deleteIfExists(commitLogDir.resolve(name));
-        DseUpgradeMarker.delete();
+        DatabaseDescriptor.setDataDirectories(dataDirectoriesBefore);
+        DatabaseDescriptor.setCommitLogLocation(commitLogBefore);
+        DatabaseDescriptor.setMetadataDirectory(metadataBefore);
+        new File(root).deleteRecursive();
     }
 
-    private void touch(Path dir, String... names) throws IOException
+    private static void touch(Path dir, String... names) throws IOException
     {
         for (String name : names)
             Files.write(dir.resolve(name), new byte[0]);
@@ -92,13 +124,28 @@ public class Dse6StartupChecksTest
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
     }
 
+    /** Runs the check and its post-action the way {@link StartupChecks#verify} does. */
+    private static void verifyDse6Artefacts() throws StartupException
+    {
+        new StartupChecks().withTest(StartupChecks.checkDse6Artefacts).verify(OPTIONS);
+    }
+
+    @Test
+    public void artefactCheckRunsBeforeTheSSTableFormatCheck()
+    {
+        List<StartupCheck> checks = new StartupChecks().withDefaultTests().getPreFlightChecks();
+        assertThat(checks.indexOf(StartupChecks.checkDse6Artefacts)).isNotNegative()
+                                                                     .isLessThan(checks.indexOf(StartupChecks.checkSSTablesFormat));
+        assertThat(checks).contains(StartupChecks.checkDsePeersWithoutFlag);
+    }
+
     @Test
     public void artefactCheckIsSilentInNoneMode() throws Exception
     {
         none();
         touch(sstableDir, "cc-1-bti-Data.db", "cc-1-bti-TOC.txt", "nb-2-big-Data.db");
         touch(commitLogDir, "CommitLog-8-1.log");
-        StartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        verifyDse6Artefacts();
         assertThat(DseUpgradeMarker.exists()).isFalse();
     }
 
@@ -109,12 +156,19 @@ public class Dse6StartupChecksTest
         // trie bb and big me with numeric generations, DSE's own commit log version and the 4.0 one HCD_1 writes
         touch(sstableDir, "bb-1-bti-Data.db", "bb-1-bti-TOC.txt", "aa-2-bti-Data.db", "me-3-big-Data.db");
         touch(commitLogDir, "CommitLog-680-1.log", "CommitLog-7-1.log");
+
         StartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        assertThat(DseUpgradeMarker.exists()).as("execute() must not write the marker").isFalse();
+
+        verifyDse6Artefacts();
         assertThat(DseUpgradeMarker.exists()).isTrue();
-        assertThat(Files.readString(DseUpgradeMarker.path())).contains("DSE 6 in-place upgrade in progress");
-        // idempotent: a second start keeps the marker
-        StartupChecks.checkDse6Artefacts.execute(OPTIONS);
-        assertThat(DseUpgradeMarker.exists()).isTrue();
+        String content = Files.readString(DseUpgradeMarker.path());
+        assertThat(content).contains("DSE 6 in-place upgrade in progress");
+
+        // idempotent: a second start keeps the marker as it is
+        verifyDse6Artefacts();
+        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
     }
 
     @Test
@@ -124,51 +178,131 @@ public class Dse6StartupChecksTest
         touch(sstableDir, "bb-1-bti-Data.db", "cc-2-bti-Data.db", "cc-2-bti-TOC.txt");
         assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("cannot enter internode_compatibility_mode DSE_6: the node already ran without it")
+        .hasMessageContaining(DSE_REFUSAL)
         .hasMessageContaining("cc-2-bti-Data.db")
+        .hasMessageContaining("Restore the node from its pre-upgrade snapshot")
+        .hasMessageContaining("loses this node's copy")
         .hasMessageNotContaining("bb-1-bti-Data.db");
         assertThat(DseUpgradeMarker.exists()).isFalse();
     }
 
     @Test
-    public void dse6RefusesNewerBigVersionAndUuidIds() throws Exception
+    public void dse6RefusalComesBeforeTheSSTableFormatCheck() throws Exception
     {
         dse6();
-        touch(sstableDir, "nb-1-big-Data.db", "bb-3h43_18di_43ocw25niiw1m23p1r-bti-Data.db");
+        touch(sstableDir, "cc-2-bti-Data.db");
+        // in this JVM, as in DSE_6 mode, trie cc is unreadable by the node itself
+        assertThatThrownBy(() -> StartupChecks.checkSSTablesFormat.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining("Detected unreadable sstables");
+        // in the daemon order the operator gets the DSE-specific explanation
+        StartupChecks daemonOrder = new StartupChecks();
+        for (StartupCheck check : new StartupChecks().withDefaultTests().getPreFlightChecks())
+        {
+            if (check == StartupChecks.checkDse6Artefacts || check == StartupChecks.checkSSTablesFormat)
+                daemonOrder.withTest(check);
+        }
+        assertThatThrownBy(() -> daemonOrder.verify(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining(DSE_REFUSAL)
+        .hasMessageContaining("cc-2-bti-Data.db");
+        assertThat(DseUpgradeMarker.exists()).isFalse();
+    }
+
+    @Test
+    public void dse6RefusesNewerBigVersionOtherFormatsAndUuidIds() throws Exception
+    {
+        dse6();
+        touch(sstableDir, "me-1-big-Data.db", "nb-2-big-Data.db", "oa-3-big-Data.db", "bb-4-xyz-Data.db",
+              "bb-3h43_18di_43ocw25niiw1m23p1r-bti-Data.db");
         assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("nb-1-big-Data.db")
-        .hasMessageContaining("bb-3h43_18di_43ocw25niiw1m23p1r-bti-Data.db");
+        .hasMessageContaining(DSE_REFUSAL)
+        .hasMessageContaining("nb-2-big-Data.db")
+        .hasMessageContaining("oa-3-big-Data.db")
+        .hasMessageContaining("bb-4-xyz-Data.db")
+        .hasMessageContaining("bb-3h43_18di_43ocw25niiw1m23p1r-bti-Data.db")
+        .hasMessageNotContaining("me-1-big-Data.db");
+    }
+
+    @Test
+    public void namesThatDoNotParseAreLeftToTheSSTableFormatCheck()
+    {
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("ks-t-ka-1-Data.db")).isFalse();
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("KeyCache-g.db")).isFalse();
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("B1-1-bti-Data.db")).isFalse();
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("bb-not!an!id-bti-Data.db")).isFalse();
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("bb-1-bti-Data.db")).isFalse();
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("ca-1-bti-Data.db")).isTrue();
     }
 
     @Test
     public void dse6RefusesNewerCommitLogSegments() throws Exception
     {
         dse6();
-        touch(commitLogDir, "CommitLog-8-1.log");
+        touch(commitLogDir, "CommitLog-8-1.log", "CommitLog-7-2.log");
         assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("CommitLog-8-1.log");
+        .hasMessageContaining(DSE_REFUSAL)
+        .hasMessageContaining("CommitLog-8-1.log")
+        .hasMessageNotContaining("CommitLog-7-2.log");
+    }
+
+    @Test
+    public void dse6LeavesUnparsableCommitLogNamesToTheReplay() throws Exception
+    {
+        dse6();
+        // a legacy segment without a version, and a version out of the int range
+        touch(commitLogDir, "CommitLog-1234567890123.log", "CommitLog-99999999999-1.log", "CommitLog-7-1.log");
+        verifyDse6Artefacts();
+        assertThat(DseUpgradeMarker.exists()).isTrue();
+        assertThat(StartupChecks.isCommitLogSegmentUnreadableByDse6("CommitLog-1234567890123.log")).isFalse();
+        assertThat(StartupChecks.isCommitLogSegmentUnreadableByDse6("CommitLog-99999999999-1.log")).isFalse();
     }
 
     @Test
     public void dse6IgnoresSnapshotsAndBackups() throws Exception
     {
         dse6();
-        Path snapshots = sstableDir.resolve("snapshots").resolve("pre-upgrade");
-        Path backups = sstableDir.resolve("backups");
-        Files.createDirectories(snapshots);
-        Files.createDirectories(backups);
+        Path snapshots = Files.createDirectories(sstableDir.resolve("snapshots").resolve("pre-upgrade"));
+        Path backups = Files.createDirectories(sstableDir.resolve("backups"));
         touch(snapshots, "cc-1-bti-Data.db");
         touch(backups, "nb-1-big-Data.db");
-        StartupChecks.checkDse6Artefacts.execute(OPTIONS);
+        verifyDse6Artefacts();
+        assertThat(DseUpgradeMarker.exists()).isTrue();
+    }
+
+    @Test
+    public void dse6InspectsEveryDataDirectory() throws Exception
+    {
+        dse6();
+        Path otherTable = Files.createDirectories(dataDir2.resolve("ks").resolve("u-369b3740b8d411f1acb39d12a1a4d70a"));
+        touch(sstableDir, "bb-1-bti-Data.db");
+        touch(otherTable, "cc-5-bti-Data.db");
+        assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining(DSE_REFUSAL)
+        .hasMessageContaining(otherTable.resolve("cc-5-bti-Data.db").toString())
+        .hasMessageNotContaining("bb-1-bti-Data.db");
+    }
+
+    @Test
+    public void dse6SkipsACommitLogDirectoryNestedInADataDirectory() throws Exception
+    {
+        dse6();
+        Path nested = Files.createDirectories(dataDir1.resolve("commitlog"));
+        DatabaseDescriptor.setCommitLogLocation(new File(nested));
+        // not an sstable, but named like one: only the segment rules apply in the commit log directory
+        touch(nested, "cc-1-bti-Data.db", "CommitLog-7-1.log");
+        verifyDse6Artefacts();
+        assertThat(DseUpgradeMarker.exists()).isTrue();
     }
 
     @Test
     public void noneIsRefusedWhileTheMarkerExists() throws Exception
     {
         none();
-        DseUpgradeMarker.writeIfAbsent();
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining("internode_compatibility_mode is NONE but the DSE 6 upgrade marker")

@@ -17,12 +17,18 @@
 package org.apache.cassandra.service;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.SyncUtil;
 
 /**
  * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
@@ -54,17 +60,29 @@ public final class DseUpgradeMarker
         return Files.exists(path());
     }
 
-    /** Creates the marker if it is absent; returns true if it was created by this call. */
+    /**
+     * Creates the marker if it is absent and syncs it and its directory to disk; returns true if it was created by
+     * this call. The creation is atomic ({@code CREATE_NEW}), so of two concurrent callers only one creates it.
+     */
     public static boolean writeIfAbsent() throws IOException
     {
         Path path = path();
-        if (Files.exists(path))
-            return false;
         Files.createDirectories(path.getParent());
         String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
                          FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
                          "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
-        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))
+        {
+            ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+            while (bytes.hasRemaining())
+                channel.write(bytes);
+            SyncUtil.force(channel, true);
+        }
+        catch (FileAlreadyExistsException e)
+        {
+            return false;
+        }
+        SyncUtil.trySyncDir(new File(path.getParent()));
         return true;
     }
 
