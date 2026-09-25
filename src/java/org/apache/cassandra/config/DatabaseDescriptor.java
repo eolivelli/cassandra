@@ -249,6 +249,8 @@ public class DatabaseDescriptor
     private static volatile SSTableFormat<?, ?> selectedSSTableFormat;
     private static StorageCompatibilityMode storageCompatibilityMode = CassandraRelevantProperties.TEST_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
     private static InternodeCompatibilityMode internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
+    /** True when DSE_6 was requested, for the node and for tools alike: sstables are written in the format DSE 6 reads. */
+    private static boolean dse6SSTableOutput = false;
 
     private static Function<CommitLog, AbstractCommitLogSegmentManager> commitLogSegmentMgrProvider = c -> DatabaseDescriptor.isCDCEnabled()
                                                                                                            ? new CommitLogSegmentManagerCDC(c, DatabaseDescriptor.getCommitLogLocation())
@@ -418,6 +420,7 @@ public class DatabaseDescriptor
         applyCompatibilityMode();
         diskOptimizationStrategy = new SpinningDiskOptimizationStrategy();
         applySSTableFormats();
+        verifyDse6SSTableFormat();
     }
 
     public static boolean isClientInitialized()
@@ -527,6 +530,8 @@ public class DatabaseDescriptor
         applyCompatibilityMode();
 
         applySSTableFormats();
+
+        verifyDse6SSTableFormat();
 
         applyCryptoProvider();
 
@@ -1732,51 +1737,109 @@ public class DatabaseDescriptor
      * needs to read what this node writes: {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable
      * format at trie version {@code bb}, numeric sstable generations and Paxos v1. Must run before the sstable
      * formats are loaded, because the trie version is read once when {@code BtiFormat} initialises.
+     * <p>
+     * Tools and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still
+     * inherit its on-disk half (trie version {@code bb}, numeric generations), because what an offline tool such
+     * as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node writes.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
     {
-        InternodeCompatibilityMode mode;
-        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.isPresent())
-            mode = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.getEnum(true, InternodeCompatibilityMode.class);
-        else if (conf != null && conf.internode_compatibility_mode != null)
-            mode = conf.internode_compatibility_mode;
-        else
-            mode = InternodeCompatibilityMode.NONE;
+        InternodeCompatibilityMode mode = requestedInternodeCompatibilityMode(conf);
 
         if (isClientOrToolInitialized())
-            // tools and clients do not speak the internode protocol
-            mode = InternodeCompatibilityMode.NONE;
+        {
+            if (mode.isDse6())
+                applyDse6SSTableOutput(conf);
+            internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
+            dse6SSTableOutput = mode.isDse6();
+            return;
+        }
 
         if (mode.isDse6())
-            validateDse6CompatibilityMode(conf);
+        {
+            if (storageCompatibilityMode != StorageCompatibilityMode.HCD_1)
+                throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found %s: " +
+                                                               "DSE 6 cannot read data written in a newer storage format", storageCompatibilityMode), false);
+            Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
+            if (!isPaxosV1Variant(paxosVariant))
+                throw new ConfigurationException(dse6PaxosVariantRefusal(paxosVariant), false);
+            applyDse6SSTableOutput(conf);
+        }
 
         internodeCompatibilityMode = mode;
-        if (mode.isDse6())
-            logger.warn("Running in internode_compatibility_mode DSE_6: DSE 6 peers are accepted, the node writes " +
-                        "trie {} sstables with numeric generations, and streaming, repair and schema changes are refused " +
-                        "until the mode is dropped", InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+        dse6SSTableOutput = mode.isDse6();
     }
 
-    private static void validateDse6CompatibilityMode(Config conf)
+    private static InternodeCompatibilityMode requestedInternodeCompatibilityMode(Config conf)
     {
-        if (storageCompatibilityMode != StorageCompatibilityMode.HCD_1)
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found %s: " +
-                                                           "DSE 6 cannot read data written in a newer storage format", storageCompatibilityMode), false);
+        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.isPresent())
+        {
+            String value = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.getString();
+            try
+            {
+                return CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.getEnum(true, InternodeCompatibilityMode.class);
+            }
+            catch (IllegalArgumentException e)
+            {
+                throw new ConfigurationException(String.format("internode_compatibility_mode: unknown value %s, expected NONE or DSE_6", value), false);
+            }
+        }
+        if (conf != null && conf.internode_compatibility_mode != null)
+            return conf.internode_compatibility_mode;
+        return InternodeCompatibilityMode.NONE;
+    }
 
+    /**
+     * The variants that run the Paxos v1 protocol, the only one DSE 6 speaks. Kept here rather than calling
+     * {@code Paxos.useV2()} so that clients and tools do not load {@code Paxos}.
+     */
+    private static boolean isPaxosV1Variant(Config.PaxosVariant variant)
+    {
+        switch (variant)
+        {
+            case v1:
+            case v1_without_linearizable_reads_or_rejected_writes:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** The refusal of a Paxos v2 variant in DSE_6 mode, at startup and at runtime alike. */
+    private static String dse6PaxosVariantRefusal(Config.PaxosVariant variant)
+    {
+        return String.format("internode_compatibility_mode DSE_6 requires a Paxos v1 variant for paxos_variant (v1 or " +
+                             "v1_without_linearizable_reads_or_rejected_writes), found %s: DSE 6 only speaks Paxos v1", variant);
+    }
+
+    /**
+     * Refuses a runtime change of the Paxos variant to a v2 variant while in DSE_6 mode, with the text of the
+     * startup refusal.
+     */
+    public static void checkPaxosVariantAllowed(Config.PaxosVariant variant)
+    {
+        if (isDse6CompatibilityMode() && !isPaxosV1Variant(variant))
+            throw new IllegalArgumentException(dse6PaxosVariantRefusal(variant));
+    }
+
+    /** The on-disk half of DSE_6: the bti format at trie version bb, numeric sstable generations. */
+    private static void applyDse6SSTableOutput(Config conf)
+    {
         String selectedFormat = conf == null || conf.sstable == null || StringUtils.isBlank(conf.sstable.selected_format)
                                 ? BtiFormat.NAME : conf.sstable.selected_format;
         if (!BtiFormat.NAME.equals(selectedFormat))
             throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires sstable.selected_format %s, found %s: " +
                                                            "DSE 6 only reads its own trie format", BtiFormat.NAME, selectedFormat), false);
 
-        if (conf != null && conf.paxos_variant != Config.PaxosVariant.v1)
-            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires paxos_variant v1, found %s: " +
-                                                           "DSE 6 only speaks Paxos v1", conf.paxos_variant), false);
-
         if (conf != null && conf.uuid_sstable_identifiers_enabled)
         {
-            logger.warn("internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations");
+            String message = "internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations";
+            // clients do not read cassandra.yaml, so they cannot turn the setting off themselves: not worth a warning
+            if (isClientInitialized())
+                logger.info(message);
+            else
+                logger.warn(message);
             conf.uuid_sstable_identifiers_enabled = false;
         }
 
@@ -1798,12 +1861,13 @@ public class DatabaseDescriptor
     /**
      * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
      * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} set the property, the
-     * node would write a version DSE cannot read. Refuse rather than write it.
+     * node (or tool) would write a version DSE cannot read. Refuse rather than write it. On the daemon path, once the
+     * version is verified, this is also where the DSE_6 mode is announced with a WARN (not for tools and clients).
      */
     @VisibleForTesting
     static void verifyDse6SSTableFormat()
     {
-        if (!internodeCompatibilityMode.isDse6())
+        if (!dse6SSTableOutput)
             return;
         String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
         String effective = getSelectedSSTableFormat().getLatestVersion().version;
@@ -1811,6 +1875,11 @@ public class DatabaseDescriptor
             throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires trie index format version %s, but the format " +
                                                            "was already initialised with %s; start with -D%s=%s", trieVersion, effective,
                                                            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion), false);
+        // logged once the version is known to be the one written
+        if (internodeCompatibilityMode.isDse6())
+            logger.warn("Running in internode_compatibility_mode DSE_6: the node writes trie {} sstables with numeric generations " +
+                        "and requires a Paxos v1 variant; the internode behaviour of the mode is enabled by the following stages of the upgrade support",
+                        effective);
     }
 
     private static void applySSTableFormats()
@@ -3559,6 +3628,7 @@ public class DatabaseDescriptor
 
     public static void setPaxosVariant(Config.PaxosVariant variant)
     {
+        checkPaxosVariantAllowed(variant);
         conf.paxos_variant = variant;
     }
 
@@ -5612,7 +5682,11 @@ public class DatabaseDescriptor
         return internodeCompatibilityMode;
     }
 
-    /** True while the node accepts DataStax Enterprise 6 peers; the gate of every DSE-specific code path. */
+    /**
+     * True while the node runs in {@code internode_compatibility_mode: DSE_6} (never for tools and clients); the gate
+     * of every DSE-specific code path. At this stage the mode governs the on-disk format; its internode behaviour is
+     * enabled by the following stages of the upgrade support.
+     */
     public static boolean isDse6CompatibilityMode()
     {
         return internodeCompatibilityMode.isDse6();
@@ -5622,6 +5696,7 @@ public class DatabaseDescriptor
     public static void setInternodeCompatibilityMode(InternodeCompatibilityMode mode)
     {
         internodeCompatibilityMode = mode;
+        dse6SSTableOutput = mode.isDse6();
     }
 
     public static ParameterizedClass getDefaultCompaction()
