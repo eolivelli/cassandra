@@ -18,11 +18,13 @@ package org.apache.cassandra.nodes;
 
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +41,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
@@ -86,6 +89,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
     {
         DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        new File(tempDir).deleteRecursive();
     }
 
     private static InetAddressAndPort address(String host, int port) throws Exception
@@ -164,6 +168,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(peers).hasSize(1);
         assertThat(peers.get(0).getPeerAddressAndPort()).isEqualTo(address("127.0.0.2", 7000));
         assertThat(peers.get(0).getHostId()).isEqualTo(UUID.fromString("c7285630-7be5-42e6-b839-1e318e32db74"));
+        assertThat(peers.get(0).getPreferredAddressAndPort()).isNull(); // nil in the file
         assertThat(peers.get(0).getTokens()).hasSize(8).contains(new LongToken(0xf7afd9899d503f91L));
         // the second node of the A28 run listened on 9043
         assertThat(peers.get(0).getNativeTransportAddressAndPort()).isEqualTo(address("127.0.0.2", 9043));
@@ -236,6 +241,13 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         local.put("native_transport_port", 9042);
         writeLocal(local);
         assertThat(CC4NodesFileReader.tryReadLocalInfo().getNativeTransportAddressAndPort()).isEqualTo(address("10.0.0.2", 9042));
+
+        // a textual peer address goes through the address-and-port deserializer
+        Map<String, Object> peer = new LinkedHashMap<>();
+        peer.put("peer", "10.0.0.6");
+        peer.put("storage_port", 7000);
+        writeMsgpack(tempDir.resolve("nodes").resolve("peers"), Collections.singletonList(peer));
+        assertThat(CC4NodesFileReader.tryReadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("10.0.0.6", 7000));
     }
 
     @Test
@@ -296,7 +308,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(Files.exists(tempDir.resolve("nodes.migrated"))).isFalse();
         Path marker = nodes.resolve(CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX + HOST_6926);
         assertThat(Files.exists(marker)).isTrue();
-        assertThat(new String(Files.readAllBytes(marker))).contains("local=739:", "peers=483:");
+        assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("local=739:", "peers=483:");
         assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
 
         // what this node learns afterwards lands in the system tables only
@@ -339,9 +351,79 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(third.getHostId()).isEqualTo(HOST_6926);
         assertThat(third.getTruncationRecords()).containsKey(UUID.fromString("467ee541-b828-11f1-9f9f-754297a7ef99"));
         new CC4UpgradeNodesPersistence().loadPeers().collect(Collectors.toList());
-        assertThat(new String(Files.readAllBytes(nodes.resolve(CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX + HOST_6926))))
+        assertThat(new String(Files.readAllBytes(nodes.resolve(CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX + HOST_6926)), StandardCharsets.UTF_8))
         .contains("local=801:");
         assertThat(new NodesPersistence().loadLocal().getTruncationRecords()).containsKey(UUID.fromString("467ee541-b828-11f1-9f9f-754297a7ef99"));
+    }
+
+    @Test
+    public void validMarkerWithLostSystemTablesImportsAgain() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        importBoth();
+        assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+
+        // the system keyspace is lost while metadata_directory survives: no new identity, DSE's is imported again
+        QueryProcessor.executeInternal("DELETE FROM system.local WHERE key = 'local'");
+        assertThat(new NodesPersistence().loadLocal()).isNull();
+        CC4UpgradeNodesPersistence restart = new CC4UpgradeNodesPersistence();
+        assertThat(restart.loadLocal().getHostId()).isEqualTo(HOST_6926);
+        assertThat(restart.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
+        assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
+
+        // the tables hold another identity: same outcome
+        NodesPersistence tables = new NodesPersistence();
+        tables.saveLocal(tables.loadLocal().setHostId(UUID.randomUUID()));
+        assertThat(new CC4UpgradeNodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
+        assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
+    }
+
+    @Test
+    public void staleImportWithoutPeersFileKeepsThePeers() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        importBoth();
+        new NodesPersistence().savePeer(new PeerInfo().setPeerAddressAndPort(address("127.0.0.9", 7000)).setHostId(UUID.randomUUID()));
+
+        Files.delete(nodes.resolve("peers"));
+        assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.STALE);
+        importBoth();
+        assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort))
+        .containsExactlyInAnyOrder(address("127.0.0.2", 7000), address("127.0.0.9", 7000));
+        assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+    }
+
+    @Test
+    public void staleImportKeepsTheLaterTruncationRecord() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        importBoth();
+        UUID truncatedByDse = UUID.fromString("467ee541-b828-11f1-9f9f-754297a7ef99");
+        UUID truncatedOnCC5 = UUID.randomUUID();
+        TruncationRecord laterOnCC5 = new TruncationRecord(new CommitLogPosition(1790300000000L, 42), 1790300000123L);
+        TruncationRecord onlyOnCC5 = new TruncationRecord(new CommitLogPosition(1790300000000L, 7), 1790300000100L);
+        Map<UUID, TruncationRecord> records = new HashMap<>();
+        records.put(truncatedByDse, laterOnCC5);
+        records.put(truncatedOnCC5, onlyOnCC5);
+        NodesPersistence tables = new NodesPersistence();
+        tables.saveLocal(tables.loadLocal().setTruncationRecords(records));
+
+        // rollback: DSE's nodes/local now holds its own, earlier, record for the first table
+        Files.copy(DseFixtures.nodesLocalAfterTruncate(), nodes.resolve("local"), StandardCopyOption.REPLACE_EXISTING);
+        LocalInfo local = new CC4UpgradeNodesPersistence().loadLocal();
+        assertThat(local.getTruncationRecords()).containsEntry(truncatedByDse, laterOnCC5).containsEntry(truncatedOnCC5, onlyOnCC5);
+        assertThat(new NodesPersistence().loadLocal().getTruncationRecords())
+        .containsEntry(truncatedByDse, laterOnCC5).containsEntry(truncatedOnCC5, onlyOnCC5);
+
+        // a record of DSE later than the one of the tables wins
+        TruncationRecord earlierOnCC5 = new TruncationRecord(new CommitLogPosition(1790200000000L, 1), 1790200000000L);
+        tables.saveLocal(tables.loadLocal().setTruncationRecords(Collections.singletonMap(truncatedByDse, earlierOnCC5)));
+        Files.setLastModifiedTime(nodes.resolve("local"), FileTime.fromMillis(Files.getLastModifiedTime(nodes.resolve("local")).toMillis() + 10_000));
+        assertThat(new CC4UpgradeNodesPersistence().loadLocal().getTruncationRecords().get(truncatedByDse))
+        .isEqualTo(new TruncationRecord(new CommitLogPosition(1790256233261L, 253237), 1790262194516L));
     }
 
     @Test
@@ -386,7 +468,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         importBoth();
         Path marker = nodes.resolve(CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX + "unknown");
         assertThat(Files.exists(marker)).isTrue();
-        assertThat(new String(Files.readAllBytes(marker))).contains("local=absent", "peers=483:");
+        assertThat(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)).contains("local=absent", "peers=483:");
         assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
     }
 

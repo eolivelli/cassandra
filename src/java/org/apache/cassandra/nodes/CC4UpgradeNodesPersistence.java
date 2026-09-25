@@ -19,6 +19,7 @@
 package org.apache.cassandra.nodes;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -26,12 +27,15 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.google.common.collect.ImmutableMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,8 +60,10 @@ import org.apache.cassandra.utils.SyncUtil;
  * also holds the size and modification time of {@code nodes/local} and {@code nodes/peers} as they were
  * imported. A later start skips the import only if the marker names the host id of the current
  * {@code nodes/local} and the two files are unchanged; otherwise DSE ran after the import (a rollback), or the
- * directory was replaced, and DSE's files are authoritative: the import runs again, with a warning, and peers
- * absent from DSE's file are removed from the system tables. When the flag is dropped, a start with a valid
+ * directory was replaced, and DSE's files are authoritative: the import runs again, with a warning, peers
+ * absent from DSE's (existing) peers file are removed from the system tables, and per table the later truncation
+ * record of the file and of the tables is kept. A valid marker whose host id the system tables no longer hold
+ * (system keyspace lost) also imports again rather than start with a new identity. When the flag is dropped, a start with a valid
  * marker archives the directory (the marker moves along into {@code nodes.migrated}).
  */
 public class CC4UpgradeNodesPersistence extends NodesPersistence
@@ -81,19 +87,39 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         STALE
     }
 
+    /**
+     * Set by {@link #loadLocal()} when the marker matches the files but the system tables lost the imported
+     * identity: {@link #loadPeers()} must then import again too.
+     */
+    private boolean tablesLostTheImport;
+
     @Override
     public LocalInfo loadLocal()
     {
         ImportState state = importState(true);
+        tablesLostTheImport = false;
         if (state == ImportState.DONE)
         {
-            logger.info("DSE node metadata already imported (marker matches nodes/local and nodes/peers), loading from the system tables");
-            return super.loadLocal();
+            LocalInfo fromTables = super.loadLocal();
+            UUID fileHostId = CC4NodesFileReader.readLocalHostId();
+            if (fileHostId == null || (fromTables != null && fileHostId.equals(fromTables.getHostId())))
+            {
+                logger.info("DSE node metadata already imported (marker matches nodes/local and nodes/peers), loading from the system tables");
+                return fromTables;
+            }
+            // e.g. the system keyspace was wiped or restored while metadata_directory survived: starting from the
+            // tables would generate a new node identity next to DSE's nodes/local
+            logger.warn("DSE node metadata import marker present but the system tables hold host id {} instead of {} " +
+                        "from nodes/local: importing DSE's files again", fromTables == null ? null : fromTables.getHostId(), fileHostId);
+            tablesLostTheImport = true;
+            state = ImportState.STALE;
         }
         LocalInfo migrated = CC4NodesFileReader.tryReadLocalInfo();
         if (migrated != null)
         {
             logger.info("Migrating local node metadata from CC4 file-based store (host_id={})", migrated.getHostId());
+            if (state == ImportState.STALE)
+                keepLaterTruncationRecords(migrated, super.loadLocal());
             saveLocal(migrated);
             // the marker, or the archive, written after the peers must never certify an import that is not on disk
             syncLocal();
@@ -106,7 +132,8 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     @Override
     public Stream<PeerInfo> loadPeers()
     {
-        ImportState state = importState(false);
+        ImportState state = tablesLostTheImport ? ImportState.STALE : importState(false);
+        tablesLostTheImport = false;
         if (state == ImportState.DONE)
         {
             // the flag was dropped after an import done under DSE_6: archive now, as a CC4 import would have
@@ -116,7 +143,10 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         }
 
         List<PeerInfo> migrated = CC4NodesFileReader.tryReadPeers().collect(Collectors.toList());
-        boolean written = state == ImportState.STALE && deletePeersMissingFrom(migrated);
+        // DSE always keeps a peers file once it wrote one (an empty map without peers, A27): an absent file was
+        // removed by someone else and says nothing about which peers are gone
+        boolean peersFileExists = Files.exists(markerDirectory().resolve("peers"));
+        boolean written = state == ImportState.STALE && peersFileExists && deletePeersMissingFrom(migrated);
         if (!migrated.isEmpty())
         {
             logger.info("Migrating {} peer entries from CC4 file-based store", migrated.size());
@@ -143,6 +173,25 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         }
 
         return migrated.stream();
+    }
+
+    /**
+     * On a re-import, a table truncated on this software after the previous import has a record DSE's file does
+     * not know: keep, per table, the later of the two records, so that a commit log replay never resurrects
+     * truncated rows.
+     */
+    private static void keepLaterTruncationRecords(LocalInfo migrated, LocalInfo fromTables)
+    {
+        if (fromTables == null || fromTables.getTruncationRecords().isEmpty())
+            return;
+        Map<UUID, TruncationRecord> merged = new HashMap<>(migrated.getTruncationRecords());
+        for (Map.Entry<UUID, TruncationRecord> entry : fromTables.getTruncationRecords().entrySet())
+        {
+            TruncationRecord fromFile = merged.get(entry.getKey());
+            if (fromFile == null || fromFile.truncatedAt < entry.getValue().truncatedAt)
+                merged.put(entry.getKey(), entry.getValue());
+        }
+        migrated.setTruncationRecords(ImmutableMap.copyOf(merged));
     }
 
     /**
@@ -192,7 +241,11 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         Path marker = nodes.resolve(markerName(CC4NodesFileReader.readLocalHostId()));
         if (!markers.contains(marker))
         {
-            if (logStale)
+            if (logStale && Files.exists(nodes.resolve("local.old")))
+                logger.warn("The DSE node metadata import marker {} does not match {}: DSE was interrupted while writing it " +
+                            "(local.old present); recovering and importing DSE's files again",
+                            markers, nodes.resolve("local"));
+            else if (logStale)
                 logger.warn("The DSE node metadata import marker {} does not name the host id of {} (expected {}): the directory " +
                             "was replaced or comes from another node; importing DSE's files again",
                             markers, nodes.resolve("local"), marker.getFileName());
@@ -292,7 +345,9 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         {
             try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE))
             {
-                channel.write(StandardCharsets.UTF_8.encode(content));
+                ByteBuffer buffer = StandardCharsets.UTF_8.encode(content);
+                while (buffer.hasRemaining())
+                    channel.write(buffer);
                 SyncUtil.force(channel, true);
             }
             Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
