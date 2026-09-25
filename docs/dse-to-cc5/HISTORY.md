@@ -412,3 +412,13 @@ now forces `qemu:///system` in the Vagrantfile, creates the system default stora
 setup, ships a host doctor script, adapts the JVM heaps to smaller VMs and lets the storage gates run
 with one node per product, so a 16 GB host can run the phases one at a time. The prescription is in
 Q30 ("Fix after the first attempt"); the submodule pointer moved to the fixed lab commit.
+
+## 2026-09-25 — The lab runs on the collector's machine: every storage gate green against DSE 6.9.26
+
+**What happened.** After the libvirt fix the collector brought up the three-node 6.9.26 cluster, the
+data set and the verification, built the CC5 tarball from the branch, and ran the storage gates with
+one node per product: DSE 6.9.26 reads the CC5-written `bb` sstable (the rollback direction was so far
+confirmed only on 6.8), and CC5 reads the 6.9.26 sstable with its SAI index in place. He also took the
+first packet captures of a running 6.9.26 cluster. They lack the internode handshake, which needs a
+node restart under capture; Q31 adds a lab playbook for exactly that. The 6.8 pass was dropped from
+Q30 as redundant.

@@ -302,3 +302,14 @@ our own code by execution (§6.16 of the plan). Missing pieces go to `Q28`.
 | Q29.02 `startup.txt` (124 lines), `commitlog-sample.txt` | ACCEPTED | |
 
 The artefact collection is complete. Further questions to the collector will be code-driven (during the work packages), not part of the questionnaire rounds.
+
+## A30 — the lab on the collector's machine (received 2026-09-24/25, commits `1f8e7050de`, `d5ecedf3de`)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| First attempt: Vagrant on the libvirt session daemon, private network missing | ACCEPTED, fixed in the lab | Diagnosis correct; the lab now forces `qemu:///system`, creates the system pool and ships `check-host.sh` (all `ok` on the second attempt). |
+| Q30.01 phase L0 with 6.9.26: three nodes `UN`, one schema version, `dataset.yml` and `verify.yml` green, `GossipingPropertyFileSnitch`, `dc1`/`rack1-3` | ACCEPTED | First run of the lab against a 6.9 build. |
+| Q30.02 CC5 tarball from the branch (`build/dse-db-5.0.7.0-SNAPSHOT-bin.tar.gz`, JDK 17), one CC5 node `UN` | ACCEPTED | The runbook now names both tarball spellings. |
+| Q30.03 rollback-format gate: **DSE 6.9.26 reads the CC5-written `bb` sstable** (201 rows, tricky rows identical, 202 partitions dumped) | ACCEPTED, important | Closes the rollback direction for 6.9 (until now only 6.8 had confirmed it). |
+| Q30.03 `dse-write-t-sstable.yml` + cold read check: CC5 reads the 6.9.26 sstable and its `ca` SAI index in place (197 rows, `val50` → `(25, ck2)`, tombstones and static row correct, `ca` files untouched) | ACCEPTED | Same result as on the project owner's lab, on a second host and with the collector's own build. |
+| Q30.04 captures `l1-6926` (5–7 MB per node, kept on the machine) | ACCEPTED, but incomplete for our purpose | The capture started on a running cluster, so the internode **handshake** (what WP2 needs) is not in it. `Q31` asks for a capture around a node restart, trimmed to a committable size. |
