@@ -55,9 +55,14 @@ public final class DseUpgradeMarker
         return DatabaseDescriptor.getMetadataDirectory().toPath().resolve(FILE_NAME);
     }
 
+    /**
+     * Whether the marker is present. A marker whose existence cannot be determined (for example the metadata
+     * directory is not readable) counts as present, so that a start without the mode is refused rather than let
+     * through.
+     */
     public static boolean exists()
     {
-        return Files.exists(path());
+        return !Files.notExists(path());
     }
 
     /**
@@ -71,16 +76,35 @@ public final class DseUpgradeMarker
         String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
                          FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
                          "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
-        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))
+        FileChannel channel;
+        try
         {
-            ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
-            while (bytes.hasRemaining())
-                channel.write(bytes);
-            SyncUtil.force(channel, true);
+            channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         }
         catch (FileAlreadyExistsException e)
         {
             return false;
+        }
+
+        try (FileChannel created = channel)
+        {
+            ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
+            while (bytes.hasRemaining())
+                created.write(bytes);
+            SyncUtil.force(created, true);
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            // do not leave a marker this call could not complete; the next start in the mode writes it again
+            try
+            {
+                Files.deleteIfExists(path);
+            }
+            catch (IOException | RuntimeException suppressed)
+            {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
         }
         SyncUtil.trySyncDir(new File(path.getParent()));
         return true;

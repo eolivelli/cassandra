@@ -162,9 +162,9 @@ public class StartupChecks
                                                                       checkMaxMapCount,
                                                                       checkReadAheadKbSetting,
                                                                       checkDataDirs,
+                                                                      checkDsePeersWithoutFlag,
                                                                       checkDse6Artefacts,
                                                                       checkSSTablesFormat,
-                                                                      checkDsePeersWithoutFlag,
                                                                       checkSystemKeyspaceState,
                                                                       checkDatacenter,
                                                                       checkRack,
@@ -712,7 +712,7 @@ public class StartupChecks
 
     /**
      * With {@code internode_compatibility_mode: DSE_6}, refuses to start if the data directories or the commit log
-     * directory hold a file a DSE 6 node could not read after a rollback of this node:
+     * directory hold a file that shows the node already ran without the mode:
      * <ul>
      *     <li>trie ({@code bti}) sstables of a version newer than {@code bb};</li>
      *     <li>big-format sstables of a version newer than {@code me};</li>
@@ -720,9 +720,12 @@ public class StartupChecks
      *     <li>sstables with a non-numeric identifier (UUID or ULID): DSE 6 only parses numeric generations;</li>
      *     <li>commit log segments of a version above the 4.0 line, other than DSE's own {@code 680}.</li>
      * </ul>
-     * Their presence means the node has already run without the mode; a rollback would then only be possible from a
-     * snapshot. Snapshots and backups are not inspected. Hints are out of the scope of this check: the rollback
-     * procedure deals with them.
+     * The sstables listed are files a DSE 6 node could not read after a rollback of this node, which would then only
+     * be possible from a snapshot. Snapshots and backups are not inspected. The commit log rule only detects a run
+     * without the mode: DSE 6 cannot replay the version 7 segments this node writes in the mode either, so the commit
+     * log, like the hints, is out of the scope of this check and is dealt with by the rollback procedure (drain, then
+     * delete). Paxos v2 state is not looked for: a run without the mode that wrote it also wrote trie sstables newer
+     * than {@code bb}, which are refused.
      * <p>
      * The sstable files are classified from the tokens of their names (version, identifier, format), not through
      * {@link Descriptor}: in this mode the trie format is initialised at version {@code bb} and big at the
@@ -752,19 +755,22 @@ public class StartupChecks
                     unreadableByDse.add(file.toString());
             });
 
-            File[] segments = DatabaseDescriptor.getCommitLogLocation().tryList();
-            if (segments != null)
+            File commitLogDirectory = DatabaseDescriptor.getCommitLogLocation();
+            if (commitLogDirectory.exists())
             {
+                File[] segments = commitLogDirectory.tryList();
+                if (segments == null)
+                    throw new StartupException(3, "Unable to verify commit log segments on disk: cannot list " + commitLogDirectory);
                 for (File segment : segments)
                 {
-                    if (isCommitLogSegmentUnreadableByDse6(segment.name()))
+                    if (isCommitLogSegmentWrittenWithoutDse6Mode(segment.name()))
                         unreadableByDse.add(segment.toString());
                 }
             }
 
             if (!unreadableByDse.isEmpty())
                 throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
-                                           "cannot enter internode_compatibility_mode DSE_6: the node already ran without it, " +
+                                           "cannot enter DSE_6 compatibility mode: the node already ran without it, " +
                                            "these files could not be read by DSE 6 after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
                                            ". Restore the node from its pre-upgrade snapshot. Deleting these files instead " +
@@ -784,8 +790,8 @@ public class StartupChecks
             }
             catch (IOException | RuntimeException | FSError e)
             {
-                logger.error("Unable to write the DSE 6 upgrade marker {}: a later start with internode_compatibility_mode " +
-                             "NONE will not be refused while DSE 6 peers may remain; create the file by hand",
+                logger.error("Unable to write the DSE 6 upgrade marker {}: unless the file exists, a later start with " +
+                             "internode_compatibility_mode NONE will not be refused while DSE 6 peers may remain; create it by hand",
                              DseUpgradeMarker.path(), e);
             }
         }
@@ -829,12 +835,13 @@ public class StartupChecks
     }
 
     /**
-     * Whether {@code fileName} is a commit log segment DSE 6 could not replay: a version above the 4.0 line other
-     * than DSE's own. A name {@link CommitLogDescriptor} does not parse (a legacy segment without a version, a
-     * number out of range) is not classified here; the commit log replay reports it.
+     * Whether {@code fileName} is a commit log segment written by a run without the DSE 6 mode: a version above the
+     * 4.0 line other than DSE's own. It is not a readability rule: DSE 6 cannot replay version 7 either, which is what
+     * this node writes in the mode. A name {@link CommitLogDescriptor} does not parse (a legacy segment without a
+     * version, a number out of range) is not classified here; the commit log replay reports it.
      */
     @VisibleForTesting
-    static boolean isCommitLogSegmentUnreadableByDse6(String fileName)
+    static boolean isCommitLogSegmentWrittenWithoutDse6Mode(String fileName)
     {
         if (!CommitLogDescriptor.isValid(fileName))
             return false;

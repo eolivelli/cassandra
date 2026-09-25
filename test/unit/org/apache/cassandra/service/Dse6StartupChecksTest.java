@@ -20,18 +20,26 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 
@@ -51,7 +59,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class Dse6StartupChecksTest
 {
     private static final StartupChecksOptions OPTIONS = new StartupChecksOptions();
-    private static final String DSE_REFUSAL = "cannot enter internode_compatibility_mode DSE_6: the node already ran without it";
+    private static final String DSE_REFUSAL = "cannot enter DSE_6 compatibility mode: the node already ran without it";
     private static WithProperties trieVersion;
 
     private File[] dataDirectoriesBefore;
@@ -122,6 +130,32 @@ public class Dse6StartupChecksTest
     private static void none()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+    }
+
+    private interface CheckedRunnable
+    {
+        void run() throws Exception;
+    }
+
+    /** Runs {@code action} and returns the messages {@link StartupChecks} logged at {@code level} meanwhile. */
+    private static List<String> logsOf(Level level, CheckedRunnable action) throws Exception
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(StartupChecks.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            action.run();
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream()
+                            .filter(e -> e.getLevel() == level)
+                            .map(ILoggingEvent::getFormattedMessage)
+                            .collect(Collectors.toList());
     }
 
     /** Runs the check and its post-action the way {@link StartupChecks#verify} does. */
@@ -226,12 +260,51 @@ public class Dse6StartupChecksTest
     }
 
     @Test
+    public void dse6RefusesUlidIds() throws Exception
+    {
+        dse6();
+        String ulid = ULIDBasedSSTableId.Builder.instance.generator(Stream.empty()).get().toString();
+        touch(sstableDir, "bb-1-bti-Data.db", "bb-" + ulid + "-bti-Data.db");
+        assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining(DSE_REFUSAL)
+        .hasMessageContaining("bb-" + ulid + "-bti-Data.db")
+        .hasMessageNotContaining("bb-1-bti-Data.db");
+    }
+
+    @Test
+    public void dse6SkipsUnknownSystemTableDirectories() throws Exception
+    {
+        dse6();
+        // a system table this software does not know holds what DSE wrote; checkSSTablesFormat logs it
+        Path unknownSystemTable = Files.createDirectories(dataDir1.resolve("system").resolve("dse_only_table-469b3740b8d411f1acb39d12a1a4d70a"));
+        touch(unknownSystemTable, "cc-1-bti-Data.db");
+        verifyDse6Artefacts();
+        assertThat(DseUpgradeMarker.exists()).isTrue();
+    }
+
+    @Test
+    public void aMarkerThatCannotBeWrittenIsLoggedAndDoesNotStopTheStart() throws Exception
+    {
+        dse6();
+        // the metadata "directory" is a regular file, so the marker cannot be created under it
+        Path notADirectory = Files.write(root.resolve("metadata-file"), new byte[0]);
+        DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
+        List<String> errors = logsOf(Level.ERROR, Dse6StartupChecksTest::verifyDse6Artefacts);
+        assertThat(errors).hasSize(1);
+        assertThat(errors.get(0)).contains("Unable to write the DSE 6 upgrade marker")
+                                 .contains(notADirectory.resolve(DseUpgradeMarker.FILE_NAME).toString());
+        assertThat(Files.isRegularFile(DseUpgradeMarker.path())).isFalse();
+    }
+
+    @Test
     public void namesThatDoNotParseAreLeftToTheSSTableFormatCheck()
     {
         assertThat(StartupChecks.isSSTableUnreadableByDse6("ks-t-ka-1-Data.db")).isFalse();
         assertThat(StartupChecks.isSSTableUnreadableByDse6("KeyCache-g.db")).isFalse();
         assertThat(StartupChecks.isSSTableUnreadableByDse6("B1-1-bti-Data.db")).isFalse();
         assertThat(StartupChecks.isSSTableUnreadableByDse6("bb-not!an!id-bti-Data.db")).isFalse();
+        assertThat(StartupChecks.isSSTableUnreadableByDse6("bb-99999999999-bti-Data.db")).isFalse();
         assertThat(StartupChecks.isSSTableUnreadableByDse6("bb-1-bti-Data.db")).isFalse();
         assertThat(StartupChecks.isSSTableUnreadableByDse6("ca-1-bti-Data.db")).isTrue();
     }
@@ -256,8 +329,8 @@ public class Dse6StartupChecksTest
         touch(commitLogDir, "CommitLog-1234567890123.log", "CommitLog-99999999999-1.log", "CommitLog-7-1.log");
         verifyDse6Artefacts();
         assertThat(DseUpgradeMarker.exists()).isTrue();
-        assertThat(StartupChecks.isCommitLogSegmentUnreadableByDse6("CommitLog-1234567890123.log")).isFalse();
-        assertThat(StartupChecks.isCommitLogSegmentUnreadableByDse6("CommitLog-99999999999-1.log")).isFalse();
+        assertThat(StartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode("CommitLog-1234567890123.log")).isFalse();
+        assertThat(StartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode("CommitLog-99999999999-1.log")).isFalse();
     }
 
     @Test
@@ -314,12 +387,22 @@ public class Dse6StartupChecksTest
     public void noneIsAcceptedWithoutTheMarkerOrWithTheOverride() throws Exception
     {
         none();
-        StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
-        DseUpgradeMarker.writeIfAbsent();
+        assertThat(logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
+
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
         try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
         {
-            StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+            List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
+            assertThat(warnings).hasSize(1);
+            assertThat(warnings.get(0)).contains("The DSE 6 upgrade marker")
+                                       .contains("is present but ignored")
+                                       .contains(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true");
         }
+
+        // once the marker is deleted (the drop-compat step), NONE starts without the override
+        assertThat(DseUpgradeMarker.delete()).isTrue();
+        assertThat(DseUpgradeMarker.exists()).isFalse();
+        StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
     }
 
     @Test
