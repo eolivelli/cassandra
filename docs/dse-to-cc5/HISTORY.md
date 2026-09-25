@@ -522,3 +522,17 @@ silent; HCD 1.2 names sstables with UUIDs by default, which `DSE_6` rightly refu
 in place the harness ran stages 1 to 4 end to end on a former "DSE" node. The only remaining failure
 is the one stage 7 removes: the upgraded node cannot yet serialize a gossip shutdown for a version-11
 peer.
+
+## 2026-09-25 — Stage 6 delivered: the handshake
+
+**What happened.** Branch `dse-to-cc5-s6-handshake`, pull request #20: the pre-4.0 handshake ported
+from HCD 1.2 and gated by the mode. DSE's first message and plain pre-4.0 ones are decoded only in
+`DSE_6` mode and answered with version 11 at once; the third message completes the handshake and the
+legacy frame codecs are installed; towards a DSE peer we send the pre-4.0 first message when we know
+it, and a DSE reply to our 4.0-style one makes us reconnect at 11. Twelve unit tests, several over
+real sockets with the captured bytes; the harness now shows the upgraded node recording the HCD 1.2
+peer at version 11; the invariance suites unchanged. The pre-4.0 address encoding had to be
+restored in the endpoint serializer, and the message-size inference gained the version-aware form
+the legacy decoder needs, whose pre-4.0 body comes with stage 7. An umbrella pull request against
+`main-5.0` of the fork, from an integration branch advanced at every stage, lets the owner review the
+whole while the stages progress.
