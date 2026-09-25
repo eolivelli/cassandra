@@ -87,9 +87,18 @@ public class CC4NodesFileReaderDseTest extends CQLTester
     @After
     public void tearDown()
     {
-        DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
-        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
-        new File(tempDir).deleteRecursive();
+        try
+        {
+            // the marker of an import is written asynchronously into tempDir: let it end before the directory goes
+            CC4UpgradeNodesPersistence.awaitPendingCompletion();
+        }
+        finally
+        {
+            CC4UpgradeNodesPersistence.resetPendingCompletion();
+            DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            new File(tempDir).deleteRecursive();
+        }
     }
 
     private static InetAddressAndPort address(String host, int port) throws Exception
@@ -300,6 +309,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(local.getHostId()).isEqualTo(HOST_6926);
         List<PeerInfo> peers = persistence.loadPeers().collect(Collectors.toList());
         assertThat(peers).extracting(PeerInfo::getPeerAddressAndPort).containsExactly(address("127.0.0.2", 7000));
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
 
         // the DSE files are untouched, no nodes.migrated, and a marker records the import and the files it covers
         assertThat(Files.isDirectory(nodes)).isTrue();
@@ -342,6 +352,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         // DSE's peers file is authoritative: the peer learnt on CC5 and absent from it is gone
         assertThat(second.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
 
         // rollback again: DSE truncated a table meanwhile (a different nodes/local)
@@ -351,6 +362,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(third.getHostId()).isEqualTo(HOST_6926);
         assertThat(third.getTruncationRecords()).containsKey(UUID.fromString("467ee541-b828-11f1-9f9f-754297a7ef99"));
         new CC4UpgradeNodesPersistence().loadPeers().collect(Collectors.toList());
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(new String(Files.readAllBytes(nodes.resolve(CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX + HOST_6926)), StandardCharsets.UTF_8))
         .contains("local=801:");
         assertThat(new NodesPersistence().loadLocal().getTruncationRecords()).containsKey(UUID.fromString("467ee541-b828-11f1-9f9f-754297a7ef99"));
@@ -462,7 +474,80 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(restart.loadLocal().getHostId()).isEqualTo(HOST_6926);
         assertThat(restart.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
         assertThat(new NodesPersistence().loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(Files.exists(nodes.resolve(CC4UpgradeNodesPersistence.markerName(HOST_6926)))).isTrue();
+    }
+
+    @Test
+    public void theLoadsNeverFlushAndTheMarkerFollowsTheFlush() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        Path marker = nodes.resolve(CC4UpgradeNodesPersistence.markerName(HOST_6926));
+        // the loads run while Nodes is initialised, when no flush can end: they must return without one
+        DeferredSyncPersistence persistence = new DeferredSyncPersistence(() -> Files.exists(marker));
+        try
+        {
+            assertThat(persistence.loadLocal().getHostId()).isEqualTo(HOST_6926);
+            assertThat(persistence.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
+
+            // the flush waits for the loads to return: until then no marker, and a crash here means an idempotent re-import
+            assertThat(Files.exists(marker)).isFalse();
+            assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+        }
+        finally
+        {
+            persistence.loadsReturned();
+        }
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
+        assertThat(persistence.flushes).containsExactly("local+peers flushed before the certification");
+        assertThat(Files.exists(marker)).isTrue();
+        assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.DONE);
+    }
+
+    @Test
+    public void aFailedFlushWritesNoMarkerAndFailsTheReload() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        CC4UpgradeNodesPersistence failing = new CC4UpgradeNodesPersistence()
+        {
+            @Override
+            protected void flushImported(boolean local, boolean peers)
+            {
+                throw new IllegalStateException("flush refused by the test");
+            }
+        };
+        assertThat(failing.loadLocal().getHostId()).isEqualTo(HOST_6926);
+        assertThat(failing.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
+
+        // the reload of the start waits for the completion and fails with it
+        assertThatThrownBy(() -> new CC4UpgradeNodesPersistence().loadLocal())
+        .hasMessage("Failed to complete the node metadata import: flushing the system tables, then writing the import marker " +
+                    nodes.resolve(CC4UpgradeNodesPersistence.markerName(HOST_6926)))
+        .hasRootCauseMessage("flush refused by the test");
+        assertThat(Files.exists(nodes.resolve(CC4UpgradeNodesPersistence.markerName(HOST_6926)))).isFalse();
+        assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+        CC4UpgradeNodesPersistence.resetPendingCompletion();
+    }
+
+    @Test
+    public void aFailedMarkerWriteFailsTheReload() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path nodes = DseFixtures.installNodesDirectory(tempDir, DseVersion.DSE_6_9_26, false);
+        // a directory where the temporary marker goes: opening it for writing fails whoever runs the test
+        Files.createDirectory(nodes.resolve(".cc5-import-marker.tmp"));
+        Path marker = nodes.resolve(CC4UpgradeNodesPersistence.markerName(HOST_6926));
+        importBothWithoutWaiting();
+
+        assertThatThrownBy(() -> new CC4UpgradeNodesPersistence().loadLocal())
+        .hasMessage("Failed to complete the node metadata import: flushing the system tables, then writing the import marker " + marker)
+        .hasCauseInstanceOf(RuntimeException.class)
+        .cause().hasMessage("Failed to write the import marker " + marker);
+        assertThat(Files.exists(marker)).isFalse();
+        assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
+        CC4UpgradeNodesPersistence.resetPendingCompletion();
     }
 
     @Test
@@ -486,6 +571,7 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         CC4UpgradeNodesPersistence persistence = new CC4UpgradeNodesPersistence();
         persistence.loadLocal();
         persistence.loadPeers().collect(Collectors.toList());
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
         assertThat(Files.exists(nodes)).isFalse();
         assertThat(Files.isDirectory(tempDir.resolve("nodes.migrated"))).isTrue();
         assertThat(CC4UpgradeNodesPersistence.importState()).isEqualTo(ImportState.NOT_IMPORTED);
@@ -518,11 +604,19 @@ public class CC4NodesFileReaderDseTest extends CQLTester
 
     // ---- helpers ----
 
+    private static void importBothWithoutWaiting()
+    {
+        CC4UpgradeNodesPersistence persistence = new CC4UpgradeNodesPersistence();
+        persistence.loadLocal();
+        persistence.loadPeers().collect(Collectors.toList());
+    }
+
     private static LocalInfo importBoth()
     {
         CC4UpgradeNodesPersistence persistence = new CC4UpgradeNodesPersistence();
         LocalInfo local = persistence.loadLocal();
         persistence.loadPeers().collect(Collectors.toList());
+        CC4UpgradeNodesPersistence.awaitPendingCompletion();
         return local;
     }
 
