@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
@@ -29,13 +30,14 @@ import org.junit.BeforeClass;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
-import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.Constants;
+import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
+import org.apache.cassandra.net.MessagingService;
 
 /**
  * In-JVM harness for the DSE 6 compatibility mode without any DSE binary.
@@ -60,18 +62,23 @@ import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
 public abstract class DseDialectTestBase extends UpgradeTestBase
 {
     /** The messaging version DSE uses with non-DSE peers, and HCD 1.2 is forced to here. */
-    public static final int DSE_DIALECT = 11;
+    public static final int DSE_DIALECT = MessagingService.VERSION_3014;
 
     private static final String MESSAGING_SERVICE = "org.apache.cassandra.net.MessagingService";
     private static final String HCD12_TRIE_FORMAT = "org.apache.cassandra.io.sstable.format.trieindex.TrieIndexFormat";
     /** Present only in HCD 1.2, not in upstream 4.0: how the initializer recognises an HCD 1.2 instance. */
     private static final String HCD12_MARKER_FIELD = "SUPPORTED_DSE_VERSION";
-    /** Present only in this software: how the initializer recognises an upgraded instance. */
-    private static final String THIS_SOFTWARE_MARKER_CLASS = "org.apache.cassandra.config.InternodeCompatibilityMode";
+    /** Present only in this software, with the DSE_6 mode: how the initializer recognises an upgraded instance. */
+    private static final String THIS_SOFTWARE_MARKER_CLASS = InternodeCompatibilityMode.class.getName();
+    /** Present on the 5.0 line, not on the 4.0 one: how the initializer recognises a 5.0 jar without the DSE_6 mode. */
+    private static final String V50_MARKER_FIELD = "VERSION_50";
 
     /** The version of the HCD 1.2 dtest jar; must match {@code dse.compat.hcd12.dtest.jar.version} in build.xml. */
     public static final String HCD12_DTEST_JAR_VERSION = "4.0.11.0";
-    /** Where the dtest API looks for the dtest jars: the default of its cassandra.test.dtest_jar_path, which no build target overrides. */
+    /**
+     * Where the dtest API looks for the dtest jars: the default of its cassandra.test.dtest_jar_path, which no build
+     * target overrides. When it is overridden by hand, this check still looks in build/.
+     */
     private static final String DTEST_JAR_DIRECTORY = "build";
 
     /**
@@ -98,22 +105,71 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         Assume.assumeTrue(jar + " is missing: build it with test/bin/build-hcd12-dtest-jar.sh", Files.isRegularFile(jar));
     }
 
-    /** A test case whose nodes start as HCD 1.2 at version 11 and are upgraded to this software in {@code DSE_6} mode. */
+    /**
+     * A test case whose nodes start as HCD 1.2 at version 11 and are upgraded to this software in {@code DSE_6} mode.
+     * The configuration, builder and before-restart hooks a test adds run after the harness ones instead of replacing them.
+     */
     protected static TestCase dse6TestCase(int nodes)
     {
-        return new TestCase()
-               .nodes(nodes)
-               .singleUpgradeToCurrentFrom(v40)
-               // the in-JVM defaults of this build include keys HCD 1.2 does not know; its yaml loader must ignore them
-               // (with the check on, the node exits with the "wrong configuration" code before logging anything).
-               // The check stays off after the upgrade too, so a misspelt key in configureDse6 is not rejected at
-               // startup: only the compatstatus assertions of the tests catch it.
-               // HCD 1.2 names sstables with UUIDs by default; DSE, and this software in DSE_6 mode, use numeric generations.
-               .withConfig(config -> config.set(Constants.KEY_DTEST_API_CONFIG_CHECK, false)
-                                           .set("enable_uuid_sstable_identifiers", false))
-               .withBuilder(builder -> builder.withInstanceInitializer(DseDialectTestBase::initializeInstance)
-                                              .withSharedClasses(sharedClasses()))
-               .runBeforeNodeRestart((cluster, node) -> configureDse6(cluster.get(node).config()));
+        return new Dse6TestCase().nodes(nodes).singleUpgradeToCurrentFrom(v40);
+    }
+
+    /**
+     * The in-JVM defaults of this build include keys HCD 1.2 does not know; its yaml loader must ignore them (with the
+     * check on, the node exits with the "wrong configuration" code before logging anything). The check stays off after
+     * the upgrade too, so a misspelt key in {@link #configureDse6} is not rejected at startup: only the compatstatus
+     * assertions of the tests catch it. HCD 1.2 names sstables with UUIDs by default; DSE, and this software in
+     * {@code DSE_6} mode, use numeric generations.
+     */
+    private static void harnessConfig(IInstanceConfig config)
+    {
+        config.set(Constants.KEY_DTEST_API_CONFIG_CHECK, false)
+              .set("enable_uuid_sstable_identifiers", false);
+    }
+
+    private static void harnessBuilder(UpgradeableCluster.Builder builder)
+    {
+        builder.withInstanceInitializer(DseDialectTestBase::initializeInstance)
+               .withSharedClasses(sharedClasses());
+    }
+
+    private static void harnessBeforeNodeRestart(UpgradeableCluster cluster, int node)
+    {
+        configureDse6(cluster.get(node).config());
+    }
+
+    /** {@link TestCase} keeps one consumer of each kind: this one chains the ones a test adds after the harness ones. */
+    private static final class Dse6TestCase extends TestCase
+    {
+        private Dse6TestCase()
+        {
+            super.withConfig(DseDialectTestBase::harnessConfig);
+            super.withBuilder(DseDialectTestBase::harnessBuilder);
+            super.runBeforeNodeRestart(DseDialectTestBase::harnessBeforeNodeRestart);
+        }
+
+        @Override
+        public TestCase withConfig(Consumer<IInstanceConfig> config)
+        {
+            Consumer<IInstanceConfig> harness = DseDialectTestBase::harnessConfig;
+            return super.withConfig(harness.andThen(config));
+        }
+
+        @Override
+        public TestCase withBuilder(Consumer<UpgradeableCluster.Builder> builder)
+        {
+            Consumer<UpgradeableCluster.Builder> harness = DseDialectTestBase::harnessBuilder;
+            return super.withBuilder(harness.andThen(builder));
+        }
+
+        @Override
+        public TestCase runBeforeNodeRestart(RunOnClusterAndNode hook)
+        {
+            return super.runBeforeNodeRestart((cluster, node) -> {
+                harnessBeforeNodeRestart(cluster, node);
+                hook.run(cluster, node);
+            });
+        }
     }
 
     /** The configuration a former DSE node is started with. */
@@ -130,15 +186,22 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * messaging version to 11 and the trie sstable version to {@code bb} by initialising the two classes that
      * read those properties while the properties are set (the same trick as {@code StreamingTest}); for an
      * instance of this software it does nothing, the {@code DSE_6} mode sets the trie version itself. Any other
-     * instance comes from an upstream 4.0 dtest jar that outranks the HCD 1.2 one in {@code build/}, and is refused.
+     * instance is refused: a 5.0 jar without the mode is a stale dtest jar of this version (from another branch), a
+     * 4.0 one comes from an upstream 4.0 dtest jar that outranks the HCD 1.2 one in {@code build/}.
+     * <p>
+     * Synchronized because the two properties are JVM-wide: instances started in parallel (a full cluster restart)
+     * must not clear them while another one initialises its classes.
      */
-    static void initializeInstance(ClassLoader classLoader, int node)
+    static synchronized void initializeInstance(ClassLoader classLoader, int node)
     {
         try
         {
             if (isLoadable(THIS_SOFTWARE_MARKER_CLASS, classLoader))
                 return;
             Class<?> messagingService = Class.forName(MESSAGING_SERVICE, false, classLoader);
+            if (hasDeclaredField(messagingService, V50_MARKER_FIELD))
+                throw new IllegalStateException("Instance " + node + " runs a 5.0 dtest jar without " + THIS_SOFTWARE_MARKER_CLASS +
+                                                ": build/ holds a stale dtest jar of this version, from another branch; run ant dtest-jar");
             if (!hasDeclaredField(messagingService, HCD12_MARKER_FIELD))
                 throw new IllegalStateException("build/ holds a 4.0 dtest jar that is not HCD 1.2 and outranks dtest-" + HCD12_DTEST_JAR_VERSION +
                                                 ".jar (instance " + node + " has no " + MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD +
@@ -150,7 +213,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                 int version = Class.forName(MESSAGING_SERVICE, true, classLoader).getField("current_version").getInt(null);
                 if (version != DSE_DIALECT)
                     throw new IllegalStateException("HCD 1.2 instance " + node + " initialised with messaging version " + version + " instead of " + DSE_DIALECT);
-                Class.forName(HCD12_TRIE_FORMAT, true, classLoader);
+                Object trieVersion = Class.forName(HCD12_TRIE_FORMAT, true, classLoader).getField("latestVersion").get(null);
+                if (!InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION.equals(String.valueOf(trieVersion)))
+                    throw new IllegalStateException("HCD 1.2 instance " + node + " initialised with trie sstable version " + trieVersion +
+                                                    " instead of " + InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             }
         }
         catch (ReflectiveOperationException e)

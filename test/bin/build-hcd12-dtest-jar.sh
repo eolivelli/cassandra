@@ -18,9 +18,13 @@
 # build/ of this checkout, where the DSE 6 compatibility tests under
 # test/distributed/org/apache/cassandra/distributed/test/dsecompat/ find it (see DseDialectTestBase).
 #
-#   test/bin/build-hcd12-dtest-jar.sh [<ref>]        default ref: origin/hcd-1.2.3
+#   test/bin/build-hcd12-dtest-jar.sh [<ref>]
 #
-# A ref of the form origin/<branch> is fetched from origin first; if the fetch fails, the local ref is built.
+# The default ref is the pinned hcd-1.2.3 commit below, so that every build produces the same jar; a ref of the
+# form origin/<branch> builds the current tip of that branch instead. A ref that is not available locally is
+# fetched from origin first (a warning is printed when the fetch fails). The build always starts from
+# `ant realclean`, and build/hcd12-dtest-jar.source records the ref and the commit the jar was built from.
+# The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version.
 #
 # Environment:
 #   JAVA11_HOME     the JDK 11 to build with; without it, JAVA_HOME if set, else the java on the PATH, must be a JDK 11
@@ -30,7 +34,10 @@
 # Takes about ten minutes the first time.
 set -euo pipefail
 
-REF=${1:-origin/hcd-1.2.3}
+HCD12_BRANCH=hcd-1.2.3
+# the tip of hcd-1.2.3 when the harness was written; move it deliberately, and rerun the dsecompat tests
+HCD12_COMMIT=0c7d6f7c94124a2b234237136aaef5e972715c46
+REF=${1:-$HCD12_COMMIT}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 WORK=${HCD12_WORKTREE:-$ROOT/build-hcd12}
 
@@ -54,35 +61,70 @@ case "$JAVA_VERSION" in
      exit 1 ;;
 esac
 
-cd "$ROOT"
-case "$REF" in
-  origin/*)
-    if ! git fetch -q origin "${REF#origin/}"; then
-      echo "WARNING: could not fetch ${REF#origin/} from origin, building the local $REF" >&2
-    fi ;;
-esac
-if [ -e "$WORK/.git" ]; then
-  git -C "$WORK" checkout -q --detach "$REF"
-else
-  # -f: a worktree whose directory was deleted by hand is still registered, and add refuses its path without it
-  git worktree add -f --detach "$WORK" "$REF"
+command -v zip > /dev/null || { echo "zip is required (it removes the signature files from the jar)" >&2; exit 1; }
+
+EXPECTED_VERSION=$(sed -n 's/.*name="dse\.compat\.hcd12\.dtest\.jar\.version" value="\([^"]*\)".*/\1/p' "$ROOT/build.xml")
+if [ -z "$EXPECTED_VERSION" ]; then
+  echo "No dse.compat.hcd12.dtest.jar.version property in $ROOT/build.xml" >&2
+  exit 1
 fi
 
-echo "==> building the HCD 1.2 dtest jar from $REF in $WORK"
-(cd "$WORK" && ant dtest-jar)
+# the repository to fetch into and resolve the ref in: the worktree's own when it exists (HCD12_WORKTREE may point
+# to a separate clone), this checkout's otherwise
+if [ -e "$WORK/.git" ]; then
+  if ! git -C "$WORK" rev-parse --git-dir > /dev/null 2>&1; then
+    echo "$WORK has a .git but is not a usable git checkout (a pruned worktree?): delete $WORK and run again" >&2
+    exit 1
+  fi
+  REPO=$WORK
+else
+  REPO=$ROOT
+fi
+case "$REF" in
+  origin/*) FETCH=${REF#origin/} ;;
+  *) git -C "$REPO" rev-parse -q --verify "$REF^{commit}" > /dev/null && FETCH= || FETCH=$HCD12_BRANCH ;;
+esac
+if [ -n "$FETCH" ] && ! git -C "$REPO" fetch -q origin "$FETCH"; then
+  echo "WARNING: could not fetch $FETCH from origin, building the local $REF" >&2
+fi
+COMMIT=$(git -C "$REPO" rev-parse --verify "$REF^{commit}")
+
+if [ "$REPO" = "$WORK" ]; then
+  git -C "$WORK" checkout -q --detach "$COMMIT"
+else
+  # -f: a worktree whose directory was deleted by hand is still registered, and add refuses its path without it
+  git -C "$ROOT" worktree add -f --detach "$WORK" "$COMMIT"
+fi
+
+echo "==> building the HCD 1.2 dtest jar from $REF ($COMMIT) in $WORK"
+(cd "$WORK" && ant realclean && ant dtest-jar)
 JARS=("$WORK"/build/dtest-*.jar)
 if [ ${#JARS[@]} -ne 1 ] || [ ! -f "${JARS[0]}" ]; then
-  echo "Expected one dtest jar in $WORK/build, found: ${JARS[*]}; remove the stale ones and run again" >&2
+  echo "Expected one dtest jar in $WORK/build, found: ${JARS[*]}" >&2
   exit 1
 fi
 JAR=${JARS[0]}
+NAME=$(basename "$JAR")
+if [ "$NAME" != "dtest-$EXPECTED_VERSION.jar" ]; then
+  echo "$REF built $NAME, but build.xml expects dtest-$EXPECTED_VERSION.jar (dse.compat.hcd12.dtest.jar.version)" >&2
+  exit 1
+fi
 mkdir -p "$ROOT/build"
 
 # The HCD 1.2 dtest jar merges a signed dependency (META-INF/ECLIPSE_.SF/.RSA); the JDK then refuses every class
-# in the jar ("Invalid signature file digest"). Repack it without the signature files, as this build's own
-# dtest jar target already does.
-REPACK=$(mktemp -d)
-trap 'rm -rf "$REPACK"' EXIT
-(cd "$REPACK" && jar xf "$JAR" && rm -f META-INF/*.SF META-INF/*.RSA META-INF/*.DSA META-INF/*.EC \
-   && jar cfm "$ROOT/build/$(basename "$JAR")" META-INF/MANIFEST.MF .)
-echo "==> $(basename "$JAR") repacked into $ROOT/build/"
+# in the jar ("Invalid signature file digest"). Drop the signature files from a copy, as this build's own dtest jar
+# target does, and move the copy into place only once it is complete. (zip -d edits the archive in place: extracting
+# it is not an option on a case-insensitive file system, where META-INF/LICENSE clashes with META-INF/license/.)
+TMP=$ROOT/build/hcd12-dtest-jar.tmp
+trap 'rm -f "$TMP"' EXIT
+cp "$JAR" "$TMP"
+status=0
+zip -q -d "$TMP" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' || status=$?
+# 12: nothing to delete, the jar was not signed
+if [ "$status" -ne 0 ] && [ "$status" -ne 12 ]; then
+  echo "zip -d failed with status $status" >&2
+  exit 1
+fi
+mv -f "$TMP" "$ROOT/build/$NAME"
+printf 'ref=%s\ncommit=%s\njar=%s\n' "$REF" "$COMMIT" "$NAME" > "$ROOT/build/hcd12-dtest-jar.source"
+echo "==> $NAME (from $COMMIT) written to $ROOT/build/"

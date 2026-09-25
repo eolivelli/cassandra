@@ -152,6 +152,12 @@ _list_tests() {
   find "test/${classlistprefix}" -name '*Test.java' | sed "s;^test/${classlistprefix}/;;g" | sort
 }
 
+# the DSE 6 compatibility tests that start HCD 1.2 nodes (they need build/dtest-4.0.11.0.jar and their own JVM
+# arguments, see target type jvm-dtest-dse), in the form _list_tests "distributed" prints them
+_list_dse_dialect_tests() {
+  grep -rl --include='*Test.java' 'extends DseDialectTestBase' test/distributed | sed "s;^test/distributed/;;g" | sort
+}
+
 _split_tests() {
   local -r _split_chunk="$1"
   split_cmd=split
@@ -382,20 +388,23 @@ _main() {
     "jvm-dtest" | "jvm-dtest-novnode")
       [ "jvm-dtest-novnode" == "${target}" ] || ANT_TEST_OPTS="${ANT_TEST_OPTS} -Dcassandra.dtest.num_tokens=16"
       if [[ -z "${test_name_regexp}" ]] ; then
-        # the DSE 6 compatibility tests need the HCD 1.2 dtest jar and their own JVM arguments: target type jvm-dtest-dse
-        test_name_regexp=$( _list_tests "distributed" | grep -v "upgrade" | grep -v "/dsecompat/" | _split_tests "${split_chunk}")
+        # the DSE 6 compatibility tests on HCD 1.2 nodes run in target type jvm-dtest-dse
+        test_name_regexp=$( _list_tests "distributed" | grep -v "upgrade" | grep -v -x -F -f <(_list_dse_dialect_tests) | _split_tests "${split_chunk}")
         if [[ -z "${test_name_regexp}" ]]; then
           [[ "${split_chunk}" =~ ^[0-9]+/[0-9]+$ ]] || { error 1 "No tests match ${test_name_regexp}"; }
           # something has to run in the split to generate a junit xml result
           echo "Hacking jvm-dtest to run only first test found as no tests in split ${split_chunk} were found"
-          test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | grep -v "/dsecompat/" | sed -n 1p)"
+          test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | grep -v -x -F -f <(_list_dse_dialect_tests) | sed -n 1p)"
         fi
       fi
       _run_testlist "distributed" "testclasslist" "${test_name_regexp}" "" "$(_timeout_for 'test.distributed.timeout')" "${repeat_count}"
       ;;
     "jvm-dtest-dse")
       # needs build/dtest-4.0.11.0.jar from test/bin/build-hcd12-dtest-jar.sh, the target fails without it;
-      # -t takes a simple class name (a file name pattern under dsecompat/, without .java)
+      # -t takes a simple class name (a file name pattern under dsecompat/, without .java), the target fails when
+      # nothing matches; the target rebuilds the dtest jar, and with it the tests, whatever -Dno-build-test says
+      [[ ${test_target} == *"-repeat" ]] && error 1 "Target ${target} does not support repeats."
+      [[ -z "${chunk}" || "1/1" == "${chunk}" ]] || error 1 "Target ${target} does not support splits."
       ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+-Dtest.name=${test_name_regexp}} || echo "failed ${target}"
       ;;
     "build_dtest_jars")
