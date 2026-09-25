@@ -132,6 +132,18 @@ public class Dse6IndexClassesTest extends CQLTester
         assertThat(noop.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("v", false)))).isFalse();
         execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
         assertRows(execute("SELECT v FROM %s WHERE k = 1"), row("one"));
+
+        // an index with no target at all loads too
+        IndexMetadata noTarget = IndexMetadata.fromSchemaMetadata("dse_no_target_index",
+                                                                  IndexMetadata.Kind.CUSTOM,
+                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex"));
+        cfs.indexManager.addIndex(noTarget, true);
+        Index noTargetNoop = cfs.indexManager.getIndexByName("dse_no_target_index");
+        assertThat(noTargetNoop).isInstanceOf(NoopIndex.class);
+        assertThat(((NoopIndex) noTargetNoop).getUnsupportedMessage())
+        .startsWith("Custom index " + KEYSPACE + ".dse_no_target_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column (no target) " +
+                    "is not supported by this software.");
+        assertThat(noTargetNoop.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("v", false)))).isFalse();
     }
 
     @Test
@@ -161,6 +173,17 @@ public class Dse6IndexClassesTest extends CQLTester
             .isEqualTo("Custom index " + KEYSPACE + ".dse_solr_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column c " +
                        "is not supported anymore. " + CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() + " is enabled so using an noop " +
                        "index that will ignore writes and won't be queryable. Please drop this index and/or use a Storage Attached Index (SAI) instead.");
+
+            // a search index on the solr_query pseudo-column still loads: the lenient target parsing follows the mode alone
+            IndexMetadata search = IndexMetadata.fromSchemaMetadata("t_solr_query_index",
+                                                                    IndexMetadata.Kind.CUSTOM,
+                                                                    Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                           IndexTarget.TARGET_OPTION_NAME, "solr_query"));
+            cfs.indexManager.addIndex(search, true);
+            Index searchNoop = cfs.indexManager.getIndexByName("t_solr_query_index");
+            assertThat(((NoopIndex) searchNoop).getUnsupportedMessage())
+            .startsWith("Custom index " + KEYSPACE + ".t_solr_query_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column solr_query " +
+                        "is not supported anymore. " + CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() + " is enabled");
         }
     }
 
@@ -175,12 +198,17 @@ public class Dse6IndexClassesTest extends CQLTester
                                                               IndexMetadata.Kind.CUSTOM,
                                                               Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
                                                                      IndexTarget.TARGET_OPTION_NAME, "v"));
-        TableMetadata withSolr = current.unbuild().indexes(current.indexes.with(solr)).build();
+        IndexMetadata search = IndexMetadata.fromSchemaMetadata("t_solr_query_index",
+                                                                IndexMetadata.Kind.CUSTOM,
+                                                                Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                       IndexTarget.TARGET_OPTION_NAME, "solr_query"));
+        TableMetadata withSolr = current.unbuild().indexes(current.indexes.with(solr).with(search)).build();
         Schema.instance.transform(schema -> {
             KeyspaceMetadata ksm = schema.getNullable(KEYSPACE);
             return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(withSolr)));
         });
         assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("dse_solr_index")).isInstanceOf(NoopIndex.class);
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("t_solr_query_index")).isInstanceOf(NoopIndex.class);
 
         // NONE mode, as before: the table cannot be altered while the unknown index is in its schema
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
@@ -200,14 +228,18 @@ public class Dse6IndexClassesTest extends CQLTester
         assertRows(execute("SELECT k, v, d, e FROM %s"), row(1, "one", 2, 3));
         assertThat(currentTableMetadata().indexes.get("dse_solr_index")).isPresent();
         assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("dse_solr_index")).isInstanceOf(NoopIndex.class);
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("t_solr_query_index")).isInstanceOf(NoopIndex.class);
+        // the search index depends on no column, so it does not block dropping one
+        execute("ALTER TABLE %s DROP e");
 
         // but a new index must still name a class that exists
         assertThatThrownBy(() -> execute("CREATE CUSTOM INDEX ON %s (d) USING 'com.example.NoSuchIndex'"))
         .hasMessageContaining("Unable to find custom indexer class 'com.example.NoSuchIndex'");
-        assertThat(currentTableMetadata().indexes.size()).isEqualTo(1);
+        assertThat(currentTableMetadata().indexes.size()).isEqualTo(2);
 
-        // and dropping it works
+        // and dropping them works
         execute("DROP INDEX " + KEYSPACE + ".dse_solr_index");
+        execute("DROP INDEX " + KEYSPACE + ".t_solr_query_index");
         assertThat(currentTableMetadata().indexes.isEmpty()).isTrue();
     }
 }

@@ -561,8 +561,8 @@ public class CassandraAuthorizer implements IAuthorizer
                 permissions.add(permission);
             else if (unknownPermissionsLogged.add(name))
                 logger.warn("Ignoring the unknown permission '{}' granted to role '{}' on resource '{}' in {}.{}: it was probably " +
-                            "granted by DataStax Enterprise and does not exist here, so the access it gave is not granted; re-grant " +
-                            "it with a permission of this software, such as MODIFY for UPDATE or TRUNCATE (logged once per permission name)",
+                            "granted by DataStax Enterprise and does not exist here, so the access it gave is not granted; where an equivalent " +
+                            "exists, grant it instead (MODIFY covers UPDATE and TRUNCATE, and grants more than either) (logged once per permission name)",
                             name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
         }
         return permissions;

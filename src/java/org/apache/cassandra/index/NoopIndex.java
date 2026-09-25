@@ -74,7 +74,7 @@ public final class NoopIndex implements Index, INotificationConsumer
 
     private final IndexMetadata config;
     private final String keyspace;
-    /** The indexed column, or null for an index of the DSE 6 compatibility mode whose target is not a column here. */
+    /** The indexed column, or null, in the DSE 6 compatibility mode only, for an index whose target is not a column here. */
     @Nullable
     private final ColumnMetadata column;
     /** Loaded because of the DSE 6 compatibility mode rather than {@link CassandraRelevantProperties#INDEX_UNKNOWN_IGNORE}. */
@@ -85,9 +85,10 @@ public final class NoopIndex implements Index, INotificationConsumer
         this.config = config;
         // same precedence as SecondaryIndexManager#createInstance: the property first, then the DSE 6 mode
         dse6Compatibility = !CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getBoolean() && DatabaseDescriptor.isDse6CompatibilityMode();
-        if (dse6Compatibility)
+        if (DatabaseDescriptor.isDse6CompatibilityMode())
         {
             // a DataStax Enterprise search index targets the solr_query pseudo-column, which is not a column here
+            // (keyed on the mode alone, so that setting the ignore property as well does not make the load fail)
             String target = config.options.get(IndexTarget.TARGET_OPTION_NAME);
             Pair<ColumnMetadata, IndexTarget.Type> parsed = target == null ? null : TargetParser.parse(baseCfs.metadata(), target);
             column = parsed == null ? null : parsed.left;
@@ -101,10 +102,15 @@ public final class NoopIndex implements Index, INotificationConsumer
 
     public String getUnsupportedMessage()
     {
-        if (!dse6Compatibility)
-            return String.format(UNSUPPORTED_MESSAGE, column.ksName, config.name, config.getIndexClassName(), column.name);
-        String target = column != null ? column.name.toString() : config.options.get(IndexTarget.TARGET_OPTION_NAME);
-        return String.format(DSE6_UNSUPPORTED_MESSAGE, keyspace, config.name, config.getIndexClassName(), target);
+        return String.format(dse6Compatibility ? DSE6_UNSUPPORTED_MESSAGE : UNSUPPORTED_MESSAGE, keyspace, config.name, config.getIndexClassName(), targetName());
+    }
+
+    private String targetName()
+    {
+        if (column != null)
+            return column.name.toString();
+        String target = config.options.get(IndexTarget.TARGET_OPTION_NAME);
+        return target != null ? target : "(no target)";
     }
 
     @SuppressWarnings("unused")
