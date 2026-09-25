@@ -153,3 +153,174 @@ Current networks in session daemon: none.
 Current pools in system daemon: none.
 Current pools in session daemon: `default` (active, path
 `~/.local/share/libvirt/images/`).
+
+---
+
+## Fix applied — second attempt
+
+### check-host.sh output (after setup-host.sh re-run)
+
+```
+ok /dev/kvm present
+ok user in group libvirt
+ok vagrant 2.3.4
+ok vagrant-libvirt plugin 0.11.2
+ok ansible 2.20.7
+ok LIBVIRT_DEFAULT_URI unset
+ok qemu:///system reachable without sudo
+ok system pool 'default' exists (/var/lib/libvirt/images)
+ok system network 'default' exists
+info system networks: default isolated  
+info system domains:
+```
+
+---
+
+## Q30.01 — Phase L0 with 6.9.26 (LAB_MEM=4096 TOOLS_MEM=2048)
+
+### e2e.sh + site.yml — PLAY RECAP
+
+```
+dse-node-1.lab             : ok=91   changed=5    unreachable=0    failed=0    skipped=28   rescued=0    ignored=0
+dse-node-2.lab             : ok=62   changed=0    unreachable=0    failed=0    skipped=24   rescued=0    ignored=0
+dse-node-3.lab             : ok=62   changed=0    unreachable=0    failed=0    skipped=24   rescued=0    ignored=0
+tools-node-1.lab           : ok=32   changed=13   unreachable=0    failed=0    skipped=23   rescued=0    ignored=0
+```
+
+### dataset.yml — PLAY RECAP
+
+```
+tools-node-1.lab           : ok=5    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+### verify.yml — PLAY RECAP
+
+```
+dse-node-1.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-2.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-3.lab             : ok=7    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+tools-node-1.lab           : ok=7    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+### nodetool status (dse-node-1)
+
+```
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.11  150.28 KiB  8            100.0%            d2c68b8d-c2c1-46f2-9995-b26052e1f4ec  rack1
+UN  192.168.57.12  172.83 KiB  8            100.0%            4b16abfe-06b6-4a09-a7ec-49ea91577262  rack2
+UN  192.168.57.13  143.82 KiB  8            100.0%            2f20c5c0-1ad3-479c-97fc-71e9ae574119  rack3
+```
+
+### nodetool describecluster (dse-node-1)
+
+```
+Cluster Information:
+	Name: dse-lab
+	Snitch: org.apache.cassandra.locator.GossipingPropertyFileSnitch
+	DynamicEndPointSnitch: enabled
+	Partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+	Schema versions:
+		5d9e9d35-47f9-3bcb-9c01-b40c716a2313: [192.168.57.11, 192.168.57.12, 192.168.57.13]
+```
+
+---
+
+## Q30.02 — CC5 tarball and phase L2 (LAB_NODES=1 CC5_NODES=1 LAB_MEM=4096 TOOLS_ENABLED=false)
+
+CC5 tarball built from the `dse-to-cc5` branch HEAD with JDK 17:
+`ant -Dno-checkstyle=true -Drat.skip=true artifacts` →
+`build/dse-db-5.0.7.0-SNAPSHOT-bin.tar.gz` (210 MB) copied to
+`ansible/artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`.
+
+### cc5.yml — PLAY RECAP
+
+```
+cc5-node-1.lab             : ok=47   changed=15   unreachable=0    failed=0    skipped=6    rescued=0    ignored=0
+```
+
+### nodetool status (cc5-node-1)
+
+```
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address        Load        Tokens  Owns (effective)  Host ID                               Rack
+UN  192.168.57.21  113.47 KiB  8       100.0%            8934c56e-2145-4ff9-bf3b-dce9d1cf5f94  rack1
+```
+
+---
+
+## Q30.03 — Storage gates against 6.9.26
+
+### rollback-format-check.yml — last Report msg
+
+```
+"msg": "DSE read the CC5-written bb sstable: 201 rows, tricky rows identical. partitions dumped: 202"
+```
+
+PLAY RECAP:
+```
+cc5-node-1.lab             : ok=11   changed=4    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-1.lab             : ok=13   changed=6    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+### dse-write-t-sstable.yml — last Report msg
+
+```
+"msg": "18 components fetched to /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/captures/dse-t-sstable-6.9.26-0c77b67"
+```
+
+PLAY RECAP:
+```
+dse-node-1.lab             : ok=9    changed=4    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+### read-dse-sstable-cold-check.yml — last Report msg
+
+```
+"msg": " count\n-------\n   197\n(1 rows)\nAggregation query used without partition key\n id | ck  | v\n----+-----+-------\n 25 | ck2 | val50\n(1 rows)\n id | ck   | v    | s\n----+------+------+----\n  2 |  ck1 | null | 20\n  2 |  ck2 | val4 | 20\n  3 | null | null | 30\n(3 rows)\nfiles: bb-1-bti-CompressionInfo.db bb-1-bti-Data.db bb-1-bti-Digest.crc32 bb-1-bti-Filter.db bb-1-bti-Partitions.db bb-1-bti-Rows.db bb-1-bti-SAI+ca+GroupComplete.db bb-1-bti-SAI+ca+GroupMeta.db bb-1-bti-SAI+ca+PrimaryKeyBlockOffsets.db bb-1-bti-SAI+ca+PrimaryKeyBlocks.db bb-1-bti-SAI+ca+PrimaryKeyTrie.db bb-1-bti-SAI+ca+TokenValues.db bb-1-bti-SAI+ca+t_v_sai+ColumnComplete.db bb-1-bti-SAI+ca+t_v_sai+Meta.db bb-1-bti-SAI+ca+t_v_sai+PostingLists.db bb-1-bti-SAI+ca+t_v_sai+TermsData.db bb-1-bti-Statistics.db bb-1-bti-TOC.txt \nlog:\nINFO  [main] 2026-09-25T09:39:40,786 BtiFormat.java:315 - Trie index format current version: bb\n..."
+```
+
+PLAY RECAP:
+```
+cc5-node-1.lab             : ok=19   changed=5    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+---
+
+## Q30.04 — Captures (phase L1) on the 6.9.26 cluster
+
+Captures run on the 3-node 6.9.26 cluster (before destroy):
+`capture-start.yml -e capture_tag=l1-6926`, then `verify.yml` (all assertions
+passed) and cqlsh writes/reads at `CONSISTENCY QUORUM` from the tools box
+(`lab.types_all` count=300, `lab.wide` count=5000), then
+`capture-stop.yml -e capture_tag=l1-6926`.
+
+### capture-start.yml — PLAY RECAP
+
+```
+dse-node-1.lab             : ok=4    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-2.lab             : ok=4    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-3.lab             : ok=4    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+### capture-stop.yml — PLAY RECAP
+
+```
+dse-node-1.lab             : ok=3    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-2.lab             : ok=3    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+dse-node-3.lab             : ok=3    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0
+```
+
+### .pcap file sizes (above 5 MB — kept on machine, not committed)
+
+```
+5.0M  captures/l1-6926/l1-6926-dse-node-3.lab.pcap
+7.2M  captures/l1-6926/l1-6926-dse-node-1.lab.pcap
+7.2M  captures/l1-6926/l1-6926-dse-node-2.lab.pcap
+```
