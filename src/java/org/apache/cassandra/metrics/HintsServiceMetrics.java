@@ -25,6 +25,7 @@ import com.codahale.metrics.Histogram;
 import com.codahale.metrics.Meter;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.locator.InetAddressAndPort;
 
@@ -54,6 +55,28 @@ public final class HintsServiceMetrics
 
     public static final Counter hintsOnDisk = Metrics.counter(factory.createMetricName("HintsOnDisk"));
     public static final Counter corruptedHintsOnDisk = Metrics.counter(factory.createMetricName("CorruptedHintsOnDisk"));
+
+    /** Registered on first use: see {@link #markSentWithoutAcknowledgement()}. */
+    private static final class UnacknowledgedHints
+    {
+        private static final Meter meter = Metrics.meter(factory.createMetricName("HintsSentWithoutAcknowledgement"));
+    }
+
+    /**
+     * Counts a hint treated as delivered once sent, without an acknowledgement: a hint to a DSE 6 peer in DSE 6
+     * compatibility mode. The meter is registered on first use, so it only exists on a node that sent such a hint.
+     */
+    public static void markSentWithoutAcknowledgement()
+    {
+        UnacknowledgedHints.meter.mark();
+    }
+
+    /** For tests only: calling it registers the meter. */
+    @VisibleForTesting
+    public static long sentWithoutAcknowledgement()
+    {
+        return UnacknowledgedHints.meter.getCount();
+    }
 
     public static void updateDelayMetrics(InetAddressAndPort endpoint, long delay)
     {

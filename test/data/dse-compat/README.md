@@ -6,8 +6,15 @@ never by hand, and are read through `org.apache.cassandra.dsecompat.DseFixtures`
 
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
-| `dse-6.8.65` | 6.8.65 (released) | `4.0.0.6865` | 4 | three-node lab cluster (`docs/dse-to-cc5/lab`) |
-| `dse-6.9.26` | 6.9.26-0c77b67 (built from the 6.9.25 branch) | `4.0.0.6926` | 6 | the collector's nodes, answers A27–A31 |
+| `dse-6.8.65` | 6.8.65, the public release (no build hash recorded) | `4.0.0.6865` | 4 | three-node lab cluster `dse-lab` (192.168.57.11–13, DC `dc1`) |
+| `dse-6.9.26` | 6.9.26-0c77b67 (tag `6.9.26`, commit `0c77b67`) | `4.0.0.6926` | 6 | two different clusters, see below |
+
+The 6.9.26 fixtures come from two clusters: `nodes/` from a two-node cluster on the loopback
+interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`; collection answer A28),
+while `handshake/` (A31) and `sstables/` (A29) were taken on the three-node lab cluster `dse-lab`
+at 192.168.57.11–13 running 6.9.26. The lab itself (Vagrant and Ansible) is a private submodule,
+`docs/dse-to-cc5/lab`, pinned at `6b2e50b8e2`; everything needed to reproduce the fixtures is spelled
+out below, so the submodule is not needed to read them.
 
 ## `nodes/<version>/`
 
@@ -17,58 +24,95 @@ DSE keeps node identity in msgpack files under `<metadata_directory>/nodes/`.
   ports, cluster name, bootstrap state, truncation records, …). 6.8.65: `dc1`/`rack1`, cluster
   `dse-lab`, 8 tokens. 6.9.26: `Cassandra`/`rack1`, cluster `Test Cluster`, 8 tokens.
 * `peers`: an array of 20-key maps, one per peer (6.8.65: two peers; 6.9.26: one peer, from the
-  two-node run of A28).
+  two-node run of A28). Host ids are msgpack arrays `[int64 msb, int64 lsb]`.
 * `dse-6.9.26/peers-empty`: what a single node writes before it has any peer: an empty map (`80`).
+  It does not depend on the version; the tests use it for 6.8.65 as well.
 * `dse-6.9.26/local-after-truncate`: `local` after `TRUNCATE test_ks.c`; the `truncated_at` map holds
-  one record keyed by the table id string, value `[timestamp ms, commit log segment id, position]`.
+  one record keyed by the table id string `467ee541-b828-11f1-9f9f-754297a7ef99`, value
+  `[timestamp ms, commit log segment id, position]` = `[1790262194516, 1790256233261, 253237]`
+  (the plain `local` has an empty `truncated_at` map).
 
 Copied from `docs/dse-to-cc5/collect/answers/captures/dse-6.8.65-lab/` and
 `…/captures/dse-6.9.26-0c77b67/{node1-nodes-*.msgpack, nodes-peers.msgpack}`.
 
 ## `sstables/<version>-t/`
 
-One flush of the collection table, written by the first node of each cluster:
+One flush of the collection table, written by the first node of each cluster. Schema and data, as
+run with `cqlsh` (keyspace `test_ks`, `SimpleStrategy` with replication factor = number of nodes):
 
 ```
-CREATE TYPE addr (street text, zip int);
-CREATE TABLE t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, n bigint,
-                s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck));
-CREATE CUSTOM INDEX t_v_sai ON t (v) USING 'StorageAttachedIndex';
+CREATE KEYSPACE IF NOT EXISTS test_ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3};
+CREATE TYPE IF NOT EXISTS test_ks.addr (street text, zip int);
+CREATE TABLE IF NOT EXISTS test_ks.t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, n bigint,
+    s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH CLUSTERING ORDER BY (ck ASC);
+CREATE CUSTOM INDEX IF NOT EXISTS t_v_sai ON test_ks.t (v) USING 'StorageAttachedIndex';
+-- for i in 1..100, for (j, ck) in (1, 'ck1'), (2, 'ck2'), with k = 2 * (i - 1) + j:
+INSERT INTO test_ks.t (id, ck, fu, l, m, n, s, tp, u, v) VALUES (<i>, '<ck>', {street: 'Street<i>', zip: <100000 + i>},
+    [<i>, <i + 1>, <i + 2>], {'m': <i>}, <100 * k>, <10 * i>, (<i>, 'tuple<i>'), {street: 'Avenue<i>', zip: <200000 + i>}, 'val<k>');
+DELETE FROM test_ks.t WHERE id = 1;
+DELETE v FROM test_ks.t WHERE id = 2 AND ck = 'ck1';
+DELETE FROM test_ks.t WHERE id = 3 AND ck >= 'ck1' AND ck <= 'ck2';
 ```
 
-100 partitions with rows `ck1`/`ck2`, `v = 'val<k>'` with k = 2(id−1)+{1,2}, `s = 10·id`,
-`n = 100·k`, `l = [id, id+1, id+2]`, `m = {'m': id}`, `fu = {Street<id>, 100000+id}`,
-`u = {Avenue<id>, 200000+id}`, `tp = (id, 'tuple<id>')`; then partition 1 deleted, cell `v` of
-(2, ck1) deleted, clustering range ck1..ck2 of partition 3 deleted: 197 live rows, and
-`WHERE v = 'val50'` returns (25, ck2). Trie format `bb`, numeric generation 1, with the SAI
-components in the `aa` naming (6.8.65, `SAI_…`) and the `ca` naming (6.9.26, `SAI+ca+…`).
-Produced by the lab playbook `dse-write-t-sstable.yml` (6.8.65) and by the collector (A29).
-Both sets were read by this tree in the lab, cold, with the index served in place (plan §6.17).
+followed by `nodetool flush test_ks`. The 200 inserted rows lose the two of partition 1 (partition
+deletion) and the two of partition 3 (range deletion, inclusive at both ends); the cell deletion
+removes no row. That leaves 196 live regular rows (`DseFixtures.COLLECTION_TABLE_LIVE_REGULAR_ROWS`).
+The static row of partition 3 (`s = 30`) survives the range deletion, so `SELECT count(*) FROM t`
+answers 197 (`COLLECTION_TABLE_COUNT_STAR`: one extra row for the one static-only partition,
+`COLLECTION_TABLE_STATIC_ONLY_PARTITIONS`). `WHERE v = 'val50'` returns (25, ck2). Trie format `bb`,
+numeric generation 1, with the SAI components in the `aa` naming (6.8.65, `SAI_…`) and the `ca`
+naming (6.9.26, `SAI+ca+…`). Produced by the lab playbook `dse-write-t-sstable.yml` (6.8.65) and by
+the collector (A29), both with the statements above. Both sets were read by this tree in the lab,
+cold, with the index served in place (plan §6.17).
 
 ## `handshake/<version>.txt`
 
-The first bytes of storage-port connections between two DSE nodes of the same version, taken with
-`tcpdump` while the third node restarted (lab playbook `capture-handshake.yml`; A31 for 6.9.26),
-extracted with `docs/dse-to-cc5/tools/extract_handshake.py --fixture`. Per connection: `msg1`
-(8 bytes, `CA 55 2D FA <relative> 00 FF 00`), `msg2` (the 4-byte answer, `relative << 8`), `msg3`
-(version, 1-byte-length IPv4 address of the connecting node, DSE parameters block) and `frame1`, the
-first frame after the handshake in DSE's own framing. Two connections per file: a peer connecting to
-the restarted node, and the restarted node connecting to a peer.
+The first bytes of storage-port connections between two DSE nodes of the same version (three-node
+lab, 192.168.57.11–13), taken with `tcpdump` while the third node restarted (lab playbook
+`capture-handshake.yml`; A31 for 6.9.26). On every node the capture ran as
+
+```
+tcpdump -Z root -i <interface of the private IP> -s 256 'tcp port 7000 or tcp port 7001' -w <tag>-<node>.pcap
+```
+
+then the node `192.168.57.13` was drained and restarted, the capture stopped once it was `UN`
+everywhere, and each file was trimmed to its first 6000 storage-port packets with
+`tcpdump -r <in> -w <out> -c 6000 'tcp port 7000 or tcp port 7001'`. The pcaps are
+`docs/dse-to-cc5/collect/answers/captures/hs-6865-lab/` and `…/hs-6926/`; the fixtures were extracted
+from the `dse-node-3` files with `docs/dse-to-cc5/tools/extract_handshake.py --fixture <pcap>`;
+the `#` comment lines at the top of each file were added by hand.
+
+Per connection: `msg1` (8 bytes, `CA 55 2D FA <relative> 00 FF 00`), `msg2` (the 4-byte answer,
+`relative << 8`), `msg3` (the 4-byte version, the 1-byte-length IPv4 address of the connecting
+node, then the DSE parameter block `02 000e "BASE_TIMESTAMP" 10 <8-byte timestamp in ms>`, 35
+bytes in all) and `frame1`, the first frame after the handshake in DSE's own framing (4-byte
+big-endian length, then that many bytes; a gossip SYN). `frame1` is not a whole TCP segment: the
+segment after `msg3` can carry more than one frame and, with the 256-byte snaplen, was captured only
+up to 190 bytes of payload (66 bytes of Ethernet, IP and TCP headers + 190 = 256). Provenance of
+`frame1`: TCP segment payload, snaplen 256, cut to the first frame (4 + its declared length). The
+tool warns on stderr about packets cut by the snaplen and counts a retransmitted segment once. Two connections per
+file: a peer connecting to the restarted node, and the restarted node connecting to a peer.
 
 ## `commitlog/<version>/`
 
 One `CommitLog-680-<id>.log.gz`: the active commit log segment (DSE version 680) of the first node,
 gzipped, taken right after it inserted the collection table into keyspace `test_ks_fixture`
 (`SimpleStrategy`, RF 3; type `addr`; table `t` with id `269b3740-b8d4-11f1-acb3-9d12a1a4d70a` on
-6.8.65) while the last node was down. The segment also holds earlier mutations of the lab's other
-keyspaces; a replay test creates only `test_ks_fixture.t` with that id and expects the 197 live rows
-and the three deletions. Lab playbook `dse-fetch-commitlog-hints.yml`.
+6.8.65, the statements above with `test_ks_fixture` for `test_ks`, run at `CONSISTENCY ONE`) while
+the last node was down. The segment also holds earlier mutations of the lab's other keyspaces; a
+replay test creates only `test_ks_fixture.t` with that id and expects the 196 live regular rows
+(`count(*)` 197) and the three deletions. Lab playbook `dse-fetch-commitlog-hints.yml`. Only 6.8.65 so far.
 
 ## `hints/<version>/`
 
 The hints file the same node wrote for the node that was down during those inserts
 (`<host id>-<timestamp>-v1.hints`, DSE's hints format, 6.8.65: 141 KB), fetched before the peer came
-back and the hints were delivered. Same playbook.
+back and the hints were delivered. Same playbook. Only 6.8.65 so far: the host id
+`ed39c7b2-7f97-4a0a-91fc-71398afe1d12` is the one of peer 192.168.57.13 in `nodes/dse-6.8.65/peers`.
+The header starts with the int `0xFFFFFFFF` (not a Cassandra hints descriptor version), then the
+timestamp (8 bytes) and the host id (16 bytes) of the file name, then the parameters as
+`len = 2`, a crc, `{}`, a crc. The scheme of those crcs is not identified yet: it is neither CRC32
+nor CRC32C over what Cassandra's `HintsDescriptor` covers.
 
 ## `gossip/<version>/gossipinfo.txt`
 

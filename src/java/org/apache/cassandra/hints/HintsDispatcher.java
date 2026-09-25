@@ -20,6 +20,7 @@ package org.apache.cassandra.hints;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import com.google.common.util.concurrent.RateLimiter;
@@ -35,8 +36,10 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.HintsServiceMetrics;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.Condition;
 
 
@@ -253,7 +256,7 @@ final class HintsDispatcher implements AutoCloseable
     {
         Callback callback = new Callback(hint.creationTime);
         Message<?> message = Message.out(HINT_REQ, new HintMessage(hostId, hint));
-        MessagingService.instance().sendWithCallback(message, address, callback);
+        send(message, callback);
         return callback;
     }
 
@@ -261,8 +264,32 @@ final class HintsDispatcher implements AutoCloseable
     {
         HintMessage.Encoded message = new HintMessage.Encoded(hostId, hint, messagingVersion);
         Callback callback = new Callback(message.getHintCreationTime());
-        MessagingService.instance().sendWithCallback(Message.out(HINT_REQ, message), address, callback);
+        send(Message.out(HINT_REQ, message), callback);
         return callback;
+    }
+
+    /**
+     * Sends a hint and waits for its acknowledgement, except to a DSE 6 peer (DSE 6 compatibility mode, a peer at a
+     * pre-4.0 messaging version): DSE's HINT verb is one-way (A03 Q03.01 and Q03.10; A13 Q13.07: DSE sets no failure
+     * callback on a one-way request), so no acknowledgement would ever come and every page would time out and be sent
+     * again forever. Such a hint counts as delivered once it is handed to the messaging service, as between two DSE
+     * nodes: if the connection then drops it (overload, expiry, a lost connection), it is lost, and only a repair
+     * brings the write to that replica. An acknowledgement that does arrive anyway is ignored, since no callback waits
+     * for it. The HintsSentWithoutAcknowledgement meter counts these hints.
+     */
+    private void send(Message<?> message, Callback callback)
+    {
+        if (DseCompat.isPre40Layout(messagingVersion))
+        {
+            MessagingService.instance().send(message, address);
+            callback.onSentWithoutAcknowledgement(address);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.HOURS,
+                             "DSE 6 compatibility mode: hints to DSE 6 peers are counted as delivered once sent, a DSE 6 node does not acknowledge them");
+        }
+        else
+        {
+            MessagingService.instance().sendWithCallback(message, address, callback);
+        }
     }
 
     static final class Callback implements RequestCallback
@@ -312,6 +339,15 @@ final class HintsDispatcher implements AutoCloseable
         public void onResponse(Message msg)
         {
             updateDelayMetrics(msg.from(), approxTime.now() - this.hintCreationNanoTime);
+            outcome = SUCCESS;
+            condition.signalAll();
+        }
+
+        /** The hint went to a peer that does not acknowledge hints (see {@link HintsDispatcher#send}). */
+        void onSentWithoutAcknowledgement(InetAddressAndPort peer)
+        {
+            updateDelayMetrics(peer, approxTime.now() - this.hintCreationNanoTime);
+            HintsServiceMetrics.markSentWithoutAcknowledgement();
             outcome = SUCCESS;
             condition.signalAll();
         }

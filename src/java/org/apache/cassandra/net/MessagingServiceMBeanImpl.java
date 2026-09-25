@@ -30,6 +30,7 @@ import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
@@ -311,6 +312,13 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     }
 
     @Override
+    public String getSSTableFormatVersion()
+    {
+        SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
+        return format.name() + '-' + format.getLatestVersion().version;
+    }
+
+    @Override
     public Map<String, Integer> getEndpointMessagingVersions()
     {
         Map<String, Integer> result = new HashMap<>();
@@ -360,5 +368,11 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             result.put(e.getKey().getHostAddressAndPort(), description.toString());
         }
         return result;
+    }
+
+    @Override
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return DseCompatRefusals.snapshot();
     }
 }

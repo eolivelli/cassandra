@@ -16,7 +16,9 @@
 
 package org.apache.cassandra.tools.nodetool;
 
+import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.BeforeClass;
@@ -29,10 +31,14 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.ToolRunner;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -56,10 +62,16 @@ public class CompatStatusTest extends CQLTester
     @Test
     public void printsModesAndPeerVersions() throws Exception
     {
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.42:7000");
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.43:7000");
-        MessagingService.instance().versions.set(peer, MessagingService.current_version);
-        MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
+        boolean localKnown = versions.knows(local);
+        // the local endpoint first, so that removing the peers afterwards recomputes minClusterVersion from it
+        if (!localKnown)
+            versions.set(local, MessagingService.current_version);
+        versions.set(peer, MessagingService.current_version);
+        versions.set(dsePeer, MessagingService.VERSION_3014);
         try
         {
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
@@ -67,15 +79,47 @@ public class CompatStatusTest extends CQLTester
             String out = tool.getStdout();
             assertThat(out).contains("Internode compatibility mode : " + DatabaseDescriptor.getInternodeCompatibilityMode().name());
             assertThat(out).contains("Storage compatibility mode   : " + DatabaseDescriptor.getStorageCompatibilityMode().name());
-            assertThat(out).contains("127.0.0.42:7000").contains(String.valueOf(MessagingService.current_version));
-            assertThat(out).contains("127.0.0.43:7000").contains("11  (DSE 6 dialect)");
+            SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
+            assertThat(out).contains("SSTable format written       : " + format.name() + '-' + format.getLatestVersion().version);
+            List<String> lines = Arrays.asList(out.split("\\R"));
+            assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
+            assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
             assertThat(out).contains("DSE peers seen in gossip     : 0");
         }
         finally
         {
-            MessagingService.instance().versions.reset(peer);
-            MessagingService.instance().versions.reset(dsePeer);
+            versions.reset(dsePeer);
+            versions.reset(peer);
+            if (!localKnown)
+                versions.reset(local);
+        }
+        assertThat(versions.minClusterVersion).isEqualTo(MessagingService.current_version);
+    }
+
+    @Test
+    public void printsTheRefusalsByReason()
+    {
+        DseCompatRefusals.reset();
+        try
+        {
+            ToolRunner.ToolResult none = ToolRunner.invokeNodetool("compatstatus");
+            none.assertOnCleanExit();
+            assertThat(none.getStdout()).contains("Requests refused (upgrade)   : 0");
+
+            DseCompatRefusals.refused("verb PING_REQ to a DSE 6 peer");
+            DseCompatRefusals.refused("verb PING_REQ to a DSE 6 peer");
+            DseCompatRefusals.refused("read with an index hint");
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            assertThat(lines).contains("Requests refused (upgrade)   : 3");
+            assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
+            assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
+        }
+        finally
+        {
+            DseCompatRefusals.reset();
         }
     }
 
