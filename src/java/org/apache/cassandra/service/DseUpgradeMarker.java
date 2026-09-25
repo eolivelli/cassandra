@@ -17,12 +17,20 @@
 package org.apache.cassandra.service;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.SyncUtil;
 
 /**
  * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
@@ -49,22 +57,72 @@ public final class DseUpgradeMarker
         return DatabaseDescriptor.getMetadataDirectory().toPath().resolve(FILE_NAME);
     }
 
+    /**
+     * Whether the marker is present. A marker whose existence cannot be determined (for example the metadata
+     * directory is not readable) counts as present, so that a start without the mode is refused rather than let
+     * through.
+     */
     public static boolean exists()
     {
-        return Files.exists(path());
+        return !Files.notExists(path());
     }
 
-    /** Creates the marker if it is absent; returns true if it was created by this call. */
+    /**
+     * Creates the marker if it is absent and syncs it and its directory to disk; returns true if it was created by
+     * this call. The creation is atomic ({@code CREATE_NEW}), so of two concurrent callers only one creates it.
+     */
     public static boolean writeIfAbsent() throws IOException
     {
-        Path path = path();
-        if (Files.exists(path))
-            return false;
-        Files.createDirectories(path.getParent());
         String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
                          FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
                          "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
-        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+        return writeIfAbsent(content, (channel, bytes) -> {
+            while (bytes.hasRemaining())
+                channel.write(bytes);
+            SyncUtil.force(channel, true);
+        });
+    }
+
+    /** Writes the content of a newly created marker and forces it to disk. */
+    @VisibleForTesting
+    interface ContentWriter
+    {
+        void write(FileChannel channel, ByteBuffer content) throws IOException;
+    }
+
+    @VisibleForTesting
+    static boolean writeIfAbsent(String content, ContentWriter writer) throws IOException
+    {
+        Path path = path();
+        Files.createDirectories(path.getParent());
+        FileChannel channel;
+        try
+        {
+            channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        }
+        catch (FileAlreadyExistsException e)
+        {
+            return false;
+        }
+
+        try (FileChannel created = channel)
+        {
+            writer.write(created, ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8)));
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            // do not leave a marker this call could not complete; the next start in the mode writes it again
+            try
+            {
+                Files.deleteIfExists(path);
+            }
+            catch (IOException | RuntimeException suppressed)
+            {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
+        SyncUtil.trySyncDir(new File(path.getParent()));
         return true;
     }
 

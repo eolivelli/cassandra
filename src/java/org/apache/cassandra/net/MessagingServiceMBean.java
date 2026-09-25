@@ -156,6 +156,9 @@ public interface MessagingServiceMBean
     /** The configured {@code storage_compatibility_mode}. */
     public String getStorageCompatibilityMode();
 
+    /** The selected sstable format and the version it writes, e.g. {@code bti-bb}. */
+    public String getSSTableFormatVersion();
+
     /** The raw messaging version recorded for every known peer, keyed by address with port. */
     public Map<String, Integer> getEndpointMessagingVersions();
 
