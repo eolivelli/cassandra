@@ -1,0 +1,394 @@
+# Implementation and test plan, by stage
+
+Status: proposed 2026-09-25 for review before any code is written. It turns the work packages of
+`implementation-plan.md` (WP1–WP12, as amended in §6) into **self-contained, human-reviewable
+units**: one pull request per stage against branch `dse-to-cc5` on `eolivelli/cassandra`, each with
+its own tests, each leaving the product in a shippable state (with `internode_compatibility_mode:
+NONE` the behaviour and the bytes on the wire and on disk stay identical to today). Every fact used
+here is backed by a reviewed answer (`A01`–`A31`), a lab result (§6.15–6.17) or a code anchor read
+in this tree or on `origin/hcd-1.2.3` (called H below; this tree is M).
+
+## 0. What the code surveys changed in the picture
+
+Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
+
+* H talks to DSE at messaging version 11 with **4.0-layout payloads**. The pre-4.0 code that H
+  keeps and M dropped (commit `4bbfd64fcd`, "Lift MessagingService.minimum_version to 40") is:
+  the 3-message handshake (`HandshakeProtocol`, `InboundConnectionInitiator`,
+  `OutboundConnectionInitiator`, ≈ 250 lines), the legacy message header and parameter codec
+  (`Message.java` ≈ 330 lines, `ParamType` aliases, `LegacyFlag`, `Verb.toPre40Verb`), the unframed
+  and block-LZ4 frame codecs (`FrameDecoderLegacy`, `FrameDecoderLegacyLZ4`, `FrameEncoderLegacy`,
+  `FrameEncoderLegacyLZ4`, `LegacyLZ4Constants`, ≈ 750 lines), and six serializers with a real
+  3.0 branch: `InetAddressAndPort` (no port), `RequestFailureReason` (ushort code), `ForwardingInfo`
+  (int counts), `ColumnFilter` (3.0.14 fetch-all rule), `ReadResponse` (no repaired-data digest),
+  `PagingState` (clustering at 3.0 layout). `CompressionParams` matters only for streaming, which
+  is never done with DSE.
+* Everything else H removed from upstream 4.0 (gossip digests, Paxos, hints, batchlog, schema)
+  already had no 3.0 branch: those payloads are identical at 11 and 12. What M added since 4.0 is
+  guarded by `>= VERSION_50` or `DS_*` versions, so version 11 selects the 4.0 layout by
+  construction. The residual risk is `assert version >= VERSION_40` statements sprinkled in M's
+  serializers; stage 7 finds them mechanically.
+* M already has: the DSE gossip ordinal translation for peers at version < 12
+  (`gms/EndpointState.java:535-646`, HCD-241); `DataLimits.Kind` DSE ordinals; commit-log version
+  680 → `VERSION_DSE_68` mapping and mutation deserialization at 168; `CC4NodesFileReader` for the
+  msgpack node files; the SAI on-disk versions `aa` and `ca`; `BtiFormat` support for writing `bb`
+  (property `cassandra.trie_index_format_version`, no yaml option); schema pull/push refusal for
+  peers whose raw messaging version differs from ours (`MigrationCoordinator.java:356-406, 777`);
+  repair `PrepareMessage` refusal for other versions; streaming floor at 40.
+* M has gaps confirmed by execution: the node-file reader aborts on an empty-map peers file and
+  drops DSE address keys (§6.16); `CassandraAuthorizer` throws on DSE permission names and
+  resource prefixes (`auth/CassandraAuthorizer.java:292, 480-543`, `auth/Resources.java:67-78`);
+  there is no alias for `com.datastax.bdp.index.StorageAttachedIndex`; `EndpointStateSerializer`
+  has no bounds guard on incoming ordinals (`gms/EndpointState.java:515`).
+
+## 1. Ground rules for every stage
+
+* One branch per stage, `dse-to-cc5-s<N>-<name>`, one PR into `dse-to-cc5`, squash-merged with a
+  message that names the stage and the answers it relies on. No stage merges with failing tests.
+* **`NONE` invariance**: every stage runs the existing unit tests of the packages it touches with
+  the default configuration and must not change them; stages that touch `net/` also run
+  `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
+* Every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`; DSE
+  constants live in `net/DseCompat.java` with a comment naming the answer id (A12, A19, …).
+* Ported code keeps H's structure and names so that `git diff origin/hcd-1.2.3 -- <file>` stays
+  readable; deliberate deviations from H are listed in the PR description (there are three:
+  answer 11 directly instead of 10-then-11, fail fast instead of `PING_REQ` for unmappable verbs,
+  no `nodes.migrated` in compat mode).
+* New files carry the IBM header. Fixture files under `test/data/dse-compat/` are binary artefacts
+  from the collection and the lab, each with a `README` naming its origin (answer id or lab
+  playbook and DSE version).
+* JDK 17 for this tree; JDK 11 to build the H dtest jar (stage 5).
+
+## 2. The stages
+
+Effort is in engineer-days on this machine, excluding review. "Gate" is what must be true to merge.
+
+### Stage 0 — Fixtures and the invariance harness (2 days, no product code)
+
+Content:
+* `test/data/dse-compat/`: node files (`nodes/local`, `nodes/peers`, empty map, after-truncate)
+  for 6.8.65 and 6.9.26; the `bb` sstables of the collection table with SAI `aa` (6.8) and `ca`
+  (6.9) components; the handshake bytes extracted from `captures/hs-6865-lab/` and
+  `captures/hs-6926/` as small hex files (msg1/msg2/msg3 per direction); a DSE **commit log
+  segment** (680) and a DSE **hints file** produced by the lab with the collection data set
+  (new lab playbook `dse-fetch-commitlog-hints.yml`, run on the 6.8 cluster here and by the
+  collector on 6.9.26).
+* `test/unit/org/apache/cassandra/dsecompat/DseFixtures.java`: loaders for the above.
+* A `README` in the fixture directory with the provenance of every file.
+
+Tests: none new; the loaders are exercised by later stages.
+Gate: fixtures committed, provenance documented, repository size increase below 10 MB.
+
+### Stage 1 — The flag (2 days) — WP1
+
+Content:
+* `config/InternodeCompatibilityMode { NONE, DSE_6 }`; `Config.internode_compatibility_mode`;
+  `DatabaseDescriptor.getInternodeCompatibilityMode()/setInternodeCompatibilityMode()/
+  isDse6CompatibilityMode()`; system-property override `cassandra.internode_compatibility_mode`
+  (`CassandraRelevantProperties`); documentation block in `conf/cassandra.yaml` next to
+  `storage_compatibility_mode` (`conf/cassandra.yaml:2325-2350`).
+* `DatabaseDescriptor.applyCompatibilityMode()` (`DatabaseDescriptor.java:1715`) extended: in
+  `DSE_6`, require `storage_compatibility_mode: HCD_1`, `sstable.selected_format: bti`,
+  `uuid_sstable_identifiers_enabled: false`, `paxos_variant: v1`; set the BTI current version to
+  `bb` unless the property is set to something else, in which case refuse (`BtiFormat.java:313`
+  reads the property once; add a setter used only here and by tests). Refusals are
+  `ConfigurationException`s with the exact text that the runbook will quote.
+* `nodetool compatstatus` (new command) and JMX attributes on `MessagingServiceMBean`:
+  mode, storage mode, BTI version, per-peer raw messaging version, and a "DSE peers seen" count
+  (the last two are filled by stages 6 and 8; here they print what exists).
+
+Tests: `InternodeCompatibilityModeTest` (config loading, each refusal text, property override,
+`NONE` leaves every derived setting untouched); `DatabaseDescriptorRefTest` still passes; nodetool
+command test.
+Gate: `NONE` invariance suite; a node started with `DSE_6` on a fresh directory writes `bb-1-…`
+files with numeric generations (checked by `SSTableWriterTestBase`-style unit test).
+
+### Stage 2 — Startup checks (2 days) — WP8 part 1
+
+Content (`service/StartupChecks.java`, new `StartupCheckType` entries):
+* `checkDse6Artefacts`: with `DSE_6`, refuse if any data directory holds a BTI file of version
+  `c*`/`d*`, a big-format `nb`/`oa` file, a UUID-named sstable, or a commit-log segment of
+  version ≥ 8; message: "cannot enter DSE_6 compatibility mode: the node already ran without it".
+  Reuses the walker of `checkSSTablesFormat` (`StartupChecks.java:549-661`).
+* `checkDsePeersWithoutFlag`: with `NONE`, refuse if `system.peers_v2` holds a peer whose
+  `release_version` matches DSE's pattern (`4.0.0.<build>` with build ≥ 6800, A27/A30 show
+  `4.0.0.6926` and `4.0.0.6865`) or if the DSE `nodes/` directory is still present without our
+  import marker; message names the peers and the flag; override property
+  `cassandra.internode_compatibility_mode.ignore_dse_peers`.
+* With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped".
+
+Tests: unit tests per check with temporary directories and a stubbed `Nodes`/peers table.
+Gate: `NONE` invariance; error texts frozen in the runbook draft (stage 12).
+
+### Stage 3 — DSE node-metadata import (2 days) — WP7 node identity, WP9
+
+Content (`nodes/CC4NodesFileReader.java`, `nodes/CC4UpgradeNodesPersistence.java`):
+* Accept DSE keys: `native_transport_address` + `native_transport_port`, `broadcast_address` and
+  `listen_address` (+ `storage_port`), `rpc_address`, `peer` + `storage_port`, nil `preferred_ip`;
+  keep the CC4 `*_and_port` keys (A17, A23, A25, A28, §6.16).
+* Accept an empty msgpack map as "no peers" (6.9.26 single node writes `80`, A27).
+* In `DSE_6` mode never rename `nodes/` to `nodes.migrated`; write `nodes/.imported-by-cc5-<host id>`
+  and skip the import when the marker matches (rollback keeps DSE's files intact, A25, §6.9).
+  With `NONE`, today's archive behaviour is unchanged.
+* Truncation records: already correct (verified 2026-09-24), covered by a fixture test.
+
+Tests: `CC4NodesFileReaderDseTest` over every fixture of stage 0 (identity, tokens, DC/rack,
+addresses, ports, truncation record, empty map, marker idempotence, `NONE` archive unchanged).
+Gate: the probe that aborted on 2026-09-24 passes on all fixtures.
+
+### Stage 4 — Auth and index-class tolerance (2 days) — WP7 auth, WP6 index part
+
+Content:
+* `auth/CassandraAuthorizer.java`: unknown permission names in `role_permissions` rows are skipped
+  and logged once per name; unknown resource prefixes skip the row and log once
+  (`Resources.fromName` gets a `tryFromName`); applies in every mode (harmless with `NONE`, and the
+  rows survive the flag drop). Exact strings from A21: prefixes `rows/`, `rpc/`,
+  `authentication_schemes/`, `any_work_pool_in_any_dc/`, `any_submission_in_any_workpool_in_any_dc/`,
+  `search/`; names `UPDATE`, `TRUNCATE`, `BACKUP`, `READ`, `WRITE`, `PROXY.EXECUTE`, `PROXY.LOGIN`,
+  `SEARCH.*`. `LIST ALL PERMISSIONS` shows what we keep.
+* `schema/IndexMetadata.java:74-85`: alias `com.datastax.bdp.index.StorageAttachedIndex` →
+  `org.apache.cassandra.index.sai.StorageAttachedIndex` (A16.06). In `DSE_6` mode an unknown
+  custom index class loads as `NoopIndex` with a `WARN` (today only with
+  `cassandra.index.unknown_custom_class.ignore`; `SecondaryIndexManager.java:975-996`).
+
+Tests: `CassandraAuthorizerDseRowsTest` (rows written with the A21 strings; authorization of the
+same role still works for the standard grants; cache warm-up does not throw);
+`IndexMetadataAliasTest`; `SecondaryIndexManager` unknown-class test in both modes.
+Gate: `NONE` invariance; `auth` and `index` unit packages green.
+
+### Stage 5 — The mixed-dialect test harness (3 days) — WP10 level 2
+
+Content (no product code):
+* Build the H dtest jar once with JDK 11 (`ant dtest-jar` on a worktree of `origin/hcd-1.2.3`),
+  store it as `build/dtest-4.0.11.0.jar` (kept out of git; a script `test/bin/build-hcd12-dtest-jar.sh`
+  rebuilds it).
+* `test/distributed/.../upgrade/UpgradeTestBase.java`: new version edge `HCD_1_2_V11 → CURRENT`
+  where the old instances run with `-Dds.current_messaging_version=11`
+  (`CassandraRelevantProperties.DS_CURRENT_MESSAGING_VERSION` on H) and the new instances with
+  `internode_compatibility_mode: DSE_6`. H at 11 sends the plain pre-4.0 Initiate (not the
+  DSE-flagged one), so it exercises inbound row 2 and outbound path 1 of the handshake design and
+  every payload at 11.
+* `DseDialectTestBase`: helpers to start "old" and "new" instances, set the mode per instance,
+  count messages per verb and version, and read `nodetool compatstatus` through JMX.
+
+Tests: a smoke test that boots one H(v11) and one CURRENT(DSE_6) instance and stops them; it is
+expected to **fail** until stage 6 lands (marked `@Ignore` with the stage number).
+Gate: the jar builds reproducibly; the base class compiles; CI target `test-jvm-dtest-dse` exists
+in `build.xml` (filter `**/dsecompat/*Test.java`).
+
+### Stage 6 — Handshake and legacy framing (5 days) — WP2
+
+Content (ported from H, guarded by the mode, per `wp2-handshake-design.md`):
+* `net/DseCompat.java`: constants (`DSE_VERSION_BYTE`, relative range, `DSE_HANDSHAKE_MIN = 256`,
+  `DSE_DIALECT = VERSION_3014`, `NET_VERSION_PUBLISHED = 12`).
+* `net/HandshakeProtocol.java`: legacy `Initiate` encode/decode (H:129-184), `Accept.respondPre40`
+  and the `≥ 256 → 3014` rule in `Accept.maybeDecode` (H:274-298), `ConfirmOutboundPre40`
+  (H:333-415). In `NONE` the decoders keep returning `null` for pre-4.0 bytes as today
+  (`HandshakeProtocol.java:154,161,257`).
+* `net/InboundConnectionInitiator.java`: the DSE-flagged and pre-4.0 branches (H:236-405), answering
+  **11** directly (A19), rejecting streaming from pre-4.0 peers, installing the legacy pipeline
+  (H:486-500); `versions.set(from, 11)`.
+* `net/OutboundConnectionInitiator.java`: `requestMessagingVersion` (H:89-125), the legacy `Accept`
+  branch with `Result.retry(11)` on a 4-byte reply ≥ 256 (H:309-352), the legacy encoders.
+* `net/FrameDecoderLegacy.java`, `FrameDecoderLegacyLZ4.java`, `FrameEncoderLegacy.java`,
+  `FrameEncoderLegacyLZ4.java`, `LegacyLZ4Constants.java`: restored from H unchanged; they keep
+  their original ASF header since they are restored files, not new work.
+* `net/OutboundConnectionSettings.java`: `maybeWithSecurePort` (H:527-541) only if the legacy SSL
+  port is enabled (design §6); `OutboundConnections.java` large-message sizing with the legacy
+  header length (H:59).
+* `net/StartupClusterConnectivityChecker.java:214`: also skip PING for peers stored at 11.
+
+Tests:
+* Unit `DseHandshakeTest`: msg1 bytes of 6.8 and 6.9 (fixtures) decode to the DSE-flagged case;
+  our msg2 is `00 00 00 0B`; msg3 with the captured layout (version, 1-byte-length address) parses;
+  a 4-byte `00 00 06 00` reply to our 4.0 Initiate yields `retry(11)`; a `CA 55 2D FA 04 00 FF 00`
+  first message from a 6.8 peer is accepted the same way; with `NONE`, all of these are rejected
+  exactly as today (`HandshakeTest` unchanged).
+* Unit `LegacyFramingTest`: round trip through the legacy and legacy-LZ4 codecs (H's tests ported).
+* In-JVM (stage 5 harness): H(v11) ↔ CURRENT(DSE_6) gossip connection established both ways, both
+  nodes `UN`, `compatstatus` shows the peer at 11. Only possible once stage 7 lands for the payloads;
+  until then the test asserts the handshake completion event only.
+Gate: unit tests green; in-JVM handshake test green after stage 7; `NONE` invariance including
+`MessageForwardingTest`.
+
+### Stage 7 — Legacy message codec and the serializer audit (6 days) — WP3, WP4
+
+Content:
+* `net/Message.java`: `serializePre40`/`deserializePre40`/`extractHeaderPre40`/params codec/
+  failure responses (H:717-768, 934-1145, 1193-1290, 1325-1410), size caches for 30/3014;
+  `net/ParamType.java` legacy aliases (H:49-120); `net/LegacyFlag.java` (H); `net/Verb.java`
+  `toPre40Verb()` (H:345-355) **without** the `PING_REQ` fallback: a verb with no OSS id addressed
+  to a peer at 11 throws `UnsupportedOperationException` before sending (A13: DSE asserts on ids
+  36–41) and increments a `compatstatus` counter; `net/ForwardingInfo.java` (H:87-129);
+  `exceptions/RequestFailureReason.java` (H:125-138); `locator/InetAddressAndPort.java` serializer
+  without port for version < 12 (H:301-458).
+* The six 3.0-layout serializers: `db/filter/ColumnFilter.java` (H:984-1106, A13 "select *" rule),
+  `db/ReadResponse.java` (H:306-362), `service/pager/PagingState.java` (H:415-427);
+  `DataLimits` unchanged (already DSE-aware).
+* **Audit**: `V11SerializationAuditTest` builds one representative payload for every `Verb` that
+  has an OSS id and serializes/deserializes it at version 11; every `assert version >= VERSION_40`
+  it trips is either relaxed to `>= VERSION_30` (layout identical at 11 and 12, the common case,
+  with the reason in a comment) or turned into a fail-fast (layout differs, verb must never go to
+  DSE). The PR description lists every assertion touched.
+* Never-send guards (A13): `Operator` codes > 14 and `RowFilter` kinds ≥ 100 (index hints, ANN,
+  geo and similar DS-only expressions), `MultiRangeReadCommand`, DS-only `ReadCommand` flags:
+  the coordinator excludes peers at 11 from the replica plan for such requests when another
+  replica can serve them, and fails the request with a clear `InvalidRequestException` otherwise.
+* `db/DeletionTime`: assert that extended (post-2106) deletion times are never serialized at 11
+  (impossible under `HCD_1`, kept as a guard).
+
+Tests:
+* Unit: H's `MessageSerializationTest`/`MessageTest` pre-40 cases ported; golden header bytes for
+  `GOSSIP_DIGEST_SYN`, `MUTATION_REQ`, `READ_REQ`, `PAXOS_*` extracted from the stage-8 lab capture
+  once available (until then, H-vs-M cross-serialization in the in-JVM harness is the oracle);
+  `V11SerializationAuditTest`; never-send guard tests.
+* In-JVM: `MixedModeReadWriteTest`, `MixedModeBatchTest`, `MixedModePaxosV1Test`, `MixedModeHintsTest`
+  (hints from CURRENT to H at 11 and back), `MixedModeTruncateTest`, all with H(v11) ↔
+  CURRENT(DSE_6), with either side coordinating, at ONE/QUORUM/ALL, with paging, UDTs, tuples,
+  collections, static columns, counters, MVs, tombstones of every kind (the lab data-set schema).
+Gate: all of the above green; `NONE` invariance including the full `net` and `db` unit packages
+and the existing `upgrade` in-JVM tests.
+
+### Stage 8 — Gossip in `DSE_6` mode and the first mixed lab run (3 days + lab) — WP5, M1
+
+Content:
+* `gms/VersionedValue.networkVersion()`: publish `12` in `DSE_6` (design §4; `StorageService.java:1260,
+  951`, `Gossiper.java:2588`).
+* `service/StorageService.updateNetVersion` (`:2957`): in `DSE_6`, map values ≥ 256 to 11 before
+  storing; ignore unparsable values with a `WARN` instead of an `AssertionError`.
+* `gms/EndpointState.java:515`: bounds guard for incoming ordinals (drop with a `WARN`); the HCD-241
+  translation already applies to peers stored at 11 (verified with the A14 ordinal table, and
+  A27's `gossipinfo` values as the expected outputs).
+* `system.peers`/`peers_v2` rows for DSE peers keep `release_version 4.0.0.<build>`; a `dse_version`
+  is not needed by drivers (A08).
+* `compatstatus`: "DSE peers seen" from the stored versions.
+
+Tests:
+* Unit: `VersionedValue`/`updateNetVersion` in both modes; `EndpointStateSerializer` with DSE
+  ordinals from A14 (round trip against the values in `captures/dse-6.9.26-0c77b67/nodetool-gossipinfo.txt`).
+* In-JVM: three CURRENT(DSE_6) nodes gossip `12` and still negotiate 110 with each other (schema
+  agreement after a restart, no pre-4.0 connections between CC5 nodes); H(v11) node joins them.
+* **Lab, milestone M1** (my 6.8.65 cluster first, then the collector's 6.9.26 cluster): build the
+  tarball from the stage branch, `upgrade-node.yml -e target=dse-node-3.lab -e lab_compat_mode=DSE_6`,
+  expect `UN` on both products for one hour, `capture-handshake.yml` around the CC5 node's restart
+  and a byte comparison of msg1/msg2/msg3 with the design table; `verify.yml` green with the
+  mixed cluster (`lab_count_consistency=ONE` from a DSE coordinator and from the CC5 coordinator).
+  The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
+Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
+
+### Stage 9 — Operational guards and the DDL freeze (3 days) — WP7 blocks, WP8 part 2
+
+Content:
+* `service/StorageService.java`: in `DSE_6`, or while any peer is stored at 11, refuse
+  bootstrap/replace/decommission/removenode/rebuild/move/`upgradesstables`/`import`/repair
+  (`repair` also through `RepairMessage`/`PrepareMessage`, which already refuse other versions,
+  now with a clear message); refuse `paxos_variant` changes; refuse the `NONE` restart while a
+  peer is stored at 11 (stage 2's check gains the gossip source).
+* DDL freeze: `cql3/statements/schema/*` (`AlterSchemaStatement` base) refuse in `DSE_6` with
+  "schema changes are frozen during the DSE 6 upgrade; run them after the flag is dropped", unless
+  `cassandra.internode_compatibility_mode.allow_ddl=true` (A15: DDL on DSE never reaches CC5).
+* Periodic `WARN` every 10 minutes with the peer list; `compatstatus` completed (refused-request
+  counters).
+
+Tests: unit per guard; in-JVM: each refused operation returns the documented error; DDL refused
+and allowed by property; `NONE` invariance.
+Gate: green; error texts in the runbook draft.
+
+### Stage 10 — Rollback and on-disk fixtures (2 days) — WP7 disk, WP9
+
+Content:
+* `DseCommitLogReplayTest`: CC5 in `HCD_1`/`DSE_6` replays the fixture segment of version 680
+  (6.8 now, 6.9.26 when the collector's segment arrives) and the rows match the data set
+  (`CommitLogDescriptor.java:251-266` mapping, `PartitionUpdate` at 168).
+* `DseHintsFileTest`: what CC5 does with a DSE hints file in `hints/` (expected: version unknown →
+  skip with `WARN`, or read if the format is 3.0's; the test documents the actual behaviour and the
+  runbook follows it).
+* Rollback cleanup list confirmed by tests on a data directory produced by an in-JVM `DSE_6`
+  node: only `CommitLog-7-*.log` and hints of version 2 are CC5-only artefacts; `nodes/` untouched;
+  sstables `bb` with numeric ids. `rollback-node.yml` stays as written.
+
+Tests: the two fixture tests plus a directory-content assertion test.
+Gate: green; the lab rollback rehearsal (stage 11) uses exactly this list.
+
+### Stage 11 — Lab milestones M2–M5 and the automation (5 days + lab time) — WP10 level 3, WP11
+
+Content (lab repository, submodule pointer moves with each step):
+* `canary` role: a small client on the tools box writing and reading the data set continuously at
+  QUORUM, reporting failed requests, read-repair counters and schema-version changes on both sides
+  (the A15 hard requirement: abort if the DSE-side schema version changes).
+* `upgrade-cluster.yml`: preflight (feature list, `upgradesstables` on DSE so no `me` files
+  remain, drivers pinned to v4, NodeSync off, repairs finished, snapshots), then `upgrade-node.yml`
+  per node with the canary green between nodes; `drop-compat.yml` (rolling restart with `NONE`,
+  refused while a DSE peer is still stored); `rollback-node.yml` rehearsal after one hour mixed.
+* `verify.yml` extension for the mixed cluster (two schema versions expected, one per product).
+* Runs: M2 (reads/writes/paging mixed), M3 (LWT v1, counters, hints, batches, MVs), M4 (full
+  rolling upgrade under canary, flag dropped, `NONE`), M5 (rollback rehearsal). First on the
+  6.8.65 cluster here, then by the collector on 6.9.26 (A33), with the packet captures compared
+  to the stage-8 ones.
+Gate: M4 and M5 green on 6.9.26 with zero failed canary requests.
+
+### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
+
+Content: operator runbook (preflight checklist, per-node procedure, rollback, flag drop, error
+texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, the list of guarded
+call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
+Gate: reviewed by the project owner.
+
+### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
+
+The project owner's private machine holds Docker images of both HCD (Cassandra) and DSE. Once
+stages 0–12 are done, the collector codes container-based upgrade tests **in the private HCD
+repository**, not here. Our deliverable for that stage is a specification, not code:
+* `plan/docker-upgrade-tests-spec.md`: the scenarios in the exact order of the lab (fresh DSE
+  cluster with the data set, rolling upgrade with `DSE_6` under canary traffic, flag drop,
+  rollback of one node after one hour mixed), the assertions taken from the lab playbooks
+  (`verify.yml` counts, `compatstatus` values, the handshake bytes, the two-schema-version rule
+  during the mixed period, the rollback cleanup list), the images and configuration knobs the
+  tests must take as parameters (DSE image, HCD image built from the branch, `LAB_*`-like sizes),
+  and the expected error texts of stages 1, 2 and 9.
+* A Q/A round like Q30: the collector reports the test names and their first green run; we review
+  the assertions against the specification.
+Gate: the container tests reproduce M4 and M5 on the private machine. This stage starts only when
+the owner says the rest is done; nothing in stages 0–12 depends on it.
+
+## 3. Order, parallelism, total
+
+```
+S0 fixtures ──┬── S1 flag ── S2 checks ── S6 handshake ── S7 codec+audit ── S8 gossip+M1 ── S9 guards ── S11 lab M2–M5 ── S12
+              ├── S3 nodes import  (any time after S0, independent)
+              ├── S4 auth/index    (any time after S0, independent)
+              ├── S5 harness       (needs only S1; must precede S6's in-JVM test)
+              └── S10 rollback fixtures (after S1; before S11)
+```
+
+Sequential path: S0 → S1 → S2 → S5 → S6 → S7 → S8 → S9 → S11 → S12 ≈ 33 engineer-days on this
+machine, then S13 by the collector in the private repository; S3, S4, S10 (≈ 6 days) interleave while waiting for reviews or the collector's lab runs.
+The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playbook run), S8 (M1 on
+6.9.26) and S11 (M2–M5 on 6.9.26); each is a Q/A round like Q30/Q31.
+
+## 4. Test plan summary
+
+| Level | Where | Runs on | Stages |
+|---|---|---|---|
+| Unit, golden bytes and fixtures | `test/unit/.../dsecompat/`, `net/`, `nodes/`, `auth/`, `schema/`, `db/commitlog/` | every PR, `ant testsome` | 1–4, 6–10 |
+| `NONE` invariance | existing unit tests of touched packages + `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`, `upgrade/*` | every PR | all |
+| In-JVM mixed dialect | `test/distributed/.../dsecompat/`, H(v11) dtest jar | every PR touching `net/`, `gms/`, `db/` serializers; CI target `test-jvm-dtest-dse` | 5–9 |
+| Lab, 6.8.65 (this machine) | lab repository playbooks (`upgrade-node.yml`, `capture-handshake.yml`, `verify.yml`, canary, rollback) | at M1, M2–M5 | 8, 11 |
+| Lab, 6.9.26 (collector) | same playbooks, Q32/Q33 | after each milestone here | 8, 11 |
+| Soak | canary for 24 h mixed | once before M4 | 11 |
+| Docker upgrade tests | private HCD repository, coded by the collector from our specification | after stage 12 | 13 |
+
+What is deliberately **not** tested: streaming and repair with DSE peers (refused by design),
+schema exchange across the dialect (none by design), DSE-only features (removed before the
+upgrade), clusters with `internode_compression` other than `none` until stage 6's LZ4 legacy
+codec has a capture to compare with (R12: the preflight can set `none` on DSE).
+
+## 5. Open points to decide at review
+
+1. Stage 2's DSE-peer heuristic (`4.0.0.<build ≥ 6800>`): acceptable, or should the automation
+   write an explicit marker file that the check reads instead?
+2. Stage 7's never-send policy for DS-only read features: exclude DSE replicas silently when
+   another replica exists, or always fail fast? (Proposal: exclude, count, and expose the count.)
+3. Stage 9's DDL freeze default: refuse (proposal) or warn only.
+4. Whether stage 6 restores the legacy LZ4 codec now or after a lab capture with compression on
+   (proposal: restore now, it is H's tested code; the lab runs with `none` first).

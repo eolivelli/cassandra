@@ -437,3 +437,14 @@ msg3 = version + address + DSE parameters block), which closes the last open que
 handshake design with evidence from the wire. The artefact collection (A01–A31) is complete; the
 remaining work is code (WP1–WP12) with the lab as the regression harness, and the collector's next
 tasks will be lab runs of the mixed cluster once the compatibility code exists.
+
+## 2026-09-25 — The staged implementation plan
+
+**What happened.** With the collection closed, two read-only surveys of `origin/hcd-1.2.3` and this
+tree sized the wire work (HCD 1.2 speaks to DSE at version 11 with 4.0-layout payloads: the port is
+the handshake, the legacy message codec, the legacy frame codecs and six serializers) and located
+every entry point of the compatibility mode. `plan/stages.md` turns the work packages into thirteen
+self-contained, reviewable stages with their tests, ordering and effort; the last one is the
+container-based upgrade tests that the collector will write in the private HCD repository from the
+images on the owner's private machine once everything else is done. The plan awaits the owner's
+review before the first line of code.
