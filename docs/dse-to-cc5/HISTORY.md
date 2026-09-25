@@ -488,3 +488,13 @@ the 4.0 line) and writes the marker, and a check that refuses `NONE` while the m
 override property. Nine unit tests, the existing startup-check suite unchanged, the in-JVM smoke test
 green with the marker. The lab's `upgrade-node.yml` writes the marker before the first CC5 start and
 `rollback-node.yml` removes it.
+
+## 2026-09-25 — Stage 3 delivered: the DSE node-metadata import
+
+**What happened.** Branch `dse-to-cc5-s3-nodes-import`, pull request #17 (stacked on #16, with the
+stage-0 fixtures merged in): the reader accepts DSE's address keys, treats the empty peers map of a
+single 6.9 node as "no peers", refuses an unexpected map layout clearly, and in `DSE_6` mode leaves
+the DSE files where they are with an import marker instead of renaming the directory. Eight tests
+over the real 6.8.65 and 6.9.26 files (two of my expectations were wrong at first: the 6.9 file comes
+from the two-node run, whose second node listened on another port); the two existing node-file
+suites unchanged. The defect found on 24 September, a start aborted by the empty peers file, is closed.
