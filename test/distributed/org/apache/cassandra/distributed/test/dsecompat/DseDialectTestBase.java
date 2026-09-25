@@ -49,7 +49,9 @@ import org.apache.cassandra.net.MessagingService;
  * nodes is therefore a faithful stand-in for a DSE cluster for everything except DSE's own handshake
  * flags, gossip JSON and schema-compatibility rules, which only the lab with real DSE covers.
  * <p>
- * Tests extend this class and build a {@link TestCase} with {@link #dse6TestCase(int)}: every node starts
+ * Tests extend this class directly, declared as {@code public class <name> extends DseDialectTestBase}: that is how
+ * {@code .build/run-tests.sh} keeps them out of the plain jvm-dtest split. They build a {@link TestCase} with
+ * {@link #dse6TestCase(int)}: every node starts
  * as HCD 1.2 at version 11, and the nodes selected for upgrade are restarted as this software with
  * {@code internode_compatibility_mode: DSE_6}. The HCD 1.2 dtest jar is built by
  * {@code test/bin/build-hcd12-dtest-jar.sh} into {@code build/dtest-4.0.11.0.jar}, and the upgraded nodes run
@@ -189,8 +191,11 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * instance is refused: a 5.0 jar without the mode is a stale dtest jar of this version (from another branch), a
      * 4.0 one comes from an upstream 4.0 dtest jar that outranks the HCD 1.2 one in {@code build/}.
      * <p>
-     * Synchronized because the two properties are JVM-wide: instances started in parallel (a full cluster restart)
-     * must not clear them while another one initialises its classes.
+     * Synchronized because the two properties are JVM-wide: HCD 1.2 instances started in parallel (a full cluster
+     * restart) must not clear them while another one initialises its classes. The lock does not cover an instance of
+     * this software, which reads the messaging-version property when its own {@code MessagingService} initialises,
+     * later in its startup: a mixed cluster must not start HCD 1.2 nodes and upgraded ones in parallel, or an
+     * upgraded node may silently come up at version 11.
      */
     static synchronized void initializeInstance(ClassLoader classLoader, int node)
     {

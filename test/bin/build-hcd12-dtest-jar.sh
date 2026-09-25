@@ -21,8 +21,8 @@
 #   test/bin/build-hcd12-dtest-jar.sh [<ref>]
 #
 # The default ref is the pinned hcd-1.2.3 commit below, so that every build produces the same jar; a ref of the
-# form origin/<branch> builds the current tip of that branch instead. A ref that is not available locally is
-# fetched from origin first (a warning is printed when the fetch fails). The build always starts from
+# form origin/<branch> builds the current tip of that branch instead (it is always fetched), any other ref (a commit,
+# a tag) is fetched from origin when it is not available locally; a warning is printed when a fetch fails. The build always starts from
 # `ant realclean`, and build/hcd12-dtest-jar.source records the ref and the commit the jar was built from.
 # The jar must carry the version of the build.xml property dse.compat.hcd12.dtest.jar.version.
 #
@@ -31,7 +31,7 @@
 #   HCD12_WORKTREE  the git worktree <ref> is checked out and built in; default: build-hcd12/ next to build/, which
 #                   `ant realclean` leaves alone (git ignores it)
 #
-# Takes about ten minutes the first time.
+# Takes about ten minutes (every run starts from `ant realclean`).
 set -euo pipefail
 
 HCD12_BRANCH=hcd-1.2.3
@@ -82,12 +82,16 @@ else
 fi
 case "$REF" in
   origin/*) FETCH=${REF#origin/} ;;
-  *) git -C "$REPO" rev-parse -q --verify "$REF^{commit}" > /dev/null && FETCH= || FETCH=$HCD12_BRANCH ;;
+  "$HCD12_COMMIT") git -C "$REPO" rev-parse -q --verify "$REF^{commit}" > /dev/null && FETCH= || FETCH=$HCD12_BRANCH ;;
+  *) git -C "$REPO" rev-parse -q --verify "$REF^{commit}" > /dev/null && FETCH= || FETCH=$REF ;;
 esac
 if [ -n "$FETCH" ] && ! git -C "$REPO" fetch -q origin "$FETCH"; then
-  echo "WARNING: could not fetch $FETCH from origin, building the local $REF" >&2
+  echo "WARNING: could not fetch $FETCH from origin" >&2
 fi
-COMMIT=$(git -C "$REPO" rev-parse --verify "$REF^{commit}")
+if ! COMMIT=$(git -C "$REPO" rev-parse -q --verify "$REF^{commit}"); then
+  echo "Cannot resolve $REF to a commit (a branch of origin is given as origin/<branch>)" >&2
+  exit 1
+fi
 
 if [ "$REPO" = "$WORK" ]; then
   git -C "$WORK" checkout -q --detach "$COMMIT"

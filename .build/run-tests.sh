@@ -153,9 +153,10 @@ _list_tests() {
 }
 
 # the DSE 6 compatibility tests that start HCD 1.2 nodes (they need build/dtest-4.0.11.0.jar and their own JVM
-# arguments, see target type jvm-dtest-dse), in the form _list_tests "distributed" prints them
+# arguments, see target type jvm-dtest-dse), in the form _list_tests "distributed" prints them: the classes declared
+# as "public class <name> extends DseDialectTestBase" (such tests extend it directly, see its javadoc)
 _list_dse_dialect_tests() {
-  grep -rl --include='*Test.java' 'extends DseDialectTestBase' test/distributed | sed "s;^test/distributed/;;g" | sort
+  grep -rlE --include='*Test.java' '^public class [A-Za-z0-9_]+ extends DseDialectTestBase' test/distributed | sed "s;^test/distributed/;;g" | sort
 }
 
 _split_tests() {
