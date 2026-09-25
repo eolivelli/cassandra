@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+#
+# Copyright IBM Corp.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Extract the first payload bytes of every storage-port TCP connection from a pcap.
 
 Usage: extract_handshake.py <file.pcap> [port] [max-connections]
@@ -6,13 +21,21 @@ Usage: extract_handshake.py <file.pcap> [port] [max-connections]
 
 Prints, per connection (client -> server on the given port, default 7000), the first three
 payload-carrying segments in each direction as hex, which for DSE peers are handshake
-messages 1, 2 and 3 and the first frame after them. Plain pcap (not pcapng), Ethernet + IPv4.
+messages 1, 2 and 3 and the segment carrying the first frame after them. In the fixture format
+that segment is cut to its first frame (4-byte big-endian length + that many bytes). Plain pcap
+(not pcapng), Ethernet or Linux cooked, IPv4. Packets cut by the capture's snaplen are reported
+on stderr; a retransmitted segment (same TCP sequence number) is counted once.
 """
 import struct
 import sys
 
 
+def warn(msg):
+    print(f'warning: {msg}', file=sys.stderr)
+
+
 def read_pcap(path):
+    """Yields (timestamp, frame bytes, link type, packet number, cut by the snaplen)."""
     with open(path, 'rb') as f:
         data = f.read()
     magic = struct.unpack('<I', data[:4])[0]
@@ -24,11 +47,17 @@ def read_pcap(path):
         raise SystemExit('not a classic pcap file')
     link = struct.unpack(endian + 'I', data[20:24])[0]
     off = 24
+    number = 0
+    cut = 0
     while off + 16 <= len(data):
         ts_sec, ts_usec, incl, orig = struct.unpack(endian + 'IIII', data[off:off + 16])
         off += 16
-        yield ts_sec + ts_usec / 1e6, data[off:off + incl], link
+        number += 1
+        cut += incl < orig
+        yield ts_sec + ts_usec / 1e6, data[off:off + incl], link, number, incl < orig
         off += incl
+    if cut:
+        warn(f'{path}: {cut} of {number} packets were cut by the snaplen')
 
 
 def tcp_payload(frame, link):
@@ -51,29 +80,51 @@ def tcp_payload(frame, link):
     tcp = ip[ihl:total]
     if len(tcp) < 20:
         return None
-    sport, dport = struct.unpack('>HH', tcp[:4])
+    sport, dport, seq = struct.unpack('>HHI', tcp[:8])
     doff = (tcp[12] >> 4) * 4
     flags = tcp[13]
-    return src, sport, dst, dport, flags, tcp[doff:]
+    return src, sport, dst, dport, flags, seq, tcp[doff:]
 
 
 def collect(path, port):
+    """Connections to `port` in the order of their SYN: [((client, cport, server), connection)].
+
+    connection['c2s'] and connection['s2c'] list the distinct payload segments of each direction
+    as (payload, cut by the snaplen) pairs."""
     conns = {}
-    for ts, frame, link in read_pcap(path):
+    for ts, frame, link, number, truncated in read_pcap(path):
         p = tcp_payload(frame, link)
         if p is None:
             continue
-        src, sport, dst, dport, flags, payload = p
-        if dport == port and flags & 0x02 and not flags & 0x10:
-            conns[(src, sport, dst)] = {'ts': ts, 'c2s': [], 's2c': []}
+        src, sport, dst, dport, flags, seq, payload = p
+        if dport == port and flags & 0x02 and not flags & 0x10:  # SYN without ACK: new connection
+            conns[(src, sport, dst)] = {'ts': ts, 'c2s': [], 's2c': [], 'seen': set()}
             continue
         if not payload:
             continue
         if dport == port and (src, sport, dst) in conns:
-            conns[(src, sport, dst)]['c2s'].append(payload)
+            c, direction = conns[(src, sport, dst)], 'c2s'
         elif sport == port and (dst, dport, src) in conns:
-            conns[(dst, dport, src)]['s2c'].append(payload)
+            c, direction = conns[(dst, dport, src)], 's2c'
+        else:
+            continue
+        if (direction, seq) in c['seen']:
+            continue  # a retransmission of a segment already recorded
+        c['seen'].add((direction, seq))
+        c[direction].append((payload, truncated))
     return sorted(((k, v) for k, v in conns.items() if v['c2s']), key=lambda kv: kv[1]['ts'])
+
+
+def first_frame(seg, client, server):
+    """The first frame of `seg` (4-byte big-endian length + body), or None if it is incomplete."""
+    if len(seg) < 4:
+        warn(f'{client} -> {server}: the frame segment has {len(seg)} bytes, no length prefix; frame1 skipped')
+        return None
+    end = 4 + int.from_bytes(seg[:4], 'big')
+    if len(seg) < end:
+        warn(f'{client} -> {server}: the first frame declares {end} bytes, only {len(seg)} captured; frame1 skipped')
+        return None
+    return seg[:end]
 
 
 def fixture(path, port, limit):
@@ -81,14 +132,19 @@ def fixture(path, port, limit):
     for (client, cport, server), c in collect(path, port)[:limit]:
         print(f'connection {client} -> {server}')
         c2s, s2c = c['c2s'], c['s2c']
-        if len(c2s) >= 1:
-            print(f'msg1 {c2s[0].hex()}')
-        if len(s2c) >= 1:
-            print(f'msg2 {s2c[0].hex()}')
-        if len(c2s) >= 2:
-            print(f'msg3 {c2s[1].hex()}')
+        for label, segs, i in (('msg1', c2s, 0), ('msg2', s2c, 0), ('msg3', c2s, 1)):
+            if len(segs) > i:
+                seg, truncated = segs[i]
+                if truncated:
+                    warn(f'{client} -> {server}: {label} was cut by the snaplen at {len(seg)} bytes')
+                print(f'{label} {seg.hex()}')
         if len(c2s) >= 3:
-            print(f'frame1 {c2s[2].hex()}')
+            seg, truncated = c2s[2]
+            if truncated:
+                warn(f'{client} -> {server}: the frame segment was cut by the snaplen at {len(seg)} bytes')
+            frame = first_frame(seg, client, server)
+            if frame is not None:
+                print(f'frame1 {frame.hex()}')
         print()
 
 
@@ -100,32 +156,12 @@ def main():
     path = sys.argv[1]
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 7000
     limit = int(sys.argv[3]) if len(sys.argv) > 3 else 4
-    conns = {}  # (client, cport, server) -> {'ts':, 'c2s': [], 's2c': []}
-    for ts, frame, link in read_pcap(path):
-        p = tcp_payload(frame, link)
-        if p is None:
-            continue
-        src, sport, dst, dport, flags, payload = p
-        if dport == port and flags & 0x02 and not flags & 0x10:  # SYN without ACK: new connection
-            conns[(src, sport, dst)] = {'ts': ts, 'c2s': [], 's2c': []}
-            continue
-        if not payload:
-            continue
-        if dport == port and (src, sport, dst) in conns:
-            conns[(src, sport, dst)]['c2s'].append(payload)
-        elif sport == port and (dst, dport, src) in conns:
-            conns[(dst, dport, src)]['s2c'].append(payload)
-    shown = 0
-    for (client, cport, server), c in sorted(conns.items(), key=lambda kv: kv[1]['ts']):
-        if not c['c2s']:
-            continue
+    for (client, cport, server), c in collect(path, port)[:limit]:
         print(f'connection {client}:{cport} -> {server}:{port}')
         for label, segs in (('client->server', c['c2s']), ('server->client', c['s2c'])):
-            for i, seg in enumerate(segs[:3], 1):
-                print(f'  {label} msg{i} len={len(seg)} {seg[:48].hex()}')
-        shown += 1
-        if shown >= limit:
-            break
+            for i, (seg, truncated) in enumerate(segs[:3], 1):
+                cut = ' (cut by the snaplen)' if truncated else ''
+                print(f'  {label} msg{i} len={len(seg)}{cut} {seg[:48].hex()}')
 
 
 if __name__ == '__main__':
