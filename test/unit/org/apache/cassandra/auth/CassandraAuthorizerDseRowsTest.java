@@ -16,12 +16,15 @@
 
 package org.apache.cassandra.auth;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
@@ -36,12 +39,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@code system_auth.role_permissions} rows as DataStax Enterprise leaves them after an in-place upgrade (A21):
- * permission names and resource types this software does not have. They must be ignored, not break the
- * authorization of the role, the listing of its permissions, or the warm-up of the permissions cache.
+ * permission names and resource types this software does not have, and names of known types it cannot parse.
+ * They must be ignored, not break the authorization of the role, the listing of permissions, the warm-up of the
+ * permissions cache or the removal of the role.
+ * <p>
+ * The unknown names are logged once per JVM, so the two tests that go through the tolerant parsing use disjoint
+ * names, and only {@link #dseGrantsAreIgnoredAndStandardGrantsStillWork} asserts the logging.
  */
 public class CassandraAuthorizerDseRowsTest extends CQLTester
 {
-    private static final String ROLE = "dse_app";
     private static final String PASSWORD = "secret";
 
     @BeforeClass
@@ -56,57 +62,144 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     @Test
     public void dseGrantsAreIgnoredAndStandardGrantsStillWork() throws Throwable
     {
+        String role = "dse_app";
         useSuperUser();
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", ROLE, PASSWORD));
-        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, ROLE));
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
 
-        // What DSE writes: its own permission names mixed into a standard row, and its own resource types
+        // What DSE writes (A21): its own permission names mixed into a standard data row...
         String dataResource = "data/" + KEYSPACE + '/' + table;
-        execute(format("UPDATE system_auth.role_permissions SET permissions = permissions + {'UPDATE', 'TRUNCATE', 'SEARCH.SEARCH'} WHERE role = '%s' AND resource = '%s'", ROLE, dataResource));
-        for (String resource : new String[]{ "rows/" + KEYSPACE + '/' + table + "/1", "rpc/DseClientTool", "authentication_schemes/internal",
-                                             "any_work_pool_in_any_dc", "any_submission_in_any_workpool_in_any_dc", "search/" + KEYSPACE + '/' + table })
-            execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'SELECT', 'READ', 'WRITE', 'PROXY.LOGIN', 'BACKUP'})", ROLE, resource));
+        execute(format("UPDATE system_auth.role_permissions SET permissions = permissions + {'UPDATE', 'TRUNCATE', 'PROXY.EXECUTE', 'READ', 'WRITE', 'BACKUP'} " +
+                       "WHERE role = '%s' AND resource = '%s'", role, dataResource));
+        // ...its own resource types...
+        String rowsResource = "rows/top_secret/data/" + KEYSPACE + '/' + table;
+        String searchResource = "search/" + KEYSPACE + '.' + table;
+        insertGrant(role, rowsResource, "'SELECT', 'MODIFY'");
+        insertGrant(role, searchResource, "'SEARCH.CREATE', 'SEARCH.ALTER', 'SEARCH.DROP', 'SEARCH.RELOAD', 'SEARCH.REBUILD', 'SEARCH.COMMIT'");
+        insertGrant(role, "rpc/DseClientTool/getData", "'EXECUTE'");
+        insertGrant(role, "authentication_schemes/internal", "'EXECUTE'");
+        // ...and names of known types that this software cannot parse
+        String functionNoArgs = "functions/" + KEYSPACE + "/dse_function";
+        String functionUnknownType = "functions/" + KEYSPACE + "/dse_function[org.apache.cassandra.db.marshal.NoSuchDseType]";
+        insertGrant(role, functionNoArgs, "'EXECUTE'");
+        insertGrant(role, functionUnknownType, "'EXECUTE'");
 
-        // the listing shows only what exists here
-        ResultSet listed = executeNet(format("LIST ALL PERMISSIONS OF %s", ROLE));
-        int rows = 0;
-        for (Row row : listed)
-        {
-            rows++;
-            assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
-            assertThat(row.getString("permission")).isEqualTo("SELECT");
-        }
-        assertThat(rows).isEqualTo(1);
-
-        // the cache warm-up reads every row and must not throw
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
         assertThat(authorizer).isInstanceOf(CassandraAuthorizer.class);
-        Map<Pair<AuthenticatedUser, IResource>, Set<Permission>> warm = ((CassandraAuthorizer) authorizer).bulkLoader().get();
-        Set<Permission> fromWarmUp = warm.get(Pair.create(new AuthenticatedUser(ROLE), DataResource.table(KEYSPACE, table)));
-        assertThat(fromWarmUp).containsExactly(Permission.SELECT);
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            // read everything twice: each unknown name is logged once, with the role and the resource of the first row found
+            for (int i = 0; i < 2; i++)
+            {
+                // the listing shows only what exists here
+                assertOnlySelectOnTable(executeNet(format("LIST ALL PERMISSIONS OF %s", role)), role, table);
+
+                // the cache warm-up reads every row and must not throw
+                Map<Pair<AuthenticatedUser, IResource>, Set<Permission>> warm = ((CassandraAuthorizer) authorizer).bulkLoader().get();
+                assertThat(warm.get(Pair.create(new AuthenticatedUser(role), DataResource.table(KEYSPACE, table)))).containsExactly(Permission.SELECT);
+            }
+
+            List<ILoggingEvent> events = appender.list;
+            for (String permission : new String[]{ "UPDATE", "TRUNCATE", "PROXY.EXECUTE", "READ", "WRITE", "BACKUP" })
+                assertLoggedOnce(events, "Ignoring the unknown permission '" + permission + "' granted to role '" + role + "' on resource '");
+            // the permissions of a row whose resource is unknown are dropped with it, without being parsed
+            assertThat(events).noneMatch(e -> e.getFormattedMessage().contains("Ignoring the unknown permission 'SEARCH."));
+            assertLoggedOnce(events, "Ignoring the unknown permission 'UPDATE' granted to role '" + role + "' on resource '" + dataResource +
+                                     "' in system_auth.role_permissions");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on resource '" + rowsResource +
+                                     "' found in system_auth.role_permissions: resources of type 'rows' do not exist here");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on resource '" + searchResource +
+                                     "' found in system_auth.role_permissions: resources of type 'search' do not exist here");
+            assertLoggedOnce(events, "resources of type 'rpc' do not exist here");
+            assertLoggedOnce(events, "resources of type 'authentication_schemes' do not exist here");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on resource '" + functionNoArgs +
+                                     "' found in system_auth.role_permissions: the name cannot be parsed");
+            assertLoggedOnce(events, "Ignoring the grants to role '" + role + "' on resource '" + functionUnknownType +
+                                     "' found in system_auth.role_permissions: the name cannot be parsed");
+        });
 
         // and the role can do what it was granted, and only that
-        useUser(ROLE, PASSWORD);
+        useUser(role, PASSWORD);
         executeNet(format("SELECT * FROM %s.%s", KEYSPACE, table));
         assertThatThrownBy(() -> executeNet(format("INSERT INTO %s.%s (k, v) VALUES (1, 1)", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
 
         // granting and revoking on the row that carries DSE names still works (the row is re-read, so its DSE names go through the tolerant parser)
         useSuperUser();
-        executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, ROLE));
-        executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, ROLE));
+        executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
+        executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
         AuthenticatedUser.permissionsCache.invalidate();
-        useUser(ROLE, PASSWORD);
+        useUser(role, PASSWORD);
         executeNet(format("INSERT INTO %s.%s (k, v) VALUES (1, 1)", KEYSPACE, table));
         assertThatThrownBy(() -> executeNet(format("SELECT * FROM %s.%s", KEYSPACE, table))).isInstanceOf(UnauthorizedException.class);
     }
 
     @Test
+    public void listAllPermissionsAndDropRoleWithDseRows() throws Throwable
+    {
+        String role = "dse_analytics";
+        String proxied = "dse_proxied";
+        useSuperUser();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
+        executeNet(format("CREATE ROLE %s", proxied));
+        executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
+        // names disjoint from the other test: the proxy login on a role, the resource manager resources
+        insertGrant(role, "roles/" + proxied, "'PROXY.LOGIN'");
+        insertGrant(role, "any_work_pool_in_any_dc/DC1/Analytics", "'CREATE', 'DESCRIBE'");
+        insertGrant(role, "any_submission_in_any_workpool_in_any_dc/DC1/Analytics/app-123", "'MODIFY'");
+
+        // LIST ALL PERMISSIONS with no grantee reads every row of role_permissions, the DSE ones included
+        int rowsOfRole = 0;
+        for (Row row : executeNet("LIST ALL PERMISSIONS"))
+        {
+            if (!role.equals(row.getString("role")))
+                continue;
+            rowsOfRole++;
+            assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
+            assertThat(row.getString("permission")).isEqualTo("SELECT");
+        }
+        assertThat(rowsOfRole).isEqualTo(1);
+
+        // DROP ROLE removes every row of the role, the DSE ones included
+        assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isEqualTo(4);
+        executeNet(format("DROP ROLE %s", role));
+        assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isZero();
+        assertThat(execute("SELECT role FROM system_auth.roles WHERE role = ?", role).size()).isZero();
+    }
+
+    @Test
     public void unknownResourceNamesAreNullNotErrors()
     {
-        assertThat(Resources.tryFromName("rows/ks/t/1")).isNull();
-        assertThat(Resources.tryFromName("search/ks/t")).isNull();
+        assertThat(Resources.tryFromName("rows/top_secret/data/ks/t")).isNull();
+        assertThat(Resources.tryFromName("search/ks.t")).isNull();
         assertThat(Resources.tryFromName("data/ks/t")).isEqualTo(DataResource.table("ks", "t"));
         assertThat(Resources.tryFromName("roles/r")).isEqualTo(RoleResource.role("r"));
+        // a known type with a name that does not parse still throws; the authorizer catches it
+        assertThatThrownBy(() -> Resources.tryFromName("functions/ks/f")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private void insertGrant(String role, String resource, String permissions) throws Throwable
+    {
+        execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {%s})", role, resource, permissions));
+    }
+
+    private static void assertOnlySelectOnTable(ResultSet listed, String role, String table)
+    {
+        int rows = 0;
+        for (Row row : listed)
+        {
+            rows++;
+            assertThat(row.getString("role")).isEqualTo(role);
+            assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
+            assertThat(row.getString("permission")).isEqualTo("SELECT");
+        }
+        assertThat(rows).isEqualTo(1);
+    }
+
+    private static void assertLoggedOnce(List<ILoggingEvent> events, String text)
+    {
+        assertThat(events.stream().filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains(text)).count())
+        .as("warnings containing \"%s\" in %s", text, events)
+        .isEqualTo(1);
     }
 }
