@@ -57,11 +57,15 @@ the restarted node, and the restarted node connecting to a peer.
 
 ## `commitlog/<version>/`
 
-One `CommitLog-680-<id>.log.gz`: a commit log segment (DSE version 680) written by the first node
-while it inserted the collection table into keyspace `test_ks_fixture` with the last node down,
-gzipped because DSE preallocates 32 MB segments. Lab playbook `dse-fetch-commitlog-hints.yml`.
+One `CommitLog-680-<id>.log.gz`: the active commit log segment (DSE version 680) of the first node,
+gzipped, taken right after it inserted the collection table into keyspace `test_ks_fixture`
+(`SimpleStrategy`, RF 3; type `addr`; table `t` with id `269b3740-b8d4-11f1-acb3-9d12a1a4d70a` on
+6.8.65) while the last node was down. The segment also holds earlier mutations of the lab's other
+keyspaces; a replay test creates only `test_ks_fixture.t` with that id and expects the 197 live rows
+and the three deletions. Lab playbook `dse-fetch-commitlog-hints.yml`.
 
 ## `hints/<version>/`
 
-The hints file(s) the same node wrote for the node that was down during those inserts (DSE hints
-format), with their `.crc32` companions. Same playbook.
+The hints file the same node wrote for the node that was down during those inserts
+(`<host id>-<timestamp>-v1.hints`, DSE's hints format, 6.8.65: 141 KB), fetched before the peer came
+back and the hints were delivered. Same playbook.
