@@ -508,3 +508,17 @@ is an alias of ours, and in `DSE_6` mode an index type this software lacks loads
 Four new tests (one caught the permissions cache masking a revoke in the test itself), the existing
 authorizer and index suites unchanged. Stages 1 to 4 are now up for review as four stacked pull
 requests; stage 5, the mixed-dialect test harness on the HCD 1.2 dtest jar, is next.
+
+## 2026-09-25 — Stage 5 delivered: the mixed-dialect harness
+
+**What happened.** Branch `dse-to-cc5-s5-harness`, pull request #19: HCD 1.2 nodes play the DSE
+cluster inside the in-JVM dtest framework (messaging version 11, trie `bb`, numeric generations),
+nodes are upgraded in place to `DSE_6`. Getting there took a chain of small discoveries, each now
+handled by the harness or its build script: the HCD 1.2 dtest jar carries the signature files of a
+merged signed dependency and the JDK silently refuses all its classes; HCD 1.2's older memory meter
+needs module opens on JDK 17; a shared native-library interface has a different shape on the 4.0
+line; the in-JVM defaults carry keys the 4.0 line rejects, and its exit on a bad configuration is
+silent; HCD 1.2 names sstables with UUIDs by default, which `DSE_6` rightly refuses. With all that
+in place the harness ran stages 1 to 4 end to end on a former "DSE" node. The only remaining failure
+is the one stage 7 removes: the upgraded node cannot yet serialize a gossip shutdown for a version-11
+peer.
