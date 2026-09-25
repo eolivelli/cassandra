@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.IMutation;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
@@ -78,6 +79,21 @@ public class RequestCallbacks implements OutboundMessageCallbacks
     /**
      * @return the registered {@link CallbackInfo} for this id and peer, or {@code null} if unset or expired.
      */
+    /**
+     * The serializer of the response a pre-4.0 peer (DSE 6 compatibility mode) sends for the request with this id:
+     * such a peer answers with the generic {@link Verb#REQUEST_RSP} or {@link Verb#INTERNAL_RSP} verbs, which have
+     * no serializer of their own, so the payload is read with the serializer of the response verb of the request.
+     * Null when no callback is registered (the payload is skipped) or the request verb has no response verb.
+     */
+    @Nullable
+    <In, Out> IVersionedAsymmetricSerializer<In, Out> responseSerializer(long id, InetAddressAndPort peer)
+    {
+        CallbackInfo info = get(id, peer);
+        return info == null || info.requestVerb.responseVerb == null
+             ? null
+             : (IVersionedAsymmetricSerializer<In, Out>) info.requestVerb.responseVerb.serializer();
+    }
+
     @Nullable
     public CallbackInfo get(long id, InetAddressAndPort peer)
     {

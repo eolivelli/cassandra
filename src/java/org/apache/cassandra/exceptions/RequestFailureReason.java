@@ -120,6 +120,20 @@ public enum RequestFailureReason
         return UNKNOWN;
     }
 
+    /**
+     * The only two codes the pre-4.0 dialect knows: Cassandra 3.0 defined {@link #UNKNOWN} and
+     * {@link #READ_TOO_MANY_TOMBSTONES}, and DSE 6 sends the failure reason to such a peer as a 2-byte code
+     * (A02 Q02.12). Any other reason is sent as {@link #UNKNOWN} in that dialect.
+     */
+    private static final int MAX_PRE40_CODE = READ_TOO_MANY_TOMBSTONES.code;
+
+    private static int codeForVersion(RequestFailureReason reason, int version)
+    {
+        if (version >= VERSION_40)
+            return reason.code;
+        return reason.code <= MAX_PRE40_CODE ? reason.code : UNKNOWN.code;
+    }
+
     public static final class Serializer implements IVersionedSerializer<RequestFailureReason>
     {
         private Serializer()
@@ -128,20 +142,20 @@ public enum RequestFailureReason
 
         public void serialize(RequestFailureReason reason, DataOutputPlus out, int version) throws IOException
         {
-            assert version >= VERSION_40;
-            out.writeUnsignedVInt32(reason.code);
+            if (version >= VERSION_40)
+                out.writeUnsignedVInt32(reason.code);
+            else
+                out.writeShort(codeForVersion(reason, version));
         }
 
         public RequestFailureReason deserialize(DataInputPlus in, int version) throws IOException
         {
-            assert version >= VERSION_40;
-            return fromCode(in.readUnsignedVInt32());
+            return fromCode(version >= VERSION_40 ? in.readUnsignedVInt32() : in.readUnsignedShort());
         }
 
         public long serializedSize(RequestFailureReason reason, int version)
         {
-            assert version >= VERSION_40;
-            return VIntCoding.computeVIntSize(reason.code);
+            return version >= VERSION_40 ? VIntCoding.computeVIntSize(reason.code) : 2;
         }
     }
 }

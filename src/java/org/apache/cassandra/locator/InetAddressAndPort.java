@@ -425,7 +425,11 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
         }
     }
 
-    /** Serializer for handling FWD_FRM message parameters. 
+    /** Serializer for handling FWD_FRM message parameters.
+     *
+     * Below {@link MessagingService#VERSION_40} (the pre-4.0 dialect of the DSE 6 compatibility mode) the value
+     * is the raw address, 4 or 16 bytes with no length prefix and no port (A02 Q02.12): it can only be read with
+     * the length of the param, see {@link #pre40DeserializeWithLength(DataInputPlus, int, int)}.
      */
     public static final class FwdFrmSerializer implements IVersionedSerializer<InetAddressAndPort>
     {
@@ -434,26 +438,37 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
 
         public void serialize(InetAddressAndPort endpoint, DataOutputPlus out, int version) throws IOException
         {
-            assert version >= MessagingService.VERSION_40;
             byte[] buf = endpoint.addressBytes;
-            out.writeByte(buf.length + 2);
-            out.write(buf);
-            out.writeShort(endpoint.getPort());
+            if (version >= MessagingService.VERSION_40)
+            {
+                out.writeByte(buf.length + 2);
+                out.write(buf);
+                out.writeShort(endpoint.getPort());
+            }
+            else
+            {
+                out.write(buf);
+            }
         }
 
         public long serializedSize(InetAddressAndPort from, int version)
         {
-            assert version >= MessagingService.VERSION_40;
+            int addressBytes;
             if (from.getAddress() instanceof Inet4Address)
-                return 1 + 4 + 2;
-            assert from.getAddress() instanceof Inet6Address;
-            return 1 + 16 + 2;
+                addressBytes = 4;
+            else
+            {
+                assert from.getAddress() instanceof Inet6Address;
+                addressBytes = 16;
+            }
+            return version >= MessagingService.VERSION_40 ? 1 + addressBytes + 2 : addressBytes;
         }
 
         @Override
         public InetAddressAndPort deserialize(DataInputPlus in, int version) throws IOException
         {
-            assert version >= MessagingService.VERSION_40 : "FWD_FRM deserializations should be special-cased pre-4.0";
+            if (version < MessagingService.VERSION_40)
+                throw new IllegalStateException("FWD_FRM deserializations should be special-cased pre-4.0");
             int size = in.readByte() & 0xFF;
             switch (size)
             {
@@ -472,5 +487,14 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
             }
         }
 
+        /** Reads the pre-4.0 value, a raw address of {@code length} bytes; the port is the default storage port. */
+        public InetAddressAndPort pre40DeserializeWithLength(DataInputPlus in, int version, int length) throws IOException
+        {
+            if (length != 4 && length != 16)
+                throw new IOException("Unexpected pre-4.0 FWD_FRM length " + length);
+            byte[] from = new byte[length];
+            in.readFully(from, 0, length);
+            return getByAddress(from);
+        }
     }
 }

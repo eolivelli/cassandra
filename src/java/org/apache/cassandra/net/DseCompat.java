@@ -17,6 +17,11 @@
 package org.apache.cassandra.net;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.db.MultiRangeReadCommand;
+import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 
 /**
  * The facts about DataStax Enterprise 6's internode protocol that the DSE 6 compatibility mode relies
@@ -83,5 +88,51 @@ public final class DseCompat
     public static int messagingVersionFromGossip(int netVersion)
     {
         return netVersion >= DSE_HANDSHAKE_MIN ? DSE_DIALECT : netVersion;
+    }
+
+    /** The highest {@link Operator} code Cassandra 3.0.14 defines ({@code LIKE}); DSE refuses anything above it at the dialect (A13 Q13.03). */
+    public static final int MAX_PRE40_OPERATOR_CODE = Operator.LIKE.getValue();
+
+    /**
+     * Refuses, in DSE 6 compatibility mode, a read that only this software can serve: a DSE 6 replica cannot parse
+     * it at the dialect (A13 Q13.03: operator codes above 14, row-filter expression kinds of 100 and above,
+     * multi-range reads, disjunctions and the other DS-only read features). The refusal happens at the coordinator
+     * before any replica is chosen, whichever replicas would have been selected: an application is not expected to
+     * adopt new features during an upgrade, and a silent replica exclusion would hide the mistake (plan §5,
+     * decision 2). No-op when the mode is off.
+     *
+     * @throws InvalidRequestException when the mode is on and the command uses a feature the dialect cannot carry
+     */
+    public static void checkReadCommand(ReadCommand command)
+    {
+        if (!enabled())
+            return;
+        String feature = unsupportedReadFeature(command);
+        if (feature != null)
+            throw new InvalidRequestException("DSE 6 compatibility mode: " + feature + " is not available while the upgrade from DSE 6 is in progress; "
+                                              + "run the query once internode_compatibility_mode is NONE on every node");
+    }
+
+    /** The first DS-only read feature the command uses, or null when the dialect can carry it. */
+    static String unsupportedReadFeature(ReadCommand command)
+    {
+        if (command instanceof MultiRangeReadCommand)
+            return "a multi-range read";
+
+        RowFilter filter = command.rowFilter();
+        if (filter.needsReconciliation())
+            return "a filter that needs reconciliation";
+        if (filter.indexHints != null && !(filter.indexHints.included.isEmpty() && filter.indexHints.excluded.isEmpty()))
+            return "an index hint";
+        if (filter.root().isDisjunction() || !filter.root().children().isEmpty())
+            return "a disjunction (OR) in the WHERE clause";
+        for (RowFilter.Expression expression : filter.expressions())
+        {
+            if (expression instanceof RowFilter.GeoDistanceExpression)
+                return "a geo-distance expression";
+            if (expression.operator() != null && expression.operator().getValue() > MAX_PRE40_OPERATOR_CODE)
+                return "the " + expression.operator() + " operator";
+        }
+        return null;
     }
 }

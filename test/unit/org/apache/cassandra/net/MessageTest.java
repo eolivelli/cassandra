@@ -44,6 +44,8 @@ import org.apache.cassandra.utils.FreeRunningClock;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.net.Message.serializer;
+import static org.apache.cassandra.net.MessagingService.VERSION_30;
+import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.net.ParamType.RESPOND_TO;
@@ -102,6 +104,8 @@ public class MessageTest
                    .withParam(TRACE_SESSION, nextTimeUUID())
                    .build();
 
+        testInferMessageSize(msg, VERSION_30);
+        testInferMessageSize(msg, VERSION_3014);
         testInferMessageSize(msg, VERSION_40);
     }
 
@@ -119,11 +123,11 @@ public class MessageTest
 
             // should return -1 - fail to infer size - for all lengths of buffer until payload length can be read
             for (int limit = 0; limit < serializedSize - payloadSize; limit++)
-                assertEquals(-1, serializer.inferMessageSize(buffer, 0, limit));
+                assertEquals(-1, serializer.inferMessageSize(buffer, 0, limit, version));
 
             // once payload size can be read, should correctly infer message size
             for (int limit = serializedSize - payloadSize; limit < serializedSize; limit++)
-                assertEquals(serializedSize, serializer.inferMessageSize(buffer, 0, limit));
+                assertEquals(serializedSize, serializer.inferMessageSize(buffer, 0, limit, version));
         }
     }
 
@@ -197,7 +201,9 @@ public class MessageTest
         assertEquals(Verb.MUTATION_REQ.name(), msg.header.params().get(ParamType.REQUEST_VERB_NAME));
         assertTrue(msg.isFailureResponse());
 
-        testCycle(msg);
+        // the pre-4.0 dialect only knows the reasons of Cassandra 3.0: the others travel as UNKNOWN (V11SerializationAuditTest)
+        testCycle(msg, VERSION_40);
+        testCycle(Message.failureResponse(1, expiresAt, RequestFailureReason.READ_TOO_MANY_TOMBSTONES, Verb.MUTATION_REQ));
     }
 
     @Test
@@ -213,7 +219,8 @@ public class MessageTest
         assertEquals(Verb.MUTATION_REQ.name(), msg.header.params().get(ParamType.REQUEST_VERB_NAME));
         assertTrue(msg.isFailureResponse());
 
-        testCycle(msg);
+        testCycle(msg, VERSION_40);
+        testCycle(incomingMessage.failureResponse(RequestFailureReason.UNKNOWN));
     }
 
     @Test
@@ -326,6 +333,9 @@ public class MessageTest
 
     private void testCycle(Message msg) throws IOException
     {
+        // the pre-4.0 layouts are the dialect of the DSE 6 compatibility mode
+        testCycle(msg, VERSION_30);
+        testCycle(msg, VERSION_3014);
         testCycle(msg, VERSION_40);
     }
 
