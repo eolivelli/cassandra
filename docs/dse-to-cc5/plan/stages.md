@@ -1,6 +1,6 @@
 # Implementation and test plan, by stage
 
-Status: proposed 2026-09-25 for review before any code is written. It turns the work packages of
+Status: reviewed and approved 2026-09-25 (decisions in §5); stage 0 may start. It turns the work packages of
 `implementation-plan.md` (WP1–WP12, as amended in §6) into **self-contained, human-reviewable
 units**: one pull request per stage against branch `dse-to-cc5` on `eolivelli/cassandra`, each with
 its own tests, each leaving the product in a shippable state (with `internode_compatibility_mode:
@@ -110,11 +110,14 @@ Content (`service/StartupChecks.java`, new `StartupCheckType` entries):
   `c*`/`d*`, a big-format `nb`/`oa` file, a UUID-named sstable, or a commit-log segment of
   version ≥ 8; message: "cannot enter DSE_6 compatibility mode: the node already ran without it".
   Reuses the walker of `checkSSTablesFormat` (`StartupChecks.java:549-661`).
-* `checkDsePeersWithoutFlag`: with `NONE`, refuse if `system.peers_v2` holds a peer whose
-  `release_version` matches DSE's pattern (`4.0.0.<build>` with build ≥ 6800, A27/A30 show
-  `4.0.0.6926` and `4.0.0.6865`) or if the DSE `nodes/` directory is still present without our
-  import marker; message names the peers and the flag; override property
-  `cassandra.internode_compatibility_mode.ignore_dse_peers`.
+* `checkDsePeersWithoutFlag`: with `NONE`, refuse if the **explicit marker**
+  `<metadata_directory>/dse-upgrade-in-progress` exists. The marker is written by the upgrade
+  automation before the first CC5 start of a node (and by the node itself on its first `DSE_6`
+  start, so a manual upgrade is covered too) and removed by the automation's `drop-compat` step,
+  which runs only after `compatstatus` reports no peer at version 11 on any node. The message
+  names the marker and the flag; override property
+  `cassandra.internode_compatibility_mode.ignore_dse_peers` for a lost marker. No release-version
+  heuristics (decision 2026-09-25).
 * With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped".
 
 Tests: unit tests per check with temporary directories and a stubbed `Nodes`/peers table.
@@ -191,8 +194,10 @@ Content (ported from H, guarded by the mode, per `wp2-handshake-design.md`):
 * `net/OutboundConnectionInitiator.java`: `requestMessagingVersion` (H:89-125), the legacy `Accept`
   branch with `Result.retry(11)` on a 4-byte reply ≥ 256 (H:309-352), the legacy encoders.
 * `net/FrameDecoderLegacy.java`, `FrameDecoderLegacyLZ4.java`, `FrameEncoderLegacy.java`,
-  `FrameEncoderLegacyLZ4.java`, `LegacyLZ4Constants.java`: restored from H unchanged; they keep
-  their original ASF header since they are restored files, not new work.
+  `FrameEncoderLegacyLZ4.java`, `LegacyLZ4Constants.java`: restored from H unchanged now
+  (decision 2026-09-25), with H's unit tests; they keep their original ASF header since they are
+  restored files, not new work. The lab then runs a mixed cluster with `internode_compression: all`
+  on both products (stage 8, second run) to validate the LZ4 path against DSE.
 * `net/OutboundConnectionSettings.java`: `maybeWithSecurePort` (H:527-541) only if the legacy SSL
   port is enabled (design §6); `OutboundConnections.java` large-message sizing with the legacy
   header length (H:59).
@@ -232,8 +237,10 @@ Content:
   DSE). The PR description lists every assertion touched.
 * Never-send guards (A13): `Operator` codes > 14 and `RowFilter` kinds ≥ 100 (index hints, ANN,
   geo and similar DS-only expressions), `MultiRangeReadCommand`, DS-only `ReadCommand` flags:
-  the coordinator excludes peers at 11 from the replica plan for such requests when another
-  replica can serve them, and fails the request with a clear `InvalidRequestException` otherwise.
+  in `DSE_6` mode such requests **fail fast** with a clear `InvalidRequestException` at the
+  coordinator, whichever replicas would be chosen (decision 2026-09-25: applications are not
+  expected to adopt new features during an upgrade, and a silent replica exclusion would hide the
+  mistake). The refusal is counted in `compatstatus`.
 * `db/DeletionTime`: assert that extended (post-2106) deletion times are never serialized at 11
   (impossible under `HCD_1`, kept as a guard).
 
@@ -284,8 +291,9 @@ Content:
   (`repair` also through `RepairMessage`/`PrepareMessage`, which already refuse other versions,
   now with a clear message); refuse `paxos_variant` changes; refuse the `NONE` restart while a
   peer is stored at 11 (stage 2's check gains the gossip source).
-* DDL freeze: `cql3/statements/schema/*` (`AlterSchemaStatement` base) refuse in `DSE_6` with
-  "schema changes are frozen during the DSE 6 upgrade; run them after the flag is dropped", unless
+* DDL freeze (decision 2026-09-25: refuse, not warn): `cql3/statements/schema/*`
+  (`AlterSchemaStatement` base) refuse in `DSE_6` with "schema changes are frozen during the DSE 6
+  upgrade; run them after the flag is dropped", unless
   `cassandra.internode_compatibility_mode.allow_ddl=true` (A15: DDL on DSE never reaches CC5).
 * Periodic `WARN` every 10 minutes with the peer list; `compatstatus` completed (refused-request
   counters).
@@ -383,12 +391,14 @@ schema exchange across the dialect (none by design), DSE-only features (removed 
 upgrade), clusters with `internode_compression` other than `none` until stage 6's LZ4 legacy
 codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 
-## 5. Open points to decide at review
+## 5. Decisions taken at review (2026-09-25)
 
-1. Stage 2's DSE-peer heuristic (`4.0.0.<build ≥ 6800>`): acceptable, or should the automation
-   write an explicit marker file that the check reads instead?
-2. Stage 7's never-send policy for DS-only read features: exclude DSE replicas silently when
-   another replica exists, or always fail fast? (Proposal: exclude, count, and expose the count.)
-3. Stage 9's DDL freeze default: refuse (proposal) or warn only.
-4. Whether stage 6 restores the legacy LZ4 codec now or after a lab capture with compression on
-   (proposal: restore now, it is H's tested code; the lab runs with `none` first).
+1. DSE-peer detection at startup uses an explicit marker file written by the automation and by
+   the first `DSE_6` start, not a release-version heuristic (stage 2).
+2. DS-only read features towards a mixed cluster fail fast in `DSE_6` mode; no silent replica
+   exclusion (stage 7).
+3. DDL is refused in `DSE_6` mode, not merely warned about (stage 9).
+4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
+   `internode_compression: all` during stage 8.
+
+Approved to start with stage 0.

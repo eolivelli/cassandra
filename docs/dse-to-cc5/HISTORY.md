@@ -448,3 +448,9 @@ self-contained, reviewable stages with their tests, ordering and effort; the las
 container-based upgrade tests that the collector will write in the private HCD repository from the
 images on the owner's private machine once everything else is done. The plan awaits the owner's
 review before the first line of code.
+
+**Review outcome (same day).** The owner approved the staged plan with four decisions: an explicit
+upgrade marker file instead of release-version heuristics for the "DSE peers present" startup
+check; DS-only read features fail fast in compatibility mode; DDL is refused during the mixed
+period; the legacy LZ4 codec is restored now and validated in the lab with compression on. Coding
+starts with stage 0.
