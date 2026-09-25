@@ -42,7 +42,9 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.EventLoop;
 import io.netty.util.concurrent.Future; // checkstyle: permit this import
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -83,6 +85,8 @@ public class DseHandshakeTest
     private static final int DSE_697_HANDSHAKE_VERSION = 6 << 8;
     /** Flags bits 0-7 of a small-messages connection: category 2, framing CRC (id 2, bit 4). */
     private static final int SMALL_CRC_FLAGS = 0x12;
+    /** DSE's first message for a streaming connection (design §7). */
+    private static final byte[] DSE_FLAGGED_STREAMING = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 3, 0, (byte) 0xFF, 8 };
 
     private InternodeCompatibilityMode modeBefore;
 
@@ -169,7 +173,7 @@ public class DseHandshakeTest
                 assertThat(initiate).as(version + " msg1 in DSE_6").isNotNull();
                 assertThat(initiate.isPre40()).isTrue();
                 assertThat(initiate.requestMessagingVersion).isEqualTo(DseCompat.DSE_VERSION_BYTE);
-                assertThat(initiate.type.isMessaging()).isTrue();
+                assertThat(initiate.type).isEqualTo(ConnectionType.LEGACY_MESSAGES);
                 assertThat(initiate.framing).isEqualTo(Framing.UNPROTECTED);
                 assertThat(initiate.from).isNull();
                 assertThat(buf.readerIndex()).as("exactly the 8 bytes of the pre-4.0 first message are consumed").isEqualTo(8);
@@ -198,6 +202,59 @@ public class DseHandshakeTest
 
         none();
         assertThat(Initiate.maybeDecode(Unpooled.wrappedBuffer(encoded))).isNull();
+    }
+
+    /** DSE's first message with compression (CMP bit, bit 2) selects the legacy LZ4 stream; the streaming bit is kept. */
+    @Test
+    public void dseFlaggedFirstMessageFlags() throws Exception
+    {
+        dse6();
+        Initiate compressed = Initiate.maybeDecode(Unpooled.wrappedBuffer(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 6, 0, (byte) 0xFF, 4 }));
+        assertThat(compressed.isPre40()).isTrue();
+        assertThat(compressed.framing).isEqualTo(Framing.LZ4);
+        assertThat(compressed.type).isEqualTo(ConnectionType.LEGACY_MESSAGES);
+        Initiate streaming = Initiate.maybeDecode(Unpooled.wrappedBuffer(DSE_FLAGGED_STREAMING));
+        assertThat(streaming.isPre40()).isTrue();
+        assertThat(streaming.type).isEqualTo(ConnectionType.STREAMING);
+    }
+
+    /** Plain pre-4.0 first messages at 10, 11 and 12 (DSE once it has stored OSS_40 for us) are pre-4.0 only in DSE_6 mode. */
+    @Test
+    public void plainFirstMessagesUpTo12AreDecodedOnlyInDse6Mode() throws Exception
+    {
+        for (int version = VERSION_30; version <= VERSION_40; version++)
+        {
+            byte[] encoded = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 };
+            dse6();
+            Initiate decoded = Initiate.maybeDecode(Unpooled.wrappedBuffer(encoded));
+            assertThat(decoded.isPre40()).as("version " + version).isTrue();
+            assertThat(decoded.requestMessagingVersion).isEqualTo(version);
+            none();
+            assertThat(Initiate.maybeDecode(Unpooled.wrappedBuffer(encoded))).as("version " + version).isNull();
+        }
+    }
+
+    /** The legacy SSL port is used only in DSE_6 mode, for a peer below 4.0, over TLS, with the legacy port enabled. */
+    @Test
+    public void legacySslPortOnlyForPre40PeersInDse6Mode() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.90:" + DatabaseDescriptor.getStoragePort());
+        ServerEncryptionOptions legacy = new ServerEncryptionOptions().withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all)
+                                                                      .withLegacySslStoragePort(true);
+        ServerEncryptionOptions modern = new ServerEncryptionOptions().withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all);
+        OutboundConnectionSettings withLegacy = new OutboundConnectionSettings(peer).withConnectTo(peer).withEncryption(legacy);
+        OutboundConnectionSettings withModern = new OutboundConnectionSettings(peer).withConnectTo(peer).withEncryption(modern);
+        OutboundConnectionSettings plain = new OutboundConnectionSettings(peer).withConnectTo(peer);
+
+        none();
+        assertThat(withLegacy.withLegacyPortIfNecessary(DseCompat.DSE_DIALECT)).isSameAs(withLegacy);
+
+        dse6();
+        assertThat(withLegacy.withLegacyPortIfNecessary(DseCompat.DSE_DIALECT).connectTo())
+        .isEqualTo(peer.withPort(DatabaseDescriptor.getSSLStoragePort()));
+        assertThat(withLegacy.withLegacyPortIfNecessary(current_version)).isSameAs(withLegacy);
+        assertThat(withModern.withLegacyPortIfNecessary(DseCompat.DSE_DIALECT)).isSameAs(withModern);
+        assertThat(plain.withLegacyPortIfNecessary(DseCompat.DSE_DIALECT)).isSameAs(plain);
     }
 
     /** In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE, min as before. */
@@ -351,11 +408,9 @@ public class DseHandshakeTest
         return inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
     }
 
-    private static void awaitKnown(InetAddressAndPort peer) throws InterruptedException
+    private static void awaitKnown(InetAddressAndPort peer)
     {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!MessagingService.instance().versions.knows(peer) && System.nanoTime() < deadline)
-            Thread.sleep(20);
+        Util.spinAssertEquals("pipeline set up for the DSE peer", true, () -> MessagingService.instance().versions.knows(peer), 10, TimeUnit.SECONDS);
     }
 
     /** A DSE node connects to us: its first message, our 4-byte answer, its third message, the connection is established at 11. */
@@ -384,13 +439,56 @@ public class DseHandshakeTest
                 out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, dsePeer).encode()));
                 out.flush();
                 awaitKnown(dsePeer);
-                assertThat(MessagingService.instance().versions.knows(dsePeer)).as("pipeline set up for the DSE peer").isTrue();
                 assertThat(MessagingService.instance().versions.getRaw(dsePeer)).isEqualTo(DseCompat.DSE_DIALECT);
             }
         }
         finally
         {
             MessagingService.instance().versions.reset(dsePeer);
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A plain pre-4.0 first message at 10, 11 or 12 is answered with 11; with the mode off, 12 gets no answer. */
+    @Test
+    public void plainFirstMessagesUpTo12AreAnsweredWithTheDialect() throws Exception
+    {
+        for (int version = VERSION_30; version <= VERSION_40; version++)
+        {
+            dse6();
+            InboundSockets inbound = openInbound();
+            try
+            {
+                InetAddressAndPort endpoint = bindAddress(inbound);
+                try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+                {
+                    socket.setSoTimeout(10_000);
+                    socket.getOutputStream().write(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 });
+                    socket.getOutputStream().flush();
+                    assertThat(new DataInputStream(socket.getInputStream()).readInt()).as("version " + version).isEqualTo(DseCompat.DSE_DIALECT);
+                }
+            }
+            finally
+            {
+                inbound.close().await(1L, TimeUnit.SECONDS);
+            }
+        }
+
+        none();
+        InboundSockets inbound = openInbound();
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+            {
+                socket.setSoTimeout(2_000);
+                socket.getOutputStream().write(new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) VERSION_40, 2 });
+                socket.getOutputStream().flush();
+                assertThatThrownBy(() -> socket.getInputStream().read()).isInstanceOf(SocketTimeoutException.class);
+            }
+        }
+        finally
+        {
             inbound.close().await(1L, TimeUnit.SECONDS);
         }
     }
@@ -455,8 +553,8 @@ public class DseHandshakeTest
 
     /**
      * The same first message with the mode off gets no answer at all: the inbound handler keeps waiting for a 4.0-style
-     * message that never decodes (until the handshake timeout closes the socket, exactly as before this mode existed),
-     * even once DSE's third message follows; the peer is never recorded.
+     * message that never decodes, even once DSE's third message follows, until the handshake timeout closes the socket
+     * (60 seconds here, not waited for); the peer is never recorded.
      */
     @Test
     public void dseNodeIsRefusedWithTheModeOff() throws Exception
@@ -536,14 +634,17 @@ public class DseHandshakeTest
         try
         {
             InetAddressAndPort endpoint = bindAddress(inbound);
-            // a pre-4.0 first message with the streaming bit (bit 3) set
-            Initiate streaming = new Initiate(DseCompat.DSE_DIALECT, null, ConnectionType.STREAMING, Framing.UNPROTECTED, null);
-            try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+            // pre-4.0 first messages with the streaming bit (bit 3) set: plain at 11, and DSE's own (design §7)
+            byte[] plain = bytes(new Initiate(DseCompat.DSE_DIALECT, null, ConnectionType.STREAMING, Framing.UNPROTECTED, null).encode());
+            for (byte[] streaming : new byte[][]{ plain, DSE_FLAGGED_STREAMING })
             {
-                socket.setSoTimeout(10_000);
-                socket.getOutputStream().write(bytes(streaming.encode()));
-                socket.getOutputStream().flush();
-                assertThat(socket.getInputStream().read()).as("closed without a reply").isEqualTo(-1);
+                try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+                {
+                    socket.setSoTimeout(10_000);
+                    socket.getOutputStream().write(streaming);
+                    socket.getOutputStream().flush();
+                    assertThat(socket.getInputStream().read()).as("closed without a reply").isEqualTo(-1);
+                }
             }
         }
         finally
@@ -728,6 +829,23 @@ public class DseHandshakeTest
             byte[] address = settings.from.getAddress().getAddress();
             assertThat(dse.thirdMessages).hasSize(1);
             assertThat(dse.thirdMessages.get(0)).containsExactly(concat(new byte[]{ 0, 0, 0, 11, 4 }, address));
+        }
+    }
+
+    /** A peer stored at 12 in DSE_6 mode: the legacy byte is raised to 13, which DSE overrides with 1536, never echoes. */
+    @Test
+    public void legacyByteIsNever12InDse6Mode() throws Exception
+    {
+        dse6();
+        try (FakeDse dse = new FakeDse(1))
+        {
+            OutboundConnectionSettings settings = settings(dse.endpoint());
+            Result<MessagingSuccess> result = connect(dse.endpoint(), VERSION_40).get(20, TimeUnit.SECONDS);
+            assertThat(result.outcome).isEqualTo(Result.Outcome.RETRY);
+            assertThat(result.retry().withMessagingVersion).isEqualTo(DseCompat.DSE_DIALECT);
+            int version50 = MessagingService.VERSION_50;
+            assertThat(dse.firstMessages.get(0)).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | version50 << 8 | VERSION_40 << 16 | current_version << 24, settings.from));
+            assertThat(dse.answers.get(0)).isEqualTo(DSE_697_HANDSHAKE_VERSION);
         }
     }
 

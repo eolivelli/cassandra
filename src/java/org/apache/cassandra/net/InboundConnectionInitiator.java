@@ -387,7 +387,7 @@ public class InboundConnectionInitiator
          * answer, A19 Q19.01) and the encryption requirement, evaluated here on the socket's remote address. The peer's
          * broadcast address is only known from the third message, where the encryption requirement is checked again.
          */
-        private void initiatePre40(ChannelHandlerContext ctx) throws IOException
+        private void initiatePre40(ChannelHandlerContext ctx)
         {
             int requested = initiate.requestMessagingVersion;
             InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
@@ -400,9 +400,16 @@ public class InboundConnectionInitiator
             }
 
             if (requested != DseCompat.DSE_VERSION_BYTE && requested < DseCompat.OLDEST_PRE40_VERSION)
-                throw new IOException(String.format("Unable to read obsolete message version %s from %s; the earliest version supported is 3.0.0", requested, remote));
+            {
+                logger.warn("peer {} requested the obsolete messaging version {}; the earliest version supported is 3.0.0 (10), closing",
+                            remote, requested);
+                failHandshake(ctx);
+                return;
+            }
 
-            if (isEncryptionRequired(InetAddressAndPort.getByAddress(remote)) && !isChannelEncrypted(ctx))
+            // the socket's source port is ephemeral: look the peer up by address with the default storage port, as the
+            // snitch knows it (internode_encryption dc/rack), and check again with the broadcast address of msg3
+            if (isEncryptionRequired(InetAddressAndPort.getByAddress(remote.getAddress())) && !isChannelEncrypted(ctx))
             {
                 logger.warn("peer {} attempted to establish an unencrypted pre-4.0 connection", remote);
                 failHandshake(ctx);

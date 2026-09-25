@@ -73,6 +73,7 @@ import static org.apache.cassandra.net.HandshakeProtocol.*;
 import static org.apache.cassandra.net.ConnectionType.STREAMING;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.incompatible;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
+import static org.apache.cassandra.net.MessagingService.VERSION_50;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.messagingSuccess;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.retry;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.streamingSuccess;
@@ -334,8 +335,9 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
             {
                 // DSE 6 compatibility mode: the 4.0-style first message with the requested version (the current version
                 // for an unknown peer) in the legacy version byte, which DSE answers with its own version (relative << 8)
-                // so that we reconnect in the dialect (A19 Q19.01); 4.0+ peers only check that byte is 4.0 or later
-                msg = new Initiate(requestMessagingVersion, settings.acceptVersions, type, settings.framing, settings.from);
+                // so that we reconnect in the dialect (A19 Q19.01); 4.0+ peers only check that byte is 4.0 or later.
+                // Never 12 there: DSE would echo a 4-byte 12, which cannot be told from the start of a 12-byte Accept
+                msg = new Initiate(Math.max(requestMessagingVersion, VERSION_50), settings.acceptVersions, type, settings.framing, settings.from);
             }
             else
             {
@@ -388,7 +390,8 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                 FrameEncoder frameEncoder = null;
                 Result<SuccessType> result;
 
-                if (useMessagingVersion == 0)
+                assert useMessagingVersion > 0 || DseCompat.enabled();
+                if (useMessagingVersion == 0 && DseCompat.enabled())
                 {
                     // a pre-4.0 reply (only decoded in DSE 6 compatibility mode): 4 bytes carrying the peer's version, or
                     // the dialect a DSE version (relative << 8) maps to.

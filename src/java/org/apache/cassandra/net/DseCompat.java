@@ -72,10 +72,14 @@ public final class DseCompat
         return requestedVersion == DSE_VERSION_BYTE && minVersion == 0 && maxVersion >= DSE_RELATIVE_MIN;
     }
 
-    /** True for a plain pre-4.0 first handshake message: a requested version below 4.0 and no accepted range. */
+    /**
+     * True for a plain pre-4.0 first handshake message: a requested version up to 4.0 and no accepted range. DSE sends
+     * one at 12 once it has stored {@code OSS_40} for us (from our gossip {@code NET_VERSION}, A19 Q19.03/Q19.04,
+     * design §2 and §4); a 4.0-style message always carries a maximum of 12 or more, so there is no ambiguity.
+     */
     public static boolean isPre40Initiate(int requestedVersion, int minVersion, int maxVersion)
     {
-        return requestedVersion < MessagingService.VERSION_40 && minVersion == 0 && maxVersion == 0;
+        return requestedVersion <= MessagingService.VERSION_40 && minVersion == 0 && maxVersion == 0;
     }
 
     /** Maps the 4-byte second handshake message of a DSE peer to the dialect we will actually use with it. */
@@ -90,6 +94,6 @@ public final class DseCompat
      */
     public static int messagingVersionFromGossip(int netVersion)
     {
-        return netVersion >= DSE_HANDSHAKE_MIN ? DSE_DIALECT : netVersion;
+        return dialectFor(netVersion);
     }
 }

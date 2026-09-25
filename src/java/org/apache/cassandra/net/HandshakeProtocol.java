@@ -188,7 +188,6 @@ class HandshakeProtocol
                 int maxMessagingVersion = getBits(flags, 24, 8);
 
                 int framingBits = getBits(flags, 2, 1) | (getBits(flags, 4, 1) << 1);
-                Framing framing = Framing.forId(framingBits);
 
                 // DSE 6 compatibility mode: DSE's first message (0xFF and its relative version), or a plain pre-4.0 one
                 // (a DSE peer reconnecting with the version it learnt, or an HCD 1.2 node forced to the 3.0.14 dialect);
@@ -198,8 +197,9 @@ class HandshakeProtocol
                      DseCompat.isPre40Initiate(requestedMessagingVersion, minMessagingVersion, maxMessagingVersion)))
                 {
                     ConnectionType pre40Type = getBits(flags, 3, 1) == 1 ? ConnectionType.STREAMING : ConnectionType.fromId(getBits(flags, 0, 2));
+                    Framing pre40Framing = Framing.forId(framingBits);
                     buf.skipBytes(nio.position() - start);
-                    return new Initiate(requestedMessagingVersion, null, pre40Type, framing, null);
+                    return new Initiate(requestedMessagingVersion, null, pre40Type, pre40Framing, null);
                 }
 
                 // legacy pre40 messagingVersion flag
@@ -209,6 +209,8 @@ class HandshakeProtocol
                 // 5.0+ does not support pre40
                 if (maxMessagingVersion < MessagingService.VERSION_40)
                     return null;
+
+                Framing framing = Framing.forId(framingBits);
 
                 boolean isStream = getBits(flags, 3, 1) == 1;
 
