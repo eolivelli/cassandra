@@ -16,14 +16,19 @@
 
 package org.apache.cassandra.tools.nodetool;
 
+import java.util.Arrays;
+import java.util.List;
+
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.tools.ToolRunner;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,10 +52,16 @@ public class CompatStatusTest extends CQLTester
     @Test
     public void printsModesAndPeerVersions() throws Exception
     {
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.42:7000");
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.43:7000");
-        MessagingService.instance().versions.set(peer, MessagingService.current_version);
-        MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
+        boolean localKnown = versions.knows(local);
+        // the local endpoint first, so that removing the peers afterwards recomputes minClusterVersion from it
+        if (!localKnown)
+            versions.set(local, MessagingService.current_version);
+        versions.set(peer, MessagingService.current_version);
+        versions.set(dsePeer, MessagingService.VERSION_3014);
         try
         {
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
@@ -58,14 +69,18 @@ public class CompatStatusTest extends CQLTester
             String out = tool.getStdout();
             assertThat(out).contains("Internode compatibility mode : " + DatabaseDescriptor.getInternodeCompatibilityMode().name());
             assertThat(out).contains("Storage compatibility mode   : " + DatabaseDescriptor.getStorageCompatibilityMode().name());
-            assertThat(out).contains("127.0.0.42:7000").contains(String.valueOf(MessagingService.current_version));
-            assertThat(out).contains("127.0.0.43:7000").contains("11  (DSE 6 dialect)");
+            List<String> lines = Arrays.asList(out.split("\\R"));
+            assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
+            assertThat(lines).contains(String.format("  %-45s %d  (DSE 6 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
         }
         finally
         {
-            MessagingService.instance().versions.reset(peer);
-            MessagingService.instance().versions.reset(dsePeer);
+            versions.reset(dsePeer);
+            versions.reset(peer);
+            if (!localKnown)
+                versions.reset(local);
         }
+        assertThat(versions.minClusterVersion).isEqualTo(MessagingService.current_version);
     }
 }

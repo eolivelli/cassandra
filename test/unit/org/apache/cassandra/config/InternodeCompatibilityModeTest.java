@@ -16,14 +16,23 @@
 
 package org.apache.cassandra.config;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
@@ -41,6 +50,7 @@ public class InternodeCompatibilityModeTest
     private static String trieVersionOfThisJvm;
     private StorageCompatibilityMode storageModeBefore;
     private InternodeCompatibilityMode internodeModeBefore;
+    private Config.PaxosVariant paxosVariantBefore;
 
     @BeforeClass
     public static void init()
@@ -54,6 +64,7 @@ public class InternodeCompatibilityModeTest
     {
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         internodeModeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        paxosVariantBefore = Paxos.getPaxosVariant();
     }
 
     @After
@@ -61,6 +72,7 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
+        Paxos.setPaxosVariant(paxosVariantBefore);
     }
 
     private static Config dse6Config()
@@ -206,5 +218,114 @@ public class InternodeCompatibilityModeTest
             .isInstanceOf(ConfigurationException.class)
             .hasMessageContaining("requires storage_compatibility_mode HCD_1");
         }
+    }
+
+    @Test
+    public void emptyYamlValue()
+    {
+        // an empty value in cassandra.yaml is refused by the loader, like any other non-nullable setting
+        Map<String, Object> yaml = new HashMap<>();
+        yaml.put("internode_compatibility_mode", null);
+        assertThatThrownBy(() -> YamlConfigurationLoader.fromMap(yaml, Config.class))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("internode_compatibility_mode");
+
+        // and a configuration built without the value means NONE
+        Config config = new Config();
+        config.internode_compatibility_mode = null;
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+        assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
+    }
+
+    @Test
+    public void unknownPropertyValueIsAConfigurationError()
+    {
+        for (String value : new String[]{ "dse6", "DSE6", "" })
+        {
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE, value))
+            {
+                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(new Config()))
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage("internode_compatibility_mode: unknown value " + value + ", expected NONE or DSE_6");
+            }
+        }
+    }
+
+    @Test
+    public void dse6SetsTheTrieVersionPropertyWhenAbsent()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION))
+        {
+            assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
+            DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config());
+            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+            assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isTrue();
+            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo("bb");
+        }
+    }
+
+    @Test
+    public void dse6WarnsWhenForcingNumericGenerations()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ddLogger.addAppender(appender);
+        try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+        {
+            Config config = dse6Config();
+            config.uuid_sstable_identifiers_enabled = true;
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(config.uuid_sstable_identifiers_enabled).isFalse();
+            assertThat(appender.list)
+            .anyMatch(e -> e.getLevel() == Level.WARN &&
+                           e.getFormattedMessage().equals("internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off: " +
+                                                          "DSE 6 only parses numeric sstable generations"));
+
+            // already off: nothing to warn about
+            appender.list.clear();
+            DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config());
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().contains("uuid_sstable_identifiers_enabled"));
+        }
+        finally
+        {
+            ddLogger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    public void runtimePaxosVariantChangeIsRefusedInDse6()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Paxos.setPaxosVariant(Config.PaxosVariant.v1);
+        String refusal = "internode_compatibility_mode DSE_6 requires paxos_variant v1, found v2: DSE 6 only speaks Paxos v1";
+        assertThatThrownBy(() -> Paxos.setPaxosVariant(Config.PaxosVariant.v2))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(refusal);
+        assertThatThrownBy(() -> DatabaseDescriptor.setPaxosVariant(Config.PaxosVariant.v2))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(refusal);
+        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+        assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+
+        // the startup refusal says the same
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        Config config = dse6Config();
+        config.paxos_variant = Config.PaxosVariant.v2;
+        assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage(refusal);
+    }
+
+    @Test
+    public void runtimePaxosVariantChangeIsAllowedInNone()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        Paxos.setPaxosVariant(Config.PaxosVariant.v2);
+        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
+        assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
     }
 }
