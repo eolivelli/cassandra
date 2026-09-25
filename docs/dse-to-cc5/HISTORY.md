@@ -477,3 +477,14 @@ smoke test proving a fresh `DSE_6` node writes `bb` files with numeric generatio
 configuration suites unchanged, and the three in-JVM invariance tests of the ground rules green.
 The smoke test caught an ordering mistake (the trie check ran before the formats were loaded) before
 review did.
+
+## 2026-09-25 — Stage 2 delivered: startup checks and the upgrade marker
+
+**What happened.** Branch `dse-to-cc5-s2-startup-checks`, pull request #16 (stacked on #15): the
+explicit marker file `<metadata_directory>/dse-upgrade-in-progress` decided at the plan review, a
+startup check that refuses `DSE_6` when the data directories already hold files DSE could not read
+after a rollback (trie newer than `bb`, big newer than `me`, UUID-named sstables, commit logs above
+the 4.0 line) and writes the marker, and a check that refuses `NONE` while the marker exists, with an
+override property. Nine unit tests, the existing startup-check suite unchanged, the in-JVM smoke test
+green with the marker. The lab's `upgrade-node.yml` writes the marker before the first CC5 start and
+`rollback-node.yml` removes it.
