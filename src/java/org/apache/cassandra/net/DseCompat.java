@@ -17,11 +17,6 @@
 package org.apache.cassandra.net;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.cql3.Operator;
-import org.apache.cassandra.db.MultiRangeReadCommand;
-import org.apache.cassandra.db.ReadCommand;
-import org.apache.cassandra.db.filter.RowFilter;
-import org.apache.cassandra.exceptions.InvalidRequestException;
 
 /**
  * The facts about DataStax Enterprise 6's internode protocol that the DSE 6 compatibility mode relies
@@ -102,49 +97,33 @@ public final class DseCompat
         return dialectFor(netVersion);
     }
 
-    /** The highest {@link Operator} code Cassandra 3.0.14 defines ({@code LIKE}); DSE refuses anything above it at the dialect (A13 Q13.03). */
-    public static final int MAX_PRE40_OPERATOR_CODE = Operator.LIKE.getValue();
-
     /**
-     * Refuses, in DSE 6 compatibility mode, a read that only this software can serve: a DSE 6 replica cannot parse
-     * it at the dialect (A13 Q13.03: operator codes above 14, row-filter expression kinds of 100 and above,
-     * multi-range reads, disjunctions and the other DS-only read features). The refusal happens at the coordinator
-     * before any replica is chosen, whichever replicas would have been selected: an application is not expected to
-     * adopt new features during an upgrade, and a silent replica exclusion would hide the mistake (plan §5,
-     * decision 2). No-op when the mode is off.
-     *
-     * @throws InvalidRequestException when the mode is on and the command uses a feature the dialect cannot carry
+     * True when a payload serializer must use the pre-4.0 layout: a messaging version below 4.0 in DSE 6 compatibility
+     * mode. With the mode off such a version keeps the layout it had before the mode existed, byte for byte: messaging
+     * version 10 is still used then (the DSE to CC migration path of {@code DataLimits}), and the serializers that
+     * asserted version 4.0 keep asserting it.
      */
-    public static void checkReadCommand(ReadCommand command)
+    public static boolean isPre40Layout(int version)
     {
-        if (!enabled())
-            return;
-        String feature = unsupportedReadFeature(command);
-        if (feature != null)
-            throw new InvalidRequestException("DSE 6 compatibility mode: " + feature + " is not available while the upgrade from DSE 6 is in progress; "
-                                              + "run the query once internode_compatibility_mode is NONE on every node");
+        return version < MessagingService.VERSION_40 && enabled();
     }
 
-    /** The first DS-only read feature the command uses, or null when the dialect can carry it. */
-    static String unsupportedReadFeature(ReadCommand command)
+    /**
+     * Refuses the pre-4.0 message codec when the mode is off: outside DSE 6 compatibility mode no peer speaks it. An
+     * {@link AssertionError} whether or not assertions are enabled, as for the pre-4.0 address layout (the handshake
+     * stage): without the mode the message header has no pre-4.0 layout to fall back to.
+     *
+     * @throws AssertionError when the mode is off
+     */
+    public static void checkPre40Layout(int version)
     {
-        if (command instanceof MultiRangeReadCommand)
-            return "a multi-range read";
+        if (!enabled())
+            throw new AssertionError("pre-4.0 serialization version " + version);
+    }
 
-        // A filter that needs reconciliation (every filtered read above CL ONE) is not refused: the flag is left out at
-        // the dialect (ReadCommand.Serializer) and the DSE replica filters as it always did.
-        RowFilter filter = command.rowFilter();
-        if (filter.indexHints != null && !(filter.indexHints.included.isEmpty() && filter.indexHints.excluded.isEmpty()))
-            return "an index hint";
-        if (filter.root().isDisjunction() || !filter.root().children().isEmpty())
-            return "a disjunction (OR) in the WHERE clause";
-        for (RowFilter.Expression expression : filter.expressions())
-        {
-            if (expression instanceof RowFilter.GeoDistanceExpression)
-                return "a geo-distance expression";
-            if (expression.operator() != null && expression.operator().getValue() > MAX_PRE40_OPERATOR_CODE)
-                return "the " + expression.operator() + " operator";
-        }
-        return null;
+    /** The {@code compatstatus} refusal reason of a request whose verb does not exist in the pre-4.0 dialect. */
+    public static String refusedVerb(Verb verb)
+    {
+        return "verb " + verb + " to a DSE 6 peer";
     }
 }

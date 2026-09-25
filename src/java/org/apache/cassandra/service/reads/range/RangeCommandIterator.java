@@ -179,7 +179,8 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
         concurrencyFactor = computeConcurrencyFactor(totalRangeCount, rangesQueried, maxConcurrencyFactor, command.limits().count(), liveReturned);
     }
 
-    private static boolean supportsEndpointGrouping(ReadCommand command)
+    @VisibleForTesting
+    static boolean supportsEndpointGrouping(ReadCommand command)
     {
         // With endpoint grouping, ranges executed on each endpoint are different, digest is unlikely to match.
         if (command.isDigestQuery())

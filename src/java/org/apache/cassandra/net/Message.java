@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -800,6 +801,9 @@ public class Message<T>
     {
         private static final int CREATION_TIME_SIZE = 4;
 
+        /** Payloads of pre-4.0 responses skipped because no callback was registered for them (DSE 6 compatibility mode). */
+        private static final AtomicLong skippedPayloadsPre40 = new AtomicLong();
+
         private Serializer()
         {
         }
@@ -807,14 +811,22 @@ public class Message<T>
         public <T> void serialize(Message<T> message, DataOutputPlus out, int version) throws IOException
         {
             if (version >= VERSION_40)
+            {
                 serializePost40(message, out, version);
+            }
             else
+            {
+                DseCompat.checkPre40Layout(version);
                 serializePre40(message, out, version);
+            }
         }
 
         public <T> Message<T> deserialize(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException
         {
-            return version >= VERSION_40 ? deserializePost40(in, peer, version) : deserializePre40(in, peer, version);
+            if (version >= VERSION_40)
+                return deserializePost40(in, peer, version);
+            DseCompat.checkPre40Layout(version);
+            return deserializePre40(in, peer, version);
         }
 
         /**
@@ -824,12 +836,18 @@ public class Message<T>
          */
         public <T> Message<T> deserialize(DataInputPlus in, Header header, int version) throws IOException
         {
-            return version >= VERSION_40 ? deserializePost40(in, header, version) : deserializePre40(in, header, version);
+            if (version >= VERSION_40)
+                return deserializePost40(in, header, version);
+            DseCompat.checkPre40Layout(version);
+            return deserializePre40(in, header, version);
         }
 
         private <T> int serializedSize(Message<T> message, int version)
         {
-            return version >= VERSION_40 ? serializedSizePost40(message, version) : serializedSizePre40(message, version);
+            if (version >= VERSION_40)
+                return serializedSizePost40(message, version);
+            DseCompat.checkPre40Layout(version);
+            return serializedSizePre40(message, version);
         }
 
         /**
@@ -840,9 +858,10 @@ public class Message<T>
          */
         int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit, int version) throws InvalidLegacyProtocolMagic
         {
-            return version >= VERSION_40
-                 ? inferMessageSizePost40(buf, readerIndex, readerLimit)
-                 : inferMessageSizePre40(buf, readerIndex, readerLimit);
+            if (version >= VERSION_40)
+                return inferMessageSizePost40(buf, readerIndex, readerLimit);
+            DseCompat.checkPre40Layout(version);
+            return inferMessageSizePre40(buf, readerIndex, readerLimit);
         }
 
         /**
@@ -908,9 +927,10 @@ public class Message<T>
          */
         Header extractHeader(ByteBuffer buf, InetAddressAndPort from, long currentTimeNanos, int version) throws IOException
         {
-            return version >= VERSION_40
-                 ? extractHeaderPost40(buf, from, currentTimeNanos, version)
-                 : extractHeaderPre40(buf, from, currentTimeNanos, version);
+            if (version >= VERSION_40)
+                return extractHeaderPost40(buf, from, currentTimeNanos, version);
+            DseCompat.checkPre40Layout(version);
+            return extractHeaderPre40(buf, from, currentTimeNanos, version);
         }
 
         private Header extractHeaderPost40(ByteBuffer buf, InetAddressAndPort from, long currentTimeNanos, int version) throws IOException
@@ -1032,7 +1052,6 @@ public class Message<T>
             return Ints.checkedCast(size);
         }
 
-
         /*
          * Pre-4.0 ser/deser: the Cassandra 3.0 message layout, spoken with DSE 6 peers at messaging version 11
          * (DSE 6 compatibility mode; A02 Q02.12 has the byte layout, A13 Q13.07 the parameters DSE uses).
@@ -1068,7 +1087,7 @@ public class Message<T>
             Verb verb = Verb.fromId(in.readInt());
             Map<ParamType, Object> params = deserializeParams(in, version);
             int flags = removeFlagsFromLegacyParams(params);
-            return new Header(id, verb, peer, creationTimeNanos, verb.expiresAtNanos(creationTimeNanos), flags, params);
+            return new Header(id, verb, peer, creationTimeNanos, expiresAtNanosPre40(verb, id, peer, creationTimeNanos), flags, params);
         }
 
         private static final int PRE_40_MESSAGE_PREFIX_SIZE = 12; // protocol magic + id + createdAt
@@ -1117,9 +1136,21 @@ public class Message<T>
             int flags = removeFlagsFromLegacyParams(params);
 
             long createdAtNanos = calculateCreationTimeNanos(createdAtMillis, timeSnapshot, currentTimeNanos);
-            long expiresAtNanos = verb.expiresAtNanos(createdAtNanos);
+            long expiresAtNanos = expiresAtNanosPre40(verb, id, peer, createdAtNanos);
 
             return new Header(id, verb, peer, createdAtNanos, expiresAtNanos, flags, params);
+        }
+
+        /**
+         * A pre-4.0 message has no expiration of its own: a request expires with its verb's timeout, a response (always
+         * one of the generic response verbs in that dialect) with the callback of the request it answers, see
+         * {@link RequestCallbacks#pre40ResponseExpiresAtNanos}.
+         */
+        private static long expiresAtNanosPre40(Verb verb, long id, InetAddressAndPort peer, long createdAtNanos)
+        {
+            return verb == Verb.REQUEST_RSP || verb == Verb.INTERNAL_RSP
+                 ? instance().callbacks.pre40ResponseExpiresAtNanos(id, peer, verb, createdAtNanos)
+                 : verb.expiresAtNanos(createdAtNanos);
         }
 
         private <T> void serializePre40(Message<T> message, DataOutputPlus out, int version) throws IOException
@@ -1158,7 +1189,7 @@ public class Message<T>
                 skipHeaderPre40(in);
 
             int payloadSize = in.readInt();
-            T payload = deserializePayloadPre40(in, version, getPayloadSerializer(header.verb, header.id, header.from), payloadSize);
+            T payload = deserializePayloadPre40(in, header, version, getPayloadSerializer(header.verb, header.id, header.from), payloadSize);
 
             Message<T> message = new Message<>(header, payload);
 
@@ -1167,17 +1198,38 @@ public class Message<T>
                  : message;
         }
 
-        private <T> T deserializePayloadPre40(DataInputPlus in, int version, IVersionedAsymmetricSerializer<?, T> serializer, int payloadSize) throws IOException
+        private <T> T deserializePayloadPre40(DataInputPlus in, Header header, int version, IVersionedAsymmetricSerializer<?, T> serializer, int payloadSize) throws IOException
         {
             if (payloadSize == 0 || serializer == null)
             {
                 // if there's no deserializer for the verb, skip the payload bytes to leave
                 // the stream in a clean state (for the next message)
+                if (payloadSize > 0)
+                    onSkippedPayloadPre40(header, payloadSize);
                 in.skipBytesFully(payloadSize);
                 return null;
             }
 
             return serializer.deserialize(in, version);
+        }
+
+        /**
+         * A response from a pre-4.0 peer names no verb of its own: its payload can only be read while the callback of
+         * its request is registered. One that arrives after the callback expired (or was never registered, like the
+         * acknowledgement of a one-way message) is skipped, logged at TRACE; a test-visible counter records it.
+         */
+        private static void onSkippedPayloadPre40(Header header, int payloadSize)
+        {
+            skippedPayloadsPre40.incrementAndGet();
+            if (logger.isTraceEnabled())
+                logger.trace("Skipping the {}-byte payload of {} {} from {}: no callback is registered for it",
+                             payloadSize, header.verb, header.id, header.from);
+        }
+
+        @VisibleForTesting
+        static long skippedPayloadsPre40()
+        {
+            return skippedPayloadsPre40.get();
         }
 
         private <T> int serializedSizePre40(Message<T> message, int version)
@@ -1559,13 +1611,34 @@ public class Message<T>
     // of the request the callback was registered for.
     private static <In, Out> IVersionedAsymmetricSerializer<In, Out> getPayloadSerializer(Verb verb, long id, InetAddressAndPort from)
     {
-        return null != verb.serializer()
-             ? verb.serializer()
+        IVersionedAsymmetricSerializer<In, Out> serializer = verb.serializer();
+        return null != serializer
+             ? serializer
              : instance().callbacks.responseSerializer(id, from);
     }
 
-    private int serializedSize30;
-    private int serializedSize3014;
+    /**
+     * The sizes at the pre-4.0 versions 10 and 11, used in DSE 6 compatibility mode only: allocated on first use, so
+     * that the mode costs a message a single reference when it is off.
+     */
+    private Pre40Sizes pre40Sizes;
+
+    private static final class Pre40Sizes
+    {
+        private final int[] serializedSizes = new int[2];
+        private final int[] payloadSizes = { -1, -1 };
+    }
+
+    private Pre40Sizes pre40Sizes(int version)
+    {
+        if (!DseCompat.enabled())
+            throw new IllegalStateException("Unkown serialization version " + version);
+        Pre40Sizes sizes = pre40Sizes;
+        if (sizes == null)
+            pre40Sizes = sizes = new Pre40Sizes();
+        return sizes;
+    }
+
     private int serializedSize40;
     private int serializedSize50;
     private int serializedSizeDS10;
@@ -1582,13 +1655,14 @@ public class Message<T>
         switch (version)
         {
             case VERSION_30:
-                if (serializedSize30 == 0)
-                    serializedSize30 = serializer.serializedSize(this, VERSION_30);
-                return serializedSize30;
             case VERSION_3014:
-                if (serializedSize3014 == 0)
-                    serializedSize3014 = serializer.serializedSize(this, VERSION_3014);
-                return serializedSize3014;
+            {
+                int[] sizes = pre40Sizes(version).serializedSizes;
+                int index = version - VERSION_30;
+                if (sizes[index] == 0)
+                    sizes[index] = serializer.serializedSize(this, version);
+                return sizes[index];
+            }
             case VERSION_40:
                 if (serializedSize40 == 0)
                     serializedSize40 = serializer.serializedSize(this, VERSION_40);
@@ -1622,8 +1696,6 @@ public class Message<T>
         }
     }
 
-    private int payloadSize30    = -1;
-    private int payloadSize3014  = -1;
     private int payloadSize40    = -1;
     private int payloadSize50    = -1;
     private int payloadSizeDS10 = -1;
@@ -1637,13 +1709,14 @@ public class Message<T>
         switch (version)
         {
             case VERSION_30:
-                if (payloadSize30 < 0)
-                    payloadSize30 = serializer.payloadSize(this, VERSION_30);
-                return payloadSize30;
             case VERSION_3014:
-                if (payloadSize3014 < 0)
-                    payloadSize3014 = serializer.payloadSize(this, VERSION_3014);
-                return payloadSize3014;
+            {
+                int[] sizes = pre40Sizes(version).payloadSizes;
+                int index = version - VERSION_30;
+                if (sizes[index] < 0)
+                    sizes[index] = serializer.payloadSize(this, version);
+                return sizes[index];
+            }
             case VERSION_40:
                 if (payloadSize40 < 0)
                     payloadSize40 = serializer.payloadSize(this, VERSION_40);
@@ -1681,10 +1754,14 @@ public class Message<T>
     {
         if (payload == other.payload)
         {
-            if (other.payloadSize30 > 0)
-                payloadSize30 = other.payloadSize30;
-            if (other.payloadSize3014 > 0)
-                payloadSize3014 = other.payloadSize3014;
+            Pre40Sizes otherPre40 = other.pre40Sizes;
+            if (otherPre40 != null)
+            {
+                Pre40Sizes sizes = pre40Sizes(VERSION_3014);
+                for (int i = 0; i < sizes.payloadSizes.length; i++)
+                    if (otherPre40.payloadSizes[i] > 0)
+                        sizes.payloadSizes[i] = otherPre40.payloadSizes[i];
+            }
             if (other.payloadSize40 > 0)
                 payloadSize40 = other.payloadSize40;
             if (other.payloadSize50 > 0)

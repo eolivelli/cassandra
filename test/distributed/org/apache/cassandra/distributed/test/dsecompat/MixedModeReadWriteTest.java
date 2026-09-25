@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Reads and writes between HCD 1.2 nodes at messaging version 11 and nodes of this software in {@code DSE_6} mode:
- * a three-node cluster with RF 3 (and a keyspace with RF 1, so that requests are forwarded to a single owner), node 1
+ * a three-node cluster with RF 3 (and a keyspace with RF 1, so that requests go to a single owner), node 1
  * upgraded first, then node 2, node 3 staying on HCD 1.2. After each upgrade every scenario runs twice, once written
  * by the upgraded node and read by the HCD 1.2 node, once the other way round, at the consistency level pairs that
  * make the read see the write (ONE/ALL, QUORUM/QUORUM, ALL/ONE); the replicas are then checked one by one with
@@ -77,7 +77,7 @@ public class MixedModeReadWriteTest extends DseDialectTestBase
                 rangeReadsAndPaging(cluster, writer, reader, "pages" + suffix);
                 complexTypes(cluster, writer, reader, base);
                 counters(cluster, writer, reader, base);
-                forwardedToSingleOwner(cluster, writer, reader, base);
+                singleOwnerReadsAndWrites(cluster, writer, reader, base);
                 tombstones(cluster, writer, reader, base);
                 readRepair(cluster, writer, reader, base);
             }
@@ -259,8 +259,11 @@ public class MixedModeReadWriteTest extends DseDialectTestBase
         }
     }
 
-    /** RF 1: writes and reads forwarded to the single owner, which is of the other version for part of the keys. */
-    private static void forwardedToSingleOwner(UpgradeableCluster cluster, int writer, int reader, int base)
+    /**
+     * RF 1: writes and reads sent to the single owner, which is of the other version for part of the keys (a replica the
+     * coordinator is not; the FWD_TO/FWD_FRM forwarding between datacenters is MixedModeForwardingTest's).
+     */
+    private static void singleOwnerReadsAndWrites(UpgradeableCluster cluster, int writer, int reader, int base)
     {
         String table = KS1 + ".kv";
         for (int i = 0; i < 20; i++)
@@ -316,8 +319,8 @@ public class MixedModeReadWriteTest extends DseDialectTestBase
         cluster.coordinator(writer).execute("UPDATE " + table + " USING TTL 4 SET w = 5 WHERE k = ? AND c = 1", ALL, k);
         assertRows(cluster.coordinator(reader).execute("SELECT c, v, w FROM " + table + " WHERE k = ?", ALL, k), row(0, 0, 0), row(1, 1, 5));
         assertThat((Integer) cluster.coordinator(reader).execute("SELECT ttl(w) FROM " + table + " WHERE k = ? AND c = 1", ALL, k)[0][0]).isBetween(1, 4);
-        sleepMillis(5_000);
-        assertRows(cluster.coordinator(reader).execute("SELECT c, v, w FROM " + table + " WHERE k = ?", ALL, k), row(1, 1, null));
+        // the TTL is in seconds: poll until both have expired
+        awaitAsserted(() -> assertRows(cluster.coordinator(reader).execute("SELECT c, v, w FROM " + table + " WHERE k = ?", ALL, k), row(1, 1, null)));
         assertOnEveryReplica(cluster, "SELECT c, v, w FROM " + table + " WHERE k = " + k, row(1, 1, null));
     }
 

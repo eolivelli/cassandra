@@ -26,6 +26,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.tools.ToolRunner;
@@ -85,5 +86,31 @@ public class CompatStatusTest extends CQLTester
                 versions.reset(local);
         }
         assertThat(versions.minClusterVersion).isEqualTo(MessagingService.current_version);
+    }
+
+    @Test
+    public void printsTheRefusalsByReason()
+    {
+        DseCompatRefusals.reset();
+        try
+        {
+            ToolRunner.ToolResult none = ToolRunner.invokeNodetool("compatstatus");
+            none.assertOnCleanExit();
+            assertThat(none.getStdout()).contains("Requests refused (upgrade)   : 0");
+
+            DseCompatRefusals.refused("verb PING_REQ to a DSE 6 peer");
+            DseCompatRefusals.refused("verb PING_REQ to a DSE 6 peer");
+            DseCompatRefusals.refused("read with an index hint");
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            assertThat(lines).contains("Requests refused (upgrade)   : 3");
+            assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
+            assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
+        }
+        finally
+        {
+            DseCompatRefusals.reset();
+        }
     }
 }

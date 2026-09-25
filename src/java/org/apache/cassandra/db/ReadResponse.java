@@ -30,6 +30,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -310,6 +311,8 @@ public abstract class ReadResponse
     {
         public void serialize(ReadResponse response, DataOutputPlus out, int version) throws IOException
         {
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             boolean isDigest = response instanceof DigestResponse;
             ByteBuffer digest = isDigest ? ((DigestResponse)response).digest : ByteBufferUtil.EMPTY_BYTE_BUFFER;
             ByteBufferUtil.writeWithVIntLength(digest, out);
@@ -324,8 +327,8 @@ public abstract class ReadResponse
                 // repaired sstables were read (but they might be on other replicas).
                 // If the coordinator did not request this info, the response contains an empty digest
                 // and a true for the isConclusive flag.
-                // Below 4.0 (the DSE 6 dialect, A13 Q13.03 "repaired data tracking absent") these are omitted altogether.
-                if (version >= MessagingService.VERSION_40)
+                // The pre-4.0 layout (the DSE 6 dialect, A03 Q03.08: repaired-data tracking absent) omits them altogether.
+                if (!pre40)
                 {
                     ByteBufferUtil.writeWithVIntLength(response.repairedDataDigest(), out);
                     out.writeBoolean(response.isRepairedDigestConclusive());
@@ -338,6 +341,8 @@ public abstract class ReadResponse
 
         public ReadResponse deserialize(DataInputPlus in, int version) throws IOException
         {
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             ByteBuffer digest = ByteBufferUtil.readWithVIntLength(in);
             if (digest.hasRemaining())
                 return new DigestResponse(digest);
@@ -347,7 +352,7 @@ public abstract class ReadResponse
             // whether or not the digest may be influenced by unrepaired/pending
             // repaired data; a pre-4.0 peer (DSE 6) sends neither
             boolean repairedDigestConclusive;
-            if (version >= MessagingService.VERSION_40)
+            if (!pre40)
             {
                 digest = ByteBufferUtil.readWithVIntLength(in);
                 repairedDigestConclusive = in.readBoolean();
@@ -364,6 +369,8 @@ public abstract class ReadResponse
 
         public long serializedSize(ReadResponse response, int version)
         {
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             boolean isDigest = response instanceof DigestResponse;
             ByteBuffer digest = isDigest ? ((DigestResponse)response).digest : ByteBufferUtil.EMPTY_BYTE_BUFFER;
             long size = ByteBufferUtil.serializedSizeWithVIntLength(digest);
@@ -372,7 +379,7 @@ public abstract class ReadResponse
             {
                 // From 4.0, a coordinator may request an additional info about the repaired data
                 // that makes up the response.
-                if (version >= MessagingService.VERSION_40)
+                if (!pre40)
                 {
                     size += ByteBufferUtil.serializedSizeWithVIntLength(response.repairedDataDigest());
                     size += 1;

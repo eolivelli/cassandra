@@ -445,37 +445,34 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
 
         public void serialize(InetAddressAndPort endpoint, DataOutputPlus out, int version) throws IOException
         {
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
             byte[] buf = endpoint.addressBytes;
-            if (version >= MessagingService.VERSION_40)
-            {
-                out.writeByte(buf.length + 2);
-                out.write(buf);
-                out.writeShort(endpoint.getPort());
-            }
-            else
+            if (pre40)
             {
                 out.write(buf);
+                return;
             }
+            out.writeByte(buf.length + 2);
+            out.write(buf);
+            out.writeShort(endpoint.getPort());
         }
 
         public long serializedSize(InetAddressAndPort from, int version)
         {
-            int addressBytes;
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= MessagingService.VERSION_40;
+            int lengthAndPort = pre40 ? 0 : 1 + 2; // the pre-4.0 value is the address alone, without length nor port
             if (from.getAddress() instanceof Inet4Address)
-                addressBytes = 4;
-            else
-            {
-                assert from.getAddress() instanceof Inet6Address;
-                addressBytes = 16;
-            }
-            return version >= MessagingService.VERSION_40 ? 1 + addressBytes + 2 : addressBytes;
+                return 4 + lengthAndPort;
+            assert from.getAddress() instanceof Inet6Address;
+            return 16 + lengthAndPort;
         }
 
         @Override
         public InetAddressAndPort deserialize(DataInputPlus in, int version) throws IOException
         {
-            if (version < MessagingService.VERSION_40)
-                throw new IllegalStateException("FWD_FRM deserializations should be special-cased pre-4.0");
+            assert version >= MessagingService.VERSION_40 : "FWD_FRM deserializations should be special-cased pre-4.0";
             int size = in.readByte() & 0xFF;
             switch (size)
             {
@@ -497,6 +494,7 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
         /** Reads the pre-4.0 value, a raw address of {@code length} bytes; the port is the default storage port. */
         public InetAddressAndPort pre40DeserializeWithLength(DataInputPlus in, int version, int length) throws IOException
         {
+            assert DseCompat.isPre40Layout(version) : "pre-4.0 FWD_FRM at version " + version;
             if (length != 4 && length != 16)
                 throw new IOException("Unexpected pre-4.0 FWD_FRM length " + length);
             byte[] from = new byte[length];

@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -37,6 +38,8 @@ import org.slf4j.LoggerFactory;
 
 import io.netty.buffer.ByteBuf;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.io.IVersionedAsymmetricSerializer;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.io.util.DataInputPlus;
@@ -60,37 +63,60 @@ public class FramingTest
 {
     private static final Logger logger = LoggerFactory.getLogger(FramingTest.class);
 
+    /**
+     * The verb of the messages of the pre-4.0 stream tests: the pre-4.0 dialect (DSE 6 compatibility mode) carries only
+     * the request verbs of Cassandra 3.0, so one of them gets a byte-array payload for the duration of the class.
+     */
+    private static final Verb LEGACY_VERB = Verb.ECHO_REQ;
+    private static Supplier<? extends IVersionedAsymmetricSerializer<?, ?>> legacyVerbSerializer;
+
+    private static final IVersionedSerializer<byte[]> BYTES_SERIALIZER = new IVersionedSerializer<byte[]>()
+    {
+        public void serialize(byte[] t, DataOutputPlus out, int version) throws IOException
+        {
+            out.writeUnsignedVInt32(t.length);
+            out.write(t);
+        }
+
+        public byte[] deserialize(DataInputPlus in, int version) throws IOException
+        {
+            byte[] r = new byte[in.readUnsignedVInt32()];
+            in.readFully(r);
+            return r;
+        }
+
+        public long serializedSize(byte[] t, int version)
+        {
+            return VIntCoding.computeUnsignedVIntSize(t.length) + t.length;
+        }
+    };
+
     @BeforeClass
     public static void begin() throws NoSuchFieldException, IllegalAccessException
     {
         DatabaseDescriptor.daemonInitialization();
-        Verb._TEST_1.unsafeSetSerializer(() -> new IVersionedSerializer<byte[]>()
-        {
-
-            public void serialize(byte[] t, DataOutputPlus out, int version) throws IOException
-            {
-                out.writeUnsignedVInt32(t.length);
-                out.write(t);
-            }
-
-            public byte[] deserialize(DataInputPlus in, int version) throws IOException
-            {
-                byte[] r = new byte[in.readUnsignedVInt32()];
-                in.readFully(r);
-                return r;
-            }
-
-            public long serializedSize(byte[] t, int version)
-            {
-                return VIntCoding.computeUnsignedVIntSize(t.length) + t.length;
-            }
-        });
+        legacyVerbSerializer = LEGACY_VERB.unsafeSetSerializer(() -> BYTES_SERIALIZER);
     }
 
     @AfterClass
     public static void after() throws NoSuchFieldException, IllegalAccessException
     {
-        Verb._TEST_1.unsafeSetSerializer(() -> null);
+        LEGACY_VERB.unsafeSetSerializer(legacyVerbSerializer);
+    }
+
+    /** Runs the task in DSE 6 compatibility mode, the only mode in which the pre-4.0 layouts are spoken. */
+    private static void inDse6Mode(Runnable task)
+    {
+        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            task.run();
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(before);
+        }
     }
 
     private static class SequenceOfFrames
@@ -239,7 +265,6 @@ public class FramingTest
         subTest.accept(1L << 14 - 1);
     }
 
-
     /*
      * The unframed pre-4.0 stream (DSE 6 compatibility mode, messaging version 11): a sequence of messages whose
      * boundaries the decoder finds by inferring each message's size from its header. Ported from the 4.0-line tests.
@@ -248,7 +273,7 @@ public class FramingTest
     @Test
     public void burnRandomLegacy()
     {
-        burnRandomLegacy(200);
+        inDse6Mode(() -> burnRandomLegacy(200));
     }
 
     private void burnRandomLegacy(int count)
@@ -270,7 +295,7 @@ public class FramingTest
     @Test
     public void testRandomLegacy()
     {
-        testRandomLegacy(100);
+        inDse6Mode(() -> testRandomLegacy(100));
     }
 
     private void testRandomLegacy(int count)
@@ -434,7 +459,7 @@ public class FramingTest
             byte[] payload;
             if (random.nextFloat() < largeRatio) payload = randomishBytes(random, 1 << 16, 1 << 17);
             else payload = randomishBytes(random, 1, 1 << 16);
-            Message<byte[]> messageObj = Message.out(Verb._TEST_1, payload);
+            Message<byte[]> messageObj = Message.out(LEGACY_VERB, payload);
 
             byte[] message;
             try (DataOutputBuffer out = new DataOutputBuffer(messageObj.serializedSize(messagingVersion)))

@@ -39,7 +39,9 @@ public class MixedModeHintsTest extends DseDialectTestBase
 
     /**
      * This software coordinates while the HCD 1.2 node is down. Its hints files are written at its own messaging
-     * version, so every hint is decoded and sent again as a HINT_REQ at 11.
+     * version, so every hint is decoded and sent again as a HINT_REQ at 11. To a peer at 11 a hint counts as delivered
+     * once sent, as DSE 6 does not acknowledge hints (HintsDispatcher); HCD 1.2 acknowledges it anyway, and the
+     * acknowledgement, which no callback waits for, is skipped.
      */
     @Test
     public void hintsFromUpgradedNodeToHcd() throws Throwable

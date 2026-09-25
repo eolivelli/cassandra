@@ -64,6 +64,11 @@ import org.apache.cassandra.net.MessagingService;
  * Without the HCD 1.2 jar the tests are skipped; without the jar of this build they fail with "No … versions found".
  * The old nodes run the highest 4.0 dtest jar in {@code build/}: when an upstream 4.0 dtest jar (from the
  * {@code jvm-dtest-upgrade} flow) outranks the HCD 1.2 one, the instance initializer refuses to start it.
+ * <p>
+ * Where this software follows DSE rather than HCD 1.2 at version 11, HCD 1.2 is not an oracle and the tests must not
+ * exercise the difference: GROUP BY reads (DSE writes its own DataLimits kind ordinals at 11, 2 and 3 for GROUP BY,
+ * which HCD 1.2 writes only at 10) and the FETCH_ALL_STATICS bit of the column filter (sent by HCD 1.2 at 11, absent
+ * from the 3.0.14 layout DSE reads). The lab with real DSE nodes checks those.
  */
 public abstract class DseDialectTestBase extends UpgradeTestBase
 {
@@ -159,9 +164,17 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         configureDse6(cluster.get(node).config());
     }
 
-    /** {@link TestCase} keeps one consumer of each kind: this one chains the ones a test adds after the harness ones. */
+    /**
+     * {@link TestCase} keeps one consumer of each kind: this one chains the one a test adds after the harness one. A test
+     * adds at most one of each kind (a second one would silently replace the first, so it is refused): combine them in a
+     * single consumer. The instance class loaders recorded for the cluster are forgotten once it is closed.
+     */
     private static final class Dse6TestCase extends TestCase
     {
+        private boolean hasConfig;
+        private boolean hasBuilder;
+        private boolean hasBeforeNodeRestart;
+
         private Dse6TestCase()
         {
             super.withConfig(DseDialectTestBase::harnessConfig);
@@ -172,6 +185,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         @Override
         public TestCase withConfig(Consumer<IInstanceConfig> config)
         {
+            hasConfig = checkOnce(hasConfig, "withConfig");
             Consumer<IInstanceConfig> harness = DseDialectTestBase::harnessConfig;
             return super.withConfig(harness.andThen(config));
         }
@@ -179,6 +193,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         @Override
         public TestCase withBuilder(Consumer<UpgradeableCluster.Builder> builder)
         {
+            hasBuilder = checkOnce(hasBuilder, "withBuilder");
             Consumer<UpgradeableCluster.Builder> harness = DseDialectTestBase::harnessBuilder;
             return super.withBuilder(harness.andThen(builder));
         }
@@ -186,10 +201,34 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         @Override
         public TestCase runBeforeNodeRestart(RunOnClusterAndNode hook)
         {
+            hasBeforeNodeRestart = checkOnce(hasBeforeNodeRestart, "runBeforeNodeRestart");
             return super.runBeforeNodeRestart((cluster, node) -> {
                 harnessBeforeNodeRestart(cluster, node);
                 hook.run(cluster, node);
             });
+        }
+
+        @Override
+        public void run() throws Throwable
+        {
+            INSTANCE_CLASS_LOADERS.clear();
+            try
+            {
+                super.run();
+            }
+            finally
+            {
+                // the cluster is closed: its class loaders must not be kept alive, nor used by the next test case
+                INSTANCE_CLASS_LOADERS.clear();
+            }
+        }
+
+        private static boolean checkOnce(boolean alreadySet, String method)
+        {
+            if (alreadySet)
+                throw new IllegalStateException(method + " was already called on this DSE 6 test case: it keeps a single consumer, "
+                                                + "so combine the two in one call");
+            return true;
         }
     }
 
@@ -233,9 +272,12 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                                                 "): remove the upstream 4.0 dtest jars from build/ before running the DSE 6 compatibility tests");
             // HCD 1.2's in-JVM instance re-serializes every message it receives for the message filters, even with none
             // installed, and for a batchlog write from a peer at 11 it does so without its 4.0 workaround for 'remote'
-            // batches (encoded mutations, which Batch.Serializer asserts it never serializes). The bytes only feed the
-            // filters; with the assertion off the batch is still received and stored as usual. (The assertion status is set
-            // per top-level class, so it is off for the whole of Batch in HCD 1.2 instances.)
+            // batches: a received batch holds encoded mutations, and Batch.Serializer.serialize and serializedSize assert
+            // batch.isLocal() ("attempted to serialize a 'remote' batch"). The bytes only feed the filters; with the
+            // assertion off the batch is still received and stored as usual. The assertion status can only be set per
+            // top-level class, so it is off for the whole of Batch in HCD 1.2 instances, and nowhere else; those two
+            // assertions are the only ones of that class in hcd-1.2.3, so nothing else is switched off. It cannot be narrowed
+            // to the filters' re-serialization: that code is in HCD 1.2's dtest jar, which the harness does not change.
             classLoader.setClassAssertionStatus(HCD12_BATCH, false);
             try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.DS_CURRENT_MESSAGING_VERSION, DSE_DIALECT)
                                                                  .set(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION,

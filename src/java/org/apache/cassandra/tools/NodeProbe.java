@@ -1576,6 +1576,11 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getEndpointMessagingVersions();
     }
 
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return msProxy.getDseCompatRefusals();
+    }
+
     /** @deprecated See CASSANDRA-6719 */
     @Deprecated(since = "4.0")
     public void loadNewSSTables(String ksName, String cfName)

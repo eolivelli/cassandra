@@ -319,4 +319,10 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             result.put(e.getKey().getHostAddressAndPort(), e.getValue());
         return result;
     }
+
+    @Override
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return DseCompatRefusals.snapshot();
+    }
 }

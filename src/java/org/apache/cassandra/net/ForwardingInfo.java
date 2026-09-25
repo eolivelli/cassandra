@@ -70,37 +70,41 @@ public final class ForwardingInfo implements Serializable
     {
         public void serialize(ForwardingInfo forwardTo, DataOutputPlus out, int version) throws IOException
         {
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= VERSION_40;
             long[] ids = forwardTo.messageIds;
             List<InetAddressAndPort> targets = forwardTo.targets;
 
             int count = ids.length;
-            if (version >= VERSION_40)
-                out.writeUnsignedVInt32(count);
-            else
+            if (pre40)
                 out.writeInt(count);
+            else
+                out.writeUnsignedVInt32(count);
 
             for (int i = 0; i < count; i++)
             {
                 inetAddressAndPortSerializer.serialize(targets.get(i), out, version);
-                if (version >= VERSION_40)
-                    out.writeUnsignedVInt(ids[i]);
-                else
+                if (pre40)
                     out.writeInt(Ints.checkedCast(ids[i]));
+                else
+                    out.writeUnsignedVInt(ids[i]);
             }
         }
 
         public long serializedSize(ForwardingInfo forwardTo, int version)
         {
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= VERSION_40;
             long[] ids = forwardTo.messageIds;
             List<InetAddressAndPort> targets = forwardTo.targets;
 
             int count = ids.length;
-            long size = version >= VERSION_40 ? computeUnsignedVIntSize(count) : TypeSizes.sizeof(count);
+            long size = pre40 ? TypeSizes.sizeof(count) : computeUnsignedVIntSize(count);
 
             for (int i = 0; i < count; i++)
             {
                 size += inetAddressAndPortSerializer.serializedSize(targets.get(i), version);
-                size += version >= VERSION_40 ? computeUnsignedVIntSize(ids[i]) : TypeSizes.INT_SIZE;
+                size += pre40 ? TypeSizes.INT_SIZE : computeUnsignedVIntSize(ids[i]);
             }
 
             return size;
@@ -108,7 +112,9 @@ public final class ForwardingInfo implements Serializable
 
         public ForwardingInfo deserialize(DataInputPlus in, int version) throws IOException
         {
-            int count = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
+            boolean pre40 = DseCompat.isPre40Layout(version);
+            assert pre40 || version >= VERSION_40;
+            int count = pre40 ? in.readInt() : in.readUnsignedVInt32();
 
             long[] ids = new long[count];
             List<InetAddressAndPort> targets = new ArrayList<>(count);
@@ -116,7 +122,7 @@ public final class ForwardingInfo implements Serializable
             for (int i = 0; i < count; i++)
             {
                 targets.add(inetAddressAndPortSerializer.deserialize(in, version));
-                ids[i] = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
+                ids[i] = pre40 ? in.readInt() : in.readUnsignedVInt32();
             }
 
             return new ForwardingInfo(targets, ids);
