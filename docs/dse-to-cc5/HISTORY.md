@@ -422,3 +422,9 @@ confirmed only on 6.8), and CC5 reads the 6.9.26 sstable with its SAI index in p
 first packet captures of a running 6.9.26 cluster. They lack the internode handshake, which needs a
 node restart under capture; Q31 adds a lab playbook for exactly that. The 6.8 pass was dropped from
 Q30 as redundant.
+
+**Handshake captures.** The lab got `capture-handshake.yml` (drain, capture with a short snaplen,
+restart the last node, trim, fetch); two silent failure modes were found and fixed on the way (a stale
+capture file blocked `tcpdump` after it dropped privileges, and systemd's start-rate limit refused the
+restart). The 6.8.65 handshake captures are committed under `captures/hs-6865-lab/`; the 6.9.26 ones
+are Q31 for the collector.
