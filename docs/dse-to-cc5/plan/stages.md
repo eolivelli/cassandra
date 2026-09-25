@@ -417,3 +417,35 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    `internode_compression: all` during stage 8.
 
 Approved to start with stage 0.
+
+### Status and plan changes after the review round (2026-09-26)
+
+All stages 0–6 were reviewed after delivery and every finding fixed (PRs #14–#20 updated); stages 7–10 were
+reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
+
+* **Stage 7, reconciliation reads (deviation from decision 2, recommended, awaiting owner sign-off):** filtered
+  and indexed reads above CL ONE are accepted and the `NEEDS_RECONCILIATION`/`ACCEPTS_TRANSIENT` flags left out
+  below 4.0, instead of refused: DSE applications run such queries today. Runbook text: *while DSE 6 nodes
+  remain, a filtered read above CL ONE that involves a DSE 6 replica can miss a row whose matching values were
+  written to different replicas by separate partial updates, as on DSE 6 itself; normal behaviour returns once
+  the mode is NONE everywhere.*
+* **Stage 7, hints:** DSE's HINT is one-way (A03), so hints to DSE peers count as delivered once sent
+  (`HintsSentWithoutAcknowledgement`); DSE holds back hints for upgraded nodes while two schema versions
+  coexist, and CC5 never reads DSE hints files (stage 10). **The runbook makes a full repair after the flag
+  is dropped mandatory.**
+* **Stage 7, refusals:** verbs the dialect lacks are refused before queuing and counted (`DseCompatRefusals`,
+  `nodetool compatstatus`).
+* **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
+* **Stage 9, open:** the RLAC table-`extensions` check only warns (keys unknown, Q33.02) — owner decision
+  pending; the SAI version pin (WP8 part 2) is deferred: until it lands, an SAI-indexed table flushed or
+  compacted by an upgraded node needs an index rebuild on DSE after a rollback (Q33.06).
+* **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
+  `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
+  records; DSE must deliver its hints before a node is switched (preflight gate, stage 11).
+* **Stage 5:** `jvm-dtest-dse` cannot run in CI (private HCD 1.2 jar, JDK 11): it runs on the developer machine
+  for every stage.
+* **Lab M1 additional checks:** DSE's third handshake message at 11; LZ4 with `internode_compression: all`;
+  response verb ids in the capture; GROUP BY and FETCH_ALL_STATICS reads; digest parity (read-repair counters
+  under mixed QUORUM reads); DSE's log on our responses to its one-way HINT and SCHEMA_PUSH; paging across
+  coordinators of the two products.
+* **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
