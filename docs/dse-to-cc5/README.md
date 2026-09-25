@@ -27,6 +27,7 @@ collector.
 
 | Path | What it is | Audience |
 |---|---|---|
+| `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, DSE-only permissions) and the fail-fast rule. | everyone |
 | `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |

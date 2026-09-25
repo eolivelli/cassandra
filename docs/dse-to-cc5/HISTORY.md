@@ -536,3 +536,14 @@ restored in the endpoint serializer, and the message-size inference gained the v
 the legacy decoder needs, whose pre-4.0 body comes with stage 7. An umbrella pull request against
 `main-5.0` of the fork, from an integration branch advanced at every stage, lets the owner review the
 whole while the stages progress.
+
+## 2026-09-25 — Security gap found: DSE deny lists would be ignored
+
+**What happened.** The review of stage 4 compared our authorizer with the `system_auth.role_permissions`
+table captured from DSE 6.9.26: DSE also stores a deny list (`restricted`, set by `RESTRICT`) and
+delegations (`grantables`, set by `AUTHORIZE FOR`), and this software reads neither. A restricted role
+would silently regain access after the upgrade; row-level access control, stored as `rows/…`
+resources, has the same problem. **Decision (project owner):** fail fast. In `DSE_6` mode a node refuses
+to start while such controls exist (stage 9), and `SECURITY.md` describes the gap; it becomes the first
+section of the runbook. Lost delegations and DSE-only permissions only remove access and are warned
+about. Until stage 9 lands, no build of this work may run on a cluster that uses either control.

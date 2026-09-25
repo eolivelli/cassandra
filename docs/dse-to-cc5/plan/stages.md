@@ -295,6 +295,11 @@ Content:
   (`AlterSchemaStatement` base) refuse in `DSE_6` with "schema changes are frozen during the DSE 6
   upgrade; run them after the flag is dropped", unless
   `cassandra.internode_compatibility_mode.allow_ddl=true` (A15: DDL on DSE never reaches CC5).
+* **Security fail-fast (decision 2026-09-25, see `../SECURITY.md`):** in `DSE_6` mode the node refuses
+  to start while `system_auth.role_permissions` has a non-empty `restricted` set (DSE `RESTRICT`) or a
+  `rows/…` resource, or a table carries row-level access control settings: ignoring them would grant
+  access. The refusal lists roles and resources; an override property exists, logged at `WARN` on
+  every start. `grantables` (AUTHORIZE FOR) only removes access: one `WARN`.
 * Periodic `WARN` every 10 minutes with the peer list; `compatstatus` completed (refused-request
   counters).
 
@@ -337,7 +342,8 @@ Gate: M4 and M5 green on 6.9.26 with zero failed canary requests.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
-Content: operator runbook (preflight checklist, per-node procedure, rollback, flag drop, error
+Content: operator runbook whose **first section is `SECURITY.md`** (the DSE access controls this
+software ignores, and the fail-fast checks), then the preflight checklist, per-node procedure, rollback, flag drop, error
 texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, the list of guarded
 call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
 Gate: reviewed by the project owner.
@@ -398,6 +404,9 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 2. DS-only read features towards a mixed cluster fail fast in `DSE_6` mode; no silent replica
    exclusion (stage 7).
 3. DDL is refused in `DSE_6` mode, not merely warned about (stage 9).
+3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
+   (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
+   documented in `SECURITY.md` and in the first section of the runbook (stage 12).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
