@@ -372,11 +372,17 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(restart.loadPeers().map(PeerInfo::getPeerAddressAndPort)).containsExactly(address("127.0.0.2", 7000));
         assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
 
-        // the tables hold another identity: same outcome
+        // the tables hold another identity (another node's system keyspace): same outcome, and that node's
+        // truncation records, whose positions refer to its own commit log, are not merged in
         NodesPersistence tables = new NodesPersistence();
-        tables.saveLocal(tables.loadLocal().setHostId(UUID.randomUUID()));
-        assertThat(new CC4UpgradeNodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
+        UUID foreignTable = UUID.randomUUID();
+        TruncationRecord foreignRecord = new TruncationRecord(new CommitLogPosition(1790300000000L, 42), 1790300000123L);
+        tables.saveLocal(tables.loadLocal().setHostId(UUID.randomUUID()).setTruncationRecords(Collections.singletonMap(foreignTable, foreignRecord)));
+        LocalInfo reimported = new CC4UpgradeNodesPersistence().loadLocal();
+        assertThat(reimported.getHostId()).isEqualTo(HOST_6926);
+        assertThat(reimported.getTruncationRecords()).doesNotContainKey(foreignTable);
         assertThat(new NodesPersistence().loadLocal().getHostId()).isEqualTo(HOST_6926);
+        assertThat(new NodesPersistence().loadLocal().getTruncationRecords()).doesNotContainKey(foreignTable);
     }
 
     @Test

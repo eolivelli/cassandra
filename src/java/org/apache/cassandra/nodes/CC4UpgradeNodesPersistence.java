@@ -35,7 +35,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import com.google.common.collect.ImmutableMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -178,11 +177,14 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
     /**
      * On a re-import, a table truncated on this software after the previous import has a record DSE's file does
      * not know: keep, per table, the later of the two records, so that a commit log replay never resurrects
-     * truncated rows.
+     * truncated rows. Records of another host id (a system keyspace restored from another node) are ignored:
+     * their commit log positions refer to that node's segments.
      */
     private static void keepLaterTruncationRecords(LocalInfo migrated, LocalInfo fromTables)
     {
         if (fromTables == null || fromTables.getTruncationRecords().isEmpty())
+            return;
+        if (migrated.getHostId() == null || !migrated.getHostId().equals(fromTables.getHostId()))
             return;
         Map<UUID, TruncationRecord> merged = new HashMap<>(migrated.getTruncationRecords());
         for (Map.Entry<UUID, TruncationRecord> entry : fromTables.getTruncationRecords().entrySet())
@@ -191,7 +193,7 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
             if (fromFile == null || fromFile.truncatedAt < entry.getValue().truncatedAt)
                 merged.put(entry.getKey(), entry.getValue());
         }
-        migrated.setTruncationRecords(ImmutableMap.copyOf(merged));
+        migrated.setTruncationRecords(merged);
     }
 
     /**
