@@ -464,3 +464,16 @@ sstable with SAI components per version, the handshake bytes of both versions ex
 packet captures with a small pcap parser kept under `docs/dse-to-cc5/tools/`, and a DSE 6.8.65
 commit log segment plus hints file with known rows produced by a new lab playbook. Q32 asks the
 collector for the 6.9.26 segment and hints file with the same playbook. No product code changed.
+
+## 2026-09-25 — Stage 1 delivered: the flag
+
+**What happened.** Branch `dse-to-cc5-s1-flag`, pull request #15: `internode_compatibility_mode`
+(`NONE`/`DSE_6`) in the configuration and as a system property, the `DSE_6` requirements (storage mode
+`HCD_1`, `bti` format, Paxos v1, refused otherwise), what it forces (numeric sstable generations, trie
+version `bb`, with a second check after the formats load because the trie version is read once at class
+initialisation), the single gate `isDse6CompatibilityMode()`, and `nodetool compatstatus` with the
+per-peer messaging versions over JMX. Tests: ten configuration tests, two nodetool tests, an in-JVM
+smoke test proving a fresh `DSE_6` node writes `bb` files with numeric generations, the existing
+configuration suites unchanged, and the three in-JVM invariance tests of the ground rules green.
+The smoke test caught an ordering mistake (the trie check ran before the formats were loaded) before
+review did.
