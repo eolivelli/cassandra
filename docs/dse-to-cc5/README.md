@@ -6,6 +6,14 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 Status: **planning, collection round 2 in progress**. No product code has been changed yet on this branch.
 
+## Scope in one sentence
+
+The goal is an in-place, rolling upgrade **directly from DSE 6.8/6.9 to `main-5.0` (HCD 2.0)**, with no
+intermediate version: no HCD 1.2 and nothing else based on Cassandra 4.x in the upgrade path. HCD 1.2
+(4.0 line, branch `origin/hcd-1.2.3`) appears in this project only as a *test stand-in* for a DSE peer in the
+in-JVM harness, because it still speaks the pre-4.0 dialect DSE uses; it is never installed on a cluster
+being upgraded.
+
 ## Why this directory exists
 
 A feasibility study done on 2026-09-22 (`background/feasibility-report-2026-09-22.md`)
