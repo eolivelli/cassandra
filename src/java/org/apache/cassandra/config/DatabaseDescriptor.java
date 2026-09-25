@@ -358,6 +358,8 @@ public class DatabaseDescriptor
 
         applySSTableFormats();
 
+        verifyDse6SSTableFormat();
+
         applySimpleConfig();
 
         applyPartitioner();
@@ -1791,8 +1793,20 @@ public class DatabaseDescriptor
         {
             CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
         }
-        // BtiFormat reads the property once; if it was initialised earlier with another version, the setting above came too late
-        String effective = BtiFormat.getInstance().getLatestVersion().version;
+    }
+
+    /**
+     * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
+     * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} set the property, the
+     * node would write a version DSE cannot read. Refuse rather than write it.
+     */
+    @VisibleForTesting
+    static void verifyDse6SSTableFormat()
+    {
+        if (!internodeCompatibilityMode.isDse6())
+            return;
+        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        String effective = getSelectedSSTableFormat().getLatestVersion().version;
         if (!trieVersion.equals(effective))
             throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires trie index format version %s, but the format " +
                                                            "was already initialised with %s; start with -D%s=%s", trieVersion, effective,

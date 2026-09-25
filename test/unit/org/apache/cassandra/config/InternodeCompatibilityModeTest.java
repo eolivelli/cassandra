@@ -21,6 +21,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -58,7 +59,6 @@ public class InternodeCompatibilityModeTest
     @After
     public void restore()
     {
-        INTERNODE_COMPATIBILITY_MODE.clearValue();
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
     }
@@ -134,16 +134,11 @@ public class InternodeCompatibilityModeTest
     public void dse6RefusesAnotherTrieVersionProperty()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        TRIE_INDEX_FORMAT_VERSION.setString("cc");
-        try
+        try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, "cc"))
         {
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config()))
             .isInstanceOf(ConfigurationException.class)
             .hasMessageContaining("requires trie index format version bb");
-        }
-        finally
-        {
-            TRIE_INDEX_FORMAT_VERSION.setString(trieVersionOfThisJvm);
         }
     }
 
@@ -153,30 +148,34 @@ public class InternodeCompatibilityModeTest
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
         Config config = dse6Config();
         config.uuid_sstable_identifiers_enabled = true;
-        TRIE_INDEX_FORMAT_VERSION.setString(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
-        try
+        try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
         {
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.DSE_6);
+            // forced, not refused
+            assertThat(config.uuid_sstable_identifiers_enabled).isFalse();
+
             if (InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION.equals(trieVersionOfThisJvm))
             {
-                DatabaseDescriptor.applyInternodeCompatibilityMode(config);
-                assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
-                assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.DSE_6);
-                // forced, not refused
-                assertThat(config.uuid_sstable_identifiers_enabled).isFalse();
+                DatabaseDescriptor.verifyDse6SSTableFormat();
             }
             else
             {
-                // the format of this JVM was initialised with another version: the setting comes too late and must say so
-                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+                // the format of this JVM was initialised with another version: the property came too late and the node must say so
+                assertThatThrownBy(DatabaseDescriptor::verifyDse6SSTableFormat)
                 .isInstanceOf(ConfigurationException.class)
                 .hasMessageContaining("already initialised with " + trieVersionOfThisJvm)
                 .hasMessageContaining("-Dcassandra.trie_index_format_version=bb");
             }
         }
-        finally
-        {
-            TRIE_INDEX_FORMAT_VERSION.setString(trieVersionOfThisJvm);
-        }
+    }
+
+    @Test
+    public void formatVerificationIsSilentInNoneMode()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DatabaseDescriptor.verifyDse6SSTableFormat();
     }
 
     @Test
@@ -184,13 +183,15 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
         Config config = dse6Config();
-        INTERNODE_COMPATIBILITY_MODE.setString("NONE");
-        DatabaseDescriptor.applyInternodeCompatibilityMode(config);
-        assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
-        // and the DSE_6 requirements are not enforced when the property says NONE
-        config.paxos_variant = Config.PaxosVariant.v2;
-        DatabaseDescriptor.applyInternodeCompatibilityMode(config);
-        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE, "NONE"))
+        {
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
+            // and the DSE_6 requirements are not enforced when the property says NONE
+            config.paxos_variant = Config.PaxosVariant.v2;
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        }
     }
 
     @Test
@@ -198,10 +199,12 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         Config config = new Config();
-        INTERNODE_COMPATIBILITY_MODE.setString("DSE_6");
-        // the requirements apply to the property route too: storage mode NONE is refused
-        assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessageContaining("requires storage_compatibility_mode HCD_1");
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE, "DSE_6"))
+        {
+            // the requirements apply to the property route too: storage mode NONE is refused
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessageContaining("requires storage_compatibility_mode HCD_1");
+        }
     }
 }
