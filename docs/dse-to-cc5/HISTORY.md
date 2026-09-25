@@ -498,3 +498,13 @@ the DSE files where they are with an import marker instead of renaming the direc
 over the real 6.8.65 and 6.9.26 files (two of my expectations were wrong at first: the 6.9 file comes
 from the two-node run, whose second node listened on another port); the two existing node-file
 suites unchanged. The defect found on 24 September, a start aborted by the empty peers file, is closed.
+
+## 2026-09-25 — Stage 4 delivered: DSE grants and index classes
+
+**What happened.** Branch `dse-to-cc5-s4-auth-index`, pull request #18 (stacked on #17): the
+authorizer skips, and logs once, the permission names and resource types DSE leaves in
+`system_auth` (until now one such row broke every request of the role), the DSE 6.8 SAI class name
+is an alias of ours, and in `DSE_6` mode an index type this software lacks loads as a no-op index.
+Four new tests (one caught the permissions cache masking a revoke in the test itself), the existing
+authorizer and index suites unchanged. Stages 1 to 4 are now up for review as four stacked pull
+requests; stage 5, the mixed-dialect test harness on the HCD 1.2 dtest jar, is next.
