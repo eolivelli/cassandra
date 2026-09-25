@@ -334,6 +334,17 @@ public class Dse6StartupChecksTest
     }
 
     @Test
+    public void dse6FailsOnACommitLogDirectoryItCannotList() throws Exception
+    {
+        dse6();
+        Path notADirectory = Files.write(root.resolve("commitlog-file"), new byte[0]);
+        DatabaseDescriptor.setCommitLogLocation(new File(notADirectory));
+        assertThatThrownBy(() -> StartupChecks.checkDse6Artefacts.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining("Unable to verify commit log segments on disk: cannot list " + notADirectory);
+    }
+
+    @Test
     public void dse6IgnoresSnapshotsAndBackups() throws Exception
     {
         dse6();
@@ -379,8 +390,35 @@ public class Dse6StartupChecksTest
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
         .hasMessageContaining("internode_compatibility_mode is NONE but the DSE 6 upgrade marker")
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME)
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present: DSE 6 peers may still be in the cluster")
         .hasMessageContaining("ignore_dse_peers=true");
+    }
+
+    @Test
+    public void noneIsRefusedWhenTheMarkerCannotBeChecked() throws Exception
+    {
+        none();
+        // the metadata "directory" is a regular file: whether the marker exists cannot be determined
+        Path notADirectory = Files.write(root.resolve("metadata-file"), new byte[0]);
+        DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
+        assertThat(DseUpgradeMarker.exists()).isTrue();
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " may be present (its presence cannot be checked)");
+    }
+
+    @Test
+    public void aMarkerThatFailsAfterCreationIsRemoved() throws Exception
+    {
+        IOException failure = new IOException("disk full");
+        assertThatThrownBy(() -> DseUpgradeMarker.writeIfAbsent("partial", (channel, bytes) -> {
+            channel.write(bytes);
+            throw failure;
+        })).isSameAs(failure);
+        assertThat(Files.notExists(DseUpgradeMarker.path())).isTrue();
+        // and the next attempt creates it
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        assertThat(DseUpgradeMarker.exists()).isTrue();
     }
 
     @Test
@@ -395,7 +433,7 @@ public class Dse6StartupChecksTest
             List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
             assertThat(warnings).hasSize(1);
             assertThat(warnings.get(0)).contains("The DSE 6 upgrade marker")
-                                       .contains("is present but ignored")
+                                       .contains("is present (or its presence cannot be checked) but ignored")
                                        .contains(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true");
         }
 

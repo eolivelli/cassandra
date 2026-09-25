@@ -25,6 +25,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.FBUtilities;
@@ -71,11 +73,28 @@ public final class DseUpgradeMarker
      */
     public static boolean writeIfAbsent() throws IOException
     {
-        Path path = path();
-        Files.createDirectories(path.getParent());
         String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
                          FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
                          "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
+        return writeIfAbsent(content, (channel, bytes) -> {
+            while (bytes.hasRemaining())
+                channel.write(bytes);
+            SyncUtil.force(channel, true);
+        });
+    }
+
+    /** Writes the content of a newly created marker and forces it to disk. */
+    @VisibleForTesting
+    interface ContentWriter
+    {
+        void write(FileChannel channel, ByteBuffer content) throws IOException;
+    }
+
+    @VisibleForTesting
+    static boolean writeIfAbsent(String content, ContentWriter writer) throws IOException
+    {
+        Path path = path();
+        Files.createDirectories(path.getParent());
         FileChannel channel;
         try
         {
@@ -88,10 +107,7 @@ public final class DseUpgradeMarker
 
         try (FileChannel created = channel)
         {
-            ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
-            while (bytes.hasRemaining())
-                created.write(bytes);
-            SyncUtil.force(created, true);
+            writer.write(created, ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8)));
         }
         catch (IOException | RuntimeException | Error e)
         {

@@ -872,16 +872,19 @@ public class StartupChecks
                 return;
             if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
-                logger.warn("The DSE 6 upgrade marker {} is present but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
+                logger.warn("The DSE 6 upgrade marker {} is present (or its presence cannot be checked) but ignored ({}=true); " +
+                            "DSE 6 peers, if any, will be unreachable",
                             DseUpgradeMarker.path(), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
                 return;
             }
+            // exists() counts a marker whose presence cannot be checked as present; say so rather than claim it is there
+            String presence = Files.exists(DseUpgradeMarker.path()) ? "is present" : "may be present (its presence cannot be checked)";
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       String.format("internode_compatibility_mode is NONE but the DSE 6 upgrade marker %s is present: " +
+                                       String.format("internode_compatibility_mode is NONE but the DSE 6 upgrade marker %s %s: " +
                                                      "DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or, " +
                                                      "once every node runs this software, delete the marker (the upgrade automation does it " +
                                                      "in its drop-compat step) or start with -D%s=true",
-                                                     DseUpgradeMarker.path(), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+                                                     DseUpgradeMarker.path(), presence, CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
         }
     };
 
