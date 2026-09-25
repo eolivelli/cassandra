@@ -1,0 +1,138 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.db.commitlog;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.io.util.File;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * When {@link CommitLog#moveAsideReplayedDseSegment} renames a replayed segment: only in {@code DSE_6} mode, only a
+ * DSE segment (version 680), only when mutations of unknown tables were skipped and none failed. A failed rename
+ * leaves the segment to the usual handling instead of stopping the node. The replay of the real fixture segment
+ * through the start-up path is in {@code DseCommitLogReplayTest}.
+ */
+public class DseReplayedSegmentTest
+{
+    private static final String DSE_SEGMENT = "CommitLog-680-1790248906231.log";
+    private static final String OWN_SEGMENT = "CommitLog-7-1790248906232.log";
+    private static final byte[] CONTENT = "segment".getBytes(StandardCharsets.UTF_8);
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    private InternodeCompatibilityMode previous;
+    private Path dir;
+
+    @BeforeClass
+    public static void initialize()
+    {
+        DatabaseDescriptor.daemonInitialization();
+    }
+
+    @Before
+    public void setUp() throws IOException
+    {
+        previous = DatabaseDescriptor.getInternodeCompatibilityMode();
+        dir = folder.newFolder().toPath();
+    }
+
+    @After
+    public void tearDown()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+    }
+
+    @Test
+    public void dse6ModeMovesAsideADseSegmentWithSkippedMutations() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path segment = segment(DSE_SEGMENT);
+
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, false)).isTrue();
+
+        assertThat(Files.exists(segment)).isFalse();
+        Path moved = dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
+        assertThat(Files.readAllBytes(moved)).isEqualTo(CONTENT);
+        assertThat(CommitLogDescriptor.isValid(moved.getFileName().toString())).as("no longer a segment to replay").isFalse();
+    }
+
+    @Test
+    public void noneModeNeverMovesASegment() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        assertKept(DSE_SEGMENT, true, false);
+    }
+
+    @Test
+    public void dse6ModeKeepsItsOwnSegments() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertKept(OWN_SEGMENT, true, false);
+    }
+
+    @Test
+    public void dse6ModeKeepsADseSegmentWithFailedMutations() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertKept(DSE_SEGMENT, true, true);
+    }
+
+    @Test
+    public void dse6ModeLeavesAFullyReplayedDseSegmentToTheUsualHandling() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertKept(DSE_SEGMENT, false, false);
+    }
+
+    @Test
+    public void aFailedRenameFallsBackToKeepingTheSegment() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        // a non-empty directory where the renamed file would go makes the rename fail
+        Path blocker = Files.createDirectories(dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
+        Files.write(blocker.resolve("x"), CONTENT);
+
+        assertKept(DSE_SEGMENT, true, false);
+    }
+
+    private void assertKept(String name, boolean hasInvalidMutations, boolean hasFailedMutations) throws IOException
+    {
+        Path segment = segment(name);
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasInvalidMutations, hasFailedMutations)).isFalse();
+        assertThat(Files.readAllBytes(segment)).isEqualTo(CONTENT);
+    }
+
+    private Path segment(String name) throws IOException
+    {
+        return Files.write(dir.resolve(name), CONTENT);
+    }
+}

@@ -22,6 +22,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -75,12 +77,58 @@ final class HintsCatalog
                      .filter(Optional::isPresent)
                      .map(Optional::get)
                      .collect(groupingBy(h -> h.hostId));
+            if (DatabaseDescriptor.isDse6CompatibilityMode())
+                warnAboutDseHintsFiles(hintsDirectory);
             return new HintsCatalog(hintsDirectory, writerParams, stores);
         }
         catch (IOException e)
         {
             throw new FSReadError(e, hintsDirectory);
         }
+    }
+
+    /** The name DataStax Enterprise 6 gives its hints files: {@code <host id>-<timestamp>-v<version>.hints}. */
+    static final Pattern DSE_HINTS_FILE_NAME =
+        Pattern.compile("^[a-fA-F0-9]{8}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{12}\\-\\d+\\-v\\d+\\.hints$");
+
+    /** The DSE 6 hints files in the directory, sorted by name; empty when there are none. */
+    static List<Path> dseHintsFiles(File hintsDirectory) throws IOException
+    {
+        try (Stream<Path> list = Files.list(hintsDirectory.toPath()))
+        {
+            return list.filter(p -> DSE_HINTS_FILE_NAME.matcher(p.getFileName().toString()).matches())
+                       .sorted()
+                       .collect(Collectors.toList());
+        }
+    }
+
+    /**
+     * DSE 6 hints files carry DSE's own descriptor (version field -1) and a name {@link HintsDescriptor#isHintFileName}
+     * does not match, so this software never opens, delivers or moves them aside, as HCD 1.2 before it. On a node
+     * upgraded in place from DSE (see {@code internode_compatibility_mode: DSE_6}) the operator must know that the
+     * hints DSE had not delivered stay pending: they are delivered only if the node is rolled back to DSE, and
+     * otherwise the target replicas need a repair once the compatibility mode is dropped. One WARN per load, listing
+     * the files; a failure to list them is logged and does not stop the node.
+     */
+    private static void warnAboutDseHintsFiles(File hintsDirectory)
+    {
+        List<Path> files;
+        try
+        {
+            files = dseHintsFiles(hintsDirectory);
+        }
+        catch (IOException e)
+        {
+            logger.warn("Unable to look for hints files written by DataStax Enterprise 6 in {}", hintsDirectory, e);
+            return;
+        }
+        if (files.isEmpty())
+            return;
+        logger.warn("{} hints file(s) written by DataStax Enterprise 6 in its own format are left in place unread: {}. " +
+                    "This software cannot deliver the hints they hold; they are delivered only if this node is rolled back " +
+                    "to DSE. Otherwise run a repair of the affected tables once internode_compatibility_mode is dropped. " +
+                    "Before upgrading a node, let DSE deliver its pending hints (every peer up, no DSE hints file left).",
+                    files.size(), files);
     }
 
     Stream<HintsStore> stores()

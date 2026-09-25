@@ -318,6 +318,44 @@ Content:
 Tests: the two fixture tests plus a directory-content assertion test.
 Gate: green; the lab rollback rehearsal (stage 11) uses exactly this list.
 
+Outcome (delivered, PR "stage 10"):
+* Commit log: version 680 replays with no product change, in `DSE_6` and with the default modes
+  alike. Besides the user tables, a DSE segment writes only node-local statistics
+  (`system.size_estimates`, `sstable_activity`, `compaction_history`, `"IndexInfo"`) and the schema rows
+  DSE already has; mutations of DSE-only tables (`system_distributed.nodesync_status`, …) are skipped as
+  unknown tables. Because of them the replayer would keep the DSE segment and replay it at every
+  start, bringing back rows whose deletion was purged since (gc_grace), in `DSE_6` and still after the
+  flag drop; in `DSE_6` mode this software therefore renames a fully replayed DSE segment
+  `*.log.replayed` (a `WARN` says so, and how to undo it), proven by a deletion whose tombstone was
+  purged (checked on disk) surviving a restart. `drop-compat.yml` (stage 11) deletes the `.replayed`
+  file, which would otherwise stay in `commitlog/` for good. Truncation records imported from DSE's
+  `nodes/local` suppressing replay, and `system_auth` rows on a real node, are left to the lab (M3).
+* Hints: DSE's `<host id>-<ts>-v<n>.hints` files (descriptor version -1) are never opened, delivered or
+  renamed, as in HCD 1.2; in `DSE_6` the hints catalog lists them in one `WARN` at start. Decision:
+  no delivery. Their writes reach the replicas only by a rollback to DSE or, after the flag drop, by
+  repair. Stage 11 adds a preflight gate (no `*-v*.hints` left in `hints/` after DSE's drain, every
+  peer up before a node is switched) and `drop-compat.yml` refuses to run while any DSE hints file
+  remains on a node, and deletes `commitlog/CommitLog-680-*.log.replayed`.
+* The cleanup list proven by `Dse6RollbackArtefactsTest` (drained, stopped node; every configured
+  directory walked), which `rollback-node.yml` must follow (stage 11 changes the playbook):
+
+  | path | after `DSE_6` | rollback |
+  |---|---|---|
+  | data directories | only trie `bb` components, numeric generations, every keyspace | keep |
+  | `data/system/_paxos_repair_state/` | CC5's paxos repair state (`ballot.meta`) | delete (new; not a DSE directory) |
+  | `commitlog/CommitLog-7-*.log` | CC5 segments (4.0 layout) | delete (already done) |
+  | `commitlog/CommitLog-680-*.log.replayed` | a DSE segment replayed and moved aside | delete (new: the playbook's `CommitLog-*.log` pattern misses it; its rows are flushed) |
+  | `hints/*-2.hints`, `*-2.crc32`, `*-2-Statistics.hints` | CC5 hints | delete (new; DSE would ignore them with a `WARN`, A06.06); their writes reach the replicas only by a repair once the cluster runs one product again (repair is refused while mixed) |
+  | `hints/*-v*.hints` and companions | DSE's own, undelivered | keep |
+  | `saved_caches/*` | not observed: a forced save writes nothing for trie tables; any file there is CC5's | delete (new) |
+  | `data/system*/*/snapshots/upgrade-*` | snapshot of the local system keyspaces taken by the first start (`snapshotOnVersionChange`; not taken by the in-JVM harness, which the test states) | keep: the restore point of the system tables |
+  | `metadata/nodes/local`, `peers` | byte-for-byte unchanged | keep |
+  | `metadata/nodes/.imported-by-cc5-*` | stage 3 import marker | delete (new): a later upgrade of the node must import the files DSE kept updating |
+  | `metadata/dse-upgrade-in-progress` | stage 2 marker | keep while the cluster is mixed; the drop-compat step deletes it |
+
+  The content of the system tables and of `system_schema` written by CC5 is not visible to a
+  directory walk; the M5 rehearsal checks it.
+
 ### Stage 11 — Lab milestones M2–M5 and the automation (5 days + lab time) — WP10 level 3, WP11
 
 Content (lab repository, submodule pointer moves with each step):

@@ -18,6 +18,7 @@
 package org.apache.cassandra.db.commitlog;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.FileStore;
 import java.util.ArrayList;
@@ -83,6 +84,9 @@ public class CommitLog implements CommitLogMBean
 {
     private static final Logger logger = LoggerFactory.getLogger(CommitLog.class);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 10, TimeUnit.SECONDS);
+
+    /** Suffix of a DSE 6 commit log segment this software replayed and moved aside (see {@link #moveAsideReplayedDseSegment}). */
+    public static final String REPLAYED_DSE_SEGMENT_SUFFIX = ".replayed";
 
     public static final CommitLog instance = CommitLog.construct();
 
@@ -276,11 +280,51 @@ public class CommitLog implements CommitLogMBean
 
             for (File f : files)
             {
-                segmentManager.handleReplayedSegment(f, segmentsWithInvalidMutations.contains(f.name()), segmentsWithFailedMutations.contains(f.name()));
+                boolean hasInvalidMutations = segmentsWithInvalidMutations.contains(f.name());
+                boolean hasFailedMutations = segmentsWithFailedMutations.contains(f.name());
+                if (moveAsideReplayedDseSegment(f, hasInvalidMutations, hasFailedMutations))
+                    continue;
+                segmentManager.handleReplayedSegment(f, hasInvalidMutations, hasFailedMutations);
             }
         }
 
         return replayedKeyspaces;
+    }
+
+    /**
+     * A segment written by DataStax Enterprise 6 (version {@link CommitLogDescriptor#VERSION_DSE_68}) always holds
+     * mutations of tables that exist only in DSE (NodeSync's status table, for instance). They are skipped as unknown
+     * tables, and a segment with skipped mutations is normally kept so that it can be replayed once the table exists:
+     * a DSE segment would then be replayed again at every start, re-applying rows a later deletion removed once its
+     * tombstone is purged. In {@code internode_compatibility_mode: DSE_6}, a DSE segment whose every known mutation
+     * was replayed is renamed with {@link #REPLAYED_DSE_SEGMENT_SUFFIX} instead: no longer replayed by this software,
+     * kept for inspection, and removed by a rollback to DSE like the other segments. A segment with failed mutations,
+     * or one this software wrote, is left to the usual handling.
+     *
+     * @return true if the segment was moved aside
+     */
+    @VisibleForTesting
+    static boolean moveAsideReplayedDseSegment(File segment, boolean hasInvalidMutations, boolean hasFailedMutations)
+    {
+        if (!DatabaseDescriptor.isDse6CompatibilityMode() || !hasInvalidMutations || hasFailedMutations)
+            return false;
+        if (CommitLogDescriptor.fromFileName(segment.name()).version != CommitLogDescriptor.VERSION_DSE_68)
+            return false;
+        File target = new File(segment.parent(), segment.name() + REPLAYED_DSE_SEGMENT_SUFFIX);
+        try
+        {
+            segment.move(target);
+        }
+        catch (FSWriteError | UncheckedIOException e)
+        {
+            logger.warn("Unable to move the replayed DSE commit log segment {} aside; it will be replayed again at the next start", segment, e);
+            return false;
+        }
+        logger.warn("Commit log segment {} was written by DataStax Enterprise 6 and replayed; its mutations of tables unknown to this " +
+                    "software (DSE-only tables, listed by the \"Skipped ... mutations from unknown\" lines above) were skipped. " +
+                    "Renamed to {} so that it is not replayed again; remove the {} suffix to replay it at the next start.",
+                    segment, target.name(), REPLAYED_DSE_SEGMENT_SUFFIX);
+        return true;
     }
 
     /**
