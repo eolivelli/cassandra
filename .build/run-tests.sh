@@ -31,7 +31,7 @@ set -o pipefail
 [ "x${DIST_DIR}" != "x" ] || DIST_DIR="${CASSANDRA_DIR}/build"
 
 # target types
-TARGET_TYPES="build_dtest_jars stress-test fqltool-test microbench microbench-test test-burn long-test cqlsh-test simulator-dtest test test-cdc test-compression test-oa test-system-keyspace-directory test-latest jvm-dtest jvm-dtest-upgrade jvm-dtest-novnode jvm-dtest-upgrade-novnode"
+TARGET_TYPES="build_dtest_jars stress-test fqltool-test microbench microbench-test test-burn long-test cqlsh-test simulator-dtest test test-cdc test-compression test-oa test-system-keyspace-directory test-latest jvm-dtest jvm-dtest-upgrade jvm-dtest-novnode jvm-dtest-upgrade-novnode jvm-dtest-dse"
 
 # pre-conditions
 command -v ant >/dev/null 2>&1 || { error 1 "ant needs to be installed"; }
@@ -382,15 +382,21 @@ _main() {
     "jvm-dtest" | "jvm-dtest-novnode")
       [ "jvm-dtest-novnode" == "${target}" ] || ANT_TEST_OPTS="${ANT_TEST_OPTS} -Dcassandra.dtest.num_tokens=16"
       if [[ -z "${test_name_regexp}" ]] ; then
-        test_name_regexp=$( _list_tests "distributed" | grep -v "upgrade" | _split_tests "${split_chunk}")
+        # the DSE 6 compatibility tests need the HCD 1.2 dtest jar and their own JVM arguments: target type jvm-dtest-dse
+        test_name_regexp=$( _list_tests "distributed" | grep -v "upgrade" | grep -v "/dsecompat/" | _split_tests "${split_chunk}")
         if [[ -z "${test_name_regexp}" ]]; then
           [[ "${split_chunk}" =~ ^[0-9]+/[0-9]+$ ]] || { error 1 "No tests match ${test_name_regexp}"; }
           # something has to run in the split to generate a junit xml result
           echo "Hacking jvm-dtest to run only first test found as no tests in split ${split_chunk} were found"
-          test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | sed -n 1p)"
+          test_name_regexp="$( _list_tests "distributed"  | grep -v "upgrade" | grep -v "/dsecompat/" | sed -n 1p)"
         fi
       fi
       _run_testlist "distributed" "testclasslist" "${test_name_regexp}" "" "$(_timeout_for 'test.distributed.timeout')" "${repeat_count}"
+      ;;
+    "jvm-dtest-dse")
+      # needs build/dtest-4.0.11.0.jar from test/bin/build-hcd12-dtest-jar.sh, the target fails without it;
+      # -t takes a simple class name (a file name pattern under dsecompat/, without .java)
+      ant test-jvm-dtest-dse ${ANT_TEST_OPTS} ${test_name_regexp:+-Dtest.name=${test_name_regexp}} || echo "failed ${target}"
       ;;
     "build_dtest_jars")
       _build_all_dtest_jars
