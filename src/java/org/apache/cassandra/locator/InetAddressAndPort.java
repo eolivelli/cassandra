@@ -37,6 +37,7 @@ import com.google.common.net.HostAndPort;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -346,6 +347,8 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
         {
             if (version < MessagingService.VERSION_40)
             {
+                if (!DseCompat.enabled())
+                    throw new AssertionError("pre-4.0 serialization version " + version);
                 // the pre-4.0 layout, address only: DSE 6 compatibility mode (handshake and 3.0.14-dialect messages)
                 out.writeByte(address.length);
                 out.write(address);
@@ -365,6 +368,8 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
                 case 4:
                 case 16:
                 {
+                    if (!DseCompat.enabled())
+                        throw new AssertionError("pre-4.0 serialization size " + size);
                     byte[] bytes = new byte[size];
                     in.readFully(bytes, 0, bytes.length);
                     return getByAddress(bytes);
@@ -391,7 +396,7 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
         public InetAddressAndPort extract(ByteBuffer buf, int position) throws IOException
         {
             int size = buf.get(position++) & 0xFF;
-            if (size == 4 || size == 16)
+            if ((size == 4 || size == 16) && DseCompat.enabled())
             {
                 // pre-4.0 layout, address only (DSE 6 compatibility mode)
                 byte[] bytes = new byte[size];
@@ -417,7 +422,9 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
 
         public long serializedSize(InetSocketAddress from, int version)
         {
-            int portBytes = version >= MessagingService.VERSION_40 ? 2 : 0; // pre-4.0: address only
+            if (version < MessagingService.VERSION_40 && !DseCompat.enabled())
+                throw new AssertionError("pre-4.0 serialization version " + version);
+            int portBytes = version >= MessagingService.VERSION_40 ? 2 : 0; // pre-4.0 (DSE 6 compatibility mode): address only
             if (from.getAddress() instanceof Inet4Address)
                 return 1 + 4 + portBytes;
             assert from.getAddress() instanceof Inet6Address;

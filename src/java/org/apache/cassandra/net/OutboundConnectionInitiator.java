@@ -71,8 +71,9 @@ import static org.apache.cassandra.net.InternodeConnectionUtils.SSL_HANDLER_NAME
 import static org.apache.cassandra.net.InternodeConnectionUtils.certificates;
 import static org.apache.cassandra.net.HandshakeProtocol.*;
 import static org.apache.cassandra.net.ConnectionType.STREAMING;
-import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.incompatible;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
+import static org.apache.cassandra.net.MessagingService.VERSION_50;
+import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.incompatible;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.messagingSuccess;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.retry;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.streamingSuccess;
@@ -98,8 +99,10 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
     private final SslFallbackConnectionType sslConnectionType;
     private final OutboundConnectionSettings settings;
     /**
-     * The version we request in the first message. Below 4.0 (DSE 6 compatibility mode, a peer known to speak the
-     * 3.0.14 dialect) the first message is the pre-4.0 one and the handshake has three messages.
+     * The version we request. Only DSE 6 compatibility mode puts it on the wire: below 4.0 (a peer known to speak the
+     * 3.0.14 dialect) the first message is the pre-4.0 one and the handshake has three messages; otherwise it goes,
+     * raised to at least 13 ({@code VERSION_50}, since DSE echoes 12), in the legacy version byte of the 4.0-style
+     * first message. With {@code NONE} that byte keeps carrying {@code acceptVersions.min}.
      */
     private final int requestMessagingVersion;
     private final Promise<Result<SuccessType>> resultPromise;
@@ -322,9 +325,24 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
         @Override
         public void channelActive(final ChannelHandlerContext ctx) throws Exception
         {
-            Initiate msg = requestMessagingVersion < VERSION_40 && type.isMessaging()
-                           ? new Initiate(requestMessagingVersion, null, type, settings.framing, settings.from) // pre-4.0 first message (DSE 6 compatibility mode)
-                           : new Initiate(settings.acceptVersions, type, settings.framing, settings.from);
+            Initiate msg;
+            if (DseCompat.enabled() && requestMessagingVersion < VERSION_40 && type.isMessaging())
+            {
+                // DSE 6 compatibility mode, a peer known to speak the 3.0.14 dialect: the 8-byte pre-4.0 first message
+                msg = new Initiate(requestMessagingVersion, null, type, settings.framing, settings.from);
+            }
+            else if (DseCompat.enabled() && requestMessagingVersion >= VERSION_40)
+            {
+                // DSE 6 compatibility mode: the 4.0-style first message with the requested version (the current version
+                // for an unknown peer) in the legacy version byte, which DSE answers with its own version (relative << 8)
+                // so that we reconnect in the dialect (A19 Q19.01); 4.0+ peers only check that byte is 4.0 or later.
+                // Never 12 there: DSE would echo a 4-byte 12, which cannot be told from the start of a 12-byte Accept
+                msg = new Initiate(Math.max(requestMessagingVersion, VERSION_50), settings.acceptVersions, type, settings.framing, settings.from);
+            }
+            else
+            {
+                msg = new Initiate(settings.acceptVersions, type, settings.framing, settings.from);
+            }
             logger.trace("starting handshake with peer {}, msg = {}", settings.connectToId(), msg);
 
             AsyncChannelPromise.writeAndFlush(ctx, msg.encode(),
@@ -366,27 +384,39 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                 logger.debug("Summary of messaging versions while connecting to {} " +
                              "peer messaging version {} request messaging version {} " +
                              "max accept version {} min accept version {}",
-                             settings.connectTo, peerMessagingVersion, settings.acceptVersions.max,
+                             settings.connectTo, peerMessagingVersion, requestMessagingVersion,
                              settings.acceptVersions.max, settings.acceptVersions.min);
 
                 FrameEncoder frameEncoder = null;
                 Result<SuccessType> result;
 
-                if (useMessagingVersion == 0)
+                assert useMessagingVersion > 0 || DseCompat.enabled();
+                if (useMessagingVersion == 0 && DseCompat.enabled())
                 {
-                    // a pre-4.0 reply (DSE 6 compatibility mode): 4 bytes carrying the peer's version, or the dialect a
-                    // DSE version maps to. If it is what we requested with a pre-4.0 first message, the connection is
-                    // established at that version once we send the third message; otherwise we reconnect at the dialect
-                    // (our 4.0-style first message was answered by a pre-4.0 peer, design §3.2) or give up.
-                    assert type.isMessaging();
-                    if (requestMessagingVersion < VERSION_40 && peerMessagingVersion == requestMessagingVersion)
+                    // a pre-4.0 reply (only decoded in DSE 6 compatibility mode): 4 bytes carrying the peer's version, or
+                    // the dialect a DSE version (relative << 8) maps to.
+                    if (!type.isMessaging())
                     {
-                        // pre-4.0 peers never CRC their frames: legacy encoders for CRC and UNPROTECTED alike
-                        frameEncoder = settings.framing == OutboundConnectionSettings.Framing.LZ4 ? FrameEncoderLegacyLZ4.instance : FrameEncoderLegacy.instance;
-                        result = (Result<SuccessType>) messagingSuccess(ctx.channel(), requestMessagingVersion, frameEncoder.allocator());
-                        ConfirmOutboundPre40 confirm = new ConfirmOutboundPre40(requestMessagingVersion, settings.from);
-                        logger.trace("sending third handshake message to peer {}, msg = {}", settings.connectTo, confirm);
-                        AsyncChannelPromise.writeAndFlush(ctx, confirm.encode());
+                        // streaming with a pre-4.0 peer is not supported
+                        result = incompatible(-1, peerMessagingVersion);
+                    }
+                    else if (requestMessagingVersion < VERSION_40)
+                    {
+                        // we sent the pre-4.0 first message: the peer must answer with the version we requested, and we
+                        // conclude with the third message; any other answer is final (never retried, so no ping-pong)
+                        if (peerMessagingVersion == requestMessagingVersion)
+                        {
+                            // pre-4.0 peers never CRC their frames: legacy encoders for CRC and UNPROTECTED alike
+                            frameEncoder = settings.framing == OutboundConnectionSettings.Framing.LZ4 ? FrameEncoderLegacyLZ4.instance : FrameEncoderLegacy.instance;
+                            result = (Result<SuccessType>) messagingSuccess(ctx.channel(), requestMessagingVersion, frameEncoder.allocator());
+                            ConfirmOutboundPre40 confirm = new ConfirmOutboundPre40(requestMessagingVersion, settings.from);
+                            logger.trace("sending third handshake message to peer {}, msg = {}", settings.connectTo, confirm);
+                            AsyncChannelPromise.writeAndFlush(ctx, confirm.encode());
+                        }
+                        else
+                        {
+                            result = incompatible(-1, peerMessagingVersion);
+                        }
                     }
                     else if (peerMessagingVersion < DseCompat.OLDEST_PRE40_VERSION)
                     {
@@ -394,7 +424,9 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                     }
                     else
                     {
-                        result = retry(peerMessagingVersion);
+                        // our 4.0-style first message was answered by a pre-4.0 peer (design §3.2): reconnect with the
+                        // pre-4.0 first message in the only dialect we speak with such peers
+                        result = retry(DseCompat.DSE_DIALECT);
                     }
                 }
                 else if (useMessagingVersion < settings.acceptVersions.min || useMessagingVersion > settings.acceptVersions.max)

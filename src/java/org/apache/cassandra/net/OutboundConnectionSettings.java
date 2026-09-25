@@ -443,6 +443,21 @@ public class OutboundConnectionSettings
                                         : MessagingService.accept_messaging;
     }
 
+    /**
+     * DSE 6 compatibility mode: when the cluster still uses the legacy {@code ssl_storage_port} (this node enables
+     * {@code legacy_ssl_storage_port_enabled}, mirroring the DSE setting), a peer speaking the pre-4.0 dialect is
+     * reached with TLS on that port, as HCD 1.2 does; otherwise DSE 6.9.7+ accepts optional TLS on {@code storage_port}
+     * (design WP2 §6). Returns these settings unchanged in every other case, including mode {@code NONE}.
+     */
+    public OutboundConnectionSettings withLegacyPortIfNecessary(int messagingVersion)
+    {
+        if (!DseCompat.enabled() || messagingVersion >= MessagingService.VERSION_40
+            || encryption == null || !encryption.legacy_ssl_storage_port_enabled)
+            return this;
+
+        return withConnectTo(connectTo().withPort(DatabaseDescriptor.getSSLStoragePort()));
+    }
+
     public InetAddressAndPort connectTo()
     {
         InetAddressAndPort connectTo = this.connectTo;
