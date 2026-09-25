@@ -42,6 +42,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
@@ -64,6 +65,12 @@ import org.msgpack.jackson.dataformat.MessagePackFactory;
  * {@code {metadata_dir}/nodes/local} and {@code {metadata_dir}/nodes/peers}.
  * During a CC4-to-CC5 upgrade, this reader provides a migration path
  * by reading those files and producing CC5-compatible objects.
+ *
+ * DSE 6.8 and 6.9 write the same two files with the same encoding but partly different keys: plain
+ * addresses ({@code broadcast_address}, {@code listen_address}, {@code native_transport_address},
+ * {@code rpc_address}, {@code peer}, {@code preferred_ip}) with the ports in their own keys
+ * ({@code storage_port}, {@code native_transport_port}), and a 6.9 node without peers writes an empty map
+ * instead of an empty array. Both layouts are read; the DSE keys never occur in a CC4 file.
  */
 final class CC4NodesFileReader
 {
@@ -128,6 +135,32 @@ final class CC4NodesFileReader
     }
 
     /**
+     * Reads only the host id of {@code nodes/local}, without the transaction recovery of
+     * {@link #tryReadLocalInfo()}: used to check the import marker against the files it covers.
+     *
+     * @return the host id, or null if the nodes directory, the local file or its host id is absent
+     * @throws RuntimeException if the local file exists but cannot be read or parsed
+     */
+    static UUID readLocalHostId()
+    {
+        Path nodesDir = getCC4NodesDirectory();
+        if (nodesDir == null)
+            return null;
+        Path localPath = nodesDir.resolve("local");
+        if (!Files.exists(localPath))
+            return null;
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
+        {
+            CC4LocalInfo cc4Local = createCC4ObjectMapper().readerFor(CC4LocalInfo.class).readValue(in);
+            return cc4Local.hostId;
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Failed to read the host id from CC4 local metadata " + localPath, e);
+        }
+    }
+
+    /**
      * Try to read peer info from CC4's file-based store.
      *
      * @return a stream of CC5 {@link PeerInfo} objects, or an empty stream if the CC4 nodes directory or peers file doesn't exist
@@ -185,7 +218,10 @@ final class CC4NodesFileReader
 
     /**
      * Renames the CC4 nodes directory to {@code nodes.migrated} so subsequent restarts
-     * do not attempt migration again.
+     * do not attempt migration again. In {@code internode_compatibility_mode: DSE_6} the directory is left
+     * in place instead: a node rolled back to DSE restarts from these files (the import is then recorded by
+     * the marker of {@link CC4UpgradeNodesPersistence}). Its only caller already skips it in that mode; the check
+     * is a defensive guard for any future caller.
      */
     static void archiveCC4NodesDirectory()
     {
@@ -302,8 +338,8 @@ final class CC4NodesFileReader
             info.setTokens(cc4.tokens);
         if (cc4.nativeTransportAddressAndPort != null)
             info.setNativeTransportAddressAndPort(cc4.nativeTransportAddressAndPort);
-        else if (cc4.nativeTransportAddress != null)
-            info.setNativeTransportAddressAndPort(withPort(cc4.nativeTransportAddress, cc4.nativeTransportPort, DatabaseDescriptor.getNativeTransportPort()));
+        else if (cc4.nativeTransportAddress != null || cc4.rpcAddress != null)
+            info.setNativeTransportAddressAndPort(dseNativeAddress(cc4.nativeTransportAddress, cc4.rpcAddress, cc4.nativeTransportPort));
 
         // LocalInfo-specific fields
         if (cc4.broadcastAddressAndPort != null)
@@ -374,14 +410,14 @@ final class CC4NodesFileReader
             info.setTokens(cc4.tokens);
         if (cc4.nativeTransportAddressAndPort != null)
             info.setNativeTransportAddressAndPort(cc4.nativeTransportAddressAndPort);
-        else if (cc4.nativeTransportAddress != null)
-            info.setNativeTransportAddressAndPort(withPort(cc4.nativeTransportAddress, cc4.nativeTransportPort, DatabaseDescriptor.getNativeTransportPort()));
+        else if (cc4.nativeTransportAddress != null || cc4.rpcAddress != null)
+            info.setNativeTransportAddressAndPort(dseNativeAddress(cc4.nativeTransportAddress, cc4.rpcAddress, cc4.nativeTransportPort));
 
         // PeerInfo-specific fields
         if (cc4.peer != null)
-            info.setPeerAddressAndPort(cc4.peer);
+            info.setPeerAddressAndPort(cc4.isDseLayout() ? withPort(cc4.peer.getAddress(), cc4.storagePort, DatabaseDescriptor.getStoragePort()) : cc4.peer);
         if (cc4.preferred != null)
-            info.setPreferredAddressAndPort(cc4.preferred);
+            info.setPreferredAddressAndPort(cc4.isDseLayout() ? withPort(cc4.preferred.getAddress(), cc4.storagePort, DatabaseDescriptor.getStoragePort()) : cc4.preferred);
 
         return info;
     }
@@ -397,6 +433,17 @@ final class CC4NodesFileReader
     private static InetAddressAndPort withPort(InetAddress address, Integer port, int defaultPort)
     {
         return InetAddressAndPort.getByAddressOverrideDefaults(address, port != null ? port : defaultPort);
+    }
+
+    /**
+     * The native transport address of a DSE entry: {@code native_transport_address}, else the deprecated
+     * {@code rpc_address} DSE writes next to it (A17, A28), with {@code native_transport_port} or the configured
+     * native port.
+     */
+    private static InetAddressAndPort dseNativeAddress(InetAddress nativeTransportAddress, InetAddress rpcAddress, Integer nativeTransportPort)
+    {
+        InetAddress address = nativeTransportAddress != null ? nativeTransportAddress : rpcAddress;
+        return withPort(address, nativeTransportPort, DatabaseDescriptor.getNativeTransportPort());
     }
 
     // ---- CC4 deserialization target classes ----
@@ -422,9 +469,15 @@ final class CC4NodesFileReader
         InetAddressAndPort broadcastAddressAndPort;
         @JsonProperty("listen_address_and_port")
         InetAddressAndPort listenAddressAndPort;
-        // DSE 6 keys (A17, A25, A28): plain addresses, ports in their own keys
+        // DSE 6 keys (A17, A25, A28): plain addresses, ports in their own keys.
+        // DSE keys deliberately ignored (recomputed at startup, DSE-only, or without a CC5 counterpart):
+        // key, native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version, graph, server_id,
+        // workload, workloads, cql_version, gossip_generation, native_protocol_version,
+        // last_nodesync_checkpoint_time. rpc_address is read only as the last fallback for the native address.
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
+        @JsonProperty("rpc_address")
+        InetAddress rpcAddress;
         @JsonProperty("native_transport_port")
         Integer nativeTransportPort;
         @JsonProperty("broadcast_address")
@@ -460,11 +513,17 @@ final class CC4NodesFileReader
         Collection<Token> tokens;
         @JsonProperty("native_transport_address_and_port")
         InetAddressAndPort nativeTransportAddressAndPort;
-        // DSE 6 keys (A28)
+        // DSE 6 keys (A28): peer and preferred_ip are plain addresses, their port is storage_port.
+        // DSE keys deliberately ignored: native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version,
+        // graph, server_id, workload, workloads. rpc_address is read only as the last fallback for the native address.
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
+        @JsonProperty("rpc_address")
+        InetAddress rpcAddress;
         @JsonProperty("native_transport_port")
         Integer nativeTransportPort;
+        @JsonProperty("storage_port")
+        Integer storagePort;
         @JsonProperty("peer")
         InetAddressAndPort peer;
         @JsonProperty("preferred_ip")
@@ -474,6 +533,15 @@ final class CC4NodesFileReader
         CC4PeerInfo(@JsonProperty("peer") InetAddressAndPort peer)
         {
             this.peer = peer;
+        }
+
+        /**
+         * An entry written by DSE: it carries keys a CC4 peer entry never has. Its {@code peer} and
+         * {@code preferred_ip} take {@code storage_port}, or the configured storage port without that key.
+         */
+        boolean isDseLayout()
+        {
+            return storagePort != null || nativeTransportAddress != null || rpcAddress != null;
         }
     }
 
@@ -531,6 +599,9 @@ final class CC4NodesFileReader
                 jsonParser.nextToken();
                 return InetAddressAndPort.getByAddressOverrideDefaults(address, port);
             }
+            // the msgpack parser turns a string into its UTF-8 bytes in getBinaryValue(), so branch on the token type
+            if (jsonParser.currentToken() == JsonToken.VALUE_STRING)
+                return InetAddressAndPort.getByName(jsonParser.getText());
             try
             {
                 return InetAddressAndPort.getByAddress(jsonParser.getBinaryValue());
@@ -543,20 +614,16 @@ final class CC4NodesFileReader
         }
     }
 
-    /** DSE writes a plain address as its raw bytes (4 for IPv4, 16 for IPv6). */
+    /** DSE writes a plain address as its raw bytes (4 for IPv4, 16 for IPv6); a textual address is accepted too. */
     private static final class InetAddressDeserializer extends JsonDeserializer<InetAddress>
     {
         @Override
         public InetAddress deserialize(JsonParser jsonParser, DeserializationContext ctx) throws IOException
         {
-            try
-            {
-                return InetAddress.getByAddress(jsonParser.getBinaryValue());
-            }
-            catch (JsonParseException e)
-            {
+            // the msgpack parser turns a string into its UTF-8 bytes in getBinaryValue(), so branch on the token type
+            if (jsonParser.currentToken() == JsonToken.VALUE_STRING)
                 return InetAddress.getByName(jsonParser.getText());
-            }
+            return InetAddress.getByAddress(jsonParser.getBinaryValue());
         }
     }
 
