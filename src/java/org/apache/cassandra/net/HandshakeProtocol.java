@@ -92,10 +92,17 @@ class HandshakeProtocol
         private static final int MAX_LENGTH = 12 + InetAddressAndPort.Serializer.MAXIMUM_SIZE;
 
         /**
-         * The version a pre-4.0 peer reads from the flags (bits 8-15). Pre-4.0 first messages carry only this and
-         * no accepted range: {@link #acceptVersions} is null for them. They exist only in DSE 6 compatibility mode:
-         * DSE sends one with {@link DseCompat#DSE_VERSION_BYTE} there, and we send one at {@link DseCompat#DSE_DIALECT}
-         * to a peer we know to be DSE. Post-4.0 peers ignore it.
+         * The version a pre-4.0 peer reads from the flags (bits 8-15); 4.0+ peers only check that it is not below 4.0.
+         * <ul>
+         *   <li>With {@code internode_compatibility_mode: NONE} it is always {@code acceptVersions.min}, as before.</li>
+         *   <li>In DSE 6 compatibility mode a 4.0-style first message carries the version we request (the current
+         *       version for an unknown peer, as HCD 1.2 does), so that a DSE peer answers with its own version
+         *       ({@code relative << 8}) and we reconnect in the dialect (A19 Q19.01): acceptVersions.min (12) would be
+         *       echoed by DSE as a 4-byte 12, which a 4.0 reader cannot tell from the start of a 12-byte Accept.</li>
+         *   <li>Pre-4.0 first messages carry only this and no accepted range: {@link #acceptVersions} is null for them.
+         *       They exist only in DSE 6 compatibility mode: DSE sends one with {@link DseCompat#DSE_VERSION_BYTE},
+         *       and we send one at {@link DseCompat#DSE_DIALECT} to a peer we know to speak the dialect.</li>
+         * </ul>
          */
         final int requestMessagingVersion;
         // the messagingVersion bounds the sender will accept to initiate a connection;
@@ -217,7 +224,7 @@ class HandshakeProtocol
                     throw new InvalidCrc(read, computed);
 
                 buf.skipBytes(nio.position() - start);
-                return new Initiate(new AcceptVersions(minMessagingVersion, maxMessagingVersion), type, framing, from);
+                return new Initiate(requestedMessagingVersion, new AcceptVersions(minMessagingVersion, maxMessagingVersion), type, framing, from);
 
             }
             catch (EOFException e)
