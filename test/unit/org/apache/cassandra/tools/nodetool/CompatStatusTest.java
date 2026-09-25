@@ -23,12 +23,15 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -77,6 +80,10 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
+            // NONE: nothing is on record and nothing was refused
+            assertThat(out).contains("DSE 6 peers on record        : 0\n");
+            assertThat(out).contains("DSE access controls ignored  : 0\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
         {
@@ -111,6 +118,59 @@ public class CompatStatusTest extends CQLTester
         finally
         {
             DseCompatRefusals.reset();
+        }
+    }
+
+    @Test
+    public void printsTheRecordAndTheRefusalsInDse6Mode() throws Exception
+    {
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            // before any check of the DSE access controls: unknown, not 0
+            Dse6AccessControlCheck.resetLastCheck();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("DSE access controls ignored  : unknown (not checked yet)\n");
+
+            // DSE's own gossip value, as stored before the handshake records the dialect
+            MessagingService.instance().versions.set(dsePeer, 1536);
+            DsePeersRecord.awaitPersisted();
+            DseCompatRefusals.refused("repair");
+            DseCompatRefusals.refused("repair");
+            DseCompatRefusals.refused("schema change");
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            String out = tool.getStdout();
+            assertThat(out).contains("Internode compatibility mode : DSE_6");
+            assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", 1536));
+            assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
+            assertThat(out).contains("DSE 6 peers on record        : 1 [127.0.0.44:7000]");
+            assertThat(out).contains("Requests refused (upgrade)   : 3");
+            assertThat(out).containsPattern("repair +2");
+            assertThat(out).containsPattern("schema change +1");
+
+            // a check that found a DSE control: the count, how it was found, one line per control
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
+            try
+            {
+                Dse6AccessControlCheck.recheck();
+                String found = ToolRunner.invokeNodetool("compatstatus").getStdout();
+                assertThat(found).contains("DSE access controls ignored  : 1 (found by ");
+                assertThat(found).contains("\n  row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]\n");
+            }
+            finally
+            {
+                execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
+            }
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dsePeer);
+            DseCompatRefusals.reset();
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DsePeersRecord.clear();
+            Dse6AccessControlCheck.resetLastCheck();
         }
     }
 }

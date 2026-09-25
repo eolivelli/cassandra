@@ -18,7 +18,9 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -29,6 +31,8 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.security.SSLFactory;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.utils.MBeanWrapper;
 
 public class MessagingServiceMBeanImpl implements MessagingServiceMBean
@@ -324,5 +328,24 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     public Map<String, Long> getDseCompatRefusals()
     {
         return DseCompatRefusals.snapshot();
+    }
+
+    @Override
+    public Map<String, List<String>> getDseAccessControlCheck()
+    {
+        Map<String, List<String>> result = new HashMap<>();
+        Dse6AccessControlCheck.LastCheck check = Dse6AccessControlCheck.lastCheck();
+        if (check != null)
+            result.put(check.source, new ArrayList<>(check.findings));
+        return result;
+    }
+
+    @Override
+    public List<String> getDsePeersOnRecord()
+    {
+        List<String> result = new ArrayList<>();
+        for (InetAddressAndPort peer : DsePeersRecord.peers())
+            result.add(peer.getHostAddressAndPort());
+        return result;
     }
 }

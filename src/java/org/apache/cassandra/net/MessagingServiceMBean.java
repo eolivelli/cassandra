@@ -21,6 +21,7 @@ package org.apache.cassandra.net;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -164,6 +165,16 @@ public interface MessagingServiceMBean
 
     /** The requests refused because of the DSE 6 compatibility mode, by reason (see {@code DseCompatRefusals}). */
     public Map<String, Long> getDseCompatRefusals();
+
+    /** The peers on record as speaking the pre-4.0 dialect (DSE 6), address with port, as this node also persists them; empty outside {@code DSE_6}. */
+    public List<String> getDsePeersOnRecord();
+
+    /**
+     * The last check of the DSE access controls (RESTRICT, row-level grants) this node does not enforce, in
+     * {@code DSE_6} mode: one entry, from how the check was made ({@code a LOCAL_QUORUM read}, ..., or
+     * {@code not checked: <reason>}) to what it found; empty before the first check and outside {@code DSE_6}.
+     */
+    public Map<String, List<String>> getDseAccessControlCheck();
 
     void reloadSslCertificates() throws IOException;
 }

@@ -17,11 +17,14 @@
 package org.apache.cassandra.tools.nodetool;
 
 import java.io.PrintStream;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 import io.airlift.airline.Command;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.NodeTool;
 
@@ -29,7 +32,7 @@ import org.apache.cassandra.tools.NodeTool;
  * Shows the compatibility modes the node runs with and what it knows about its peers' messaging
  * versions: the operator's view during an in-place upgrade from DataStax Enterprise 6.
  */
-@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer and the requests refused during the upgrade")
+@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE 6 peers on record and the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
     @Override
@@ -41,14 +44,31 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         out.printf("Storage compatibility mode   : %s%n", probe.getStorageCompatibilityMode());
         out.printf("SSTable format written       : %s%n", probe.getSSTableFormatVersion());
 
+        // raw values: a DSE peer is recorded at the dialect (11) by the handshake, or at its own gossip value (256 or more)
         Map<String, Integer> versions = new TreeMap<>(probe.getEndpointMessagingVersions());
         int dsePeers = 0;
         for (int version : versions.values())
-            if (version < MessagingService.VERSION_40)
+            if (isDseDialect(version))
                 dsePeers++;
         out.printf("Peers with a known version   : %d (%d speaking the pre-4.0 dialect)%n", versions.size(), dsePeers);
         for (Map.Entry<String, Integer> e : versions.entrySet())
-            out.printf("  %-45s %d%s%n", e.getKey(), e.getValue(), e.getValue() < MessagingService.VERSION_40 ? "  (pre-4.0 dialect)" : "");
+            out.printf("  %-45s %d%s%n", e.getKey(), e.getValue(), isDseDialect(e.getValue()) ? "  (pre-4.0 dialect)" : "");
+
+        List<String> onRecord = probe.getDsePeersOnRecord();
+        out.printf("DSE 6 peers on record        : %d%s%n", onRecord.size(), onRecord.isEmpty() ? "" : " " + onRecord);
+
+        // what a DSE node restricts but this node does not enforce (the last check in DSE_6 mode), and how it was found
+        Map<String, List<String>> check = probe.getDseAccessControlCheck();
+        List<String> unenforced = check.isEmpty() ? List.of() : check.values().iterator().next();
+        String source = check.isEmpty() ? null : check.keySet().iterator().next();
+        if (source == null)
+            out.printf("DSE access controls ignored  : %s%n", "DSE_6".equals(mode) ? "unknown (not checked yet)" : "0");
+        else if (source.startsWith(Dse6AccessControlCheck.NOT_CHECKED))
+            out.printf("DSE access controls ignored  : unknown (%s)%n", source);
+        else
+            out.printf("DSE access controls ignored  : %d (found by %s)%n", unenforced.size(), source);
+        for (String finding : unenforced)
+            out.printf("  %s%n", finding);
 
         Map<String, Long> refusals = probe.getDseCompatRefusals();
         long total = 0;
@@ -57,5 +77,10 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         out.printf("Requests refused (upgrade)   : %d%n", total);
         for (Map.Entry<String, Long> e : refusals.entrySet())
             out.printf("  %-45s %d%n", e.getKey(), e.getValue());
+    }
+
+    private static boolean isDseDialect(int rawVersion)
+    {
+        return DseCompat.messagingVersionFromGossip(rawVersion) < MessagingService.VERSION_40;
     }
 }

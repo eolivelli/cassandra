@@ -35,6 +35,7 @@ import org.apache.cassandra.schema.*;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.service.DseUpgradeGuards;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.Event.SchemaChange;
@@ -121,6 +122,9 @@ public abstract class AlterSchemaStatement implements CQLStatement.SingleKeyspac
 
     public ResultMessage execute(QueryState state, boolean locally)
     {
+        // the schema freeze of the DSE 6 upgrade applies to client and internal (local) statements alike
+        DseUpgradeGuards.checkSchemaChangeAllowed();
+
         if (SchemaConstants.isLocalSystemKeyspace(keyspaceName))
             throw ire("System keyspace '%s' is not user-modifiable", keyspaceName);
 

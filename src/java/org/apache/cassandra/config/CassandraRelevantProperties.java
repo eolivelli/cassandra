@@ -563,10 +563,29 @@ public enum CassandraRelevantProperties
      */
     INTERNODE_COMPATIBILITY_MODE("cassandra.internode_compatibility_mode"),
     /**
+     * Lifts the schema freeze of {@code internode_compatibility_mode: DSE_6}: schema changes are refused while
+     * the mode is on unless this is set (DSE 6 peers would not understand the schema this software writes).
+     */
+    INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.internode_compatibility_mode.allow_ddl", "false"),
+    /**
+     * Lets a node in {@code internode_compatibility_mode: DSE_6} start when the cluster-wide read of
+     * {@code system_auth.role_permissions} cannot be made (replicas unreachable): the check of the node's own replica
+     * is then the only one, and still refuses the DSE access controls it finds. Logged at WARN.
+     */
+    INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY("cassandra.internode_compatibility_mode.dse_restrictions_local_check_only", "false"),
+    /**
      * Lets a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
-     * is still present in its metadata directory (for example after a lost or never-cleaned marker).
+     * or the record of DSE 6 peers is still present in its metadata directory (for example after a lost or
+     * never-cleaned marker, or a DSE 6 peer that was removed while this node was down).
      */
     INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.internode_compatibility_mode.ignore_dse_peers", "false"),
+    /**
+     * Lets a node start in {@code internode_compatibility_mode: DSE_6} although {@code system_auth.role_permissions}
+     * still holds DSE access controls this software does not enforce (RESTRICT, row-level grants), which are then
+     * dropped: the operator has reviewed the list the refusal printed and accepts that access opens up. Logged at
+     * WARN on every start (docs/dse-to-cc5/SECURITY.md).
+     */
+    INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.internode_compatibility_mode.ignore_dse_restrictions", "false"),
     INTERNODE_EVENT_THREADS("cassandra.internode-event-threads"),
     IO_NETTY_EVENTLOOP_THREADS("io.netty.eventLoopThreads"),
     IO_NETTY_TRANSPORT_ESTIMATE_SIZE_ON_SUBMIT("io.netty.transport.estimateSizeOnSubmit"),

@@ -386,9 +386,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      */
     protected static void startHintsDispatch(int node)
     {
-        ClassLoader classLoader = INSTANCE_CLASS_LOADERS.get(node);
-        if (classLoader == null)
-            throw new IllegalStateException("no class loader recorded for node " + node);
+        ClassLoader classLoader = instanceClassLoader(node);
         try
         {
             Class<?> hintsService = Class.forName("org.apache.cassandra.hints.HintsService", true, classLoader);
@@ -399,6 +397,18 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         {
             throw new AssertionError("cannot start the hints dispatch of node " + node, e);
         }
+    }
+
+    /**
+     * The class loader of the current instance of {@code node}, through which test code calls into the instance by
+     * reflection (see {@link #startHintsDispatch}).
+     */
+    protected static ClassLoader instanceClassLoader(int node)
+    {
+        ClassLoader classLoader = INSTANCE_CLASS_LOADERS.get(node);
+        if (classLoader == null)
+            throw new IllegalStateException("no class loader recorded for node " + node);
+        return classLoader;
     }
 
     /** {@code nodetool compatstatus} of a node of this software, asserted successful. */

@@ -72,6 +72,7 @@ import org.apache.cassandra.db.rows.RangeTombstoneBoundaryMarker;
 import org.apache.cassandra.db.rows.SerializationHelper;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
 import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -98,6 +99,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.net.MessagingService.VERSION_3014;
 import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
@@ -133,6 +135,7 @@ public class V11SerializationAuditTest extends CQLTester
     private static final int ADDRESS_OFFSET = 12;
 
     private InternodeCompatibilityMode modeBefore;
+    private WithProperties allowDdl;
 
     private static InetAddressAndPort peer(String address)
     {
@@ -151,11 +154,14 @@ public class V11SerializationAuditTest extends CQLTester
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        // the tables of these tests are created in DSE_6 mode, whose schema freeze (stage 9) the property lifts
+        allowDdl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
     }
 
     @After
     public void restoreMode()
     {
+        allowDdl.close();
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
     }
 

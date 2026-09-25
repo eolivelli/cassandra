@@ -87,9 +87,21 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                   Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
                                                                          IndexTarget.TARGET_OPTION_NAME, "c"));
 
+        // without the mode a DSE index class is refused with the runbook's text (stage 9), any other missing class as before
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
-        .hasMessageContaining("Unable to find Index class");
+        .hasMessageContaining("internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
+                              KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex); " +
+                              "drop it while in DSE_6 mode first (once every node runs this software, with " +
+                              "-Dcassandra.internode_compatibility_mode.allow_ddl=true), or start with " +
+                              "-Dcassandra.index.unknown_custom_class.ignore=true to load it as a no-op index");
+        IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index",
+                                                                 IndexMetadata.Kind.CUSTOM,
+                                                                 Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.example.MissingIndex",
+                                                                        IndexTarget.TARGET_OPTION_NAME, "c"));
+        assertThatThrownBy(() -> cfs.indexManager.addIndex(foreign, true))
+        .hasMessageContaining("Unable to find Index class")
+        .hasMessageNotContaining("DSE-only");
 
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         withLogAppender(SecondaryIndexManager.class, managerLog -> withLogAppender(NoopIndex.class, noopLog -> {
@@ -189,6 +201,15 @@ public class Dse6IndexClassesTest extends CQLTester
 
     @Test
     public void tableWithUnknownIndexClassCanBeAlteredInDse6Mode() throws Throwable
+    {
+        // the schema freeze of DSE_6 (stage 9) is lifted by its property here: the point is what the no-op index allows
+        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            alterTableWithUnknownIndexClass();
+        }
+    }
+
+    private void alterTableWithUnknownIndexClass() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");

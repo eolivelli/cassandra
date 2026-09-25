@@ -1794,7 +1794,7 @@ public class DatabaseDescriptor
      * The variants that run the Paxos v1 protocol, the only one DSE 6 speaks. Kept here rather than calling
      * {@code Paxos.useV2()} so that clients and tools do not load {@code Paxos}.
      */
-    private static boolean isPaxosV1Variant(Config.PaxosVariant variant)
+    public static boolean isPaxosV1Variant(Config.PaxosVariant variant)
     {
         switch (variant)
         {

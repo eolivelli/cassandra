@@ -17,6 +17,7 @@
 package org.apache.cassandra.service;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -42,6 +43,7 @@ import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.InetAddressAndPort;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -50,7 +52,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The two startup checks of the DSE 6 compatibility mode: what {@code DSE_6} refuses to find on disk, the
- * upgrade marker it writes once every check has passed, and the refusal of {@code NONE} while the marker exists.
+ * upgrade marker it writes once every check has passed, and the refusal of {@code NONE} while the marker or the
+ * record of DSE 6 peers exists.
  * <p>
  * The JVM of this class (unit tests fork per class) initialises the trie format at version {@code bb}, as
  * {@code DSE_6} does on a real node, so that {@link StartupChecks#checkSSTablesFormat} rejects newer trie files the
@@ -171,6 +174,9 @@ public class Dse6StartupChecksTest
         assertThat(checks.indexOf(StartupChecks.checkDse6Artefacts)).isNotNegative()
                                                                      .isLessThan(checks.indexOf(StartupChecks.checkSSTablesFormat));
         assertThat(checks).contains(StartupChecks.checkDsePeersWithoutFlag);
+        // the record of DSE peers is loaded after the NONE check and before any check that could connect or write
+        assertThat(checks.indexOf(StartupChecks.loadDsePeersRecord)).isGreaterThan(checks.indexOf(StartupChecks.checkDsePeersWithoutFlag))
+                                                                     .isLessThan(checks.indexOf(StartupChecks.checkDse6Artefacts));
     }
 
     @Test
@@ -449,5 +455,103 @@ public class Dse6StartupChecksTest
         dse6();
         DseUpgradeMarker.writeIfAbsent();
         StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+    }
+
+    private static void writePeersRecord(String... peers) throws IOException
+    {
+        Files.createDirectories(DsePeersRecord.path().getParent());
+        Files.write(DsePeersRecord.path(), String.join("\n", peers).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void entriesThatAreNotAddressesMustBeRemovedByHand() throws Exception
+    {
+        none();
+        writePeersRecord("10.0.0.2:7000", "10.0.0.3:not-a-port");
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining("peers have left the cluster; the entries [10.0.0.3:not-a-port] are not addresses and must be removed from it by hand, " +
+                              "or start with -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true");
+    }
+
+    @Test
+    public void noneIsRefusedWhileDsePeersAreOnRecord() throws Exception
+    {
+        none();
+        writePeersRecord("10.0.0.2:7000", "10.0.0.3:7000");
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessage("internode_compatibility_mode is NONE but the record of DSE 6 peers " + DsePeersRecord.path() + " listing " +
+                    "[10.0.0.2:7000, 10.0.0.3:7000] is present: DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: " +
+                    "DSE_6, or the record empties itself once this node has seen every listed peer at messaging version 4.0 or later " +
+                    "(run once more with DSE_6 after the last upgrade); delete it by hand only after checking that the listed peers " +
+                    "have left the cluster, or start with -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true");
+
+        // both sources present: both named, both remedies given
+        DseUpgradeMarker.writeIfAbsent();
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining("but the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " is present and the record of DSE 6 peers")
+        .hasMessageContaining("] is present: DSE 6 peers may still be in the cluster")
+        .hasMessageContaining("delete the marker (the upgrade automation does it in its drop-compat step); the record empties itself");
+    }
+
+    @Test
+    public void noneIsAcceptedWithAnEmptyRecordOrWithTheOverride() throws Exception
+    {
+        none();
+        writePeersRecord("# nothing on record", "");
+        StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+
+        writePeersRecord("10.0.0.2:7000");
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+        {
+            List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
+            assertThat(warnings).containsExactly("The record of DSE 6 peers " + DsePeersRecord.path() + " listing [10.0.0.2:7000] is present " +
+                                                 "but ignored (cassandra.internode_compatibility_mode.ignore_dse_peers=true); DSE 6 peers, " +
+                                                 "if any, will be unreachable");
+        }
+    }
+
+    @Test
+    public void anUnreadableRecordRefusesTheStart() throws Exception
+    {
+        none();
+        // the record is a directory: it exists but cannot be read as a file; the NONE check fails closed
+        Files.createDirectories(DsePeersRecord.path());
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageStartingWith("internode_compatibility_mode is NONE but the record of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
+        .hasMessageContaining("): DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or make the record readable, or start with ")
+        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
+    }
+
+    @Test
+    public void dse6IsNotRefusedByTheRecord() throws Exception
+    {
+        dse6();
+        writePeersRecord("10.0.0.2:7000");
+        StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+    }
+
+    @Test
+    public void theRecordIsLoadedAtADse6StartOnly() throws Exception
+    {
+        try
+        {
+            DsePeersRecord.clear();
+            none();
+            writePeersRecord("10.0.0.2:7000");
+            StartupChecks.loadDsePeersRecord.execute(OPTIONS);
+            assertThat(DsePeersRecord.peers()).isEmpty();
+
+            dse6();
+            StartupChecks.loadDsePeersRecord.execute(OPTIONS);
+            assertThat(DsePeersRecord.peers()).containsExactly(InetAddressAndPort.getByName("10.0.0.2:7000"));
+        }
+        finally
+        {
+            DsePeersRecord.clear();
+        }
     }
 }
