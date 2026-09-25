@@ -562,6 +562,11 @@ public enum CassandraRelevantProperties
      * for tests and for entering the DSE 6 compatibility mode without editing the configuration.
      */
     INTERNODE_COMPATIBILITY_MODE("cassandra.internode_compatibility_mode"),
+    /**
+     * Lets a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
+     * is still present in its metadata directory (for example after a lost or never-cleaned marker).
+     */
+    INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.internode_compatibility_mode.ignore_dse_peers", "false"),
     INTERNODE_EVENT_THREADS("cassandra.internode-event-threads"),
     IO_NETTY_EVENTLOOP_THREADS("io.netty.eventLoopThreads"),
     IO_NETTY_TRANSPORT_ESTIMATE_SIZE_ON_SUBMIT("io.netty.transport.estimateSizeOnSubmit"),
