@@ -1834,7 +1834,12 @@ public class DatabaseDescriptor
 
         if (conf != null && conf.uuid_sstable_identifiers_enabled)
         {
-            logger.warn("internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations");
+            String message = "internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations";
+            // clients do not read cassandra.yaml, so they cannot turn the setting off themselves: not worth a warning
+            if (isClientInitialized())
+                logger.info(message);
+            else
+                logger.warn(message);
             conf.uuid_sstable_identifiers_enabled = false;
         }
 
@@ -1856,7 +1861,8 @@ public class DatabaseDescriptor
     /**
      * Runs once the sstable formats are loaded: {@code BtiFormat} reads the trie version property when its class
      * initialises, so if that happened before {@link #applyInternodeCompatibilityMode(Config)} set the property, the
-     * node (or tool) would write a version DSE cannot read. Refuse rather than write it.
+     * node (or tool) would write a version DSE cannot read. Refuse rather than write it. On the daemon path, once the
+     * version is verified, this is also where the DSE_6 mode is announced with a WARN (not for tools and clients).
      */
     @VisibleForTesting
     static void verifyDse6SSTableFormat()

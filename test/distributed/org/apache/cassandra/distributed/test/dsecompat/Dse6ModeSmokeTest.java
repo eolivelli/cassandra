@@ -77,6 +77,10 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             assertThat(out).contains("Internode compatibility mode : DSE_6");
             assertThat(out).contains("Storage compatibility mode   : HCD_1");
             assertThat(out).contains("SSTable format written       : bti-bb");
+
+            // announced once the written version is verified, with that version
+            assertThat(cluster.get(1).logs().grep("Running in internode_compatibility_mode DSE_6: the node writes trie bb sstables " +
+                                                  "with numeric generations").getResult()).hasSize(1);
         }
     }
 
@@ -90,6 +94,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             status.asserts().success();
             assertThat(status.getStdout()).contains("Internode compatibility mode : NONE");
             assertThat(status.getStdout()).contains("SSTable format written       : bti-cc");
+            assertThat(cluster.get(1).logs().grep("Running in internode_compatibility_mode").getResult()).isEmpty();
             List<String> lines = Arrays.stream(status.getStdout().split("\n")).map(String::trim).collect(Collectors.toList());
             assertThat(lines).anyMatch(l -> l.startsWith("Peers with a known version"));
 

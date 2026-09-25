@@ -17,7 +17,12 @@
 package org.apache.cassandra.config;
 
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 
@@ -39,7 +44,23 @@ public class InternodeCompatibilityModeClientTest
         try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
                                                              .set(INTERNODE_COMPATIBILITY_MODE, "DSE_6"))
         {
-            DatabaseDescriptor.clientInitialization();
+            Logger ddLogger = (Logger) LoggerFactory.getLogger(DatabaseDescriptor.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            ddLogger.addAppender(appender);
+            try
+            {
+                DatabaseDescriptor.clientInitialization();
+            }
+            finally
+            {
+                ddLogger.detachAppender(appender);
+            }
+            // the mode is not announced for a client, and forcing the uuid setting it cannot change is not a warning
+            assertThat(appender.list).noneMatch(e -> e.getFormattedMessage().startsWith("Running in internode_compatibility_mode DSE_6"));
+            assertThat(appender.list).noneMatch(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("internode_compatibility_mode"));
+            assertThat(appender.list).anyMatch(e -> e.getLevel() == Level.INFO &&
+                                                    e.getFormattedMessage().startsWith("internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off"));
 
             assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
             assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
