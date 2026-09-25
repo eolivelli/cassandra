@@ -18,6 +18,7 @@
 package org.apache.cassandra.auth;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashBasedTable;
@@ -75,6 +77,9 @@ public class CassandraAuthorizer implements IAuthorizer
 {
     private static final Logger logger = LoggerFactory.getLogger(CassandraAuthorizer.class);
 
+    // Permission.valueOf without the exception (and its stack trace) for every unknown name on the authorization path
+    private static final Map<String, Permission> PERMISSIONS_BY_NAME = Arrays.stream(Permission.values())
+                                                                             .collect(Collectors.toMap(Enum::name, p -> p));
     // names found in role_permissions that this software does not know, logged once each (see permissions/knownResource)
     private static final Set<String> unknownPermissionsLogged = ConcurrentHashMap.newKeySet();
     private static final Set<String> unknownResourcePrefixesLogged = ConcurrentHashMap.newKeySet();
@@ -117,9 +122,7 @@ public class CassandraAuthorizer implements IAuthorizer
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
     {
-        String roleName = escape(grantee.getRoleName());
-        String resourceName = escape(resource.getName());
-        Set<Permission> existingPermissions = getExistingPermissions(roleName, resourceName, permissions);
+        Set<Permission> existingPermissions = getExistingPermissions(grantee, resource, permissions);
         Set<Permission> nonExistingPermissions = Sets.difference(permissions, existingPermissions);
 
         if (!nonExistingPermissions.isEmpty())
@@ -134,9 +137,7 @@ public class CassandraAuthorizer implements IAuthorizer
     public Set<Permission> revoke(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource revokee)
     throws RequestValidationException, RequestExecutionException
     {
-        String roleName = escape(revokee.getRoleName());
-        String resourceName = escape(resource.getName());
-        Set<Permission> existingPermissions = getExistingPermissions(roleName, resourceName, permissions);
+        Set<Permission> existingPermissions = getExistingPermissions(revokee, resource, permissions);
 
         if (!existingPermissions.isEmpty())
         {
@@ -236,20 +237,20 @@ public class CassandraAuthorizer implements IAuthorizer
     /**
      * Checks that the specified role has at least one of the expected permissions on the resource.
      *
-     * @param roleName the role name
-     * @param resourceName the resource name
+     * @param role the role
+     * @param resource the resource
      * @param expectedPermissions the permissions to check for
      * @return The existing permissions
      */
-    private Set<Permission> getExistingPermissions(String roleName,
-                                                   String resourceName,
+    private Set<Permission> getExistingPermissions(RoleResource role,
+                                                   IResource resource,
                                                    Set<Permission> expectedPermissions)
     {
         UntypedResultSet rs = process(String.format("SELECT permissions FROM %s.%s WHERE role = '%s' AND resource = '%s'",
                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
                                                     AuthKeyspace.ROLE_PERMISSIONS,
-                                                    roleName,
-                                                    resourceName),
+                                                    escape(role.getRoleName()),
+                                                    escape(resource.getName())),
                                       ConsistencyLevel.LOCAL_ONE);
 
         if (rs.isEmpty())
@@ -258,7 +259,7 @@ public class CassandraAuthorizer implements IAuthorizer
         Row one = rs.one();
 
         Set<Permission> existingPermissions = Sets.newHashSetWithExpectedSize(expectedPermissions.size());
-        for (Permission permission : permissions(roleName, resourceName, one.getSet("permissions", UTF8Type.instance)))
+        for (Permission permission : permissions(role.getRoleName(), resource.getName(), one.getSet("permissions", UTF8Type.instance)))
         {
             if (expectedPermissions.contains(permission))
                 existingPermissions.add(permission);
@@ -555,17 +556,14 @@ public class CassandraAuthorizer implements IAuthorizer
         Set<Permission> permissions = new HashSet<>(permissionNames.size());
         for (String name : permissionNames)
         {
-            try
-            {
-                permissions.add(Permission.valueOf(name));
-            }
-            catch (IllegalArgumentException e)
-            {
-                if (unknownPermissionsLogged.add(name))
-                    logger.warn("Ignoring the unknown permission '{}' granted to role '{}' on resource '{}' in {}.{}: it was probably " +
-                                "granted by DataStax Enterprise and has no meaning here (logged once per permission name)",
-                                name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
-            }
+            Permission permission = PERMISSIONS_BY_NAME.get(name);
+            if (permission != null)
+                permissions.add(permission);
+            else if (unknownPermissionsLogged.add(name))
+                logger.warn("Ignoring the unknown permission '{}' granted to role '{}' on resource '{}' in {}.{}: it was probably " +
+                            "granted by DataStax Enterprise and does not exist here, so the access it gave is not granted; re-grant " +
+                            "it with a permission of this software, such as MODIFY for UPDATE or TRUNCATE (logged once per permission name)",
+                            name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
         }
         return permissions;
     }

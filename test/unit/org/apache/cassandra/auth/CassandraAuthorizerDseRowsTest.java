@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -31,6 +32,7 @@ import com.datastax.driver.core.exceptions.UnauthorizedException;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.utils.Pair;
 
 import static java.lang.String.format;
@@ -44,19 +46,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * permissions cache or the removal of the role.
  * <p>
  * The unknown names are logged once per JVM, so the two tests that go through the tolerant parsing use disjoint
- * names, and only {@link #dseGrantsAreIgnoredAndStandardGrantsStillWork} asserts the logging.
+ * names, and each asserts the logging of its own names only.
  */
 public class CassandraAuthorizerDseRowsTest extends CQLTester
 {
     private static final String PASSWORD = "secret";
 
+    private static WithProperties properties;
+
     @BeforeClass
     public static void setupClass()
     {
-        CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION.setBoolean(true);
+        properties = new WithProperties().set(CassandraRelevantProperties.ORG_APACHE_CASSANDRA_DISABLE_MBEAN_REGISTRATION, true);
         CQLTester.setUpClass();
         requireAuthentication();
         requireNetwork();
+    }
+
+    @AfterClass
+    public static void resetProperties()
+    {
+        properties.close();
     }
 
     @Test
@@ -143,25 +153,35 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", role, PASSWORD));
         executeNet(format("CREATE ROLE %s", proxied));
         executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
-        // names disjoint from the other test: the proxy login on a role, the resource manager resources
+        // names disjoint from the other test (whose rows, if it ran first, were already logged): the proxy login on a
+        // role, the resource manager resources, with their current and their legacy (pre-6) roots
         insertGrant(role, "roles/" + proxied, "'PROXY.LOGIN'");
         insertGrant(role, "any_work_pool_in_any_dc/DC1/Analytics", "'CREATE', 'DESCRIBE'");
         insertGrant(role, "any_submission_in_any_workpool_in_any_dc/DC1/Analytics/app-123", "'MODIFY'");
+        insertGrant(role, "any_work_pool/Analytics", "'CREATE'");
+        insertGrant(role, "any_submission/Analytics/app-123", "'MODIFY'");
 
-        // LIST ALL PERMISSIONS with no grantee reads every row of role_permissions, the DSE ones included
-        int rowsOfRole = 0;
-        for (Row row : executeNet("LIST ALL PERMISSIONS"))
-        {
-            if (!role.equals(row.getString("role")))
-                continue;
-            rowsOfRole++;
-            assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
-            assertThat(row.getString("permission")).isEqualTo("SELECT");
-        }
-        assertThat(rowsOfRole).isEqualTo(1);
+        withLogAppender(CassandraAuthorizer.class, appender -> {
+            // LIST ALL PERMISSIONS with no grantee reads every row of role_permissions, the DSE ones included
+            int rowsOfRole = 0;
+            for (Row row : executeNet("LIST ALL PERMISSIONS"))
+            {
+                if (!role.equals(row.getString("role")))
+                    continue;
+                rowsOfRole++;
+                assertThat(row.getString("resource")).isEqualTo("<table " + KEYSPACE + '.' + table + '>');
+                assertThat(row.getString("permission")).isEqualTo("SELECT");
+            }
+            assertThat(rowsOfRole).isEqualTo(1);
+
+            List<ILoggingEvent> events = appender.list;
+            assertLoggedOnce(events, "Ignoring the unknown permission 'PROXY.LOGIN' granted to role '" + role + "' on resource 'roles/" + proxied + "'");
+            for (String type : new String[]{ "any_work_pool_in_any_dc", "any_submission_in_any_workpool_in_any_dc", "any_work_pool", "any_submission" })
+                assertLoggedOnce(events, "' found in system_auth.role_permissions: resources of type '" + type + "' do not exist here");
+        });
 
         // DROP ROLE removes every row of the role, the DSE ones included
-        assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isEqualTo(4);
+        assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isEqualTo(6);
         executeNet(format("DROP ROLE %s", role));
         assertThat(execute("SELECT resource FROM system_auth.role_permissions WHERE role = ?", role).size()).isZero();
         assertThat(execute("SELECT role FROM system_auth.roles WHERE role = ?", role).size()).isZero();

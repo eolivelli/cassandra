@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -28,6 +29,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.ReadCommand;
@@ -45,6 +47,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.Pair;
 
 /**
  * Dummy index used when an unknown index is found in system_schema.index and INDEX_UNKNOWN_IGNORE=true, or while
@@ -70,6 +73,9 @@ public final class NoopIndex implements Index, INotificationConsumer
     private static final Logger logger = LoggerFactory.getLogger(NoopIndex.class);
 
     private final IndexMetadata config;
+    private final String keyspace;
+    /** The indexed column, or null for an index of the DSE 6 compatibility mode whose target is not a column here. */
+    @Nullable
     private final ColumnMetadata column;
     /** Loaded because of the DSE 6 compatibility mode rather than {@link CassandraRelevantProperties#INDEX_UNKNOWN_IGNORE}. */
     private final boolean dse6Compatibility;
@@ -77,15 +83,28 @@ public final class NoopIndex implements Index, INotificationConsumer
     public NoopIndex(ColumnFamilyStore baseCfs, IndexMetadata config)
     {
         this.config = config;
-        column = TargetParser.parse(baseCfs.metadata(), config).left;
         // same precedence as SecondaryIndexManager#createInstance: the property first, then the DSE 6 mode
         dse6Compatibility = !CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getBoolean() && DatabaseDescriptor.isDse6CompatibilityMode();
+        if (dse6Compatibility)
+        {
+            // a DataStax Enterprise search index targets the solr_query pseudo-column, which is not a column here
+            String target = config.options.get(IndexTarget.TARGET_OPTION_NAME);
+            Pair<ColumnMetadata, IndexTarget.Type> parsed = target == null ? null : TargetParser.parse(baseCfs.metadata(), target);
+            column = parsed == null ? null : parsed.left;
+        }
+        else
+        {
+            column = TargetParser.parse(baseCfs.metadata(), config).left;
+        }
+        keyspace = baseCfs.metadata().keyspace;
     }
 
     public String getUnsupportedMessage()
     {
-        return String.format(dse6Compatibility ? DSE6_UNSUPPORTED_MESSAGE : UNSUPPORTED_MESSAGE,
-                             column.ksName, config.name, config.getIndexClassName(), column.name);
+        if (!dse6Compatibility)
+            return String.format(UNSUPPORTED_MESSAGE, column.ksName, config.name, config.getIndexClassName(), column.name);
+        String target = column != null ? column.name.toString() : config.options.get(IndexTarget.TARGET_OPTION_NAME);
+        return String.format(DSE6_UNSUPPORTED_MESSAGE, keyspace, config.name, config.getIndexClassName(), target);
     }
 
     @SuppressWarnings("unused")
@@ -98,9 +117,8 @@ public final class NoopIndex implements Index, INotificationConsumer
     public void register(IndexRegistry registry)
     {
         registry.registerIndex(this);
-        if (dse6Compatibility)
-            logger.warn(getUnsupportedMessage());
-        else
+        // in the DSE 6 compatibility mode SecondaryIndexManager#createInstance has already logged a warning for it
+        if (!dse6Compatibility)
             logger.error(getUnsupportedMessage());
     }
 
@@ -155,7 +173,7 @@ public final class NoopIndex implements Index, INotificationConsumer
     @Override
     public boolean dependsOn(ColumnMetadata column)
     {
-        return this.column.name.equals(column.name);
+        return this.column != null && this.column.name.equals(column.name);
     }
 
     @Override
