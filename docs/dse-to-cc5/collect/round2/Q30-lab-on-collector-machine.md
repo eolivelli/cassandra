@@ -28,11 +28,7 @@ On the 6.9.26 cluster: `capture-start.yml -e capture_tag=l1-6926`, run `verify.y
 Commit the `.pcap` files under `docs/dse-to-cc5/collect/answers/captures/l1-6926/` in the Cassandra
 repository if they are below 5 MB each; otherwise report their sizes and keep them on the machine.
 
-### Q30.05 — Optional, last: the same with a 6.8 build
-Only if you have a 6.8 tarball and time remains: tear down (`test-env/scripts/destroy.sh`), repeat
-Q30.01 and Q30.03 with it (keyspace `test_ks_68` for the cold check) and report the DSE version string
-the lab derived from the file name. The 6.8 gates already passed on the project owner's lab, so this
-only confirms the lab on a second host.
+(There is no 6.8 pass: the 6.8 storage gates already passed on the project owner's lab.)
 
 ## Fix after the first attempt (A30, 2026-09-24)
 
@@ -57,5 +53,5 @@ Do, in this order:
 4. Memory on your machine (about 16 GB free): follow the README runbook item 1, i.e. phase L0 with
    `LAB_MEM=4096 TOOLS_MEM=2048`, destroy, then the gates with
    `LAB_NODES=1 CC5_NODES=1 LAB_MEM=4096 TOOLS_ENABLED=false`. The heaps adapt to the VM size.
-5. Continue with Q30.01 to Q30.04 (Q30.05 is optional); for each failure paste the exact error and the output of
+5. Continue with Q30.01 to Q30.04; for each failure paste the exact error and the output of
    `check-host.sh` at that moment.
