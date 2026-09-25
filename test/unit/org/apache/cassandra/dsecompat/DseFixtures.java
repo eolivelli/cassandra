@@ -30,6 +30,8 @@ import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
+import org.apache.cassandra.utils.Hex;
+
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -240,7 +242,16 @@ public final class DseFixtures
     /** Opens {@link #commitLogSegmentGz(DseVersion)} for reading the uncompressed segment. */
     public static InputStream openCommitLogSegment(DseVersion version) throws IOException
     {
-        return new GZIPInputStream(Files.newInputStream(commitLogSegmentGz(version)));
+        InputStream raw = Files.newInputStream(commitLogSegmentGz(version));
+        try
+        {
+            return new GZIPInputStream(raw);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            raw.close();
+            throw e;
+        }
     }
 
     /** Unpacks {@link #commitLogSegmentGz(DseVersion)} into {@code targetDir} under its original name. */
@@ -288,10 +299,7 @@ public final class DseFixtures
 
     private static byte[] hex(String s)
     {
-        assertTrue("odd number of hex digits: " + s, s.length() % 2 == 0);
-        byte[] out = new byte[s.length() / 2];
-        for (int i = 0; i < out.length; i++)
-            out[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
-        return out;
+        assertTrue("not an even number of hex digits: " + s, s.matches("([0-9a-fA-F]{2})+"));
+        return Hex.hexToBytes(s);
     }
 }

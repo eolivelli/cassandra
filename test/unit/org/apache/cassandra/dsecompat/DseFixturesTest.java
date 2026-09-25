@@ -24,9 +24,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import com.google.common.collect.ImmutableMap;
 import org.junit.Assume;
 import org.junit.Test;
 
@@ -57,6 +59,12 @@ public class DseFixturesTest
     private static final UUID HINTS_HOST_ID = UUID.fromString("ed39c7b2-7f97-4a0a-91fc-71398afe1d12");
     private static final long HINTS_TIMESTAMP = 1790335633208L;
 
+    /** The BASE_TIMESTAMP parameter of msg3 in the captures, by "&lt;version dir&gt; &lt;connecting node&gt;". */
+    private static final Map<String, Long> BASE_TIMESTAMPS = ImmutableMap.of("dse-6.8.65 192.168.57.11", 1790330248545L,
+                                                                             "dse-6.8.65 192.168.57.13", 1790330248556L,
+                                                                             "dse-6.9.26 192.168.57.11", 1790332178054L,
+                                                                             "dse-6.9.26 192.168.57.13", 1790332178066L);
+
     @Test
     public void nodeFilesAreMsgpackMaps() throws IOException
     {
@@ -70,7 +78,8 @@ public class DseFixturesTest
 
             byte[] peers = Files.readAllBytes(DseFixtures.nodesPeers(v));
             // an array (fixarray) of map16 entries with 20 keys
-            assertEquals("fixarray marker in " + v, 0x90, peers[0] & 0xF0);
+            // fixarray of two peers (6.8.65, three-node lab) or one peer (6.9.26, two-node run of A28)
+            assertEquals("fixarray marker in " + v, 0x90 | (v == DseVersion.DSE_6_8_65 ? 2 : 1), peers[0] & 0xFF);
             assertEquals((byte) 0xDE, peers[1]);
             assertEquals(20, ((peers[2] & 0xFF) << 8) | (peers[3] & 0xFF));
         }
@@ -88,6 +97,8 @@ public class DseFixturesTest
         String entry = new String(str8Key, StandardCharsets.ISO_8859_1) + new String(TRUNCATION_RECORD, StandardCharsets.ISO_8859_1);
         assertTrue(afterTruncate.contains(entry));
         assertFalse(plain.contains(TRUNCATED_TABLE_ID));
+        // in the plain file the key (fixstr of 12 characters) is followed by the empty map
+        assertTrue(plain.contains("¬truncated_at\u0080"));
     }
 
     @Test
@@ -146,10 +157,12 @@ public class DseFixturesTest
                 params.get(name);
                 assertArrayEquals(baseTimestamp, name);
                 assertEquals(0x10, params.get());
-                long ts = params.getLong();
-                assertTrue("BASE_TIMESTAMP " + ts, ts > 1_700_000_000_000L && ts < 1_900_000_000_000L);
-                // frame1 is exactly one frame: a 4-byte length and that many bytes
-                assertEquals(h.frame1.length, 4 + ByteBuffer.wrap(h.frame1).getInt());
+                assertEquals("BASE_TIMESTAMP of " + h.client + " in " + v, (long) BASE_TIMESTAMPS.get(v.dir + ' ' + h.client), params.getLong());
+                // frame1 is exactly one frame: a 4-byte length and that many bytes, a gossip SYN of the lab cluster
+                assertEquals(4 + ByteBuffer.wrap(h.frame1).getInt(), h.frame1.length);
+                String frame = new String(h.frame1, StandardCharsets.ISO_8859_1);
+                assertTrue(frame.contains("\u0000\u0007dse-lab"));
+                assertTrue(frame.contains("org.apache.cassandra.dht.Murmur3Partitioner"));
             }
         }
     }
@@ -194,7 +207,7 @@ public class DseFixturesTest
         assertEquals(HINTS_HOST_ID, new UUID(header.getLong(), header.getLong()));
         // the parameters: length 2, crc, "{}", crc
         assertEquals(2, header.getInt());
-        header.getInt();
+        header.getInt(); // a crc whose scheme is not identified: neither CRC32 nor CRC32C over what Cassandra's HintsDescriptor covers
         assertEquals('{', header.get());
         assertEquals('}', header.get());
 

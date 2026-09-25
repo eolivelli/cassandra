@@ -90,29 +90,43 @@ def collect(path, port):
     """Connections to `port` in the order of their SYN: [((client, cport, server), connection)].
 
     connection['c2s'] and connection['s2c'] list the distinct payload segments of each direction
-    as (payload, cut by the snaplen) pairs."""
-    conns = {}
+    as (payload, cut by the snaplen) pairs, in TCP sequence order. A retransmission (same sequence
+    number) is counted once, keeping its longest copy; a new SYN from a reused client port starts a
+    new connection."""
+    current = {}  # (client, cport, server) -> the connection that 4-tuple currently belongs to
+    conns = []
     for ts, frame, link, number, truncated in read_pcap(path):
         p = tcp_payload(frame, link)
         if p is None:
             continue
         src, sport, dst, dport, flags, seq, payload = p
         if dport == port and flags & 0x02 and not flags & 0x10:  # SYN without ACK: new connection
-            conns[(src, sport, dst)] = {'ts': ts, 'c2s': [], 's2c': [], 'seen': set()}
+            if (src, sport, dst) in current and current[(src, sport, dst)]['isn'] == seq:
+                continue  # a retransmitted SYN
+            c = {'key': (src, sport, dst), 'ts': ts, 'isn': seq, 'c2s': {}, 's2c': {}, 'base': {}}
+            current[(src, sport, dst)] = c
+            conns.append(c)
             continue
         if not payload:
             continue
-        if dport == port and (src, sport, dst) in conns:
-            c, direction = conns[(src, sport, dst)], 'c2s'
-        elif sport == port and (dst, dport, src) in conns:
-            c, direction = conns[(dst, dport, src)], 's2c'
+        if dport == port and (src, sport, dst) in current:
+            c, direction = current[(src, sport, dst)], 'c2s'
+        elif sport == port and (dst, dport, src) in current:
+            c, direction = current[(dst, dport, src)], 's2c'
         else:
             continue
-        if (direction, seq) in c['seen']:
-            continue  # a retransmission of a segment already recorded
-        c['seen'].add((direction, seq))
-        c[direction].append((payload, truncated))
-    return sorted(((k, v) for k, v in conns.items() if v['c2s']), key=lambda kv: kv[1]['ts'])
+        base = c['base'].setdefault(direction, seq)
+        offset = (seq - base) % (1 << 32)
+        known = c[direction].get(offset)
+        if known is None or len(payload) > len(known[0]):
+            c[direction][offset] = (payload, truncated)
+    result = []
+    for c in conns:
+        if c['c2s']:
+            for direction in ('c2s', 's2c'):
+                c[direction] = [c[direction][o] for o in sorted(c[direction])]
+            result.append((c['key'], c))
+    return sorted(result, key=lambda kv: kv[1]['ts'])
 
 
 def first_frame(seg, client, server):
@@ -149,7 +163,10 @@ def fixture(path, port, limit):
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == '--fixture':
+    args = sys.argv[1:]
+    if not args or args[0] in ('-h', '--help') or (args[0] == '--fixture' and len(args) < 2):
+        raise SystemExit(__doc__)
+    if args[0] == '--fixture':
         fixture(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 7000,
                 int(sys.argv[4]) if len(sys.argv) > 4 else 2)
         return

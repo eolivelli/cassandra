@@ -6,14 +6,15 @@ never by hand, and are read through `org.apache.cassandra.dsecompat.DseFixtures`
 
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
-| `dse-6.8.65` | 6.8.65, the released build | `4.0.0.6865` | 4 | three-node lab cluster `dse-lab` (192.168.57.11–13, DC `dc1`) |
+| `dse-6.8.65` | 6.8.65, the public release (no build hash recorded) | `4.0.0.6865` | 4 | three-node lab cluster `dse-lab` (192.168.57.11–13, DC `dc1`) |
 | `dse-6.9.26` | 6.9.26-0c77b67 (tag `6.9.26`, commit `0c77b67`) | `4.0.0.6926` | 6 | two different clusters, see below |
 
 The 6.9.26 fixtures come from two clusters: `nodes/` from a two-node cluster on the loopback
 interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`; collection answer A28),
 while `handshake/` (A31) and `sstables/` (A29) were taken on the three-node lab cluster `dse-lab`
-at 192.168.57.11–13 running 6.9.26. The lab itself (Vagrant and Ansible) is kept outside this
-repository; everything needed to reproduce the fixtures is spelled out below.
+at 192.168.57.11–13 running 6.9.26. The lab itself (Vagrant and Ansible) is a private submodule,
+`docs/dse-to-cc5/lab`, pinned at `6b2e50b8e2`; everything needed to reproduce the fixtures is spelled
+out below, so the submodule is not needed to read them.
 
 ## `nodes/<version>/`
 
@@ -78,7 +79,8 @@ then the node `192.168.57.13` was drained and restarted, the capture stopped onc
 everywhere, and each file was trimmed to its first 6000 storage-port packets with
 `tcpdump -r <in> -w <out> -c 6000 'tcp port 7000 or tcp port 7001'`. The pcaps are
 `docs/dse-to-cc5/collect/answers/captures/hs-6865-lab/` and `…/hs-6926/`; the fixtures were extracted
-from the `dse-node-3` files with `docs/dse-to-cc5/tools/extract_handshake.py --fixture <pcap>`.
+from the `dse-node-3` files with `docs/dse-to-cc5/tools/extract_handshake.py --fixture <pcap>`;
+the `#` comment lines at the top of each file were added by hand.
 
 Per connection: `msg1` (8 bytes, `CA 55 2D FA <relative> 00 FF 00`), `msg2` (the 4-byte answer,
 `relative << 8`), `msg3` (the 4-byte version, the 1-byte-length IPv4 address of the connecting
@@ -109,4 +111,5 @@ back and the hints were delivered. Same playbook. Only 6.8.65 so far: the host i
 `ed39c7b2-7f97-4a0a-91fc-71398afe1d12` is the one of peer 192.168.57.13 in `nodes/dse-6.8.65/peers`.
 The header starts with the int `0xFFFFFFFF` (not a Cassandra hints descriptor version), then the
 timestamp (8 bytes) and the host id (16 bytes) of the file name, then the parameters as
-`len = 2`, a crc, `{}`, a crc.
+`len = 2`, a crc, `{}`, a crc. The scheme of those crcs is not identified yet: it is neither CRC32
+nor CRC32C over what Cassandra's `HintsDescriptor` covers.
