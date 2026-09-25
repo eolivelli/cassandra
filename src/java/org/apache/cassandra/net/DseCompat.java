@@ -131,9 +131,9 @@ public final class DseCompat
         if (command instanceof MultiRangeReadCommand)
             return "a multi-range read";
 
+        // A filter that needs reconciliation (every filtered read above CL ONE) is not refused: the flag is left out at
+        // the dialect (ReadCommand.Serializer) and the DSE replica filters as it always did.
         RowFilter filter = command.rowFilter();
-        if (filter.needsReconciliation())
-            return "a filter that needs reconciliation";
         if (filter.indexHints != null && !(filter.indexHints.included.isEmpty() && filter.indexHints.excluded.isEmpty()))
             return "an index hint";
         if (filter.root().isDisjunction() || !filter.root().children().isEmpty())

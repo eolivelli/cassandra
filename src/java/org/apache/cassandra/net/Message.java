@@ -955,7 +955,9 @@ public class Message<T>
         {
             serializeHeader(message.header, out, version);
             out.writeUnsignedVInt32(message.payloadSize(version));
-            message.verb().serializer().serialize(message.payload, out, version);
+            // as payloadSize: a response read from a peer at the pre-4.0 dialect carries the generic REQUEST_RSP or
+            // INTERNAL_RSP verb, whose payload serializer is the one of the pending request's response verb
+            message.getPayloadSerializer().serialize(message.payload, out, version);
         }
 
         private <T> Message<T> deserializePost40(DataInputPlus in, InetAddressAndPort peer, int version) throws IOException

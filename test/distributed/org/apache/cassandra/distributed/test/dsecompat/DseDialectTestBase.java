@@ -20,7 +20,10 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -35,6 +38,7 @@ import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
+import org.apache.cassandra.distributed.shared.AssertUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
 import org.apache.cassandra.net.MessagingService;
@@ -83,6 +87,11 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      */
     private static final String DTEST_JAR_DIRECTORY = "build";
 
+    private static final String HCD12_BATCH = "org.apache.cassandra.batchlog.Batch";
+
+    /** The class loader of the current incarnation of every instance, by node number, recorded by the instance initializer. */
+    private static final Map<Integer, ClassLoader> INSTANCE_CLASS_LOADERS = new ConcurrentHashMap<>();
+
     /**
      * The native-library classes are shared between the instance class loaders of this build (one JNA registration
      * for the JVM), but HCD 1.2's {@code NativeLibrary} facade expects the 4.0-line shape of that interface: each
@@ -114,6 +123,16 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     protected static TestCase dse6TestCase(int nodes)
     {
         return new Dse6TestCase().nodes(nodes).singleUpgradeToCurrentFrom(v40);
+    }
+
+    /**
+     * As {@link #dse6TestCase(int)}, with extra configuration applied to every node after the harness configuration,
+     * whichever version it runs. Keys must be understood by both versions (the 4.0 names, which this software still
+     * accepts), or be ignored by HCD 1.2.
+     */
+    protected static TestCase dse6TestCase(int nodes, Consumer<IInstanceConfig> extraConfig)
+    {
+        return dse6TestCase(nodes).withConfig(extraConfig);
     }
 
     /**
@@ -199,6 +218,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      */
     static synchronized void initializeInstance(ClassLoader classLoader, int node)
     {
+        INSTANCE_CLASS_LOADERS.put(node, classLoader);
         try
         {
             if (isLoadable(THIS_SOFTWARE_MARKER_CLASS, classLoader))
@@ -211,6 +231,12 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                 throw new IllegalStateException("build/ holds a 4.0 dtest jar that is not HCD 1.2 and outranks dtest-" + HCD12_DTEST_JAR_VERSION +
                                                 ".jar (instance " + node + " has no " + MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD +
                                                 "): remove the upstream 4.0 dtest jars from build/ before running the DSE 6 compatibility tests");
+            // HCD 1.2's in-JVM instance re-serializes every message it receives for the message filters, even with none
+            // installed, and for a batchlog write from a peer at 11 it does so without its 4.0 workaround for 'remote'
+            // batches (encoded mutations, which Batch.Serializer asserts it never serializes). The bytes only feed the
+            // filters; with the assertion off the batch is still received and stored as usual. (The assertion status is set
+            // per top-level class, so it is off for the whole of Batch in HCD 1.2 instances.)
+            classLoader.setClassAssertionStatus(HCD12_BATCH, false);
             try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.DS_CURRENT_MESSAGING_VERSION, DSE_DIALECT)
                                                                  .set(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION,
                                                                       InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
@@ -249,6 +275,88 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
             if (field.getName().equals(name))
                 return true;
         return false;
+    }
+
+    /**
+     * Asserts that a node of this software knows exactly {@code hcdPeers} peers at the dialect: every message it exchanges
+     * with them goes through the pre-4.0 codec, which is what the mixed-mode tests exercise.
+     */
+    protected static void assertPeersAtDialect(UpgradeableCluster cluster, int node, int hcdPeers)
+    {
+        String status = compatStatus(cluster, node);
+        if (!status.contains("(" + hcdPeers + " speaking the pre-4.0 dialect)"))
+            throw new AssertionError("node " + node + " should speak the pre-4.0 dialect with " + hcdPeers + " peers:\n" + status);
+    }
+
+    /** Waits (bounded) until the local query returns the expected rows on every node: writes at ONE reach the others asynchronously. */
+    protected static void assertOnEveryReplica(UpgradeableCluster cluster, String query, Object[]... expected)
+    {
+        for (int node = 1; node <= cluster.size(); node++)
+        {
+            int n = node;
+            awaitAsserted(() -> AssertUtils.assertRows(cluster.get(n).executeInternal(query), expected));
+        }
+    }
+
+    /** Runs the assertion until it passes, for up to 30 seconds. */
+    protected static void awaitAsserted(Runnable assertion)
+    {
+        awaitAsserted(30, assertion);
+    }
+
+    /** Runs the assertion until it passes, for up to the given number of seconds, then fails with its last error. */
+    protected static void awaitAsserted(int seconds, Runnable assertion)
+    {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (true)
+        {
+            try
+            {
+                assertion.run();
+                return;
+            }
+            catch (AssertionError e)
+            {
+                if (System.nanoTime() > deadline)
+                    throw e;
+                sleepMillis(100);
+            }
+        }
+    }
+
+    protected static void sleepMillis(long millis)
+    {
+        try
+        {
+            Thread.sleep(millis);
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * Starts the hints dispatcher of a node. The in-JVM instances run without gossip, and only the gossip startup path
+     * ({@code StorageService.initServer}) starts it. Test code cannot run inside an HCD 1.2 instance (its class loader
+     * has no test classes), so the call is made by reflection through the instance's class loader, for both versions.
+     */
+    protected static void startHintsDispatch(int node)
+    {
+        ClassLoader classLoader = INSTANCE_CLASS_LOADERS.get(node);
+        if (classLoader == null)
+            throw new IllegalStateException("no class loader recorded for node " + node);
+        try
+        {
+            Class<?> hintsService = Class.forName("org.apache.cassandra.hints.HintsService", true, classLoader);
+            Object instance = hintsService.getField("instance").get(null);
+            hintsService.getMethod("startDispatch").invoke(instance);
+        }
+        catch (ReflectiveOperationException e)
+        {
+            throw new AssertionError("cannot start the hints dispatch of node " + node, e);
+        }
     }
 
     /** {@code nodetool compatstatus} of a node of this software, asserted successful. */

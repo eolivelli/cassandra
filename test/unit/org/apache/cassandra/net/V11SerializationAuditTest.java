@@ -30,8 +30,11 @@ import org.junit.Test;
 import org.apache.cassandra.batchlog.Batch;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.CounterMutation;
+import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.EmptyIterators;
 import org.apache.cassandra.db.Mutation;
@@ -43,6 +46,9 @@ import org.apache.cassandra.db.SnapshotCommand;
 import org.apache.cassandra.db.TruncateRequest;
 import org.apache.cassandra.db.TruncateResponse;
 import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.exceptions.RequestFailureReason;
@@ -90,6 +96,8 @@ public class V11SerializationAuditTest extends CQLTester
     private static final int[] DSE_REQUEST_IDS = { 0, 1, 2, 3, 5, 6, 9, 14, 15, 16, 18, 19, 20, 22, 24, 27, 28, 29, 31, 33, 34, 35 };
 
     private static final InetAddressAndPort PEER = peer("127.0.0.42");
+    /** {@code ReadCommand.Serializer.NEEDS_RECONCILIATION}. */
+    private static final int RECONCILIATION_BIT = 0x10;
 
     private static InetAddressAndPort peer(String address)
     {
@@ -271,6 +279,81 @@ public class V11SerializationAuditTest extends CQLTester
         Message<?> unknown = roundTrip(request.failureResponse(RequestFailureReason.INDEX_NOT_AVAILABLE), Verb.INTERNAL_RSP.id);
         assertEquals(RequestFailureReason.UNKNOWN, unknown.payload);
         MessagingService.instance().callbacks.remove(request.id(), PEER);
+    }
+
+    /**
+     * A filtered read above CL ONE carries the NEEDS_RECONCILIATION flag (CASSANDRA-19018), bit 4 of the flags byte. The
+     * 3.0 layout has only the digest, thrift and index bits (A13 Q13.03): at version 11 the bit is left out, and the
+     * DSE replica filters strictly as before; from 4.0 on it is sent as usual.
+     */
+    @Test
+    public void reconciliationFlagIsNotSentAtVersion11() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        TableMetadata metadata = currentTableMetadata();
+        RowFilter.Builder builder = RowFilter.builder(true);
+        builder.add(metadata.getColumn(ColumnIdentifier.getInterned("v", false)), Operator.EQ, UTF8Type.instance.decompose("x"));
+        RowFilter filter = builder.build();
+        assertTrue(filter.needsReconciliation());
+        ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), ColumnFilter.all(metadata), filter,
+                                                            DataLimits.NONE, DataRange.allData(metadata.partitioner));
+
+        for (int version : new int[]{ MessagingService.VERSION_30, VERSION_3014, MessagingService.VERSION_40, MessagingService.current_version })
+        {
+            byte[] bytes;
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                ReadCommand.serializer.serialize(read, out, version);
+                bytes = out.toByteArray();
+            }
+            assertEquals(ReadCommand.serializer.serializedSize(read, version), bytes.length);
+            boolean pre40 = version < MessagingService.VERSION_40;
+            // byte 0 is the kind, byte 1 the flags: nothing but the reconciliation bit is set for this command
+            assertEquals("flags at version " + version, pre40 ? 0 : RECONCILIATION_BIT, bytes[1]);
+            try (DataInputBuffer in = new DataInputBuffer(bytes))
+            {
+                ReadCommand received = ReadCommand.serializer.deserialize(in, version);
+                assertEquals(0, in.available());
+                assertEquals(!pre40, received.rowFilter().needsReconciliation());
+                assertEquals(filter.expressions().toString(), received.rowFilter().expressions().toString());
+            }
+        }
+
+        // and through the message codec, as a RANGE_REQ
+        Message<?> received = roundTrip(Message.out(Verb.RANGE_REQ, read), Verb.RANGE_REQ.id);
+        assertTrue(!((ReadCommand) received.payload).rowFilter().needsReconciliation());
+    }
+
+    /**
+     * A response read at 11 carries the generic REQUEST_RSP verb. While its callback is registered it can be sized and
+     * serialized again at any version, both through the serializer of the request's response verb (as in HCD 1.2).
+     */
+    @Test
+    public void responseReadAtVersion11SerializesAtEveryVersion() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        TableMetadata metadata = currentTableMetadata();
+        ReadCommand read = PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds());
+        Message<ReadCommand> request = Message.out(Verb.RANGE_REQ, read);
+        MessagingService.instance().callbacks.addWithExpiration(message -> {}, request, PEER);
+        try
+        {
+            Message<?> response = request.responseWith(ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
+            Message<?> received = roundTrip(response, Verb.REQUEST_RSP.id);
+            assertSame(Verb.REQUEST_RSP, received.verb());
+            for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+            {
+                try (DataOutputBuffer out = new DataOutputBuffer())
+                {
+                    Message.serializer.serialize(received, out, version);
+                    assertEquals("version " + version, received.serializedSize(version), out.getLength());
+                }
+            }
+        }
+        finally
+        {
+            MessagingService.instance().callbacks.remove(request.id(), PEER);
+        }
     }
 
     @Test

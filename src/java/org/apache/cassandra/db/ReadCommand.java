@@ -1287,11 +1287,14 @@ public abstract class ReadCommand extends AbstractReadQuery
         public void serialize(ReadCommand command, DataOutputPlus out, int version) throws IOException
         {
             out.writeByte(command.kind.ordinal());
+            // The pre-4.0 layout a DSE 6 peer reads (DSE_6 mode only) has no NEEDS_RECONCILIATION bit (A13 Q13.03: digest,
+            // thrift and index only). Such a replica filters strictly, as every replica did before CASSANDRA-19018, and the
+            // coordinator still applies replica filtering protection to the merged result.
             out.writeByte(
                     digestFlag(command.isDigestQuery())
                     | indexFlag(null != command.indexQueryPlan())
                     | acceptsTransientFlag(command.acceptsTransient())
-                    | needsReconciliationFlag(command.rowFilter().needsReconciliation())
+                    | needsReconciliationFlag(version >= MessagingService.VERSION_40 && command.rowFilter().needsReconciliation())
             );
             if (command.isDigestQuery())
                 out.writeUnsignedVInt32(command.digestVersion());

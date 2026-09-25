@@ -87,8 +87,10 @@ public class Dse6ReadGuardTest extends CQLTester
         ann.addANNExpression(vec, text, ANNOptions.NONE);
         assertEquals("the " + Operator.ANN + " operator", DseCompat.unsupportedReadFeature(read(metadata, ann.build())));
 
-        RowFilter reconciled = RowFilter.builder(true).build();
-        assertEquals("a filter that needs reconciliation", DseCompat.unsupportedReadFeature(read(metadata, reconciled)));
+        // every filtered read above CL ONE needs reconciliation: accepted, the flag is left out at the dialect
+        RowFilter.Builder reconciled = RowFilter.builder(true);
+        reconciled.add(v, Operator.EQ, text);
+        assertNull(DseCompat.unsupportedReadFeature(read(metadata, reconciled.build())));
 
         RowFilter disjunction = new RowFilter(new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList()), false, IndexHints.NONE) {};
         assertEquals("a disjunction (OR) in the WHERE clause", DseCompat.unsupportedReadFeature(read(metadata, disjunction)));
