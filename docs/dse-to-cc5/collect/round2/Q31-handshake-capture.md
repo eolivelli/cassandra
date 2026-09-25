@@ -6,7 +6,7 @@ connections were already open. WP2 (our handshake) needs the exact bytes DSE exc
 both directions, on the storage port. Reuse the three-node 6.9.26 cluster (phase L0).
 
 ### Q31.01 — Capture around a restart
-Pull the lab submodule (`git submodule update --init docs/dse-to-cc5/lab`, commit `<pinned>` or later)
+Pull the lab submodule (`git submodule update --init docs/dse-to-cc5/lab`, commit `31d693e` or later)
 and run `playbooks/capture-handshake.yml -e capture_tag=hs-6926`. It starts `tcpdump` on every DSE
 node, restarts the last DSE node, waits until it is `UN` everywhere, stops the capture and trims each
 file to the storage-port traffic of the first minutes, then fetches them to `captures/hs-6926/`.
