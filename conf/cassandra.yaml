@@ -2354,13 +2354,16 @@ storage_compatibility_mode: HCD_1
 # on-disk output readable by DSE, so that a node can be rolled back: it writes trie sstables of
 # version bb (it sets cassandra.trie_index_format_version=bb, and refuses to start if that property
 # names another version) and forces uuid_sstable_identifiers_enabled off, so sstables get numeric
-# generations. It requires storage_compatibility_mode HCD_1, sstable format bti and paxos_variant v1;
-# a runtime change of the Paxos variant to anything but v1 is refused. The internode behaviour of
-# the mode (speaking the dialect DSE uses with non-DSE peers) is enabled by the following stages.
-# Offline tools and clients that read this file (sstablescrub, sstableupgrade, sstablesplit, ...)
-# inherit the on-disk half of the mode: they write trie bb sstables with numeric generations too,
-# without the storage mode and paxos checks. Remove the setting (or set NONE) with a rolling restart
-# once every node runs this software.
+# generations (set uuid_sstable_identifiers_enabled: false as well to avoid a warning at every
+# start). It requires storage_compatibility_mode HCD_1, sstable format bti and a Paxos v1 variant
+# (paxos_variant v1 or v1_without_linearizable_reads_or_rejected_writes); a runtime change of the
+# Paxos variant to a v2 variant is refused. The internode behaviour of the mode (speaking the
+# dialect DSE uses with non-DSE peers) is enabled by the following stages.
+# Offline tools that read this file (sstablescrub, sstableupgrade, sstablesplit, ...) inherit the
+# on-disk half of the mode: they write trie bb sstables with numeric generations too, without the
+# storage mode and paxos checks. Clients that do not read this file (CQLSSTableWriter, sstableloader)
+# inherit it only through the system property below. Remove the setting (or set NONE) with a
+# rolling restart once every node runs this software.
 # The system property cassandra.internode_compatibility_mode overrides this setting.
 # Possible values: NONE (default), DSE_6.
 #

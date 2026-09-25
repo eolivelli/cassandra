@@ -52,7 +52,8 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
     @After
     public void clearTrieVersion()
     {
-        // belt and braces: the product sets the property from inside the instance, outside any WithProperties
+        // the WithProperties of each test restores the property already; this also covers a test that forgets it,
+        // since an instance in DSE_6 sets it in the JVM it shares with the other instances
         TRIE_INDEX_FORMAT_VERSION.clearValue(); // checkstyle: suppress nearby 'clearValueSystemPropertyUsage'
     }
 
@@ -75,6 +76,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             String out = status.getStdout();
             assertThat(out).contains("Internode compatibility mode : DSE_6");
             assertThat(out).contains("Storage compatibility mode   : HCD_1");
+            assertThat(out).contains("SSTable format written       : bti-bb");
         }
     }
 
@@ -87,6 +89,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             NodeToolResult status = cluster.get(1).nodetoolResult("compatstatus");
             status.asserts().success();
             assertThat(status.getStdout()).contains("Internode compatibility mode : NONE");
+            assertThat(status.getStdout()).contains("SSTable format written       : bti-cc");
             List<String> lines = Arrays.stream(status.getStdout().split("\n")).map(String::trim).collect(Collectors.toList());
             assertThat(lines).anyMatch(l -> l.startsWith("Peers with a known version"));
 

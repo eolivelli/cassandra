@@ -1566,6 +1566,11 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getStorageCompatibilityMode();
     }
 
+    public String getSSTableFormatVersion()
+    {
+        return msProxy.getSSTableFormatVersion();
+    }
+
     public Map<String, Integer> getEndpointMessagingVersions()
     {
         return msProxy.getEndpointMessagingVersions();

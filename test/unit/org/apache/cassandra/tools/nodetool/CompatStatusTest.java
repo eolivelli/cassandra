@@ -24,6 +24,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
@@ -69,9 +70,11 @@ public class CompatStatusTest extends CQLTester
             String out = tool.getStdout();
             assertThat(out).contains("Internode compatibility mode : " + DatabaseDescriptor.getInternodeCompatibilityMode().name());
             assertThat(out).contains("Storage compatibility mode   : " + DatabaseDescriptor.getStorageCompatibilityMode().name());
+            SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
+            assertThat(out).contains("SSTable format written       : " + format.name() + '-' + format.getLatestVersion().version);
             List<String> lines = Arrays.asList(out.split("\\R"));
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
-            assertThat(lines).contains(String.format("  %-45s %d  (DSE 6 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
+            assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
         }
         finally

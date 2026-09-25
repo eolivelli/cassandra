@@ -42,8 +42,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The {@code internode_compatibility_mode} setting: how it is read, and what {@code DSE_6} requires
- * and forces. The trie index format version of this JVM is whatever {@code BtiFormat} initialised
- * with; the tests only check the outcome that applies to it.
+ * and forces. The unit test JVM runs with the default trie index format version, {@code cc}, which
+ * {@code BtiFormat} reads once; every test starts with the trie version property absent and restores it.
  */
 public class InternodeCompatibilityModeTest
 {
@@ -51,6 +51,7 @@ public class InternodeCompatibilityModeTest
     private StorageCompatibilityMode storageModeBefore;
     private InternodeCompatibilityMode internodeModeBefore;
     private Config.PaxosVariant paxosVariantBefore;
+    private WithProperties trieVersionProperty;
 
     @BeforeClass
     public static void init()
@@ -65,6 +66,7 @@ public class InternodeCompatibilityModeTest
         storageModeBefore = DatabaseDescriptor.getStorageCompatibilityMode();
         internodeModeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
         paxosVariantBefore = Paxos.getPaxosVariant();
+        trieVersionProperty = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
     }
 
     @After
@@ -73,6 +75,7 @@ public class InternodeCompatibilityModeTest
         DatabaseDescriptor.setStorageCompatibilityMode(storageModeBefore);
         DatabaseDescriptor.setInternodeCompatibilityMode(internodeModeBefore);
         Paxos.setPaxosVariant(paxosVariantBefore);
+        trieVersionProperty.close();
     }
 
     private static Config dse6Config()
@@ -95,7 +98,10 @@ public class InternodeCompatibilityModeTest
         assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
         assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
         assertThat(config.uuid_sstable_identifiers_enabled).isEqualTo(uuidIds);
-        assertThat(config.paxos_variant).isEqualTo(Config.PaxosVariant.v1);
+        assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
+        assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+        // the trie version of this JVM is cc, and NONE does not care
+        DatabaseDescriptor.verifyDse6SSTableFormat();
     }
 
     @Test
@@ -113,8 +119,8 @@ public class InternodeCompatibilityModeTest
             DatabaseDescriptor.setStorageCompatibilityMode(storage);
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config()))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessageContaining("requires storage_compatibility_mode HCD_1")
-            .hasMessageContaining(storage.name());
+            .hasMessage("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found " + storage.name() +
+                        ": DSE 6 cannot read data written in a newer storage format");
             assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(internodeModeBefore);
         }
     }
@@ -127,8 +133,7 @@ public class InternodeCompatibilityModeTest
         config.sstable.selected_format = "big";
         assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
         .isInstanceOf(ConfigurationException.class)
-        .hasMessageContaining("requires sstable.selected_format bti")
-        .hasMessageContaining("big");
+        .hasMessage("internode_compatibility_mode DSE_6 requires sstable.selected_format bti, found big: DSE 6 only reads its own trie format");
     }
 
     @Test
@@ -136,10 +141,33 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
         Config config = dse6Config();
-        config.paxos_variant = Config.PaxosVariant.v2;
-        assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessageContaining("requires paxos_variant v1");
+        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+        {
+            if (variant == Config.PaxosVariant.v1 || variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes)
+                continue;
+            config.paxos_variant = variant;
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage("internode_compatibility_mode DSE_6 requires a Paxos v1 variant for paxos_variant (v1 or " +
+                        "v1_without_linearizable_reads_or_rejected_writes), found " + variant + ": DSE 6 only speaks Paxos v1");
+        }
+    }
+
+    @Test
+    public void dse6AcceptsBothPaxosV1Variants()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        for (Config.PaxosVariant variant : new Config.PaxosVariant[]{ Config.PaxosVariant.v1, Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes })
+        {
+            Config config = dse6Config();
+            config.paxos_variant = variant;
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+            // and at runtime
+            Paxos.setPaxosVariant(variant);
+            assertThat(Paxos.getPaxosVariant()).isEqualTo(variant);
+            assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(variant);
+        }
     }
 
     @Test
@@ -150,7 +178,8 @@ public class InternodeCompatibilityModeTest
         {
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config()))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessageContaining("requires trie index format version bb");
+            .hasMessage("internode_compatibility_mode DSE_6 requires trie index format version bb, but " +
+                        "cassandra.trie_index_format_version=cc: DSE 6 cannot read newer trie indexes");
         }
     }
 
@@ -168,18 +197,13 @@ public class InternodeCompatibilityModeTest
             // forced, not refused
             assertThat(config.uuid_sstable_identifiers_enabled).isFalse();
 
-            if (InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION.equals(trieVersionOfThisJvm))
-            {
-                DatabaseDescriptor.verifyDse6SSTableFormat();
-            }
-            else
-            {
-                // the format of this JVM was initialised with another version: the property came too late and the node must say so
-                assertThatThrownBy(DatabaseDescriptor::verifyDse6SSTableFormat)
-                .isInstanceOf(ConfigurationException.class)
-                .hasMessageContaining("already initialised with " + trieVersionOfThisJvm)
-                .hasMessageContaining("-Dcassandra.trie_index_format_version=bb");
-            }
+            // the format of this JVM was initialised with cc before the mode applied: the property came too late and
+            // the node must say so (the positive path is InternodeCompatibilityModeToolTest and Dse6ModeSmokeTest)
+            assertThat(trieVersionOfThisJvm).isEqualTo("cc");
+            assertThatThrownBy(DatabaseDescriptor::verifyDse6SSTableFormat)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage("internode_compatibility_mode DSE_6 requires trie index format version bb, but the format was already " +
+                        "initialised with cc; start with -Dcassandra.trie_index_format_version=bb");
         }
     }
 
@@ -216,7 +240,8 @@ public class InternodeCompatibilityModeTest
             // the requirements apply to the property route too: storage mode NONE is refused
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessageContaining("requires storage_compatibility_mode HCD_1");
+            .hasMessage("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found NONE: " +
+                        "DSE 6 cannot read data written in a newer storage format");
         }
     }
 
@@ -256,14 +281,12 @@ public class InternodeCompatibilityModeTest
     public void dse6SetsTheTrieVersionPropertyWhenAbsent()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION))
-        {
-            assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
-            DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config());
-            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
-            assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isTrue();
-            assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo("bb");
-        }
+        // the property is absent (cleared before every test)
+        assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
+        DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config());
+        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+        assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isTrue();
+        assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo("bb");
     }
 
     @Test
@@ -301,7 +324,8 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         Paxos.setPaxosVariant(Config.PaxosVariant.v1);
-        String refusal = "internode_compatibility_mode DSE_6 requires paxos_variant v1, found v2: DSE 6 only speaks Paxos v1";
+        String refusal = "internode_compatibility_mode DSE_6 requires a Paxos v1 variant for paxos_variant (v1 or " +
+                         "v1_without_linearizable_reads_or_rejected_writes), found v2: DSE 6 only speaks Paxos v1";
         assertThatThrownBy(() -> Paxos.setPaxosVariant(Config.PaxosVariant.v2))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(refusal);
