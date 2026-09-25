@@ -279,6 +279,8 @@ public class InboundConnectionInitiator
         private final InboundConnectionSettings settings;
 
         private HandshakeProtocol.Initiate initiate;
+        /** The third message of a pre-4.0 handshake (DSE 6 compatibility mode), once received. */
+        private HandshakeProtocol.ConfirmOutboundPre40 confirmOutboundPre40;
 
         /**
          * A future the essentially places a timeout on how long we'll wait for the peer
@@ -297,7 +299,10 @@ public class InboundConnectionInitiator
         public void handlerAdded(ChannelHandlerContext ctx) throws Exception
         {
             handshakeTimeout = ctx.executor().schedule(() -> {
-                logger.error("Timeout handshaking with {} (on {})", SocketFactory.addressId(initiate.from, (InetSocketAddress) ctx.channel().remoteAddress()), settings.bindAddress);
+                InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
+                logger.error("Timeout handshaking with {} (on {})",
+                             initiate != null && initiate.from != null ? SocketFactory.addressId(initiate.from, remote) : remote,
+                             settings.bindAddress);
                 failHandshake(ctx);
             }, HandshakeProtocol.TIMEOUT_MILLIS, MILLISECONDS);
         }
@@ -305,8 +310,12 @@ public class InboundConnectionInitiator
         @Override
         protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception
         {
-            if (initiate == null) initiate(ctx, in);
-            else throw new IllegalStateException("Should no longer be on pipeline");
+            if (initiate == null)
+                initiate(ctx, in);
+            else if (initiate.isPre40() && confirmOutboundPre40 == null)
+                confirmPre40(ctx, in);
+            else
+                throw new IllegalStateException("Should no longer be on pipeline");
         }
 
         void initiate(ChannelHandlerContext ctx, ByteBuf in) throws IOException
@@ -316,6 +325,12 @@ public class InboundConnectionInitiator
                 return;
 
             logger.trace("Received handshake initiation message from peer {}, message = {}", ctx.channel().remoteAddress(), initiate);
+
+            if (initiate.isPre40())
+            {
+                initiatePre40(ctx);
+                return;
+            }
 
             if (isEncryptionRequired(initiate.from) && !isChannelEncrypted(ctx))
             {
@@ -360,6 +375,65 @@ public class InboundConnectionInitiator
                 else
                     setupMessagingPipeline(initiate.from, useMessagingVersion, initiate.acceptVersions.max, ctx.pipeline());
             }
+        }
+
+        /**
+         * A pre-4.0 first message, only decoded in DSE 6 compatibility mode: DSE's own first message (0xFF plus its
+         * relative version) or a plain pre-4.0 one. We answer with the 3.0.14 dialect at once, whatever was
+         * requested, and wait for the third message; DSE accepts the lower version on the same socket (A19 Q19.02).
+         * The peer's address is not known before the third message, so the encryption requirement is checked then.
+         */
+        private void initiatePre40(ChannelHandlerContext ctx) throws IOException
+        {
+            int requested = initiate.requestMessagingVersion;
+            if (initiate.type.isStreaming())
+            {
+                logger.warn("peer {} attempted a pre-4.0 streaming connection (requested version {}): streaming with DSE 6 peers is not supported in internode_compatibility_mode DSE_6",
+                            ctx.channel().remoteAddress(), requested);
+                failHandshake(ctx);
+                return;
+            }
+
+            logger.debug("peer {} sent a pre-4.0 handshake (requested version {}); answering {}", ctx.channel().remoteAddress(), requested, DseCompat.DSE_DIALECT);
+            ByteBuf response = HandshakeProtocol.Accept.respondPre40(DseCompat.DSE_DIALECT, ctx.alloc());
+            AsyncChannelPromise.writeAndFlush(ctx, response, (ChannelFutureListener) future -> {
+                if (!future.isSuccess())
+                    exceptionCaught(future.channel(), future.cause());
+            });
+
+            if (requested != DseCompat.DSE_VERSION_BYTE && requested < DseCompat.OLDEST_PRE40_VERSION)
+                throw new IOException(String.format("Unable to read obsolete message version %s from %s; the earliest version supported is 3.0.0", requested, ctx.channel().remoteAddress()));
+
+            // the pipeline is set up once the third message arrives (confirmPre40)
+        }
+
+        /**
+         * The third (and last) message of the pre-4.0 handshake: the peer's version and address. Only the dialect we
+         * answered with is accepted.
+         */
+        @VisibleForTesting
+        void confirmPre40(ChannelHandlerContext ctx, ByteBuf in)
+        {
+            confirmOutboundPre40 = HandshakeProtocol.ConfirmOutboundPre40.maybeDecode(in);
+            if (confirmOutboundPre40 == null)
+                return;
+
+            logger.trace("Received third handshake message from peer {}, message = {}", ctx.channel().remoteAddress(), confirmOutboundPre40);
+            if (confirmOutboundPre40.maxMessagingVersion != DseCompat.DSE_DIALECT)
+            {
+                logger.warn("peer {} ({}) confirmed the pre-4.0 handshake with version {} instead of the {} we answered; closing",
+                            ctx.channel().remoteAddress(), confirmOutboundPre40.from, confirmOutboundPre40.maxMessagingVersion, DseCompat.DSE_DIALECT);
+                failHandshake(ctx);
+                return;
+            }
+            if (isEncryptionRequired(confirmOutboundPre40.from) && !isChannelEncrypted(ctx))
+            {
+                logger.warn("peer {} attempted to establish an unencrypted connection (broadcast address {})",
+                            ctx.channel().remoteAddress(), confirmOutboundPre40.from);
+                failHandshake(ctx);
+                return;
+            }
+            setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 
         private boolean isEncryptionRequired(InetAddressAndPort peer)
@@ -482,21 +556,23 @@ public class InboundConnectionInitiator
             }
 
             FrameDecoder frameDecoder;
+            boolean pre40 = useMessagingVersion < VERSION_40; // DSE 6 compatibility mode: unframed, or the pre-4.0 LZ4 block stream
             switch (initiate.framing)
             {
                 case LZ4:
                 {
-                    frameDecoder = FrameDecoderLZ4.fast(allocator);
+                    frameDecoder = pre40 ? new FrameDecoderLegacyLZ4(allocator, useMessagingVersion) : FrameDecoderLZ4.fast(allocator);
                     break;
                 }
                 case CRC:
                 {
-                    frameDecoder = FrameDecoderCrc.create(allocator);
+                    // pre-4.0 peers never CRC their frames (A12 Q12.05)
+                    frameDecoder = pre40 ? new FrameDecoderLegacy(allocator, useMessagingVersion) : FrameDecoderCrc.create(allocator);
                     break;
                 }
                 case UNPROTECTED:
                 {
-                    frameDecoder = new FrameDecoderUnprotected(allocator);
+                    frameDecoder = pre40 ? new FrameDecoderLegacy(allocator, useMessagingVersion) : new FrameDecoderUnprotected(allocator);
                     break;
                 }
                 default:
