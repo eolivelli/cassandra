@@ -21,6 +21,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -255,6 +256,16 @@ public class DseHandshakeTest
         assertThat(withLegacy.withLegacyPortIfNecessary(current_version)).isSameAs(withLegacy);
         assertThat(withModern.withLegacyPortIfNecessary(DseCompat.DSE_DIALECT)).isSameAs(withModern);
         assertThat(plain.withLegacyPortIfNecessary(DseCompat.DSE_DIALECT)).isSameAs(plain);
+    }
+
+    /** The encryption pre-check looks a pre-4.0 peer up by IP address and default storage port, not its ephemeral source port. */
+    @Test
+    public void pre40EncryptionCheckUsesTheDefaultStoragePort() throws Exception
+    {
+        InetSocketAddress remote = new InetSocketAddress(InetAddressAndPort.getByName("127.0.0.80").getAddress(), 54321);
+        InetAddressAndPort checked = InboundConnectionInitiator.Handler.pre40EncryptionCheckAddress(remote);
+        assertThat(checked.getAddress()).isEqualTo(remote.getAddress());
+        assertThat(checked.getPort()).isEqualTo(DatabaseDescriptor.getStoragePort());
     }
 
     /** In DSE_6 mode the 4.0-style first message carries the requested version in the legacy byte; with NONE, min as before. */

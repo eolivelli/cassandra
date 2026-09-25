@@ -71,9 +71,9 @@ import static org.apache.cassandra.net.InternodeConnectionUtils.SSL_HANDLER_NAME
 import static org.apache.cassandra.net.InternodeConnectionUtils.certificates;
 import static org.apache.cassandra.net.HandshakeProtocol.*;
 import static org.apache.cassandra.net.ConnectionType.STREAMING;
-import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.incompatible;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.MessagingService.VERSION_50;
+import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.incompatible;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.messagingSuccess;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.retry;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.Result.streamingSuccess;
@@ -100,9 +100,9 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
     private final OutboundConnectionSettings settings;
     /**
      * The version we request. Only DSE 6 compatibility mode puts it on the wire: below 4.0 (a peer known to speak the
-     * 3.0.14 dialect) the first message is the pre-4.0 one and the handshake has three messages; otherwise it goes in
-     * the legacy version byte of the 4.0-style first message. With {@code NONE} that byte keeps carrying
-     * {@code acceptVersions.min}.
+     * 3.0.14 dialect) the first message is the pre-4.0 one and the handshake has three messages; otherwise it goes,
+     * raised to at least 13 ({@code VERSION_50}, since DSE echoes 12), in the legacy version byte of the 4.0-style
+     * first message. With {@code NONE} that byte keeps carrying {@code acceptVersions.min}.
      */
     private final int requestMessagingVersion;
     private final Promise<Result<SuccessType>> resultPromise;

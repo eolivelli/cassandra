@@ -384,8 +384,9 @@ public class InboundConnectionInitiator
          * <p>
          * Everything that can refuse the connection before the third message is checked before we answer, so a refused
          * peer gets no second message: streaming, an obsolete version (below 3.0, which DSE also closes without an
-         * answer, A19 Q19.01) and the encryption requirement, evaluated here on the socket's remote address. The peer's
-         * broadcast address is only known from the third message, where the encryption requirement is checked again.
+         * answer, A19 Q19.01) and the encryption requirement, evaluated here on the socket's remote IP address with the
+         * default storage port (see {@link #pre40EncryptionCheckAddress}). The peer's broadcast address is only known
+         * from the third message, where the encryption requirement is checked again.
          */
         private void initiatePre40(ChannelHandlerContext ctx)
         {
@@ -407,9 +408,7 @@ public class InboundConnectionInitiator
                 return;
             }
 
-            // the socket's source port is ephemeral: look the peer up by address with the default storage port, as the
-            // snitch knows it (internode_encryption dc/rack), and check again with the broadcast address of msg3
-            if (isEncryptionRequired(InetAddressAndPort.getByAddress(remote.getAddress())) && !isChannelEncrypted(ctx))
+            if (isEncryptionRequired(pre40EncryptionCheckAddress(remote)) && !isChannelEncrypted(ctx))
             {
                 logger.warn("peer {} attempted to establish an unencrypted pre-4.0 connection", remote);
                 failHandshake(ctx);
@@ -424,6 +423,17 @@ public class InboundConnectionInitiator
             });
 
             // the pipeline is set up once the third message arrives (confirmPre40)
+        }
+
+        /**
+         * The address the encryption requirement of a pre-4.0 first message is evaluated on: the socket's source port is
+         * ephemeral, so the peer is looked up by IP address with the default storage port, as the snitch knows it
+         * ({@code internode_encryption: dc} or {@code rack}).
+         */
+        @VisibleForTesting
+        static InetAddressAndPort pre40EncryptionCheckAddress(InetSocketAddress remote)
+        {
+            return InetAddressAndPort.getByAddress(remote.getAddress());
         }
 
         /**
