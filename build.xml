@@ -2180,6 +2180,27 @@
     </testmacro>
   </target>
 
+  <!-- JVM arguments the DSE 6 compatibility dtests need on top of the usual ones (also pass them as
+       -Dtest.jvm.args="…" to test-jvm-dtest-some): module opens for the HCD 1.2 instances' jamm, and the security
+       manager their nodetool wrapper installs to catch exit codes. -->
+  <property name="dse.compat.test.jvm.args" value="--add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens java.base/java.util.concurrent=ALL-UNNAMED --add-opens java.base/java.util.concurrent.locks=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED -Djava.security.manager=allow"/>
+
+  <!-- The DSE 6 compatibility tests: an HCD 1.2 cluster speaking the DSE dialect, nodes upgraded in place to
+       this build. They need build/dtest-4.0.11.0.jar, produced by test/bin/build-hcd12-dtest-jar.sh (JDK 11), and
+       the dtest jar of this build, which this target rebuilds so that the upgraded nodes run the current code
+       (with test-jvm-dtest-some, run `ant dtest-jar` first). -->
+  <target name="test-jvm-dtest-dse" depends="dtest-jar" description="Execute the DSE 6 compatibility in-jvm dtests">
+    <testmacro inputdir="${test.distributed.src}" timeout="${test.distributed.timeout}" forkmode="once" showoutput="true" filter="**/dsecompat/*Test.java">
+      <!-- the HCD 1.2 instances carry an older jamm that measures objects by reflection on JDK 17 -->
+      <jvmarg line="${dse.compat.test.jvm.args}"/>
+      <jvmarg value="-Dlogback.configurationFile=test/conf/logback-dtest.xml"/>
+      <jvmarg value="-Dcassandra.ring_delay_ms=10000"/>
+      <jvmarg value="-Dcassandra.tolerate_sstable_size=true"/>
+      <jvmarg value="-Dcassandra.skip_sync=true" />
+      <jvmarg value="-Xmx8G"/>
+    </testmacro>
+  </target>
+
   <!-- Use this with an FQDN for test class or upgrade test, and an optional csv list of methods like this:
       ant test-jvm-dtest-some -Dtest.name=org.apache.cassandra.distributed.test.ResourceLeakTest
       ant test-jvm-dtest-some -Dtest.name=org.apache.cassandra.distributed.test.ResourceLeakTest -Dtest.methods=looperTest
