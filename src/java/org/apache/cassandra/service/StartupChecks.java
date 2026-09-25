@@ -37,6 +37,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -53,6 +55,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -60,6 +63,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.compaction.LeveledCompactionStrategy;
 import org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy;
 import org.apache.cassandra.db.compaction.UnifiedCompactionStrategy;
@@ -69,6 +73,7 @@ import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
@@ -152,6 +157,8 @@ public class StartupChecks
                                                                       checkReadAheadKbSetting,
                                                                       checkDataDirs,
                                                                       checkSSTablesFormat,
+                                                                      checkDse6Artefacts,
+                                                                      checkDsePeersWithoutFlag,
                                                                       checkSystemKeyspaceState,
                                                                       checkDatacenter,
                                                                       checkRack,
@@ -658,6 +665,149 @@ public class StartupChecks
                                            Joiner.on(", ").join(withIllegalGenId) + ". If you decide to delete sstables, " +
                                            "and have that data replicated over other healthy nodes, those will be brought" +
                                            "back during repair");
+        }
+    };
+
+    /**
+     * With {@code internode_compatibility_mode: DSE_6}, the data directories must hold nothing a DSE 6 node could not
+     * read after a rollback: trie sstables newer than {@code bb}, big-format sstables newer than {@code me}, sstables
+     * with UUID identifiers, commit log segments of a version above the 4.0 line. Their presence means the node has
+     * already run without the mode, and a rollback would then only be possible from a snapshot. The check also
+     * writes the upgrade marker (see {@link DseUpgradeMarker}) so that a later start without the mode is refused.
+     */
+    /** {@code CommitLog-<version>-<id>.log}, the version being the first number (see {@link CommitLogDescriptor}). */
+    private static final Pattern COMMIT_LOG_SEGMENT_VERSION = Pattern.compile("CommitLog-(\\d+)(?:-\\d+)?\\.log");
+
+    public static final StartupCheck checkDse6Artefacts = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            if (!DatabaseDescriptor.isDse6CompatibilityMode())
+                return;
+
+            List<String> unreadableByDse = new ArrayList<>();
+            Set<String> nonSSTablePaths = new HashSet<>();
+            nonSSTablePaths.add(FileUtils.getCanonicalPath(DatabaseDescriptor.getCommitLogLocation()));
+            nonSSTablePaths.add(FileUtils.getCanonicalPath(DatabaseDescriptor.getSavedCachesLocation()));
+            nonSSTablePaths.add(FileUtils.getCanonicalPath(DatabaseDescriptor.getHintsDirectory()));
+
+            FileVisitor<Path> visitor = new SimpleFileVisitor<Path>()
+            {
+                public FileVisitResult visitFile(Path path, BasicFileAttributes attrs)
+                {
+                    File file = new File(path);
+                    if (!Descriptor.isValidFile(file))
+                        return FileVisitResult.CONTINUE;
+                    try
+                    {
+                        Descriptor desc = Descriptor.fromFileWithComponent(file, false).left;
+                        if (!isReadableByDse6(desc))
+                            unreadableByDse.add(file.toString());
+                    }
+                    catch (Exception e)
+                    {
+                        // an unparsable name is reported by checkSSTablesFormat
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs)
+                {
+                    String name = dir.getFileName().toString();
+                    return (name.equals(Directories.SNAPSHOT_SUBDIR)
+                            || name.equals(Directories.BACKUPS_SUBDIR)
+                            || nonSSTablePaths.contains(PathUtils.toCanonicalPath(dir).toString()))
+                           ? FileVisitResult.SKIP_SUBTREE
+                           : FileVisitResult.CONTINUE;
+                }
+            };
+
+            for (File dataDir : DatabaseDescriptor.getAllDataFileLocations())
+            {
+                try
+                {
+                    Files.walkFileTree(dataDir.toPath(), visitor);
+                }
+                catch (IOException e)
+                {
+                    throw new StartupException(3, "Unable to verify sstable files on disk", e);
+                }
+            }
+
+            File commitLogDir = DatabaseDescriptor.getCommitLogLocation();
+            File[] segments = commitLogDir.tryList();
+            if (segments != null)
+            {
+                for (File segment : segments)
+                {
+                    Matcher m = COMMIT_LOG_SEGMENT_VERSION.matcher(segment.name());
+                    if (!m.matches())
+                        continue;
+                    int version = Integer.parseInt(m.group(1));
+                    if (version > CommitLogDescriptor.VERSION_40 && version != CommitLogDescriptor.VERSION_DSE_68)
+                        unreadableByDse.add(segment.toString());
+                }
+            }
+
+            if (!unreadableByDse.isEmpty())
+                throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
+                                           "cannot enter internode_compatibility_mode DSE_6: the node already ran without it, " +
+                                           "these files could not be read by DSE 6 after a rollback: " +
+                                           Joiner.on(", ").join(unreadableByDse) +
+                                           ". Restore the node from its pre-upgrade snapshot, or continue the upgrade without " +
+                                           "the possibility of rolling this node back by deleting them after inspection");
+
+            try
+            {
+                if (DseUpgradeMarker.writeIfAbsent())
+                    logger.info("Wrote the DSE 6 upgrade marker {}", DseUpgradeMarker.path());
+            }
+            catch (IOException e)
+            {
+                throw new StartupException(StartupException.ERR_WRONG_DISK_STATE, "Unable to write the DSE 6 upgrade marker " + DseUpgradeMarker.path(), e);
+            }
+        }
+
+        /** What a DSE 6 node opens: trie up to {@code bb}, big up to {@code me}, numeric generations only (A06.01, A22). */
+        private boolean isReadableByDse6(Descriptor desc)
+        {
+            if (desc.id instanceof UUIDBasedSSTableId)
+                return false;
+            String format = desc.version.format.name();
+            String version = desc.version.version;
+            if (BtiFormat.NAME.equals(format))
+                return version.compareTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION) <= 0;
+            if (BigFormat.NAME.equals(format))
+                return version.compareTo("me") <= 0;
+            return false;
+        }
+    };
+
+    /**
+     * With {@code internode_compatibility_mode: NONE}, refuses to start while the DSE 6 upgrade marker is present:
+     * DSE peers may still be in the cluster, and a node without the mode cannot talk to them. The marker is the only
+     * source of truth here; no guess is made from release versions.
+     */
+    public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            if (DatabaseDescriptor.isDse6CompatibilityMode() || !DseUpgradeMarker.exists())
+                return;
+            if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
+            {
+                logger.warn("The DSE 6 upgrade marker {} is present but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
+                            DseUpgradeMarker.path(), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
+                return;
+            }
+            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                       String.format("internode_compatibility_mode is NONE but the DSE 6 upgrade marker %s is present: " +
+                                                     "DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or, " +
+                                                     "once every node runs this software, delete the marker (the upgrade automation does it " +
+                                                     "in its drop-compat step) or start with -D%s=true",
+                                                     DseUpgradeMarker.path(), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
         }
     };
 

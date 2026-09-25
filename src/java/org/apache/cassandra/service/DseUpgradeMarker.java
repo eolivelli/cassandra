@@ -1,0 +1,75 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.utils.FBUtilities;
+
+/**
+ * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
+ * been completed": {@code <metadata_directory>/dse-upgrade-in-progress}.
+ * <p>
+ * It is written by the upgrade automation before the first start of this software on a former DSE node,
+ * and by the node itself on its first start in {@code internode_compatibility_mode: DSE_6}, so a manual
+ * upgrade is covered too. While it exists, a start with {@code internode_compatibility_mode: NONE} is
+ * refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to
+ * them. The automation deletes it in its "drop the compatibility mode" step, after every node runs this
+ * software; an operator doing it by hand deletes it at the same point. No release-version heuristics
+ * are used to detect DSE peers at startup: the marker is the single source of truth.
+ */
+public final class DseUpgradeMarker
+{
+    public static final String FILE_NAME = "dse-upgrade-in-progress";
+
+    private DseUpgradeMarker()
+    {
+    }
+
+    public static Path path()
+    {
+        return DatabaseDescriptor.getMetadataDirectory().toPath().resolve(FILE_NAME);
+    }
+
+    public static boolean exists()
+    {
+        return Files.exists(path());
+    }
+
+    /** Creates the marker if it is absent; returns true if it was created by this call. */
+    public static boolean writeIfAbsent() throws IOException
+    {
+        Path path = path();
+        if (Files.exists(path))
+            return false;
+        Files.createDirectories(path.getParent());
+        String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
+                         FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
+                         "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
+        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+        return true;
+    }
+
+    public static boolean delete() throws IOException
+    {
+        return Files.deleteIfExists(path());
+    }
+}
