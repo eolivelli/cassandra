@@ -324,6 +324,38 @@ public class V11SerializationAuditTest extends CQLTester
         assertTrue(!((ReadCommand) received.payload).rowFilter().needsReconciliation());
     }
 
+    /**
+     * A response read at 11 carries the generic REQUEST_RSP verb. While its callback is registered it can be sized and
+     * serialized again at any version, both through the serializer of the request's response verb (as in HCD 1.2).
+     */
+    @Test
+    public void responseReadAtVersion11SerializesAtEveryVersion() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        TableMetadata metadata = currentTableMetadata();
+        ReadCommand read = PartitionRangeReadCommand.allDataRead(metadata, FBUtilities.nowInSeconds());
+        Message<ReadCommand> request = Message.out(Verb.RANGE_REQ, read);
+        MessagingService.instance().callbacks.addWithExpiration(message -> {}, request, PEER);
+        try
+        {
+            Message<?> response = request.responseWith(ReadResponse.createDigestResponse(EmptyIterators.unfilteredPartition(metadata), read));
+            Message<?> received = roundTrip(response, Verb.REQUEST_RSP.id);
+            assertSame(Verb.REQUEST_RSP, received.verb());
+            for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+            {
+                try (DataOutputBuffer out = new DataOutputBuffer())
+                {
+                    Message.serializer.serialize(received, out, version);
+                    assertEquals("version " + version, received.serializedSize(version), out.getLength());
+                }
+            }
+        }
+        finally
+        {
+            MessagingService.instance().callbacks.remove(request.id(), PEER);
+        }
+    }
+
     @Test
     public void headerParamsRoundTripAtVersion11() throws Throwable
     {
