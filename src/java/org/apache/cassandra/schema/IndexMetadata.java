@@ -83,6 +83,8 @@ public final class IndexMetadata
     {
         indexNameAliases.put(StorageAttachedIndex.NAME, StorageAttachedIndex.class.getCanonicalName());
         indexNameAliases.put(StorageAttachedIndex.class.getSimpleName().toLowerCase(), StorageAttachedIndex.class.getCanonicalName());
+        // the class name of SAI indexes created on DataStax Enterprise 6.8 (A16.06): same index, kept for in-place upgrades
+        indexNameAliases.put("com.datastax.bdp.index.storageattachedindex", StorageAttachedIndex.class.getCanonicalName());
         loadTrustedIndexImplementations(CassandraRelevantProperties.TRUSTED_INDEX_IMPLEMENTATIONS.getString());
     }
 

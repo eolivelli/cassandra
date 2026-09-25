@@ -25,9 +25,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashBasedTable;
@@ -253,9 +253,8 @@ public class CassandraAuthorizer implements IAuthorizer
         Row one = rs.one();
 
         Set<Permission> existingPermissions = Sets.newHashSetWithExpectedSize(expectedPermissions.size());
-        for (String permissionName : one.getSet("permissions", UTF8Type.instance))
+        for (Permission permission : permissions(one.getSet("permissions", UTF8Type.instance)))
         {
-            Permission permission = Permission.valueOf(permissionName);
             if (expectedPermissions.contains(permission))
                 existingPermissions.add(permission);
         }
@@ -286,12 +285,7 @@ public class CassandraAuthorizer implements IAuthorizer
         UntypedResultSet result = UntypedResultSet.create(rows.result);
 
         if (!result.isEmpty() && result.one().has(PERMISSIONS))
-        {
-            for (String perm : result.one().getSet(PERMISSIONS, UTF8Type.instance))
-            {
-                permissions.add(Permission.valueOf(perm));
-            }
-        }
+            permissions.addAll(permissions(result.one().getSet(PERMISSIONS, UTF8Type.instance)));
     }
 
     // Adds or removes permissions from a role_permissions table (adds if op is "+", removes if op is "-")
@@ -369,13 +363,13 @@ public class CassandraAuthorizer implements IAuthorizer
         {
             if (row.has(PERMISSIONS))
             {
-                for (String p : row.getSet(PERMISSIONS, UTF8Type.instance))
+                IResource rowResource = knownResource(row.getString(RESOURCE));
+                if (rowResource == null)
+                    continue;
+                for (Permission permission : permissions(row.getSet(PERMISSIONS, UTF8Type.instance)))
                 {
-                    Permission permission = Permission.valueOf(p);
                     if (permissions.contains(permission))
-                        details.add(new PermissionDetails(row.getString(ROLE),
-                                                          Resources.fromName(row.getString(RESOURCE)),
-                                                          permission));
+                        details.add(new PermissionDetails(row.getString(ROLE), rowResource, permission));
                 }
             }
         }
@@ -495,9 +489,11 @@ public class CassandraAuthorizer implements IAuthorizer
             results.forEach(row -> {
                 if (row.has(PERMISSIONS))
                 {
-                    individualRolePermissions.put(row.getString(ROLE),
-                                                  Resources.fromName(row.getString(RESOURCE)),
-                                                  permissions(row.getSet(PERMISSIONS, UTF8Type.instance)));
+                    IResource resource = knownResource(row.getString(RESOURCE));
+                    if (resource != null)
+                        individualRolePermissions.put(row.getString(ROLE),
+                                                      resource,
+                                                      permissions(row.getSet(PERMISSIONS, UTF8Type.instance)));
                 }
             });
 
@@ -538,10 +534,48 @@ public class CassandraAuthorizer implements IAuthorizer
         return (resource, permissions) -> accumulator.computeIfAbsent(resource, k -> new ImmutableSet.Builder<>()).addAll(permissions);
     }
 
+    /**
+     * The permissions of a {@code role_permissions} row that this software knows. Rows written by DataStax Enterprise
+     * before an in-place upgrade can name permissions it does not have ({@code UPDATE}, {@code TRUNCATE},
+     * {@code BACKUP}, {@code PROXY.LOGIN}, {@code SEARCH.*}, …); they are skipped, and logged once per name, instead
+     * of failing every authorization of the role.
+     */
     private static Set<Permission> permissions(Set<String> permissionNames)
     {
-        return permissionNames.stream().map(Permission::valueOf).collect(Collectors.toSet());
+        Set<Permission> permissions = new HashSet<>(permissionNames.size());
+        for (String name : permissionNames)
+        {
+            try
+            {
+                permissions.add(Permission.valueOf(name));
+            }
+            catch (IllegalArgumentException e)
+            {
+                if (unknownPermissionsLogged.add(name))
+                    logger.warn("Ignoring the unknown permission '{}' found in {}.{}: it was probably granted by DataStax Enterprise " +
+                                "and has no meaning here", name, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+            }
+        }
+        return permissions;
     }
+
+    /** The resource named by a {@code role_permissions} row, or null (logged once per prefix) for a type this software does not have. */
+    private static IResource knownResource(String resourceName)
+    {
+        IResource resource = Resources.tryFromName(resourceName);
+        if (resource == null)
+        {
+            String prefix = resourceName.contains("/") ? resourceName.substring(0, resourceName.indexOf('/')) : resourceName;
+            if (unknownResourcePrefixesLogged.add(prefix))
+                logger.warn("Ignoring the grants on resource '{}' found in {}.{}: resources of type '{}' do not exist here " +
+                            "(they were probably granted by DataStax Enterprise)", resourceName, SchemaConstants.AUTH_KEYSPACE_NAME,
+                            AuthKeyspace.ROLE_PERMISSIONS, prefix);
+        }
+        return resource;
+    }
+
+    private static final Set<String> unknownPermissionsLogged = ConcurrentHashMap.newKeySet();
+    private static final Set<String> unknownResourcePrefixesLogged = ConcurrentHashMap.newKeySet();
 
     private static Pair<AuthenticatedUser, IResource> cacheKey(RoleResource role, IResource resource)
     {

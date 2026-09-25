@@ -993,6 +993,13 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
                         indexClass = NoopIndex.class;
                     }
+                    else if (DatabaseDescriptor.isDse6CompatibilityMode())
+                    {
+                        // a DataStax Enterprise index type (Solr, …) left in the schema by the product being upgraded from
+                        logger.warn("Cannot find index type {} of index {}; running in internode_compatibility_mode DSE_6, " +
+                                    "so it is loaded as a no-op index (drop it once the upgrade is complete)", className, indexDef.name);
+                        indexClass = NoopIndex.class;
+                    }
                     else
                     {
                         throw e;
