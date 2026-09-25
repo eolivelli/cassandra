@@ -557,6 +557,11 @@ public enum CassandraRelevantProperties
      * and for existing entries in `system_schema.index` of unknown index classes to silently use the NoopIndex. */
     INDEX_UNKNOWN_IGNORE("cassandra.index.unknown_custom_class.ignore"),
     INITIAL_TOKEN("cassandra.initial_token"),
+    /**
+     * Overrides {@code internode_compatibility_mode} of cassandra.yaml (values {@code NONE}, {@code DSE_6});
+     * for tests and for entering the DSE 6 compatibility mode without editing the configuration.
+     */
+    INTERNODE_COMPATIBILITY_MODE("cassandra.internode_compatibility_mode"),
     INTERNODE_EVENT_THREADS("cassandra.internode-event-threads"),
     IO_NETTY_EVENTLOOP_THREADS("io.netty.eventLoopThreads"),
     IO_NETTY_TRANSPORT_ESTIMATE_SIZE_ON_SUBMIT("io.netty.transport.estimateSizeOnSubmit"),

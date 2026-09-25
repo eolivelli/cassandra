@@ -2257,3 +2257,16 @@ default_secondary_index_enabled: true
 #   compatibility mode would no longer toggle behaviors as when it was running in the UPGRADING mode.
 #
 storage_compatibility_mode: NONE
+
+# Transitional. Set to DSE_6 on every node of a cluster that is being upgraded in place from
+# DataStax Enterprise 6.9 (or 6.8): the node then also speaks the internode dialect DSE uses with
+# non-DSE peers, publishes gossip values DSE can parse, refuses streaming, repair and schema changes
+# (they cannot work across the two products), and keeps its on-disk output readable by DSE so that a
+# node can be rolled back: trie sstables of version bb with numeric generations. It requires
+# storage_compatibility_mode HCD_1, sstable format bti and paxos_variant v1, and it forces
+# uuid_sstable_identifiers_enabled off. Remove it (or set NONE) with a rolling restart once every
+# node runs this software; a node refuses NONE while an upgrade marker is present.
+# The system property cassandra.internode_compatibility_mode overrides this setting.
+# Possible values: NONE (default), DSE_6.
+#
+#internode_compatibility_mode: NONE

@@ -215,6 +215,7 @@ public class DatabaseDescriptorRefTest
     "org.apache.cassandra.utils.NoSpamLogger$StatementExpiry",
     "org.apache.cassandra.utils.Pair",
     "org.apache.cassandra.utils.StorageCompatibilityMode",
+    "org.apache.cassandra.config.InternodeCompatibilityMode",
     "org.apache.cassandra.utils.binlog.BinLogOptions",
     "org.apache.cassandra.utils.bytecomparable.ByteComparable$Version",
     "org.apache.cassandra.utils.concurrent.Ref",

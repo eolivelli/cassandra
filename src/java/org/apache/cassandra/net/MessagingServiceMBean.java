@@ -150,5 +150,14 @@ public interface MessagingServiceMBean
 
     public int getVersion(String address) throws UnknownHostException;
 
+    /** The configured {@code internode_compatibility_mode} ({@code NONE} or {@code DSE_6}). */
+    public String getInternodeCompatibilityMode();
+
+    /** The configured {@code storage_compatibility_mode}. */
+    public String getStorageCompatibilityMode();
+
+    /** The raw messaging version recorded for every known peer, keyed by address with port. */
+    public Map<String, Integer> getEndpointMessagingVersions();
+
     void reloadSslCertificates() throws IOException;
 }

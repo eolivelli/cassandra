@@ -1449,6 +1449,13 @@ public class Config
     public StorageCompatibilityMode storage_compatibility_mode;
 
     /**
+     * Transitional: which foreign internode dialect this node also speaks. {@code DSE_6} is set on every
+     * node of a cluster being upgraded in place from DataStax Enterprise 6.9 and removed with a rolling
+     * restart once every node runs this software. Requires {@code storage_compatibility_mode: HCD_1}.
+     */
+    public InternodeCompatibilityMode internode_compatibility_mode = InternodeCompatibilityMode.NONE;
+
+    /**
      * Which timestamp should be used to represent a base for replica-side timeouts.
      * Client-side timeout is always based on the QUEUE, and is controlled by native_transport_timeout.
      */

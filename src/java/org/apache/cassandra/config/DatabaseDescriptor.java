@@ -248,6 +248,7 @@ public class DatabaseDescriptor
     private static ImmutableMap<String, SSTableFormat<?, ?>> sstableFormats;
     private static volatile SSTableFormat<?, ?> selectedSSTableFormat;
     private static StorageCompatibilityMode storageCompatibilityMode = CassandraRelevantProperties.TEST_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
+    private static InternodeCompatibilityMode internodeCompatibilityMode = InternodeCompatibilityMode.NONE;
 
     private static Function<CommitLog, AbstractCommitLogSegmentManager> commitLogSegmentMgrProvider = c -> DatabaseDescriptor.isCDCEnabled()
                                                                                                            ? new CommitLogSegmentManagerCDC(c, DatabaseDescriptor.getCommitLogLocation())
@@ -1719,6 +1720,83 @@ public class DatabaseDescriptor
             storageCompatibilityMode = StorageCompatibilityMode.NONE;
         else if (conf != null && conf.storage_compatibility_mode != null)
             storageCompatibilityMode = conf.storage_compatibility_mode;
+
+        applyInternodeCompatibilityMode(conf);
+    }
+
+    /**
+     * Reads {@code internode_compatibility_mode} (the {@code cassandra.internode_compatibility_mode} property wins
+     * over the yaml) and, for {@link InternodeCompatibilityMode#DSE_6}, checks and forces the settings a DSE peer
+     * needs to read what this node writes: {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable
+     * format at trie version {@code bb}, numeric sstable generations and Paxos v1. Must run before the sstable
+     * formats are loaded, because the trie version is read once when {@code BtiFormat} initialises.
+     */
+    @VisibleForTesting
+    static void applyInternodeCompatibilityMode(Config conf)
+    {
+        InternodeCompatibilityMode mode;
+        if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.isPresent())
+            mode = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE.getEnum(true, InternodeCompatibilityMode.class);
+        else if (conf != null && conf.internode_compatibility_mode != null)
+            mode = conf.internode_compatibility_mode;
+        else
+            mode = InternodeCompatibilityMode.NONE;
+
+        if (isClientOrToolInitialized())
+            // tools and clients do not speak the internode protocol
+            mode = InternodeCompatibilityMode.NONE;
+
+        if (mode.isDse6())
+            validateDse6CompatibilityMode(conf);
+
+        internodeCompatibilityMode = mode;
+        if (mode.isDse6())
+            logger.warn("Running in internode_compatibility_mode DSE_6: DSE 6 peers are accepted, the node writes " +
+                        "trie {} sstables with numeric generations, and streaming, repair and schema changes are refused " +
+                        "until the mode is dropped", InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
+    }
+
+    private static void validateDse6CompatibilityMode(Config conf)
+    {
+        if (storageCompatibilityMode != StorageCompatibilityMode.HCD_1)
+            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found %s: " +
+                                                           "DSE 6 cannot read data written in a newer storage format", storageCompatibilityMode), false);
+
+        String selectedFormat = conf == null || conf.sstable == null || StringUtils.isBlank(conf.sstable.selected_format)
+                                ? BtiFormat.NAME : conf.sstable.selected_format;
+        if (!BtiFormat.NAME.equals(selectedFormat))
+            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires sstable.selected_format %s, found %s: " +
+                                                           "DSE 6 only reads its own trie format", BtiFormat.NAME, selectedFormat), false);
+
+        if (conf != null && conf.paxos_variant != Config.PaxosVariant.v1)
+            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires paxos_variant v1, found %s: " +
+                                                           "DSE 6 only speaks Paxos v1", conf.paxos_variant), false);
+
+        if (conf != null && conf.uuid_sstable_identifiers_enabled)
+        {
+            logger.warn("internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations");
+            conf.uuid_sstable_identifiers_enabled = false;
+        }
+
+        String trieVersion = InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION;
+        if (CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.isPresent())
+        {
+            String requested = CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getString();
+            if (!trieVersion.equals(requested))
+                throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires trie index format version %s, but %s=%s: " +
+                                                               "DSE 6 cannot read newer trie indexes", trieVersion,
+                                                               CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), requested), false);
+        }
+        else
+        {
+            CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.setString(trieVersion);
+        }
+        // BtiFormat reads the property once; if it was initialised earlier with another version, the setting above came too late
+        String effective = BtiFormat.getInstance().getLatestVersion().version;
+        if (!trieVersion.equals(effective))
+            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires trie index format version %s, but the format " +
+                                                           "was already initialised with %s; start with -D%s=%s", trieVersion, effective,
+                                                           CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey(), trieVersion), false);
     }
 
     private static void applySSTableFormats()
@@ -5513,6 +5591,23 @@ public class DatabaseDescriptor
     public static void setStorageCompatibilityMode(StorageCompatibilityMode mode)
     {
         storageCompatibilityMode = mode;
+    }
+
+    public static InternodeCompatibilityMode getInternodeCompatibilityMode()
+    {
+        return internodeCompatibilityMode;
+    }
+
+    /** True while the node accepts DataStax Enterprise 6 peers; the gate of every DSE-specific code path. */
+    public static boolean isDse6CompatibilityMode()
+    {
+        return internodeCompatibilityMode.isDse6();
+    }
+
+    @VisibleForTesting
+    public static void setInternodeCompatibilityMode(InternodeCompatibilityMode mode)
+    {
+        internodeCompatibilityMode = mode;
     }
 
     public static ParameterizedClass getDefaultCompaction()
