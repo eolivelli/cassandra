@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -213,6 +214,42 @@ public final class DseFixtures
     public static Path hintsFile(DseVersion version) throws IOException
     {
         return single(ROOT.resolve("hints").resolve(version.dir), "", ".hints");
+    }
+
+    /** One application state of a DSE node as {@code nodetool gossipinfo} prints it: {@code NAME:version:value}. */
+    public static final class GossipState
+    {
+        public final String name;
+        public final int version;
+        public final String value;
+
+        GossipState(String name, int version, String value)
+        {
+            this.name = name;
+            this.version = version;
+            this.value = value;
+        }
+    }
+
+    /**
+     * The application states of the first node of the given version, in the order {@code nodetool gossipinfo}
+     * printed them ({@code gossip/<version>/gossipinfo.txt}); {@code TOKENS} is {@code <hidden>} in that output.
+     */
+    public static List<GossipState> gossipStates(DseVersion version) throws IOException
+    {
+        Path file = existing(ROOT.resolve("gossip").resolve(version.dir).resolve("gossipinfo.txt"));
+        List<GossipState> states = new ArrayList<>();
+        for (String line : Files.readAllLines(file))
+        {
+            if (!line.startsWith("  "))
+                continue; // the endpoint line
+            String[] parts = line.trim().split(":", 3);
+            if (parts.length < 3)
+                continue; // generation and heartbeat
+            states.add(new GossipState(parts[0], Integer.parseInt(parts[1]), parts[2]));
+        }
+        assertFalse("no application state in " + file, states.isEmpty());
+        return states;
     }
 
     private static Path single(Path dir, String prefix, String suffix) throws IOException

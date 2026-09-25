@@ -16,13 +16,22 @@
 
 package org.apache.cassandra.tools.nodetool;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.HeartBeatState;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.ToolRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,11 +70,38 @@ public class CompatStatusTest extends CQLTester
             assertThat(out).contains("127.0.0.42:7000").contains(String.valueOf(MessagingService.current_version));
             assertThat(out).contains("127.0.0.43:7000").contains("11  (DSE 6 dialect)");
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
+            assertThat(out).contains("DSE peers seen in gossip     : 0");
         }
         finally
         {
             MessagingService.instance().versions.reset(peer);
             MessagingService.instance().versions.reset(dsePeer);
+        }
+    }
+
+    @Test
+    public void listsTheDsePeersSeenInGossip() throws Exception
+    {
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue("1024", 1));
+        states.put(ApplicationState.RELEASE_VERSION, VersionedValue.unsafeMakeVersionedValue("4.0.0.6865", 4));
+        states.put(ApplicationState.X_11_PADDING, VersionedValue.unsafeMakeVersionedValue("{\"dse_version\":\"6.8.65\",\"workload\":\"Cassandra\"}", 808));
+        // a ring member: gossip evicts an endpoint without tokens ("fat client") after a second of silence
+        StorageService.instance.getTokenMetadata().updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), dsePeer);
+        Gossiper.instance.endpointStateMap.put(dsePeer, new EndpointState(new HeartBeatState(1, 1), states));
+        try
+        {
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            assertThat(tool.getStdout()).contains("DSE peers seen in gossip     : 1")
+                                        .contains("127.0.0.44:7000")
+                                        .contains("release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65");
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(dsePeer);
+            StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
         }
     }
 }

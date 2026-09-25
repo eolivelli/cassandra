@@ -69,3 +69,10 @@ and the three deletions. Lab playbook `dse-fetch-commitlog-hints.yml`.
 The hints file the same node wrote for the node that was down during those inserts
 (`<host id>-<timestamp>-v1.hints`, DSE's hints format, 6.8.65: 141 KB), fetched before the peer came
 back and the hints were delivered. Same playbook.
+
+## `gossip/<version>/gossipinfo.txt`
+
+`nodetool gossipinfo` of the first 6.9.26 node (A27): the application states DSE publishes, with the
+values a peer of this software receives at messaging version 11 (`DSE_GOSSIP_STATE` JSON,
+`NET_VERSION` 1536, `RELEASE_VERSION` 4.0.0.6926, the DSE-only port states). The names map to DSE's
+`ApplicationState` ordinals as listed in collection answer A14 Q14.01; `TOKENS` is printed hidden.

@@ -159,5 +159,12 @@ public interface MessagingServiceMBean
     /** The raw messaging version recorded for every known peer, keyed by address with port. */
     public Map<String, Integer> getEndpointMessagingVersions();
 
+    /**
+     * The peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more), that is the DSE 6 nodes
+     * of the cluster, keyed by address with port; the value names their release version, the gossiped
+     * {@code NET_VERSION} and, when they gossip one, their DSE version.
+     */
+    public Map<String, String> getDsePeers();
+
     void reloadSslCertificates() throws IOException;
 }

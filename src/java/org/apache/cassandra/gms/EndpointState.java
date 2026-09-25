@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -48,10 +49,12 @@ import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.LocalInfo;
 import org.apache.cassandra.nodes.NodeInfo;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.NullableSerializer;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -485,6 +488,7 @@ public class EndpointState
 class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
 {
     private static final Logger logger = LoggerFactory.getLogger(EndpointStateSerializer.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     public void serialize(EndpointState epState, DataOutputPlus out, int version) throws IOException
     {
@@ -512,6 +516,14 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         {
             int key = in.readInt();
             VersionedValue value = VersionedValue.serializer.deserialize(in, version);
+            if ((key < 0 || key >= Gossiper.STATES.length) && DseCompat.enabled())
+            {
+                // DSE 6 compatibility mode: DSE 6 has one more padding state than this software (ordinal 31); an ordinal
+                // this software does not know is dropped, the rest of the endpoint state is kept (A14 Q14.02).
+                noSpamLogger.warn("Dropping the gossip application state with the unknown ordinal {} (value '{}') received at messaging version {}",
+                                  key, value.value, version);
+                continue;
+            }
             states.put(Gossiper.STATES[key], value);
         }
 
@@ -540,104 +552,27 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
                 : value;
     }
 
+    /**
+     * The states written to a peer at a pre-4.0 messaging version, that is a DSE 6 node: at DSE's ordinals
+     * ({@link DseGossipStates#toDse}); at 4.0 and later, the states as they are.
+     */
     @VisibleForTesting
     static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version)
     {
         if (version < MessagingService.VERSION_40)
-        {
-            Set<Map.Entry<ApplicationState, VersionedValue>> filteredStates = new HashSet<>();
-            for (Map.Entry<ApplicationState, VersionedValue> state : states)
-                filteredStates.addAll(filterOutgoingState(state, version).entrySet());
-            return filteredStates;
-        }
+            return DseGossipStates.toDse(states).entrySet();
         return states;
     }
 
-    private static Map<ApplicationState, VersionedValue> filterOutgoingState(Map.Entry<ApplicationState, VersionedValue> state, int version)
-    {
-        assert version < MessagingService.VERSION_40;
-        VersionedValue vv = state.getValue();
-        if (logger.isTraceEnabled())
-            logger.trace("Fetching the key from state {}({}) with value of {}", state.getKey(), state.getKey().ordinal(), vv);
-        String[] values;
-        switch (state.getKey())
-        {
-            case INTERNAL_ADDRESS_AND_PORT:
-                values = splitAddressAndPort(vv);
-                if (values.length > 1)
-                    return Map.of(ApplicationState.values()[7], VersionedValue.unsafeMakeVersionedValue(values[0], vv.version),
-                                  ApplicationState.values()[17], VersionedValue.unsafeMakeVersionedValue(values[1], vv.version));
-                else
-                    return Map.of(ApplicationState.values()[17], VersionedValue.unsafeMakeVersionedValue(vv.value, vv.version));
-            case NATIVE_ADDRESS_AND_PORT:
-                values = splitAddressAndPort(vv);
-                if (values.length > 1)
-                    return Map.of(ApplicationState.values()[15], VersionedValue.unsafeMakeVersionedValue(values[1], vv.version));
-                else
-                    return Map.of(ApplicationState.values()[15], VersionedValue.unsafeMakeVersionedValue(vv.value, vv.version));
-            case STATUS_WITH_PORT:
-                values = splitStatusAndPort(vv);
-                if (values.length > 1)
-                    return Map.of(ApplicationState.values()[0], VersionedValue.unsafeMakeVersionedValue(values[0], vv.version));
-                else
-                    return Map.of(ApplicationState.values()[0], VersionedValue.unsafeMakeVersionedValue(vv.value, vv.version));
-            case DISK_USAGE:
-                return Map.of(ApplicationState.values()[21], state.getValue());
-            case SSTABLE_VERSIONS:
-                return Map.of();
-            case INDEX_STATUS:
-                return Map.of();
-            case RELEASE_VERSION:
-                return Map.of(ApplicationState.RELEASE_VERSION, filterValue(state.getKey(), vv, version));
-            default:
-                return Map.of(state.getKey(), state.getValue());
-        }
-    }
-
-    private static String[] splitStatusAndPort(VersionedValue vv)
-    {
-        return vv.value.split("[:,]");
-    }
-
-    private static String[] splitAddressAndPort(VersionedValue vv)
-    {
-        return vv.value.split(":");
-    }
-
+    /**
+     * The states received from a peer at a pre-4.0 messaging version, that is a DSE 6 node, translated from DSE's
+     * ordinals ({@link DseGossipStates#fromDse}); at 4.0 and later, the states as they are.
+     */
     @VisibleForTesting
     static Map<ApplicationState, VersionedValue> filterIncomingStates(Map<ApplicationState, VersionedValue> states, int version)
     {
         if (version < MessagingService.VERSION_40)
-        {
-            Map<ApplicationState, VersionedValue> filteredStates = new EnumMap<>(ApplicationState.class);
-            for (Map.Entry<ApplicationState, VersionedValue> state : states.entrySet())
-            {
-                VersionedValue vv = state.getValue();
-                if (logger.isTraceEnabled())
-                    logger.trace("Storing the key to state {}({}) with value of {}", state.getKey(), state.getKey().ordinal(), vv);
-                switch (state.getKey().ordinal())
-                {
-                    case 15:
-                        filteredStates.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, vv);
-                        break;
-                    case 16:
-                        break;
-                    case 17:
-                        filteredStates.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT, vv);
-                        break;
-                    case 18:
-                    case 19:
-                    case 20:
-                        break;
-                    case 21:
-                        filteredStates.put(ApplicationState.DISK_USAGE, vv);
-                        break;
-                    default:
-                        filteredStates.put(state.getKey(), vv);
-                }
-            }
-            return filteredStates;
-        }
+            return DseGossipStates.fromDse(states);
         return states;
     }
 }

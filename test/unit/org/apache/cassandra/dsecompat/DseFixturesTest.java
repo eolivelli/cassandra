@@ -129,6 +129,16 @@ public class DseFixturesTest
     }
 
     @Test
+    public void gossipStatesOfTheCapturedNode() throws IOException
+    {
+        List<DseFixtures.GossipState> states = DseFixtures.gossipStates(DseVersion.DSE_6_9_26);
+        assertEquals(18, states.size());
+        assertTrue(states.stream().anyMatch(s -> s.name.equals("NET_VERSION") && s.value.equals("1536")));
+        assertTrue(states.stream().anyMatch(s -> s.name.equals("RELEASE_VERSION") && s.value.equals(DseVersion.DSE_6_9_26.releaseVersion)));
+        assertTrue(states.stream().anyMatch(s -> s.name.equals("DSE_GOSSIP_STATE") && s.value.contains("\"dse_version\":\"6.9.26\"")));
+    }
+
+    @Test
     public void hintsFileExistsPerVersion() throws IOException
     {
         for (DseVersion v : DseVersion.values())

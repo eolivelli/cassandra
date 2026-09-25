@@ -17,8 +17,10 @@
 package org.apache.cassandra.tools.nodetool;
 
 import java.io.PrintStream;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.util.Map;
 import java.util.TreeMap;
+import javax.management.AttributeNotFoundException;
 
 import io.airlift.airline.Command;
 import org.apache.cassandra.net.MessagingService;
@@ -41,12 +43,29 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         out.printf("Storage compatibility mode   : %s%n", probe.getStorageCompatibilityMode());
 
         Map<String, Integer> versions = new TreeMap<>(probe.getEndpointMessagingVersions());
-        int dsePeers = 0;
+        int dialectPeers = 0;
         for (int version : versions.values())
             if (version < MessagingService.VERSION_40)
-                dsePeers++;
-        out.printf("Peers with a known version   : %d (%d speaking the pre-4.0 dialect)%n", versions.size(), dsePeers);
+                dialectPeers++;
+        out.printf("Peers with a known version   : %d (%d speaking the pre-4.0 dialect)%n", versions.size(), dialectPeers);
         for (Map.Entry<String, Integer> e : versions.entrySet())
             out.printf("  %-45s %d%s%n", e.getKey(), e.getValue(), e.getValue() < MessagingService.VERSION_40 ? "  (DSE 6 dialect)" : "");
+
+        Map<String, String> dsePeers;
+        try
+        {
+            dsePeers = new TreeMap<>(probe.getDsePeers());
+        }
+        catch (UndeclaredThrowableException e)
+        {
+            // a server of an earlier build of the DSE 6 compatibility work does not have this attribute
+            if (!(e.getCause() instanceof AttributeNotFoundException))
+                throw e;
+            out.printf("DSE peers seen in gossip     : unknown (this node does not report them)%n");
+            return;
+        }
+        out.printf("DSE peers seen in gossip     : %d%n", dsePeers.size());
+        for (Map.Entry<String, String> e : dsePeers.entrySet())
+            out.printf("  %-45s %s%n", e.getKey(), e.getValue());
     }
 }

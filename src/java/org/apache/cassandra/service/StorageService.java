@@ -178,6 +178,7 @@ import org.apache.cassandra.metrics.Sampler;
 import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -2956,14 +2957,44 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     private void updateNetVersion(InetAddressAndPort endpoint, VersionedValue value)
     {
+        int version;
         try
         {
-            MessagingService.instance().versions.set(endpoint, Integer.parseInt(value.value));
+            version = Integer.parseInt(value.value);
         }
         catch (NumberFormatException e)
         {
+            // DSE 6 compatibility mode: a value this software cannot parse must not break the gossip stage
+            if (DseCompat.enabled())
+            {
+                logger.warn("Ignoring the NET_VERSION {} gossiped by {}: not a number; the messaging version of the peer stays {}",
+                            value.value, endpoint, MessagingService.instance().versions.knows(endpoint) ? MessagingService.instance().versions.getRaw(endpoint) : "unknown");
+                return;
+            }
             throw new AssertionError("Got invalid value for NET_VERSION application state: " + value.value);
         }
+        if (DseCompat.enabled())
+        {
+            // A DSE 6 peer gossips its own messaging version (256 or more); we speak the pre-4.0 dialect with it.
+            int dialect = DseCompat.messagingVersionFromGossip(version);
+            if (dialect != version)
+            {
+                logger.info("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
+                version = dialect;
+            }
+            // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake
+            // with it negotiated, which schema pulls, read digests and hints rely on.
+            if (version == DseCompat.NET_VERSION_PUBLISHED && MessagingService.instance().versions.knows(endpoint))
+            {
+                int negotiated = MessagingService.instance().versions.getRaw(endpoint);
+                if (negotiated > version)
+                {
+                    logger.debug("Peer {} gossips NET_VERSION {}; keeping the messaging version {} negotiated with it", endpoint, version, negotiated);
+                    return;
+                }
+            }
+        }
+        MessagingService.instance().versions.set(endpoint, version);
     }
 
     public void updateTopology(InetAddressAndPort endpoint)

@@ -22,12 +22,19 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.security.SSLFactory;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MBeanWrapper;
 
 public class MessagingServiceMBeanImpl implements MessagingServiceMBean
@@ -309,6 +316,49 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         Map<String, Integer> result = new HashMap<>();
         for (Map.Entry<InetAddressAndPort, Integer> e : versions.snapshot().entrySet())
             result.put(e.getKey().getHostAddressAndPort(), e.getValue());
+        return result;
+    }
+
+    /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE} (A14 Q14.05). */
+    private static final Pattern DSE_VERSION_IN_GOSSIP_STATE = Pattern.compile("\"dse_version\"\\s*:\\s*\"([^\"]+)\"");
+
+    @Override
+    public Map<String, String> getDsePeers()
+    {
+        Map<String, String> result = new HashMap<>();
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+        {
+            // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
+            if (e.getKey().equals(self) || Gossiper.instance.isDeadState(e.getValue()))
+                continue;
+            VersionedValue netVersion = e.getValue().getApplicationState(ApplicationState.NET_VERSION);
+            if (netVersion == null)
+                continue;
+            int version;
+            try
+            {
+                version = Integer.parseInt(netVersion.value);
+            }
+            catch (NumberFormatException ignored)
+            {
+                continue;
+            }
+            if (version < DseCompat.DSE_HANDSHAKE_MIN)
+                continue;
+            VersionedValue release = e.getValue().getApplicationState(ApplicationState.RELEASE_VERSION);
+            StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
+                                                                     .append(", NET_VERSION ").append(version);
+            // DSE gossips its DSE_GOSSIP_STATE at the ordinal of this software's X_11_PADDING
+            VersionedValue dseState = e.getValue().getApplicationState(ApplicationState.X_11_PADDING);
+            if (dseState != null)
+            {
+                Matcher dseVersion = DSE_VERSION_IN_GOSSIP_STATE.matcher(dseState.value);
+                if (dseVersion.find())
+                    description.append(", DSE ").append(dseVersion.group(1));
+            }
+            result.put(e.getKey().getHostAddressAndPort(), description.toString());
+        }
         return result;
     }
 }
