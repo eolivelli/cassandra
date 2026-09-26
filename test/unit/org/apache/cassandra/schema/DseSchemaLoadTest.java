@@ -37,9 +37,11 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.auth.AuthKeyspace;
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
@@ -49,6 +51,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.compress.LZ4Compressor;
@@ -116,6 +119,16 @@ public class DseSchemaLoadTest extends CQLTester
 
     private InternodeCompatibilityMode modeBefore;
 
+    /**
+     * The native network (and so {@code StorageService.initServer}) is started once, in NONE mode: in DSE_6 mode a
+     * fresh node that has not bootstrapped is refused (stage 9), and an upgraded node always starts bootstrapped.
+     */
+    @BeforeClass
+    public static void startNetworkBeforeTheModeIsSet()
+    {
+        requireNetwork();
+    }
+
     @Before
     public void saveMode()
     {
@@ -156,7 +169,11 @@ public class DseSchemaLoadTest extends CQLTester
     public void dseSchemaLoadsInDse6Mode() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        loadAndCheckDseSchema(true);
+        // the DDL of the checks (ALTER TABLE, and ALTER KEYSPACE refused for its strategy) would meet the schema freeze of stage 9
+        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            loadAndCheckDseSchema(true);
+        }
     }
 
     @Test
