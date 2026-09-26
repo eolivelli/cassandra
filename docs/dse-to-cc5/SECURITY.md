@@ -19,6 +19,10 @@ reads). The operator removes or replaces them on DSE before upgrading the first 
 Before stage 9 lands, the stage 4 code skips these rows with a warning, and **does not yet enforce
 or refuse them**. No build from stages 4 to 8 may be used on a cluster that has either control.
 
+**Decision (2026-09-26):** until the collector names the exact `extensions` keys DSE writes for RLAC (Q33.02),
+the check on table `extensions` only **warns** (DSE also keeps search and graph settings there); once the keys
+are known it refuses on those keys only. RLAC *grants* (`rows/…` resources) and `RESTRICT` refuse from stage 9 on.
+
 The stage 9 check reads `system_auth.role_permissions` at startup in `DSE_6` mode and refuses when
 any row has a non-empty `restricted` set or a `rows/…` resource, or when a table carries RLAC
 settings in its `extensions`. The refusal lists the roles and resources. An explicit override
