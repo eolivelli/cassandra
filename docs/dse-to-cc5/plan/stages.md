@@ -527,4 +527,21 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `sstableloader` refuses DSE view sstables. Runbook preflight: `SELECT * FROM system_schema.hidden_columns`;
   views with other hidden kinds (filtered unselected columns, virtual cells) must be dropped before the upgrade
   and recreated after; do not scrub in `DSE_6` mode without `--reinsert-overflowed-ttl` (bb/cc drop TTL rows).
+* **Lab M1 attempt 3 (2026-09-26): first real mixed cluster.** Node 3 on this software, nodes 1–2 on DSE 6.8.65,
+  all `UN` on both products, two schema versions as designed; our 4.0-style first message gets DSE's 1024, we
+  retry at 11 and identify both peers as DSE; `verify.yml` counts are right at ONE through either product and at
+  QUORUM through node 3 (including the view read from DSE's files). Findings:
+  - **DSE NodeSync kills its own connections to us** (`Cannot write message READS.NODESYNC ... to legacy node`
+    closes the connection; ~320 reconnects a minute, other messages at risk). Runbook, mandatory: `nodetool
+    nodesyncservice disable` on every DSE node before the first upgrade (re-enable after the flag drop is moot:
+    no DSE node remains).
+  - **Views in the mixed phase:** a DSE-coordinated read of the view at ALL fails on our replica (DSE's read
+    command names `.v`). **Decision (owner, 2026-09-26): translate the hidden column on the wire in both
+    directions** (read commands, read responses and digests, mutations/view updates, hints, batchlog); stage 7
+    follow-up in progress.
+  - Every DSE node logs an ERROR stack for each connection an upgraded node opens with the 4.0-style probe:
+    follow-up, connect at 11 directly to peers known as DSE (imported `nodes/peers` release versions, gossip).
+  - The stage 9 access-control check timed out twice at LOCAL_QUORUM during startup (third start passed):
+    follow-up, retry while the DSE connections come up instead of refusing the start.
+  - Pending in M1: the one-hour soak, LZ4 (`internode_compression: all`), the handshake byte comparison.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
