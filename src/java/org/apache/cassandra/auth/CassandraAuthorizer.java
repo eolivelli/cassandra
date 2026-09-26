@@ -60,6 +60,8 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
@@ -95,6 +97,25 @@ public class CassandraAuthorizer implements IAuthorizer
     {
     }
 
+    /**
+     * Whether the reverse index {@code system_auth.resource_role_permissons_index} is kept up to date. In the DSE 6
+     * compatibility mode {@code system_auth} keeps the definition DSE 6 wrote (see {@code DseSystemKeyspaces}), which
+     * may lack the table (the 6.9.26 schema capture has none): then GRANT and REVOKE update the permissions only, DROP
+     * ROLE deletes them, and the roles holding permissions on a dropped resource are found by filtering the permissions.
+     * When DSE's definition has the table, it is maintained as without the mode, so that DSE's own index stays complete.
+     * <p>
+     * An index created at the first start with {@code internode_compatibility_mode: NONE} holds none of the grants made
+     * before (on DSE or in the mode): until it is rebuilt, dropping a table, keyspace or function leaves those grants in
+     * {@code role_permissions}, and a resource created again with the same name gets them back. It must be rebuilt, as a
+     * step of the upgrade runbook, after the last restart with {@code NONE} and before any DROP, for instance with cqlsh:
+     * {@code COPY system_auth.role_permissions (resource, role) TO 'f.csv'} then
+     * {@code COPY system_auth.resource_role_permissons_index (resource, role) FROM 'f.csv'}.
+     */
+    private static boolean maintainsResourceIndex()
+    {
+        return !DseCompat.enabled() || Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX) != null;
+    }
+
     // Returns every permission on the resource granted to the user either directly
     // or indirectly via roles granted to the user.
     public Set<Permission> authorize(AuthenticatedUser user, IResource resource)
@@ -128,7 +149,8 @@ public class CassandraAuthorizer implements IAuthorizer
         if (!nonExistingPermissions.isEmpty())
         {
             modifyRolePermissions(nonExistingPermissions, resource, grantee, "+");
-            addLookupEntry(resource, grantee);
+            if (maintainsResourceIndex())
+                addLookupEntry(resource, grantee);
         }
 
         return nonExistingPermissions;
@@ -142,7 +164,8 @@ public class CassandraAuthorizer implements IAuthorizer
         if (!existingPermissions.isEmpty())
         {
             modifyRolePermissions(existingPermissions, resource, revokee, "-");
-            removeLookupEntry(resource, revokee);
+            if (maintainsResourceIndex())
+                removeLookupEntry(resource, revokee);
         }
 
         return existingPermissions;
@@ -157,23 +180,27 @@ public class CassandraAuthorizer implements IAuthorizer
     {
         try
         {
-            UntypedResultSet rows = process(String.format("SELECT resource FROM %s.%s WHERE role = '%s'",
-                                                          SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                          AuthKeyspace.ROLE_PERMISSIONS,
-                                                          escape(revokee.getRoleName())),
-                                            authReadConsistencyLevel());
-
             List<CQLStatement> statements = new ArrayList<>();
-            for (UntypedResultSet.Row row : rows)
+            // without the reverse index (DSE 6 compatibility mode on a DSE system_auth that has none) only the permissions are deleted
+            if (maintainsResourceIndex())
             {
-                statements.add(
-                    QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
+                UntypedResultSet rows = process(String.format("SELECT resource FROM %s.%s WHERE role = '%s'",
                                                               SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                              AuthKeyspace.RESOURCE_ROLE_INDEX,
-                                                              escape(row.getString("resource")),
+                                                              AuthKeyspace.ROLE_PERMISSIONS,
                                                               escape(revokee.getRoleName())),
-                                                ClientState.forInternalCalls()));
+                                                authReadConsistencyLevel());
 
+                for (UntypedResultSet.Row row : rows)
+                {
+                    statements.add(
+                        QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
+                                                                  SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                  AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                                  escape(row.getString("resource")),
+                                                                  escape(revokee.getRoleName())),
+                                                    ClientState.forInternalCalls()));
+
+                }
             }
 
             statements.add(QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE role = '%s'",
@@ -199,11 +226,19 @@ public class CassandraAuthorizer implements IAuthorizer
         Set<RoleResource> affectedRoles = new HashSet<>();
         try
         {
-            UntypedResultSet rows = process(String.format("SELECT role FROM %s.%s WHERE resource = '%s'",
-                                                          SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                          AuthKeyspace.RESOURCE_ROLE_INDEX,
-                                                          escape(droppedResource.getName())),
-                                            authReadConsistencyLevel());
+            // without the reverse index (DSE 6 compatibility mode on a DSE system_auth that has none) the roles are found in the permissions
+            boolean resourceIndex = maintainsResourceIndex();
+            UntypedResultSet rows = resourceIndex
+                                    ? process(String.format("SELECT role FROM %s.%s WHERE resource = '%s'",
+                                                            SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                            AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                            escape(droppedResource.getName())),
+                                              authReadConsistencyLevel())
+                                    : process(String.format("SELECT role FROM %s.%s WHERE resource = '%s' ALLOW FILTERING",
+                                                            SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                            AuthKeyspace.ROLE_PERMISSIONS,
+                                                            escape(droppedResource.getName())),
+                                              authReadConsistencyLevel());
 
             List<CQLStatement> statements = new ArrayList<>();
             for (UntypedResultSet.Row row : rows)
@@ -218,13 +253,15 @@ public class CassandraAuthorizer implements IAuthorizer
                                                            ClientState.forInternalCalls()));
             }
 
-            statements.add(QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s'",
-                                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
-                                                                     AuthKeyspace.RESOURCE_ROLE_INDEX,
-                                                                     escape(droppedResource.getName())),
-                                                      ClientState.forInternalCalls()));
+            if (resourceIndex)
+                statements.add(QueryProcessor.getStatement(String.format("DELETE FROM %s.%s WHERE resource = '%s'",
+                                                                         SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                                         AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                                         escape(droppedResource.getName())),
+                                                           ClientState.forInternalCalls()));
 
-            executeLoggedBatch(statements);
+            if (!statements.isEmpty())
+                executeLoggedBatch(statements);
         }
         catch (RequestExecutionException | RequestValidationException e)
         {

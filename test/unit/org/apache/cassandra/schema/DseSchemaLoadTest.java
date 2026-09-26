@@ -16,11 +16,12 @@
 
 package org.apache.cassandra.schema;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,26 +46,39 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.schema.CreateTableStatement;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy;
 import org.apache.cassandra.db.compaction.TimeWindowCompactionStrategy;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.compress.LZ4Compressor;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.EverywhereStrategy;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.LocalStrategy;
 import org.apache.cassandra.locator.NetworkTopologyStrategy;
 import org.apache.cassandra.locator.SimpleStrategy;
+import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.NoPayload;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
+import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.reads.PercentileSpeculativeRetryPolicy;
 import org.apache.cassandra.service.reads.repair.ReadRepairStrategy;
 import org.apache.cassandra.tracing.TraceKeyspace;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.cql3.QueryProcessor.executeOnceInternal;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +90,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * format DSE stores them) go through {@link Schema#loadFromDisk()}, the call that failed at startup with
  * {@code AssertionError: LocalStrategy should not be used} on DSE's two {@code LocalStrategy} keyspaces
  * ({@code dse_system_local} and {@code dse_insights_local}). A user keyspace with {@code LocalStrategy} is still refused.
+ * <p>
+ * In {@code DSE_6} mode the replicated system keyspaces keep DSE's definitions through the startup step that brings them to
+ * this software's ({@code StorageService.setUpDistributedSystemKeyspaces}), and a schema pull from a peer speaking the DSE
+ * dialect is answered with no schema; the additions are made, once, at the first start with {@code NONE}.
  */
 public class DseSchemaLoadTest extends CQLTester
 {
@@ -208,7 +226,7 @@ public class DseSchemaLoadTest extends CQLTester
         .hasMessage("Unable to use given strategy class: LocalStrategy is reserved for internal use.");
     }
 
-    private void loadAndCheckDseSchema(boolean ntsAsInTheLab) throws IOException
+    private void loadAndCheckDseSchema(boolean ntsAsInTheLab) throws Throwable
     {
         // precondition, the NONE case: with no DSE keyspace loaded yet the filtered lists are the unfiltered ones, in order
         assertThat(Schema.instance.getNonLocalStrategyKeyspaces()).isSameAs(Schema.instance.distributedKeyspaces());
@@ -348,16 +366,149 @@ public class DseSchemaLoadTest extends CQLTester
         .isInstanceOf(InvalidRequestException.class)
         .hasMessage("Unable to use given strategy class: LocalStrategy is reserved for internal use.");
 
-        // the next startup step brings system_auth, system_traces and system_distributed to this software's
-        // definitions, adding the tables DSE does not have; DSE's own tables in them are kept
+        // the next startup step: in DSE_6 mode, system_auth, system_traces and system_distributed keep DSE's definitions
+        // and a DSE node pulling this node's schema gets nothing; the additions wait for the mode to be dropped
+        if (DatabaseDescriptor.isDse6CompatibilityMode())
+        {
+            checkSetUpKeepsDseDefinitions(dse);
+            checkSchemaPullAnswers(dse);
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        }
+        // with NONE (the first start after the mode is dropped, for the DSE_6 run), the startup step brings them to this
+        // software's definitions, adding the tables and columns DSE does not have and keeping DSE's own tables; it
+        // changes them once. (The schema version cannot show it here: it is digested from system_schema, where the
+        // partition tombstones of the load hide what the step writes at its fixed timestamps.)
+        Map<String, KeyspaceMetadata> beforeAdditions = replicatedSystemKeyspaces();
         StorageService.instance.setUpDistributedSystemKeyspaces();
         assertThat(Schema.instance.getKeyspaceMetadata(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME).tables.stream().map(t -> t.name))
         .contains("nodesync_status", "nodesync_user_validations", "backups", "backup_task_state", "restore_task_state")
         .containsAll(SystemDistributedKeyspace.TABLE_NAMES);
+        assertThat(Schema.instance.getKeyspaceMetadata(SchemaConstants.AUTH_KEYSPACE_NAME).tables.stream().map(t -> t.name))
+        .contains(AuthKeyspace.ROLES, AuthKeyspace.RESOURCE_ROLE_INDEX, AuthKeyspace.NETWORK_PERMISSIONS);
+        assertThat(Schema.instance.getTableMetadata(SchemaConstants.TRACE_KEYSPACE_NAME, TraceKeyspace.SESSIONS).getColumn(ColumnIdentifier.getInterned("coordinator_port", true))).isNotNull();
+        Map<String, KeyspaceMetadata> afterAdditions = replicatedSystemKeyspaces();
+        for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
+            assertThat(afterAdditions.get(keyspace)).as(keyspace).isNotEqualTo(beforeAdditions.get(keyspace));
+        StorageService.instance.setUpDistributedSystemKeyspaces();
+        assertThat(replicatedSystemKeyspaces()).isEqualTo(afterAdditions);
         for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
             assertThat(Schema.instance.getKeyspaceMetadata(keyspace).params.replication.klass).as(keyspace)
                                                                                           .isEqualTo(ntsAsInTheLab ? NetworkTopologyStrategy.class : SimpleStrategy.class);
         assertThat(Schema.instance.getKeyspaceMetadata("dse_system_local").params.replication.klass).isEqualTo(LocalStrategy.class);
+    }
+
+    /** The replicated system keyspaces as this node holds them now, by name. */
+    private static Map<String, KeyspaceMetadata> replicatedSystemKeyspaces()
+    {
+        Map<String, KeyspaceMetadata> keyspaces = new HashMap<>();
+        for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
+            keyspaces.put(keyspace, Schema.instance.getKeyspaceMetadata(keyspace));
+        return keyspaces;
+    }
+
+    /**
+     * In DSE_6 mode the startup step that brings the replicated system keyspaces to this software's definitions leaves
+     * them as DSE wrote them; what it defers is what the NONE start adds.
+     */
+    private void checkSetUpKeepsDseDefinitions(DseSchema dse) throws Throwable
+    {
+        Map<String, KeyspaceMetadata> loaded = replicatedSystemKeyspaces();
+
+        // run twice, as for a node started with join_ring: false that joins later: what is deferred is logged once per keyspace
+        withLogAppender(StorageService.class, appender -> {
+            StorageService.instance.setUpDistributedSystemKeyspaces();
+            StorageService.instance.setUpDistributedSystemKeyspaces();
+            for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
+                assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().startsWith("internode_compatibility_mode DSE_6: " + keyspace +
+                                                                                                    " keeps the definition it was loaded with")))
+                .as(keyspace).hasSize(1);
+        });
+
+        assertThat(replicatedSystemKeyspaces()).isEqualTo(loaded);
+        for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
+            assertThat(Schema.instance.getKeyspaceMetadata(keyspace).tables.stream().map(t -> t.name))
+            .as(keyspace).containsExactlyInAnyOrderElementsOf(Iterables.transform(dse.tables.get(keyspace), t -> t.name));
+        // DSE's tracing tables have no port columns
+        assertThat(Schema.instance.getTableMetadata(SchemaConstants.TRACE_KEYSPACE_NAME, TraceKeyspace.SESSIONS).getColumn(ColumnIdentifier.getInterned("coordinator_port", true))).isNull();
+
+        // the additions deferred to the NONE start, as the startup step logs them
+        assertThat(DseSystemKeyspaces.deferredAdditions(TraceKeyspace.metadata(), Schema.instance.getKeyspaceMetadata(SchemaConstants.TRACE_KEYSPACE_NAME)))
+        .containsExactlyInAnyOrder("system_traces.sessions.coordinator_port", "system_traces.events.source_port");
+        assertThat(DseSystemKeyspaces.deferredAdditions(SystemDistributedKeyspace.metadata(), Schema.instance.getKeyspaceMetadata(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME)))
+        .containsExactlyInAnyOrder("system_distributed.partition_denylist",
+                                   "system_distributed.repair_history.coordinator_port",
+                                   "system_distributed.repair_history.participants_v2");
+        // with the storage compatibility mode DSE_6 requires (the CIDR and identity tables need 5.0)
+        StorageCompatibilityMode storageMode = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            assertThat(DseSystemKeyspaces.deferredAdditions(AuthKeyspace.metadata(), Schema.instance.getKeyspaceMetadata(SchemaConstants.AUTH_KEYSPACE_NAME)))
+            .containsExactlyInAnyOrder("system_auth.resource_role_permissons_index", "system_auth.network_permissions");
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageMode);
+        }
+    }
+
+    /**
+     * In DSE_6 mode, the answer to a schema pull: nothing for a peer speaking the DSE dialect (a count of zero on the wire at
+     * version 11), and this node's schema for another node of this software, whatever the tables it holds.
+     */
+    private static void checkSchemaPullAnswers(DseSchema dse) throws Exception
+    {
+        DefaultSchemaUpdateHandler handler = (DefaultSchemaUpdateHandler) Schema.instance.updateHandler;
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.250");
+        InetAddressAndPort upgradedPeer = InetAddressAndPort.getByName("127.0.0.251");
+        long answeredWithoutSchema = DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA);
+        try
+        {
+            MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
+            MessagingService.instance().versions.set(upgradedPeer, MessagingService.current_version);
+            assertThat(DsePeersRecord.peers()).containsExactly(dsePeer);
+
+            // the answer as it goes on the wire at version 11, through the serializer of the response verb: a count of
+            // zero and nothing else (the 3.0 layout has no compatibility flag, A15 Q15.03)
+            Message<NoPayload> pull = Message.builder(Verb.SCHEMA_PULL_REQ, NoPayload.noPayload).from(dsePeer).build();
+            Message<Collection<Mutation>> answer = pull.responseWith(handler.schemaMutationsForPull(dsePeer));
+            assertThat(answer.verb()).isEqualTo(Verb.SCHEMA_PULL_RSP);
+            assertThat(answer.payload).isEmpty();
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                answer.verb().serializer().serialize(answer.payload, out, MessagingService.VERSION_3014);
+                assertThat(out.toByteArray()).containsExactly(0, 0, 0, 0);
+            }
+            assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(answeredWithoutSchema + 1);
+
+            // another node of this software gets the schema, DSE's keyspaces included
+            Map<String, Set<String>> tables = tablesIn(handler.schemaMutationsForPull(upgradedPeer));
+            assertThat(tables.get("test_ks")).containsExactly("test_table");
+            assertThat(tables.get(SchemaConstants.AUTH_KEYSPACE_NAME)).containsAll(Iterables.transform(dse.tables.get(SchemaConstants.AUTH_KEYSPACE_NAME), t -> t.name));
+            assertThat(DseCompatRefusals.count(DefaultSchemaUpdateHandler.SCHEMA_PULL_WITHOUT_SCHEMA)).isEqualTo(answeredWithoutSchema + 1);
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dsePeer);
+            MessagingService.instance().versions.reset(upgradedPeer);
+            // the peer at 11 went on (and off) the record of DSE 6 peers: nothing may be left of it for the next test
+            DsePeersRecord.awaitPersisted();
+        }
+        assertThat(DsePeersRecord.peers()).isEmpty();
+        assertThat(DsePeersRecord.persistedPeers()).isEmpty();
+    }
+
+    /** The table names in the {@code system_schema.tables} rows of schema mutations, by keyspace. */
+    private static Map<String, Set<String>> tablesIn(Collection<Mutation> mutations)
+    {
+        Map<String, Set<String>> tables = new HashMap<>();
+        for (Mutation mutation : mutations)
+            for (PartitionUpdate update : mutation.getPartitionUpdates())
+                if (update.metadata().name.equals(SchemaKeyspaceTables.TABLES))
+                    for (org.apache.cassandra.db.rows.Row row : update.rows())
+                        tables.computeIfAbsent(UTF8Type.instance.compose(update.partitionKey().getKey()), k -> new HashSet<>())
+                              .add(UTF8Type.instance.compose(row.clustering().bufferAt(0)));
+        return tables;
     }
 
     /**
