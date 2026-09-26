@@ -571,4 +571,18 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   compaction options). This violates the schema freeze: in `DSE_6` this software must not add its own tables to
   the replicated system keyspaces (deferred until the flag is dropped). Stage 9 fix in progress; runbook text
   for a DSE cluster that already received them follows the fix.
+* **Lab M1 with the fixed build (umbrella `5c05cb3795`, 2026-09-26):** node 3 started on the first try.
+  - **Views pass against real DSE** (`captures/m1e-6865/views-check.txt` in the lab): count at ALL through DSE
+    5000; write through this software seen in the view on DSE; delete of `v` removes it on DSE; `v` with TTL 20
+    visible then expired on DSE; write through DSE seen through this software; change of `v` on DSE moves the view
+    row on both products; final count 5001.
+  - **Schema freeze holds:** the DSE nodes stay on their schema version; 65 DSE schema pulls from node 3 were
+    answered with no schema (compatstatus `schema pull (answered with no schema)`), no DSE error, no merge.
+  - **LZ4 fails:** with `internode_compression: all` every inbound LZ4 connection from DSE dies in
+    `FrameDecoder.channelRead` (IllegalArgumentException): main-5.0 dropped HCD 1.2's hand-off of the
+    decompressed `ShareableBytes` from `FrameDecoderLegacyLZ4`; no test ran the legacy LZ4 path end to end.
+    Stage 6 fix in progress; the lab is back to `internode_compression: dc` meanwhile.
+  - Open decision: `system_auth.resource_role_permissons_index` is created empty at the first NONE start (DSE has
+    none); recommended: mandatory runbook step, automated by the drop-compat playbook, copying (resource, role)
+    from `role_permissions` into it.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
