@@ -558,4 +558,17 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
     in the view on DSE, delete of `v`, TTL'd `v`, golden DSE bytes for the view), LZ4
     (`internode_compression: all`), the handshake byte comparison. Collector: A13 Q13.06 vs A03 Q03.08 on the
     hidden cell's local deletion time in digests; A21 Q21.04 on old-format views.
+* **Lab M1, rollback after the six-hour run (2026-09-26):** DSE did not start on node 3: this software had written
+  its own versions of DSE's `system` tables (local, peers, peers_v2, compaction_history, sstable_activity,
+  size/table estimates, nodesync_checkpoints, sstable_activity_v2) and of every `system_schema` table (including
+  its own `column_masks`) into the directories DSE uses (same table ids, other schemas); DSE refused
+  `system/compaction_history` ("sstable metadata is not compatible with ... table schema"). Recovered by moving
+  those sstables aside; lab `6e118bb`: `rollback-node.yml` now quarantines every `system`/`system_schema`
+  sstable written after the rollback point before starting DSE. Stage 10's cleanup list gains this (the in-JVM
+  harness could not show it: HCD 1.2 has its own system tables, not DSE's).
+* **Lab M1, schema change reached DSE:** during the run the DSE nodes pulled this software's schema and now have
+  `system_auth.network_permissions` and `system_distributed.partition_denylist` (DSE logs an error on their
+  compaction options). This violates the schema freeze: in `DSE_6` this software must not add its own tables to
+  the replicated system keyspaces (deferred until the flag is dropped). Stage 9 fix in progress; runbook text
+  for a DSE cluster that already received them follows the fix.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
