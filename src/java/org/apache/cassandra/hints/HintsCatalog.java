@@ -18,6 +18,7 @@
 package org.apache.cassandra.hints;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -27,6 +28,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +50,12 @@ import static java.util.stream.Collectors.groupingBy;
 final class HintsCatalog
 {
     private static final Logger logger = LoggerFactory.getLogger(HintsCatalog.class);
+
+    /** The name DataStax Enterprise 6 gives its hints files: {@code <host id>-<timestamp>-v<version>.hints}. */
+    static final Pattern DSE_HINTS_FILE_NAME = Pattern.compile("^" + HintsDescriptor.HOST_ID_REGEX + "\\-\\d+\\-v\\d+\\.hints$");
+    /** The DSE hints files the warning of {@link #warnAboutDseHintsFiles} names at most. */
+    @VisibleForTesting
+    static final int MAX_DSE_HINTS_FILES_IN_WARNING = 100;
 
     private final File hintsDirectory;
     private final Map<UUID, HintsStore> stores;
@@ -87,10 +95,6 @@ final class HintsCatalog
         }
     }
 
-    /** The name DataStax Enterprise 6 gives its hints files: {@code <host id>-<timestamp>-v<version>.hints}. */
-    static final Pattern DSE_HINTS_FILE_NAME =
-        Pattern.compile("^[a-fA-F0-9]{8}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{4}\\-[a-fA-F0-9]{12}\\-\\d+\\-v\\d+\\.hints$");
-
     /** The DSE 6 hints files in the directory, sorted by name; empty when there are none. */
     static List<Path> dseHintsFiles(File hintsDirectory) throws IOException
     {
@@ -107,28 +111,38 @@ final class HintsCatalog
      * does not match, so this software never opens, delivers or moves them aside, as HCD 1.2 before it. On a node
      * upgraded in place from DSE (see {@code internode_compatibility_mode: DSE_6}) the operator must know that the
      * hints DSE had not delivered stay pending: they are delivered only if the node is rolled back to DSE, and
-     * otherwise the target replicas need a repair once the compatibility mode is dropped. One WARN per load, listing
-     * the files; a failure to list them is logged and does not stop the node.
+     * otherwise the target replicas need a repair once the compatibility mode is dropped. One WARN per load, naming
+     * the first {@link #MAX_DSE_HINTS_FILES_IN_WARNING} files (all of them at DEBUG when there are more); a failure to
+     * list them is logged and does not stop the node.
+     *
+     * @return the number of DSE hints files found, or -1 when the directory could not be listed
      */
-    private static void warnAboutDseHintsFiles(File hintsDirectory)
+    @VisibleForTesting
+    static int warnAboutDseHintsFiles(File hintsDirectory)
     {
         List<Path> files;
         try
         {
             files = dseHintsFiles(hintsDirectory);
         }
-        catch (IOException e)
+        catch (IOException | UncheckedIOException e)
         {
             logger.warn("Unable to look for hints files written by DataStax Enterprise 6 in {}", hintsDirectory, e);
-            return;
+            return -1;
         }
         if (files.isEmpty())
-            return;
+            return 0;
+        int more = files.size() - MAX_DSE_HINTS_FILES_IN_WARNING;
+        String listed = more > 0 ? files.subList(0, MAX_DSE_HINTS_FILES_IN_WARNING) + " and " + more + " more (all listed at DEBUG)"
+                                 : files.toString();
         logger.warn("{} hints file(s) written by DataStax Enterprise 6 in its own format are left in place unread: {}. " +
                     "This software cannot deliver the hints they hold; they are delivered only if this node is rolled back " +
                     "to DSE. Otherwise run a repair of the affected tables once internode_compatibility_mode is dropped. " +
                     "Before upgrading a node, let DSE deliver its pending hints (every peer up, no DSE hints file left).",
-                    files.size(), files);
+                    files.size(), listed);
+        if (more > 0)
+            logger.debug("Hints files written by DataStax Enterprise 6 in {}: {}", hintsDirectory, files);
+        return files.size();
     }
 
     Stream<HintsStore> stores()

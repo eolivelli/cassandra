@@ -62,17 +62,23 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     (system keyspaces included), and new ones written by this software; DSE reads them: keep; plus this
  *     software's paxos repair state {@code system/_paxos_repair_state/ballot.meta}: delete;</li>
  * <li>commit log: this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
- *     DSE cannot read, and the DSE segment, replayed at the start (its rows are in the data) and renamed
- *     {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a restart,
- *     tested): delete them all after the drain;</li>
+ *     DSE cannot read, and every DSE segment found at the start (one here), replayed (its rows are in the data)
+ *     and renamed {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a
+ *     restart, tested): delete them all after the drain. Deleting the DSE segments loses the writes DSE had not
+ *     flushed to its own tables (NodeSync's status and checkpoints, which NodeSync rebuilds); renaming them back
+ *     for DSE to replay would bring back rows whose deletion was purged since. The {@code *.log.replayed} files are
+ *     no segments to this software: the procedure that drops the mode deletes them too;</li>
  * <li>hints: only this software's {@code <host id>-<ts>-2.hints}, {@code .crc32} and {@code -2-Statistics.hints}
  *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
  *     a DSE peer that is up (one-way: DSE does not acknowledge hints, a hint counts as delivered once sent); the
  *     writes of the hints still pending at the rollback reach the peer only by a repair once every node runs the same
- *     product again (repair is refused while the cluster is mixed). Here the peer stays down, so they are pending;</li>
+ *     product again (repair is refused while the cluster is mixed). Here they stay pending: the peer stays down, and
+ *     the in-JVM instances never start the hints dispatch (no gossip, see {@link #startHintsDispatch});</li>
  * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte as before the upgrade: keep; the import
- *     marker {@code nodes/.imported-by-cc5-<host id>}: delete, otherwise a later upgrade of the node skips the
- *     import of the files DSE kept updating after the rollback; its temporary file {@code nodes/.cc5-import-marker.tmp},
+ *     marker {@code nodes/.imported-by-cc5-<host id>}: delete. A later upgrade of the node already imports again
+ *     when DSE rewrote {@code nodes/local} or {@code nodes/peers} after the rollback (the marker records their size
+ *     and modification time); deleting it also covers a rewrite that keeps both (a restore that preserves the
+ *     modification time, a coarse file-system clock). Its temporary file {@code nodes/.cc5-import-marker.tmp},
  *     left only by a crash while the marker is written: delete too; the upgrade marker {@code dse-upgrade-in-progress}:
  *     keep while the cluster is mixed (it is what refuses a start of this software without the mode);</li>
  * <li>saved caches: only cache files of this software, if any (none after a forced save here): delete.</li>
@@ -91,7 +97,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
     /** {@code bb-<generation>-bti-<component>}, optionally below a keyspace/table directory. */
     private static final Pattern BB_COMPONENT = Pattern.compile("(?:.*/)?bb-([0-9]+)-bti-[A-Za-z+0-9_.-]+");
     private static final Pattern COMMIT_LOG_SEGMENT_V7 = Pattern.compile("CommitLog-7-[0-9]+\\.log");
-    private static final Pattern HINTS_FILE_V2 = Pattern.compile("[0-9a-f-]{36}-[0-9]+-2(-Statistics)?\\.(hints|crc32)");
+    private static final Pattern HINTS_FILE_V2 = Pattern.compile("[0-9a-f-]{36}-[0-9]+-2(\\.hints|\\.crc32|-Statistics\\.hints)");
     private static final String PAXOS_REPAIR_STATE = "system/_paxos_repair_state/ballot.meta";
     private static final Pattern SAVED_CACHE = Pattern.compile(".*(KeyCache|RowCache|CounterCache).*\\.(db|crc)");
 
@@ -170,7 +176,7 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             // segment is moved aside after its replay, not replayed again at every start
             cluster.get(node).executeInternal("DELETE FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25");
             cluster.get(node).flush(FIXTURE_KEYSPACE);
-            Thread.sleep(1100); // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
+            sleepMillis(1100); // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
             // twice: the replay flush wrote one sstable spanning the ranges of every data directory, which the first major
             // compaction only splits per directory; the second merges the replayed rows with the tombstone and purges both
             cluster.get(node).nodetoolResult("compact", FIXTURE_KEYSPACE, "t").asserts().success();

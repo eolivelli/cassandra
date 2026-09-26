@@ -23,24 +23,35 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Assume;
+import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.commitlog.CommitLogReadHandler;
 import org.apache.cassandra.db.commitlog.CommitLogReader;
+import org.apache.cassandra.db.commitlog.CommitLogReplayer;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.io.sstable.ISSTableScanner;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableId;
@@ -57,9 +68,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * The fixture segment holds the inserts and deletions of the collection table {@code test_ks_fixture.t}
  * (see {@code test/data/dse-compat/README.md}), the DSE node's own writes to system tables, and mutations
- * of DSE-only tables, which do not exist here and are skipped as unknown tables. What a real start adds
- * (the startup checks letting version 680 through, the replayer keeping the segment because of the unknown
- * tables) is covered by the in-JVM {@code Dse6RollbackArtefactsTest}.
+ * of DSE-only tables, which do not exist here and are skipped as unknown tables. The replay at the start keeps
+ * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless {@code DSE_6} mode
+ * moves it aside. What a real start adds (the startup checks letting version 680 through, a restart after the move)
+ * is covered by the in-JVM {@code Dse6RollbackArtefactsTest}.
  */
 public class DseCommitLogReplayTest extends CQLTester
 {
@@ -72,14 +84,35 @@ public class DseCommitLogReplayTest extends CQLTester
     /**
      * The tables of this software the 6.8.65 segment writes to, with the number of partition updates: the
      * fixture table, its schema rows, and DSE's routine writes to local system tables. The DSE-only tables
-     * ({@code system_distributed.nodesync_status} and one more with a deterministic id not matched to a name)
+     * ({@code system_distributed.nodesync_status} and {@code system.nodesync_checkpoints}, whose ids DSE derives from
+     * the keyspace and table names)
      * and {@code system_auth} (not loaded by this test server; a real node replays the three
      * {@code role_permissions} updates) are unknown here.
      */
     private static final Map<String, Integer> KNOWN_TABLES_6_8_65 = knownTables6865();
 
+    /**
+     * The replayer logs every skipped mutation of an unknown table at DEBUG, some 170000 lines per replay of the
+     * fixture segment, which the test output (DEBUG on the console) would hold in memory for every replay of the class.
+     */
+    private static final Logger REPLAYER_LOGGER = (Logger) LoggerFactory.getLogger(CommitLogReplayer.class);
+    private static Level replayerLevel;
+
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
+
+    @BeforeClass
+    public static void quietReplayer()
+    {
+        replayerLevel = REPLAYER_LOGGER.getLevel();
+        REPLAYER_LOGGER.setLevel(Level.INFO);
+    }
+
+    @AfterClass
+    public static void restoreReplayerLogLevel()
+    {
+        REPLAYER_LOGGER.setLevel(replayerLevel);
+    }
 
     @After
     public void dropFixtureKeyspace() throws Throwable
@@ -130,7 +163,7 @@ public class DseCommitLogReplayTest extends CQLTester
         assertThat(known).isEqualTo(KNOWN_TABLES_6_8_65);
         assertThat(unknown).containsEntry(TableId.fromString("c0e1b5f4-c731-3317-a5a2-2587bbef62f8"), 119452) // system_distributed.nodesync_status
                            .containsEntry(TableId.fromString("3afbe79f-2194-31a7-add7-f5ab90d8ec9c"), 3)      // system_auth.role_permissions
-                           .containsEntry(TableId.fromString("2459e663-3235-3e9d-b072-add3d46ca545"), 47697)  // a DSE-only system table
+                           .containsEntry(TableId.fromString("2459e663-3235-3e9d-b072-add3d46ca545"), 47697)  // system.nodesync_checkpoints
                            .hasSize(3);
     }
 
@@ -166,6 +199,16 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     @Test
+    public void dse6ModeMovesTheSegmentAsideOnlyAtTheStartupReplay() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
+            Path segment = replay(ColumnFamilyStore.FlushReason.REMOTE_REPLAY);
+            assertThat(Files.exists(segment)).isTrue();
+            assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isFalse();
+        });
+    }
+
+    @Test
     public void noneModeKeepsTheSegmentWithUnknownTableMutations() throws Throwable
     {
         withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> {
@@ -175,13 +218,71 @@ public class DseCommitLogReplayTest extends CQLTester
         });
     }
 
+    /**
+     * The hazard the rename of {@code DSE_6} mode prevents: the segment kept by the usual handling (mutations of unknown
+     * tables were skipped) is replayed again at the next start, and brings back a partition whose deletion was purged
+     * since by a compaction (gc_grace_seconds 0), as nothing on disk shadows the replayed rows any more.
+     */
+    @Test
+    public void aKeptSegmentReplayedAgainResurrectsAPurgedDeletion() throws Throwable
+    {
+        // the storage mode of the test configuration: the system tables (compaction_history, written by the compaction)
+        // were created with its layout at start-up
+        withModes(InternodeCompatibilityMode.NONE, DatabaseDescriptor.getStorageCompatibilityMode(), () -> {
+            Path segment = replayAsAtStartup();
+            String t = FIXTURE_KEYSPACE + ".t";
+            execute("ALTER TABLE " + t + " WITH gc_grace_seconds = 0");
+            execute("DELETE FROM " + t + " WHERE id = 25");
+            flush(FIXTURE_KEYSPACE, "t");
+            Thread.sleep(1100); // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
+            compact(FIXTURE_KEYSPACE, "t");
+            ColumnFamilyStore cfs = Keyspace.open(FIXTURE_KEYSPACE).getColumnFamilyStore("t");
+            assertThat(cfs.getLiveSSTables()).as("one sstable after the major compaction").hasSize(1);
+            assertThat(partitionOnDisk(cfs, 25)).as("partition 25 and its tombstone purged").isFalse();
+            assertRows(execute("SELECT count(*) FROM " + t), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR - 2));
+
+            // the next start: the kept segment is in the commit log directory and replayed again
+            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
+                                                                                                new File[]{ new File(segment) });
+            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
+            assertRows(execute("SELECT count(*) FROM " + t), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
+            assertRows(execute("SELECT id, ck, v FROM " + t + " WHERE id = 25"), row(25, "ck1", "val49"), row(25, "ck2", "val50"));
+        });
+    }
+
+    /** Whether a live sstable of the table holds anything (data or tombstone) for the partition. */
+    private static boolean partitionOnDisk(ColumnFamilyStore cfs, int id)
+    {
+        DecoratedKey key = cfs.decorateKey(Int32Type.instance.decompose(id));
+        for (SSTableReader sstable : cfs.getLiveSSTables())
+        {
+            try (ISSTableScanner scanner = sstable.getScanner())
+            {
+                while (scanner.hasNext())
+                {
+                    try (UnfilteredRowIterator partition = scanner.next())
+                    {
+                        if (partition.partitionKey().equals(key))
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     /** Replays the 6.8.65 segment through the start-up path, which also disposes of the replayed segment. */
     private Path replayAsAtStartup() throws Throwable
     {
+        return replay(ColumnFamilyStore.FlushReason.STARTUP);
+    }
+
+    /** Replays the 6.8.65 segment through the path of a start ({@code STARTUP}) or of a remote replay. */
+    private Path replay(ColumnFamilyStore.FlushReason flushReason) throws Throwable
+    {
         createFixtureSchema(TABLE_ID_6_8_65);
         Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-        Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
-                                                                                            new File[]{ new File(segment) });
+        Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(flushReason, new File[]{ new File(segment) });
         assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
         return segment;
     }

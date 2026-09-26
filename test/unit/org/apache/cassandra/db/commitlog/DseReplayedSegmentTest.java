@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.stream.Stream;
 
 import org.junit.After;
 import org.junit.Before;
@@ -36,13 +37,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * When {@link CommitLog#moveAsideReplayedDseSegment} renames a replayed segment: only in {@code DSE_6} mode, only a
- * DSE segment (version 680), only when mutations of unknown tables were skipped and none failed. A failed rename
- * leaves the segment to the usual handling instead of stopping the node. The replay of the real fixture segment
- * through the start-up path is in {@code DseCommitLogReplayTest}.
+ * DSE segment (version 680), only when no mutation failed; whether mutations of unknown tables were skipped does not
+ * matter (the reader flags only the first segment holding each unknown table, so it would depend on the replay order).
+ * A failed rename leaves the segment to the usual handling instead of stopping the node. The replay of the real
+ * fixture segment through the start-up path is in {@code DseCommitLogReplayTest}.
  */
 public class DseReplayedSegmentTest
 {
     private static final String DSE_SEGMENT = "CommitLog-680-1790248906231.log";
+    private static final String SECOND_DSE_SEGMENT = "CommitLog-680-1790248906233.log";
     private static final String OWN_SEGMENT = "CommitLog-7-1790248906232.log";
     private static final byte[] CONTENT = "segment".getBytes(StandardCharsets.UTF_8);
 
@@ -72,12 +75,12 @@ public class DseReplayedSegmentTest
     }
 
     @Test
-    public void dse6ModeMovesAsideADseSegmentWithSkippedMutations() throws IOException
+    public void dse6ModeMovesAsideADseSegment() throws IOException
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         Path segment = segment(DSE_SEGMENT);
 
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, false)).isTrue();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), false)).isTrue();
 
         assertThat(Files.exists(segment)).isFalse();
         Path moved = dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
@@ -86,31 +89,58 @@ public class DseReplayedSegmentTest
     }
 
     @Test
+    public void dse6ModeMovesAsideEveryDseSegmentOfAReplay() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        // a crashed DSE node leaves several segments; only the first holding each unknown table has skipped mutations
+        Path first = segment(DSE_SEGMENT);
+        Path second = segment(SECOND_DSE_SEGMENT);
+
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(first), false)).isTrue();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(second), false)).isTrue();
+
+        try (Stream<Path> files = Files.list(dir))
+        {
+            assertThat(files.map(p -> p.getFileName().toString()))
+            .containsExactlyInAnyOrder(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX,
+                                       SECOND_DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
+        }
+    }
+
+    @Test
+    public void anEarlierMovedAsideCopyIsReplaced() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        // the operator removed the suffix of a copy to replay it again, and kept the moved-aside file
+        Path earlier = Files.write(dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX),
+                                   "earlier".getBytes(StandardCharsets.UTF_8));
+        Path segment = segment(DSE_SEGMENT);
+
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), false)).isTrue();
+
+        assertThat(Files.exists(segment)).isFalse();
+        assertThat(Files.readAllBytes(earlier)).isEqualTo(CONTENT);
+    }
+
+    @Test
     public void noneModeNeverMovesASegment() throws IOException
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        assertKept(DSE_SEGMENT, true, false);
+        assertKept(DSE_SEGMENT, false);
     }
 
     @Test
     public void dse6ModeKeepsItsOwnSegments() throws IOException
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertKept(OWN_SEGMENT, true, false);
+        assertKept(OWN_SEGMENT, false);
     }
 
     @Test
     public void dse6ModeKeepsADseSegmentWithFailedMutations() throws IOException
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertKept(DSE_SEGMENT, true, true);
-    }
-
-    @Test
-    public void dse6ModeLeavesAFullyReplayedDseSegmentToTheUsualHandling() throws IOException
-    {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        assertKept(DSE_SEGMENT, false, false);
+        assertKept(DSE_SEGMENT, true);
     }
 
     @Test
@@ -121,13 +151,13 @@ public class DseReplayedSegmentTest
         Path blocker = Files.createDirectories(dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
         Files.write(blocker.resolve("x"), CONTENT);
 
-        assertKept(DSE_SEGMENT, true, false);
+        assertKept(DSE_SEGMENT, false);
     }
 
-    private void assertKept(String name, boolean hasInvalidMutations, boolean hasFailedMutations) throws IOException
+    private void assertKept(String name, boolean hasFailedMutations) throws IOException
     {
         Path segment = segment(name);
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasInvalidMutations, hasFailedMutations)).isFalse();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasFailedMutations)).isFalse();
         assertThat(Files.readAllBytes(segment)).isEqualTo(CONTENT);
     }
 

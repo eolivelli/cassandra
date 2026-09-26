@@ -19,6 +19,8 @@ package org.apache.cassandra.hints;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -108,6 +110,50 @@ public class DseHintsFileTest
                                    .contains("left in place unread")
                                    .contains("rolled back to DSE")
                                    .contains("run a repair");
+    }
+
+    @Test
+    public void dse6ModeNamesAtMostTheFirstHundredDseHintsFiles() throws IOException
+    {
+        File directory = new File(folder.newFolder());
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i <= HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING; i++)
+        {
+            // only the names matter: the catalog never opens these files
+            String name = new UUID(0, i) + "-1790335633208-v1.hints";
+            Files.createFile(directory.toPath().resolve(name));
+            names.add(name);
+        }
+        Collections.sort(names);
+
+        List<String> warnings = loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 0);
+        assertThat(warnings).hasSize(1);
+        assertThat(warnings.get(0)).startsWith((HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING + 1) + " hints file(s) written by DataStax Enterprise 6")
+                                   .contains(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING - 1))
+                                   .doesNotContain(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING))
+                                   .contains(" and 1 more (all listed at DEBUG)");
+    }
+
+    @Test
+    public void aListingFailureIsLoggedAndNotFatal() throws IOException
+    {
+        // a regular file where the directory should be: listing it fails
+        File notADirectory = new File(folder.newFile());
+        Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            assertThat(HintsCatalog.warnAboutDseHintsFiles(notADirectory)).isEqualTo(-1);
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                                     .containsExactly("Unable to look for hints files written by DataStax Enterprise 6 in " + notADirectory);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
