@@ -17,12 +17,16 @@
 package org.apache.cassandra.dsecompat;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import org.junit.After;
@@ -55,6 +59,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.security.EncryptionContext;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -198,6 +203,50 @@ public class DseCommitLogReplayTest extends CQLTester
         });
     }
 
+    /**
+     * The reader flags only the fixture segment for skipped mutations of unknown tables; DSE's next, preallocated and
+     * still empty, segment is not flagged, and is moved aside all the same.
+     */
+    @Test
+    public void dse6ModeMovesAsideEveryDseSegmentOfTheStartupReplay() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
+            createFixtureSchema(TABLE_ID_6_8_65);
+            Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
+            Path next = emptyDseSegment(segment.getParent(), CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1);
+
+            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
+                                                                                                new File[]{ new File(segment), new File(next) });
+            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
+            try (Stream<Path> files = Files.list(segment.getParent()))
+            {
+                assertThat(files.map(p -> p.getFileName().toString()))
+                .containsExactlyInAnyOrder(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX,
+                                           next.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
+            }
+        });
+    }
+
+    /**
+     * A failed rename leaves the segment to the usual handling, which keeps the fixture segment (mutations of unknown
+     * tables were skipped in it): it would be replayed again at the next start, as the WARN says.
+     */
+    @Test
+    public void dse6ModeKeepsTheSegmentWhenTheRenameFails() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
+            createFixtureSchema(TABLE_ID_6_8_65);
+            Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
+            // a non-empty directory where the renamed file would go makes the rename fail
+            Path blocker = Files.createDirectories(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
+            Files.createFile(blocker.resolve("x"));
+
+            CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
+
+            assertThat(Files.isRegularFile(segment)).isTrue();
+        });
+    }
+
     @Test
     public void dse6ModeMovesTheSegmentAsideOnlyAtTheStartupReplay() throws Throwable
     {
@@ -234,7 +283,8 @@ public class DseCommitLogReplayTest extends CQLTester
             execute("ALTER TABLE " + t + " WITH gc_grace_seconds = 0");
             execute("DELETE FROM " + t + " WHERE id = 25");
             flush(FIXTURE_KEYSPACE, "t");
-            Thread.sleep(1100); // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
+            // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
+            Uninterruptibles.sleepUninterruptibly(1100, TimeUnit.MILLISECONDS);
             compact(FIXTURE_KEYSPACE, "t");
             ColumnFamilyStore cfs = Keyspace.open(FIXTURE_KEYSPACE).getColumnFamilyStore("t");
             assertThat(cfs.getLiveSSTables()).as("one sstable after the major compaction").hasSize(1);
@@ -248,6 +298,19 @@ public class DseCommitLogReplayTest extends CQLTester
             assertRows(execute("SELECT count(*) FROM " + t), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
             assertRows(execute("SELECT id, ck, v FROM " + t + " WHERE id = 25"), row(25, "ck1", "val49"), row(25, "ck2", "val50"));
         });
+    }
+
+    /** A DSE segment holding only its header, as DSE preallocates its next segment: skipped as empty by the replay. */
+    private static Path emptyDseSegment(Path directory, long id) throws IOException
+    {
+        ByteBuffer buffer = ByteBuffer.allocate(4096);
+        CommitLogDescriptor.writeHeader(buffer, new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, id, null, new EncryptionContext()));
+        buffer.putInt(0).putInt(0); // no sync marker: the end of the log
+        buffer.flip();
+        byte[] bytes = new byte[buffer.remaining()];
+        buffer.get(bytes);
+        return Files.write(directory.resolve(new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, id, null, new EncryptionContext()).fileName()),
+                           bytes);
     }
 
     /** Whether a live sstable of the table holds anything (data or tombstone) for the partition. */

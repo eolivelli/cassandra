@@ -64,10 +64,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <li>commit log: this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
  *     DSE cannot read, and every DSE segment found at the start (one here), replayed (its rows are in the data)
  *     and renamed {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a
- *     restart, tested): delete them all after the drain. Deleting the DSE segments loses the writes DSE had not
- *     flushed to its own tables (NodeSync's status and checkpoints, which NodeSync rebuilds); renaming them back
- *     for DSE to replay would bring back rows whose deletion was purged since. The {@code *.log.replayed} files are
- *     no segments to this software: the procedure that drops the mode deletes them too;</li>
+ *     restart, tested): delete them all after the drain. The rollback playbook as written deletes only
+ *     {@code CommitLog-*.log}, which does not match {@code *.log.replayed}, nor the other files this list marks for
+ *     deletion: it must be extended before the lab rehearsal of the rollback. Deleting the DSE segments loses the
+ *     writes DSE had not flushed to the tables this software does not know (in the fixture NodeSync's status and
+ *     checkpoints, which NodeSync rebuilds; any other DSE-only table the same way, rebuilt by nothing); renaming them
+ *     back for DSE to replay would bring back rows whose deletion was purged since. The {@code *.log.replayed} files
+ *     are no segments to this software: the procedure that drops the mode must delete them too;</li>
  * <li>hints: only this software's {@code <host id>-<ts>-2.hints}, {@code .crc32} and {@code -2-Statistics.hints}
  *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
  *     a DSE peer that is up (one-way: DSE does not acknowledge hints, a hint counts as delivered once sent); the

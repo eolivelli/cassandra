@@ -488,7 +488,8 @@ public abstract class AbstractCommitLogSegmentManager
     /**
      * Called instead of {@link #handleReplayedSegment(File, boolean, boolean)} for a replayed DSE 6 segment that
      * {@link CommitLog} moved aside ({@code internode_compatibility_mode: DSE_6} only); {@code file} names the segment
-     * before the rename. Nothing to do here.
+     * before the rename. Nothing to do here; the custom handler of {@link CommitLog#setCommitLogSegmentHandler}, if any,
+     * is not called for such a segment.
      */
     void handleMovedAsideReplayedSegment(final File file)
     {

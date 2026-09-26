@@ -20,14 +20,21 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -39,7 +46,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * When {@link CommitLog#moveAsideReplayedDseSegment} renames a replayed segment: only in {@code DSE_6} mode, only a
  * DSE segment (version 680), only when no mutation failed; whether mutations of unknown tables were skipped does not
  * matter (the reader flags only the first segment holding each unknown table, so it would depend on the replay order).
- * A failed rename leaves the segment to the usual handling instead of stopping the node. The replay of the real
+ * A failed rename leaves the segment to the usual handling instead of stopping the node, with a WARN telling what
+ * that handling does with it. The replay of the real
  * fixture segment through the start-up path is in {@code DseCommitLogReplayTest}.
  */
 public class DseReplayedSegmentTest
@@ -80,7 +88,7 @@ public class DseReplayedSegmentTest
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         Path segment = segment(DSE_SEGMENT);
 
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), false)).isTrue();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, false)).isTrue();
 
         assertThat(Files.exists(segment)).isFalse();
         Path moved = dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
@@ -96,8 +104,8 @@ public class DseReplayedSegmentTest
         Path first = segment(DSE_SEGMENT);
         Path second = segment(SECOND_DSE_SEGMENT);
 
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(first), false)).isTrue();
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(second), false)).isTrue();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(first), true, false)).isTrue();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(second), false, false)).isTrue();
 
         try (Stream<Path> files = Files.list(dir))
         {
@@ -116,7 +124,7 @@ public class DseReplayedSegmentTest
                                    "earlier".getBytes(StandardCharsets.UTF_8));
         Path segment = segment(DSE_SEGMENT);
 
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), false)).isTrue();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, false)).isTrue();
 
         assertThat(Files.exists(segment)).isFalse();
         assertThat(Files.readAllBytes(earlier)).isEqualTo(CONTENT);
@@ -144,20 +152,58 @@ public class DseReplayedSegmentTest
     }
 
     @Test
-    public void aFailedRenameFallsBackToKeepingTheSegment() throws IOException
+    public void aFailedRenameOfAFlaggedSegmentWarnsThatItIsReplayedAgain() throws IOException
+    {
+        assertThat(failedRenameWarning(true)).contains("it is kept and will be replayed again at the next start")
+                                             .contains("brings back any row of it whose deletion was purged since");
+    }
+
+    @Test
+    public void aFailedRenameOfAnUnflaggedSegmentWarnsThatItIsDeleted() throws IOException
+    {
+        assertThat(failedRenameWarning(false)).contains("it is deleted as usual")
+                                              .doesNotContain("replayed again");
+    }
+
+    /**
+     * Makes the rename fail (a non-empty directory where the renamed file would go), asserts that the segment is left
+     * to the usual handling, untouched, and returns the single WARN. What the usual handling then does through the
+     * start-up path is in {@code DseCommitLogReplayTest}.
+     */
+    private String failedRenameWarning(boolean hasInvalidMutations) throws IOException
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        // a non-empty directory where the renamed file would go makes the rename fail
         Path blocker = Files.createDirectories(dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
         Files.write(blocker.resolve("x"), CONTENT);
+        Path segment = segment(DSE_SEGMENT);
 
-        assertKept(DSE_SEGMENT, false);
+        Logger logger = (Logger) LoggerFactory.getLogger(CommitLog.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasInvalidMutations, false)).isFalse();
+            assertThat(Files.readAllBytes(segment)).isEqualTo(CONTENT);
+            List<String> warnings = appender.list.stream()
+                                                 .filter(event -> event.getLevel() == Level.WARN)
+                                                 .map(ILoggingEvent::getFormattedMessage)
+                                                 .collect(Collectors.toList());
+            assertThat(warnings).hasSize(1);
+            assertThat(warnings.get(0)).startsWith("Unable to move the DSE commit log segment " + segment + " aside after its replay");
+            return warnings.get(0);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     private void assertKept(String name, boolean hasFailedMutations) throws IOException
     {
         Path segment = segment(name);
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasFailedMutations)).isFalse();
+        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, hasFailedMutations)).isFalse();
         assertThat(Files.readAllBytes(segment)).isEqualTo(CONTENT);
     }
 

@@ -17,6 +17,7 @@
 package org.apache.cassandra.hints;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -126,28 +127,47 @@ public class DseHintsFileTest
         }
         Collections.sort(names);
 
-        List<String> warnings = loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 0);
+        List<ILoggingEvent> events = loadAndCollectEvents(directory, InternodeCompatibilityMode.DSE_6, 0);
+        List<String> warnings = messages(events, Level.WARN);
         assertThat(warnings).hasSize(1);
         assertThat(warnings.get(0)).startsWith((HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING + 1) + " hints file(s) written by DataStax Enterprise 6")
                                    .contains(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING - 1))
                                    .doesNotContain(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING))
                                    .contains(" and 1 more (all listed at DEBUG)");
+        List<String> debug = messages(events, Level.DEBUG).stream()
+                                                          .filter(m -> m.startsWith("Hints files written by DataStax Enterprise 6"))
+                                                          .collect(Collectors.toList());
+        assertThat(debug).hasSize(1);
+        assertThat(debug.get(0)).contains(names.get(0)).contains(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING));
     }
 
     @Test
     public void aListingFailureIsLoggedAndNotFatal() throws IOException
     {
-        // a regular file where the directory should be: listing it fails
+        // a regular file where the directory should be: listing it fails with an IOException
         File notADirectory = new File(folder.newFile());
+        assertListingFailureLogged(notADirectory, HintsCatalog::dseHintsFiles);
+    }
+
+    @Test
+    public void aFailureWhileIteratingTheListingIsLoggedAndNotFatal() throws IOException
+    {
+        // Files.list reports an I/O error met while iterating the directory as an UncheckedIOException
+        File directory = new File(folder.newFolder());
+        assertListingFailureLogged(directory, dir -> { throw new UncheckedIOException(new IOException("read error")); });
+    }
+
+    private static void assertListingFailureLogged(File directory, HintsCatalog.DseHintsFileLister lister)
+    {
         Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
         try
         {
-            assertThat(HintsCatalog.warnAboutDseHintsFiles(notADirectory)).isEqualTo(-1);
+            assertThat(HintsCatalog.warnAboutDseHintsFiles(directory, lister)).isEqualTo(-1);
             assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
-                                     .containsExactly("Unable to look for hints files written by DataStax Enterprise 6 in " + notADirectory);
+                                     .containsExactly("Unable to look for hints files written by DataStax Enterprise 6 in " + directory);
         }
         finally
         {
@@ -234,10 +254,26 @@ public class DseHintsFileTest
     /** Loads the catalog in the given mode, asserts the number of stores it found, returns its WARN messages. */
     private static List<String> loadAndCollectWarnings(File directory, InternodeCompatibilityMode mode, int expectedStores)
     {
+        return messages(loadAndCollectEvents(directory, mode, expectedStores), Level.WARN);
+    }
+
+    private static List<String> messages(List<ILoggingEvent> events, Level level)
+    {
+        return events.stream()
+                     .filter(event -> event.getLevel() == level)
+                     .map(ILoggingEvent::getFormattedMessage)
+                     .collect(Collectors.toList());
+    }
+
+    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged, DEBUG included. */
+    private static List<ILoggingEvent> loadAndCollectEvents(File directory, InternodeCompatibilityMode mode, int expectedStores)
+    {
         Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
+        Level previousLevel = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
         InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
         try
         {
@@ -245,14 +281,12 @@ public class DseHintsFileTest
             HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
             assertThat(catalog.stores().count()).isEqualTo(expectedStores);
             assertThat(catalog.hasFiles()).isEqualTo(expectedStores > 0);
-            return appender.list.stream()
-                                .filter(event -> event.getLevel() == Level.WARN)
-                                .map(ILoggingEvent::getFormattedMessage)
-                                .collect(Collectors.toList());
+            return new ArrayList<>(appender.list);
         }
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(previous);
+            logger.setLevel(previousLevel);
             logger.detachAppender(appender);
             appender.stop();
         }

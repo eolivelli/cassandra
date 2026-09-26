@@ -117,13 +117,25 @@ final class HintsCatalog
      *
      * @return the number of DSE hints files found, or -1 when the directory could not be listed
      */
+    private static int warnAboutDseHintsFiles(File hintsDirectory)
+    {
+        return warnAboutDseHintsFiles(hintsDirectory, HintsCatalog::dseHintsFiles);
+    }
+
+    /** Lists the DSE hints files of a directory: {@link #dseHintsFiles}, or a failing stand-in in tests. */
     @VisibleForTesting
-    static int warnAboutDseHintsFiles(File hintsDirectory)
+    interface DseHintsFileLister
+    {
+        List<Path> list(File hintsDirectory) throws IOException;
+    }
+
+    @VisibleForTesting
+    static int warnAboutDseHintsFiles(File hintsDirectory, DseHintsFileLister lister)
     {
         List<Path> files;
         try
         {
-            files = dseHintsFiles(hintsDirectory);
+            files = lister.list(hintsDirectory);
         }
         catch (IOException | UncheckedIOException e)
         {

@@ -283,7 +283,7 @@ public class CommitLog implements CommitLogMBean
             {
                 boolean hasInvalidMutations = segmentsWithInvalidMutations.contains(f.name());
                 boolean hasFailedMutations = segmentsWithFailedMutations.contains(f.name());
-                if (flushReason == ColumnFamilyStore.FlushReason.STARTUP && moveAsideReplayedDseSegment(f, hasFailedMutations))
+                if (flushReason == STARTUP && moveAsideReplayedDseSegment(f, hasInvalidMutations, hasFailedMutations))
                 {
                     segmentManager.handleMovedAsideReplayedSegment(f);
                     continue;
@@ -297,25 +297,30 @@ public class CommitLog implements CommitLogMBean
 
     /**
      * A segment written by DataStax Enterprise 6 (version {@link CommitLogDescriptor#VERSION_DSE_68}) usually holds
-     * mutations of tables that exist only in DSE (NodeSync's status and checkpoints, for instance). They are skipped
-     * as unknown tables, and a segment with skipped mutations is normally kept so that it can be replayed once the
-     * table exists: a DSE segment would then be replayed again at every start, re-applying rows a later deletion
+     * mutations of tables that exist only in DSE (in the captured segment, NodeSync's status and checkpoints). They are
+     * skipped as unknown tables, and a segment with skipped mutations is normally kept so that it can be replayed once
+     * the table exists: a DSE segment would then be replayed again at every start, re-applying rows a later deletion
      * removed once its tombstone is purged. The reader flags a segment only for the first skipped mutation of each
      * unknown table, so which of several DSE segments is kept would depend on the replay order; the decision therefore
-     * rests on the segment version alone. In {@code internode_compatibility_mode: DSE_6}, every DSE segment replayed
-     * at the start without failed mutations is renamed with {@link #REPLAYED_DSE_SEGMENT_SUFFIX}, after the flush of
-     * what it replayed: no longer replayed by this software, kept for inspection, and removed by a rollback to DSE
-     * like the other segments (losing DSE's unflushed writes to its own tables, which NodeSync rebuilds) or by the
-     * procedure that drops the mode, since this software ignores the file from then on. A segment with failed
-     * mutations, or one this software wrote, is left to the usual handling. The directory is synced after the
-     * rename; if that sync is lost to a power failure, the segment is replayed once more at the next start and
-     * renamed again. An existing file of the target name (a copy of the same segment moved aside before) is
-     * replaced.
+     * rests on the segment version alone. In {@code internode_compatibility_mode: DSE_6}, every DSE segment read at the
+     * start (replayed, or skipped as empty) without failed mutations is renamed with
+     * {@link #REPLAYED_DSE_SEGMENT_SUFFIX}, after the flush of what it replayed: no longer replayed by this software,
+     * which ignores the file from then on, and kept for inspection. A rollback to DSE must delete these files with the
+     * other segments (the rollback playbook's {@code CommitLog-*.log} pattern does not match them), losing the writes
+     * DSE had not flushed to the tables this software does not know (NodeSync's, which NodeSync rebuilds, and any other
+     * DSE-only table, which nothing rebuilds); the procedure that drops the mode deletes them too. A segment with failed
+     * mutations, or one this software wrote, is left to the usual handling. The directory is synced after the rename;
+     * if that sync is lost to a power failure, the segment is replayed once more at the next start and renamed again.
+     * An existing file of the target name (a copy of the same segment moved aside before) is replaced. If the rename
+     * fails, the segment is left to the usual handling too, which deletes it unless mutations of unknown tables were
+     * skipped in it; a segment kept that way is replayed again at the next start, and the WARN says so.
      *
+     * @param hasInvalidMutations whether the reader flagged the segment for skipped mutations of unknown tables: only
+     *                            used to tell what the usual handling does with the segment when the rename fails
      * @return true if the segment was moved aside
      */
     @VisibleForTesting
-    static boolean moveAsideReplayedDseSegment(File segment, boolean hasFailedMutations)
+    static boolean moveAsideReplayedDseSegment(File segment, boolean hasInvalidMutations, boolean hasFailedMutations)
     {
         if (!DatabaseDescriptor.isDse6CompatibilityMode() || hasFailedMutations)
             return false;
@@ -328,14 +333,22 @@ public class CommitLog implements CommitLogMBean
         }
         catch (FSWriteError | UncheckedIOException e)
         {
-            logger.warn("Unable to move the replayed DSE commit log segment {} aside; it will be replayed again at the next start", segment, e);
+            if (hasInvalidMutations)
+                logger.warn("Unable to move the DSE commit log segment {} aside after its replay; it is kept and will be replayed " +
+                            "again at the next start, which brings back any row of it whose deletion was purged since. Stop the node " +
+                            "and delete the segment (what it replayed is flushed) or rename it to {} by hand.",
+                            segment, target.name(), e);
+            else
+                logger.warn("Unable to move the DSE commit log segment {} aside after its replay; it is deleted as usual (what it " +
+                            "replayed is flushed)", segment, e);
             return false;
         }
         SyncUtil.trySyncDir(target.parent());
-        logger.warn("Commit log segment {} was written by DataStax Enterprise 6 and replayed; its mutations of tables unknown to this " +
-                    "software (DSE-only tables, listed by the \"Skipped ... mutations from unknown\" lines above), if any, were skipped. " +
-                    "Renamed to {} so that it is not replayed again. Removing the {} suffix replays it at the next start, which brings " +
-                    "back any row of it whose deletion was purged since: do so only to recover from a failed replay.",
+        logger.warn("Commit log segment {} was written by DataStax Enterprise 6 and read at the start (replayed, or skipped as empty); " +
+                    "its mutations of tables unknown to this software (DSE-only tables, listed by the \"Skipped ... mutations from " +
+                    "unknown\" lines above), if any, were skipped. Renamed to {} so that it is not replayed again. Removing the {} " +
+                    "suffix replays it at the next start, which brings back any row of it whose deletion was purged since: do so only " +
+                    "to recover from a failed replay.",
                     segment, target.name(), REPLAYED_DSE_SEGMENT_SUFFIX);
         return true;
     }
