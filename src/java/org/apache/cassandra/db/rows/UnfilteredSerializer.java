@@ -670,8 +670,8 @@ public class UnfilteredSerializer
                 rowLiveness = LivenessInfo.withExpirationTime(timestamp, ttl, localDeletionTime);
             }
 
-            // A view sstable written by DSE: the row's liveness comes from the cell of its hidden column (see
-            // DseViewHiddenColumns); every other sstable takes the path below, unchanged.
+            // A view sstable written by DSE, or view data sent by a DSE 6 peer: the row's liveness comes from the cell of
+            // its hidden column (see DseViewHiddenColumns, DseViewWireFormat); everything else takes the path below, unchanged.
             if (header.dseViewLivenessColumn() != null)
                 return deserializeDseViewRowBody(in, header, helper, hasDeletion, deletionIsShadowable, hasComplexDeletion,
                                                  hasAllColumns, headerColumns, rowLiveness, builder);
@@ -722,7 +722,8 @@ public class UnfilteredSerializer
 
     /**
      * The rest of {@link #deserializeRowBody} for a row of a materialized view sstable written by DSE, whose header
-     * names DSE's hidden column of a regular base column in the view primary key: DSE ignores the primary key
+     * names DSE's hidden column of a regular base column in the view primary key, or of the view data a DSE 6 peer
+     * sent (see {@link org.apache.cassandra.db.view.DseViewWireFormat}): DSE ignores the primary key
      * liveness of such a row, which is live exactly when that hidden cell is, so the row gets the liveness of the
      * cell ({@link DseViewHiddenColumns#livenessOf}), or none when it has no such cell; the cell itself is dropped.
      * The liveness is added once the cells are read, since the cells may be encoded relative to the liveness
