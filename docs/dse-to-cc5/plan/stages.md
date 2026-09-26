@@ -283,13 +283,12 @@ Tests:
   The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
 Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
 
-<<<<<<< ours
 Follow-up 8b (decision 2026-09-25, after stage 8): the DSE gossip-ordinal translation applies only to
 peers identified as DSE (DSE-flagged first handshake message, or a gossiped `NET_VERSION` of 256 or
 more), recorded per peer. Other peers at version 11, such as HCD 1.2 in the in-JVM harness, keep the
 4.0 ordinals, so the harness remains a stand-in for everything except DSE's gossip itself (lab M1).
 Done right after stage 7 is merged, before the stage 7 mixed-mode tests are merged forward.
-=======
+
 Status and deviations (stage 8 and follow-up 8b, merged on stage 7):
 * `compatstatus` lists the DSE peers from their gossiped `NET_VERSION`, not from the stored versions
   (a stored 11 cannot tell a DSE node from HCD 1.2 at the dialect), and the peers identified by a handshake,
@@ -303,7 +302,6 @@ Status and deviations (stage 8 and follow-up 8b, merged on stage 7):
   HCD 1.2 nodes with gossip over real sockets never forms. The gate relies on lab milestone M1 instead, which
   covers the mixed membership with real DSE nodes.
 * Lab milestone M1, the gate, is still pending.
->>>>>>> theirs
 
 ### Stage 9 — Operational guards and the DDL freeze (3 days) — WP7 blocks, WP8 part 2
 
