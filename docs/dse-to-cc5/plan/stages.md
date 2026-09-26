@@ -153,30 +153,10 @@ Content:
   `org.apache.cassandra.index.sai.StorageAttachedIndex` (A16.06). In `DSE_6` mode an unknown
   custom index class loads as `NoopIndex` with a `WARN` (today only with
   `cassandra.index.unknown_custom_class.ignore`; `SecondaryIndexManager.java:975-996`).
-* `schema/Schema.java`, `SchemaConstants.java` (found by lab milestone M1: the first DSE 6.8.65 node
-  upgraded in place did not start, `AssertionError: LocalStrategy should not be used` from
-  `Schema.mergeAndUpdateVersion`): the distributed schema accepts `LocalStrategy` for DSE's two local
-  keyspaces, `dse_system_local` and `dse_insights_local` (A21.01), in every mode since they stay after the
-  flag drop; any other keyspace with `LocalStrategy` is still refused. `Schema.getNonLocalStrategyKeyspaces()`
-  (HCD 1.2's filter, at HCD's call sites) keeps them out of bootstrap, rebuild, decommission, move, removenode,
-  pending ranges, size estimates, key sampling and the `nodetool` repair/cleanup defaults; beyond HCD, also out
-  of Paxos repair on topology change (HCD has none; not unit-tested). Drain still flushes them. DDL:
-  `ALTER TABLE` works on their tables, `ALTER KEYSPACE` is refused (it keeps `LocalStrategy`, reserved to
-  internal use in CQL). DSE's table options (`nodesync`, `'99PERCENTILE'`, `'BLOCKING'`) already load.
-  Open, not changed here: every DSE keyspace counts as a user keyspace (`Schema.getUserKeyspaces()`), so the
-  startup table-settings check warns about DSE's STCS tables, the keyspace and table guardrails count them,
-  and `nodetool status` without a keyspace refuses effective ownership ("Non-system keyspaces don't have the
-  same replication settings") because of DSE's `EverywhereStrategy` and `LocalStrategy` keyspaces, as in HCD 1.2,
-  where DSE reports it (A27 capture `nodetool-status.txt`); and the
-  timestamps DSE writes its `system_schema` rows with are not collected (they decide whether this software's
-  fixed-timestamp updates of `system_auth`, `system_traces` and `system_distributed` win on disk).
 
 Tests: `CassandraAuthorizerDseRowsTest` (rows written with the A21 strings; authorization of the
 same role still works for the standard grants; cache warm-up does not throw);
-`IndexMetadataAliasTest`; `SecondaryIndexManager` unknown-class test in both modes;
-`DseSchemaLoadTest` (DSE 6.9.26's whole schema, fixture `schema/dse-6.9.26/describe-schema.txt`, loaded
-as `system_schema` rows through `Schema.loadFromDisk` in both modes; user keyspaces with `LocalStrategy`
-still refused); `StorageServiceDrainTest` (drain counts and flushes a `dse_system_local` table).
+`IndexMetadataAliasTest`; `SecondaryIndexManager` unknown-class test in both modes.
 Gate: `NONE` invariance; `auth` and `index` unit packages green.
 
 ### Stage 5 — The mixed-dialect test harness (3 days) — WP10 level 2
