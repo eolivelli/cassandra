@@ -536,3 +536,45 @@ restored in the endpoint serializer, and the message-size inference gained the v
 the legacy decoder needs, whose pre-4.0 body comes with stage 7. An umbrella pull request against
 `main-5.0` of the fork, from an integration branch advanced at every stage, lets the owner review the
 whole while the stages progress.
+
+## 2026-09-25 — Security gap found: DSE deny lists would be ignored
+
+**What happened.** The review of stage 4 compared our authorizer with the `system_auth.role_permissions`
+table captured from DSE 6.9.26: DSE also stores a deny list (`restricted`, set by `RESTRICT`) and
+delegations (`grantables`, set by `AUTHORIZE FOR`), and this software reads neither. A restricted role
+would silently regain access after the upgrade; row-level access control, stored as `rows/…`
+resources, has the same problem. **Decision (project owner):** fail fast. In `DSE_6` mode a node refuses
+to start while such controls exist (stage 9), and `SECURITY.md` describes the gap; it becomes the first
+section of the runbook. Lost delegations and DSE-only permissions only remove access and are warned
+about. Until stage 9 lands, no build of this work may run on a cluster that uses either control.
+
+## 2026-09-25/26 — Review round, stages 7 to 10, and the security fail-fast
+
+**What happened.** The project owner asked for every patch to be reviewed by a picky reviewer before it is
+pushed, and for independent work to run in parallel worktrees (later reduced to one task at a time to avoid
+conflicts). The stages already pushed (0–6) were reviewed after the fact; the reviews found real defects and
+all findings were fixed, among them: our first connection to a DSE node could never complete its handshake
+(the legacy version byte made DSE echo 12; now at least 13, so DSE answers 1536 and we retry at 11); the check
+that the trie format is `bb` never ran on a daemon start; offline sstable tools would write files DSE cannot
+read; three of four startup refusal messages were unreachable; the node-metadata import marker was not durable
+and survived a rollback (then, once fixed, its flush deadlocked node startup, found by the in-JVM harness and
+fixed with an asynchronous completion); DSE search indexes stopped tables from loading; CI would have run the
+HCD-dependent tests without their jar.
+
+Stage 7 (PR #24) delivered the pre-4.0 message codec and the read guard; its review turned a connection
+reconnect loop on refused verbs into an up-front refusal, gated every pre-4.0 layout on the mode, and added a
+byte-level audit. In-JVM, upgraded nodes now read, write, batch, run LWTs, truncate, maintain views and forward
+across two datacentres with HCD 1.2 nodes at version 11. Stage 8 (PR #22) rewrote the gossip-ordinal
+translation (the old one stored the native port as an address) and found that HCD 1.2 is not a stand-in for
+DSE's gossip; decision: translate only for peers identified as DSE (8b). Stage 9 (PR #25) delivered the
+operational guards, the DDL freeze and the security fail-fast; stage 10 (PR #23) proved DSE's commit log
+replays unchanged (and made a replayed DSE segment not replay again), that DSE hints files are never read, and
+the rollback cleanup list.
+
+**Security.** The stage 4 review found that DSE's deny lists (`RESTRICT`) and row-level access control would be
+silently ignored, which grants access. Decision (owner): fail fast — a node in `DSE_6` refuses to start while
+they exist; `SECURITY.md` documents it and becomes the first section of the runbook.
+
+**Decisions recorded:** `AGENTS.md` stays tracked and is deleted in the final commit; the upgrade goes from DSE
+straight to `main-5.0` (HCD 2.0), HCD 1.2 is only a test stand-in. Open: the reconciliation-read deviation
+(stage 7) awaits sign-off; the RLAC extensions check; the SAI version pin; collector questions Q32 and Q33.

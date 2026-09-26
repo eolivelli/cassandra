@@ -283,6 +283,26 @@ Tests:
   The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
 Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
 
+Follow-up 8b (decision 2026-09-25, after stage 8): the DSE gossip-ordinal translation applies only to
+peers identified as DSE (DSE-flagged first handshake message, or a gossiped `NET_VERSION` of 256 or
+more), recorded per peer. Other peers at version 11, such as HCD 1.2 in the in-JVM harness, keep the
+4.0 ordinals, so the harness remains a stand-in for everything except DSE's gossip itself (lab M1).
+Done right after stage 7 is merged, before the stage 7 mixed-mode tests are merged forward.
+
+Status and deviations (stage 8 and follow-up 8b, merged on stage 7):
+* `compatstatus` lists the DSE peers from their gossiped `NET_VERSION`, not from the stored versions
+  (a stored 11 cannot tell a DSE node from HCD 1.2 at the dialect), and the peers identified by a handshake,
+  with the ordinals gossip uses with each.
+* The HCD-241 translation did not "already apply": it garbled DSE's port states. It is replaced by
+  `gms.DseGossipStates`, applied only to peers identified as DSE nodes (`net.DsePeers`: DSE-flagged or
+  12-requesting first handshake message, a DSE version in a handshake answer, a gossiped `NET_VERSION` of 256
+  or more); HCD 1.2 and any other peer at the dialect keep this software's ordinals (8b).
+* The in-JVM case "H(v11) node joins them" (`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes`) stays in the
+  tree, ignored: HCD 1.2 forced to version 11 refuses inbound pre-4.0 connections requesting 11, so a cluster of
+  HCD 1.2 nodes with gossip over real sockets never forms. The gate relies on lab milestone M1 instead, which
+  covers the mixed membership with real DSE nodes.
+* Lab milestone M1, the gate, is still pending.
+
 ### Stage 9 — Operational guards and the DDL freeze (3 days) — WP7 blocks, WP8 part 2
 
 Content:
@@ -295,6 +315,11 @@ Content:
   (`AlterSchemaStatement` base) refuse in `DSE_6` with "schema changes are frozen during the DSE 6
   upgrade; run them after the flag is dropped", unless
   `cassandra.internode_compatibility_mode.allow_ddl=true` (A15: DDL on DSE never reaches CC5).
+* **Security fail-fast (decision 2026-09-25, see `../SECURITY.md`):** in `DSE_6` mode the node refuses
+  to start while `system_auth.role_permissions` has a non-empty `restricted` set (DSE `RESTRICT`) or a
+  `rows/…` resource, or a table carries row-level access control settings: ignoring them would grant
+  access. The refusal lists roles and resources; an override property exists, logged at `WARN` on
+  every start. `grantables` (AUTHORIZE FOR) only removes access: one `WARN`.
 * Periodic `WARN` every 10 minutes with the peer list; `compatstatus` completed (refused-request
   counters).
 
@@ -337,7 +362,8 @@ Gate: M4 and M5 green on 6.9.26 with zero failed canary requests.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
-Content: operator runbook (preflight checklist, per-node procedure, rollback, flag drop, error
+Content: operator runbook whose **first section is `SECURITY.md`** (the DSE access controls this
+software ignores, and the fail-fast checks), then the preflight checklist, per-node procedure, rollback, flag drop, error
 texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, the list of guarded
 call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
 Gate: reviewed by the project owner.
@@ -398,7 +424,56 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 2. DS-only read features towards a mixed cluster fail fast in `DSE_6` mode; no silent replica
    exclusion (stage 7).
 3. DDL is refused in `DSE_6` mode, not merely warned about (stage 9).
+3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
+   (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
+   documented in `SECURITY.md` and in the first section of the runbook (stage 12).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
 Approved to start with stage 0.
+
+### Status and plan changes after the review round (2026-09-26)
+
+All stages 0–6 were reviewed after delivery and every finding fixed (PRs #14–#20 updated); stages 7–10 were
+reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
+
+* **Stage 7, reconciliation reads (deviation from decision 2, recommended, awaiting owner sign-off):** filtered
+  and indexed reads above CL ONE are accepted and the `NEEDS_RECONCILIATION`/`ACCEPTS_TRANSIENT` flags left out
+  below 4.0, instead of refused: DSE applications run such queries today. Runbook text: *while DSE 6 nodes
+  remain, a filtered read above CL ONE that involves a DSE 6 replica can miss a row whose matching values were
+  written to different replicas by separate partial updates, as on DSE 6 itself; normal behaviour returns once
+  the mode is NONE everywhere.*
+* **Stage 7, hints:** DSE's HINT is one-way (A03), so hints to DSE peers count as delivered once sent
+  (`HintsSentWithoutAcknowledgement`); DSE holds back hints for upgraded nodes while two schema versions
+  coexist, and CC5 never reads DSE hints files (stage 10). **The runbook makes a full repair after the flag
+  is dropped mandatory.**
+* **Stage 7, refusals:** verbs the dialect lacks are refused before queuing and counted (`DseCompatRefusals`,
+  `nodetool compatstatus`).
+* **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
+* **Stage 9, open:** the RLAC table-`extensions` check only warns (keys unknown, Q33.02) — owner decision
+  pending; the SAI version pin (WP8 part 2) is deferred: until it lands, an SAI-indexed table flushed or
+  compacted by an upgraded node needs an index rebuild on DSE after a rollback (Q33.06).
+* **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
+  `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
+  records; DSE must deliver its hints before a node is switched (preflight gate, stage 11).
+* **Stage 5:** `jvm-dtest-dse` cannot run in CI (private HCD 1.2 jar, JDK 11): it runs on the developer machine
+  for every stage.
+* **Lab M1 additional checks:** DSE's third handshake message at 11; LZ4 with `internode_compression: all`;
+  response verb ids in the capture; GROUP BY and FETCH_ALL_STATICS reads; digest parity (read-repair counters
+  under mixed QUORUM reads); DSE's log on our responses to its one-way HINT and SCHEMA_PUSH; paging across
+  coordinators of the two products.
+* **Stage 10, rollback (supersedes "`rollback-node.yml` stays as written" in the stage 10 section):** in `DSE_6`
+  mode every DSE commit log segment (version 680) read at start is renamed `*.log.replayed` after its replay,
+  so it is never replayed again (a kept segment would resurrect purged deletions at every start). Stage 11
+  extends `rollback-node.yml` to delete `commitlog/*.log.replayed`, CC5 hints (`*-2.hints`, `*-2.crc32`,
+  `*-2-Statistics.hints`), `saved_caches/*`, `data/system/_paxos_repair_state/`,
+  `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp` and stage 9's
+  `dse-peers-seen`/`dse-peers-seen.tmp`; it keeps the `bb` sstables, DSE's own `*-v*.hints`,
+  `snapshots/upgrade-*`, `nodes/local` and `nodes/peers` (byte for byte) and `dse-upgrade-in-progress` while the
+  cluster is mixed. `drop-compat.yml` refuses while a DSE `*-v*.hints` file remains and deletes
+  `commitlog/*.log.replayed`. Deleting the set-aside DSE segments at rollback loses DSE's unflushed writes to
+  DSE-only tables: drain DSE before the switch. Lab M3 checks that imported truncation records suppress replay
+  and `system_auth` replay on a real node; M5 the system tables after a rollback.
+* **Lab, additional check:** HCD 1.2 and `main-5.0` number `DISK_USAGE`/`SSTABLE_VERSIONS` the other way round
+  (gossip ordinals 18/19), at every messaging version; check what DSE uses at those ordinals in the M1 capture.
+* **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.

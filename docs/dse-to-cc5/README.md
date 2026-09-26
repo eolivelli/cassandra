@@ -6,6 +6,14 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 Status: **planning, collection round 2 in progress**. No product code has been changed yet on this branch.
 
+## Scope in one sentence
+
+The goal is an in-place, rolling upgrade **directly from DSE 6.8/6.9 to `main-5.0` (HCD 2.0)**, with no
+intermediate version: no HCD 1.2 and nothing else based on Cassandra 4.x in the upgrade path. HCD 1.2
+(4.0 line, branch `origin/hcd-1.2.3`) appears in this project only as a *test stand-in* for a DSE peer in the
+in-JVM harness, because it still speaks the pre-4.0 dialect DSE uses; it is never installed on a cluster
+being upgraded.
+
 ## Why this directory exists
 
 A feasibility study done on 2026-09-22 (`background/feasibility-report-2026-09-22.md`)
@@ -27,6 +35,7 @@ collector.
 
 | Path | What it is | Audience |
 |---|---|---|
+| `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, DSE-only permissions) and the fail-fast rule. | everyone |
 | `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
