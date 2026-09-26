@@ -31,10 +31,12 @@ import java.util.concurrent.TimeUnit;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
@@ -52,6 +54,7 @@ import org.apache.cassandra.db.streaming.CassandraOutgoingFile;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.io.sstable.Component;
@@ -82,6 +85,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class DseViewHiddenColumnsTest extends CQLTester
 {
+    /** These tests create and alter tables in DSE_6 mode, whose schema freeze (stage 9) is not what they test. */
+    private static WithProperties allowDdl;
+
+    @BeforeClass
+    public static void allowDdlInDse6Mode()
+    {
+        allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true);
+    }
+
+    @AfterClass
+    public static void restoreDdlFreeze()
+    {
+        allowDdl.close();
+    }
+
     private static final String VIEW_QUERY = "CREATE MATERIALIZED VIEW %s AS SELECT pk, ck, v FROM %s " +
                                              "WHERE v IS NOT NULL AND pk IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (v, pk, ck)";
 
@@ -524,7 +542,19 @@ public class DseViewHiddenColumnsTest extends CQLTester
         Path dir = Files.createDirectories(importRoot.resolve(KEYSPACE).resolve(table + '-' + store.metadata.id.toHexString()));
         for (Path file : files)
             Files.copy(file, dir.resolve(file.getFileName()));
-        List<String> failed = store.importNewSSTables(Collections.singleton(dir.toString()), false, false, true, false, false, true, true);
+        // import only places the files, which an upgraded node finds on disk at startup; stage 9 refuses import
+        // in DSE_6 mode, so it runs with the mode off and the mode of the test is restored afterwards
+        InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        List<String> failed;
+        try
+        {
+            failed = store.importNewSSTables(Collections.singleton(dir.toString()), false, false, true, false, false, true, true);
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        }
         assertThat(failed).isEmpty();
     }
 }
