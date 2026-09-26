@@ -21,14 +21,18 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.google.common.util.concurrent.Uninterruptibles;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Assume;
@@ -204,8 +208,8 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     /**
-     * The reader flags only the fixture segment for skipped mutations of unknown tables; DSE's next, preallocated and
-     * still empty, segment is not flagged, and is moved aside all the same.
+     * The reader flags only the fixture segment for skipped mutations of unknown tables; a header-only DSE segment (as
+     * a freshly allocated segment is at a crash) is not flagged, and is moved aside all the same.
      */
     @Test
     public void dse6ModeMovesAsideEveryDseSegmentOfTheStartupReplay() throws Throwable
@@ -232,19 +236,73 @@ public class DseCommitLogReplayTest extends CQLTester
      * tables were skipped in it): it would be replayed again at the next start, as the WARN says.
      */
     @Test
-    public void dse6ModeKeepsTheSegmentWhenTheRenameFails() throws Throwable
+    public void dse6ModeKeepsTheFlaggedSegmentWhenTheRenameFails() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
             createFixtureSchema(TABLE_ID_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-            // a non-empty directory where the renamed file would go makes the rename fail
-            Path blocker = Files.createDirectories(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
-            Files.createFile(blocker.resolve("x"));
+            long size = Files.size(segment);
+            blockRename(segment);
 
-            CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP, new File[]{ new File(segment) });
+            List<String> warnings = replayAtStartupCollectingWarnings(segment, 203);
 
-            assertThat(Files.isRegularFile(segment)).isTrue();
+            assertThat(Files.size(segment)).isEqualTo(size);
+            assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
+                                               w.contains("which by default keeps it: it will be replayed again at the next start"));
         });
+    }
+
+    /** A failed rename of a segment the reader did not flag leaves it to the usual handling, which deletes it. */
+    @Test
+    public void dse6ModeDeletesAnUnflaggedSegmentWhenTheRenameFails() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
+            Path segment = emptyDseSegment(folder.newFolder().toPath(), 1790248906232L);
+            blockRename(segment);
+
+            List<String> warnings = replayAtStartupCollectingWarnings(segment, null);
+
+            assertThat(Files.exists(segment)).isFalse();
+            assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
+                                               w.contains("which by default deletes it"));
+        });
+    }
+
+    /** A non-empty directory where the renamed file would go makes the rename fail. */
+    private static void blockRename(Path segment) throws IOException
+    {
+        Path blocker = Files.createDirectories(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX));
+        Files.createFile(blocker.resolve("x"));
+    }
+
+    /**
+     * Replays the segment through the start-up path, asserts the updates replayed into the fixture keyspace (none when
+     * {@code expectedFixtureUpdates} is null) and returns the WARN messages of {@link CommitLog}.
+     */
+    private static List<String> replayAtStartupCollectingWarnings(Path segment, Integer expectedFixtureUpdates) throws IOException
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(CommitLog.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
+                                                                                                new File[]{ new File(segment) });
+            if (expectedFixtureUpdates == null)
+                assertThat(replayed).isEmpty();
+            else
+                assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(expectedFixtureUpdates);
+            return appender.list.stream()
+                                .filter(event -> event.getLevel() == Level.WARN)
+                                .map(ILoggingEvent::getFormattedMessage)
+                                .collect(Collectors.toList());
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
@@ -300,17 +358,20 @@ public class DseCommitLogReplayTest extends CQLTester
         });
     }
 
-    /** A DSE segment holding only its header, as DSE preallocates its next segment: skipped as empty by the replay. */
+    /**
+     * A DSE segment holding only its header (as a freshly allocated segment is at a crash): skipped as empty by the
+     * replay, and never flagged for skipped mutations.
+     */
     private static Path emptyDseSegment(Path directory, long id) throws IOException
     {
+        CommitLogDescriptor descriptor = new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, id, null, new EncryptionContext());
         ByteBuffer buffer = ByteBuffer.allocate(4096);
-        CommitLogDescriptor.writeHeader(buffer, new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, id, null, new EncryptionContext()));
+        CommitLogDescriptor.writeHeader(buffer, descriptor);
         buffer.putInt(0).putInt(0); // no sync marker: the end of the log
         buffer.flip();
         byte[] bytes = new byte[buffer.remaining()];
         buffer.get(bytes);
-        return Files.write(directory.resolve(new CommitLogDescriptor(CommitLogDescriptor.VERSION_DSE_68, id, null, new EncryptionContext()).fileName()),
-                           bytes);
+        return Files.write(directory.resolve(descriptor.fileName()), bytes);
     }
 
     /** Whether a live sstable of the table holds anything (data or tombstone) for the partition. */

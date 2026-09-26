@@ -106,6 +106,19 @@ final class HintsCatalog
         }
     }
 
+    /** Lists the DSE hints files of a directory: {@link #dseHintsFiles}, or a failing stand-in in tests. */
+    @VisibleForTesting
+    interface DseHintsFileLister
+    {
+        List<Path> list(File hintsDirectory) throws IOException;
+    }
+
+    /** {@link #warnAboutDseHintsFiles(File, DseHintsFileLister)} with {@link #dseHintsFiles}. */
+    private static int warnAboutDseHintsFiles(File hintsDirectory)
+    {
+        return warnAboutDseHintsFiles(hintsDirectory, HintsCatalog::dseHintsFiles);
+    }
+
     /**
      * DSE 6 hints files carry DSE's own descriptor (version field -1) and a name {@link HintsDescriptor#isHintFileName}
      * does not match, so this software never opens, delivers or moves them aside, as HCD 1.2 before it. On a node
@@ -117,18 +130,6 @@ final class HintsCatalog
      *
      * @return the number of DSE hints files found, or -1 when the directory could not be listed
      */
-    private static int warnAboutDseHintsFiles(File hintsDirectory)
-    {
-        return warnAboutDseHintsFiles(hintsDirectory, HintsCatalog::dseHintsFiles);
-    }
-
-    /** Lists the DSE hints files of a directory: {@link #dseHintsFiles}, or a failing stand-in in tests. */
-    @VisibleForTesting
-    interface DseHintsFileLister
-    {
-        List<Path> list(File hintsDirectory) throws IOException;
-    }
-
     @VisibleForTesting
     static int warnAboutDseHintsFiles(File hintsDirectory, DseHintsFileLister lister)
     {

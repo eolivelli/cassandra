@@ -305,18 +305,18 @@ public class CommitLog implements CommitLogMBean
      * rests on the segment version alone. In {@code internode_compatibility_mode: DSE_6}, every DSE segment read at the
      * start (replayed, or skipped as empty) without failed mutations is renamed with
      * {@link #REPLAYED_DSE_SEGMENT_SUFFIX}, after the flush of what it replayed: no longer replayed by this software,
-     * which ignores the file from then on, and kept for inspection. A rollback to DSE must delete these files with the
-     * other segments (the rollback playbook's {@code CommitLog-*.log} pattern does not match them), losing the writes
+     * which ignores the file from then on, and kept for inspection. A rollback to DSE must delete these files as well
+     * as the {@code CommitLog-*.log} segments, losing the writes
      * DSE had not flushed to the tables this software does not know (NodeSync's, which NodeSync rebuilds, and any other
      * DSE-only table, which nothing rebuilds); the procedure that drops the mode deletes them too. A segment with failed
      * mutations, or one this software wrote, is left to the usual handling. The directory is synced after the rename;
      * if that sync is lost to a power failure, the segment is replayed once more at the next start and renamed again.
      * An existing file of the target name (a copy of the same segment moved aside before) is replaced. If the rename
-     * fails, the segment is left to the usual handling too, which deletes it unless mutations of unknown tables were
-     * skipped in it; a segment kept that way is replayed again at the next start, and the WARN says so.
+     * fails, the segment is left to the usual handling too: the default segment handler deletes it unless mutations of
+     * unknown tables were skipped in it; a segment kept that way is replayed again at the next start, and the WARN says so.
      *
      * @param hasInvalidMutations whether the reader flagged the segment for skipped mutations of unknown tables: only
-     *                            used to tell what the usual handling does with the segment when the rename fails
+     *                            used to tell what the default segment handler does with it when the rename fails
      * @return true if the segment was moved aside
      */
     @VisibleForTesting
@@ -334,13 +334,14 @@ public class CommitLog implements CommitLogMBean
         catch (FSWriteError | UncheckedIOException e)
         {
             if (hasInvalidMutations)
-                logger.warn("Unable to move the DSE commit log segment {} aside after its replay; it is kept and will be replayed " +
-                            "again at the next start, which brings back any row of it whose deletion was purged since. Stop the node " +
-                            "and delete the segment (what it replayed is flushed) or rename it to {} by hand.",
+                logger.warn("Unable to move the DSE commit log segment {} aside after its replay; it is left to the segment handler, " +
+                            "which by default keeps it: it will be replayed again at the next start, which brings back any row of it " +
+                            "whose deletion was purged since. Stop the node and delete the segment (what it replayed is flushed) or " +
+                            "rename it to {} by hand.",
                             segment, target.name(), e);
             else
-                logger.warn("Unable to move the DSE commit log segment {} aside after its replay; it is deleted as usual (what it " +
-                            "replayed is flushed)", segment, e);
+                logger.warn("Unable to move the DSE commit log segment {} aside after its replay; it is left to the segment handler, " +
+                            "which by default deletes it (what it replayed is flushed)", segment, e);
             return false;
         }
         SyncUtil.trySyncDir(target.parent());

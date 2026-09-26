@@ -47,8 +47,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * DSE segment (version 680), only when no mutation failed; whether mutations of unknown tables were skipped does not
  * matter (the reader flags only the first segment holding each unknown table, so it would depend on the replay order).
  * A failed rename leaves the segment to the usual handling instead of stopping the node, with a WARN telling what
- * that handling does with it. The replay of the real
- * fixture segment through the start-up path is in {@code DseCommitLogReplayTest}.
+ * that handling does with it. The replay of the real fixture segment through the start-up path is in
+ * {@code DseCommitLogReplayTest}.
  */
 public class DseReplayedSegmentTest
 {
@@ -154,14 +154,14 @@ public class DseReplayedSegmentTest
     @Test
     public void aFailedRenameOfAFlaggedSegmentWarnsThatItIsReplayedAgain() throws IOException
     {
-        assertThat(failedRenameWarning(true)).contains("it is kept and will be replayed again at the next start")
+        assertThat(failedRenameWarning(true)).contains("which by default keeps it: it will be replayed again at the next start")
                                              .contains("brings back any row of it whose deletion was purged since");
     }
 
     @Test
     public void aFailedRenameOfAnUnflaggedSegmentWarnsThatItIsDeleted() throws IOException
     {
-        assertThat(failedRenameWarning(false)).contains("it is deleted as usual")
+        assertThat(failedRenameWarning(false)).contains("which by default deletes it")
                                               .doesNotContain("replayed again");
     }
 
