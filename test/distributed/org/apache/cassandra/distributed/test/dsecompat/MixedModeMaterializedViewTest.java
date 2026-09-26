@@ -24,18 +24,26 @@ import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Materialized views between HCD 1.2 nodes at messaging version 11 and nodes of this software in {@code DSE_6}
  * mode. Three nodes, RF 2 so that a base replica and its paired view replica are often different nodes, node 1
  * upgraded first, then node 2. Base rows are inserted, updated so that their view rows move, and deleted by
  * coordinators of both versions; the view is read at ALL by the other version and on every node locally.
+ * <p>
+ * HCD 1.2 has no hidden view columns: the harness gives its data directories an empty DSE {@code system_schema.hidden_columns}
+ * (see {@link DseDialectTestBase}), so the upgraded nodes exchange the view data at version 11 as it is, as with the views
+ * DSE keeps no hidden column for. The translation of DSE's hidden view column is covered by {@code DseViewWireFormatTest},
+ * with DSE-shaped messages and the view of the DSE 6.8 fixture, and by the lab with real DSE nodes.
  */
 public class MixedModeMaterializedViewTest extends DseDialectTestBase
 {
     private static final int HCD = 3;
     private static final String KS2 = "ks_rf2";
     private static final int KEYS = 10;
+    /** The compatstatus refusal reason of the view data this software does not exchange with DSE 6 nodes (DseViewHiddenColumnCatalog). */
+    private static final String REFUSED_VIEW = "materialized view data with a DSE hidden column this software does not reproduce";
 
     @Test
     public void viewUpdatesAcrossVersions() throws Throwable
@@ -51,7 +59,12 @@ public class MixedModeMaterializedViewTest extends DseDialectTestBase
         })
         .runAfterNodeUpgrade((cluster, upgraded) -> {
             for (int node = 1; node <= upgraded; node++)
+            {
                 assertPeersAtDialect(cluster, node, cluster.size() - upgraded);
+                // the view data is exchanged as it is: DSE's (empty) table lists no hidden column for the view, and nothing is refused
+                assertThat(cluster.get(node).logs().grep("lists no hidden column for materialized view " + KS2 + ".by_v").getResult()).isNotEmpty();
+                assertThat(compatStatus(cluster, node)).doesNotContain(REFUSED_VIEW);
+            }
             int[][] directions = { { upgraded, HCD }, { HCD, upgraded } };
             for (int d = 0; d < directions.length; d++)
                 viewUpdates(cluster, directions[d][0], directions[d][1], upgraded * 1_000 + d * 100);

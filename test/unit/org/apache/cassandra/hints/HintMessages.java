@@ -18,7 +18,9 @@ package org.apache.cassandra.hints;
 
 import java.util.UUID;
 
-/** Test access to the package-private {@link HintMessage} constructor, for the serialization audits. */
+import org.apache.cassandra.db.Mutation;
+
+/** Test access to the package-private {@link HintMessage} constructor and hint, for the serialization audits. */
 public final class HintMessages
 {
     private HintMessages()
@@ -28,5 +30,11 @@ public final class HintMessages
     public static HintMessage create(UUID hostId, Hint hint)
     {
         return new HintMessage(hostId, hint);
+    }
+
+    /** The mutation of the hint {@code message} carries. */
+    public static Mutation mutationOf(HintMessage message)
+    {
+        return message.hint.mutation;
     }
 }
