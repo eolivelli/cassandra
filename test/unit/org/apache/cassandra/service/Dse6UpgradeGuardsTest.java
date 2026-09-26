@@ -65,6 +65,7 @@ import org.apache.cassandra.repair.messages.PrepareMessage;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.streaming.PreviewKind;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -148,9 +149,6 @@ public class Dse6UpgradeGuardsTest
 
         dse6();
         assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
-        assertThat(DseUpgradeGuards.pre40Peers()).containsExactly(dsePeer);
-        // DSE's own gossip value counts as the dialect too
-        MessagingService.instance().versions.set(dsePeer, 1536);
         assertThat(DseUpgradeGuards.pre40Peers()).containsExactly(dsePeer);
         MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_40);
         assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
@@ -360,9 +358,97 @@ public class Dse6UpgradeGuardsTest
         .isInstanceOf(ConfigurationException.class)
         .hasMessage("replacing a node is refused while the DSE 6 upgrade is in progress (DSE 6 nodes in gossip: [" + dsePeer + "]); " +
                     NONE_REMEDY);
-        // a node in the mode is told to drop it
+        // the text does not depend on the mode (a node in the mode is refused before its shadow round)
         dse6();
-        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, "replacing a node")).hasMessageEndingWith(DROP_MODE_FIRST);
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, "replacing a node")).hasMessageEndingWith(NONE_REMEDY);
+        // a node gossiping the dialect itself (HCD 1.2 at 11, the stand-in of the test harness) counts too: a new node
+        // cannot speak it either, and unlike the listing of DSE peers the refusal does not tell it from a DSE node
+        none();
+        InetAddressAndPort atTheDialect = InetAddressAndPort.getByName("127.0.0.58:7000");
+        Map<InetAddressAndPort, EndpointState> dialectOnly = new HashMap<>();
+        dialectOnly.put(atTheDialect, stateWithNetVersion(MessagingService.VERSION_3014));
+        assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(dialectOnly, "bootstrapping a new node"))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("(DSE 6 nodes in gossip: [" + atTheDialect + "])");
+    }
+
+    @Test
+    public void onlyADseNodeThatLeftTheRingIsNoLongerAPeer() throws Exception
+    {
+        VersionedValue.VersionedValueFactory factory = new VersionedValue.VersionedValueFactory(DatabaseDescriptor.getPartitioner());
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.53:7000");
+        InetAddressAndPort removing = InetAddressAndPort.getByName("127.0.0.54:7000");
+        InetAddressAndPort hibernating = InetAddressAndPort.getByName("127.0.0.55:7000");
+        EndpointState removedState = stateWithNetVersion(1536);
+        removedState.addApplicationState(ApplicationState.STATUS_WITH_PORT, factory.removedNonlocal(UUID.randomUUID(), 0L));
+        EndpointState removingState = stateWithNetVersion(1536);
+        removingState.addApplicationState(ApplicationState.STATUS_WITH_PORT, factory.removingNonlocal(UUID.randomUUID()));
+        EndpointState hibernatingState = stateWithNetVersion(1536);
+        hibernatingState.addApplicationState(ApplicationState.STATUS_WITH_PORT, factory.hibernate(true));
+        try
+        {
+            // a new node: a removed DSE node does not hold it back, one whose removal is streaming or that is being
+            // replaced (hibernating) does
+            none();
+            Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
+            states.put(removed, removedState);
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, "bootstrapping a new node");
+            states.put(removing, removingState);
+            states.put(hibernating, hibernatingState);
+            assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(states, "bootstrapping a new node"))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessageContaining("(DSE 6 nodes in gossip: [" + removing + ", " + hibernating + "])");
+
+            // the DSE peers named in DSE_6 mode: an identified DSE node that was removed, still identified before the
+            // gossiper excises it (Gossiper.removeEndpoint forgets it), is not named; the same rule as nodetool compatstatus
+            dse6();
+            Gossiper.instance.endpointStateMap.put(removed, removedState);
+            Gossiper.instance.endpointStateMap.put(hibernating, hibernatingState);
+            DsePeers.identify(removed, "gossiped NET_VERSION 1536");
+            DsePeers.identify(hibernating, "gossiped NET_VERSION 1536");
+            assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(hibernating);
+            assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(hibernating.getHostAddressAndPort());
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(removed);
+            Gossiper.instance.endpointStateMap.remove(hibernating);
+            DsePeers.reset();
+        }
+    }
+
+    @Test
+    public void aDseNodeKnownOnlyFromItsGossipStateIsNamed() throws Exception
+    {
+        // a DSE node whose version the storage service does not record (not a ring member yet, or hibernating), not
+        // identified and not on record: named in DSE_6 mode, as nodetool compatstatus lists it
+        InetAddressAndPort inGossip = InetAddressAndPort.getByName("127.0.0.56:7000");
+        InetAddressAndPort hcd = InetAddressAndPort.getByName("127.0.0.57:7000");
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        EndpointState selfBefore = null;
+        try
+        {
+            Gossiper.instance.endpointStateMap.put(inGossip, stateWithNetVersion(1536));
+            // HCD 1.2 at the dialect gossips 11: not a DSE version
+            Gossiper.instance.endpointStateMap.put(hcd, stateWithNetVersion(MessagingService.VERSION_3014));
+            none();
+            assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
+            // this node's own state is never a peer, whatever it carries
+            selfBefore = Gossiper.instance.endpointStateMap.put(self, stateWithNetVersion(1536));
+            dse6();
+            assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
+            assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(inGossip);
+            assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(inGossip.getHostAddressAndPort());
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(inGossip);
+            Gossiper.instance.endpointStateMap.remove(hcd);
+            if (selfBefore == null)
+                Gossiper.instance.endpointStateMap.remove(self);
+            else
+                Gossiper.instance.endpointStateMap.put(self, selfBefore);
+        }
     }
 
     private static EndpointState stateWithNetVersion(int version)

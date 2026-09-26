@@ -98,10 +98,10 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            // NONE: no DSE peer is listed, nothing is on record and nothing was refused
-            assertThat(out).contains("DSE peers                    : 0\n");
-            assertThat(out).contains("DSE 6 peers on record        : 0\n");
-            assertThat(out).contains("DSE access controls ignored  : 0\n");
+            // NONE: the DSE peers, their record and the access-control check are not kept, and nothing was refused
+            assertThat(out).contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)\n");
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
@@ -159,8 +159,8 @@ public class CompatStatusTest extends CQLTester
             Dse6AccessControlCheck.resetLastCheck();
             assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("DSE access controls ignored  : unknown (not checked yet)\n");
 
-            // DSE's own gossip value, as a node running NONE stores it (in DSE_6 mode gossip stores the dialect): it counts as the dialect
-            MessagingService.instance().versions.set(dsePeer, 1536);
+            // in DSE_6 mode a DSE peer is stored at the dialect, by the handshake and by gossip alike
+            MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
             DsePeersRecord.awaitPersisted();
             DseCompatRefusals.refused("repair");
             DseCompatRefusals.refused("repair");
@@ -169,7 +169,7 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             String out = tool.getStdout();
             assertThat(out).contains("Internode compatibility mode : DSE_6");
-            assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", 1536));
+            assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
             assertThat(out).contains("DSE 6 peers on record        : 1 [127.0.0.44:7000]");
             assertThat(out).contains("Requests refused (upgrade)   : 3");
@@ -197,6 +197,33 @@ public class CompatStatusTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             DsePeersRecord.clear();
             Dse6AccessControlCheck.resetLastCheck();
+        }
+    }
+
+    @Test
+    public void aDseNodeKnownFromGossipOnlyWithoutTheMode() throws Exception
+    {
+        InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        try
+        {
+            // without the mode, DSE's own gossip value of a DSE node gossiped by an upgraded peer is stored as it is
+            MessagingService.instance().versions.set(dseNode, 1536);
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            assertThat(lines).anyMatch(line -> line.matches("Peers with a known version   : \\d+ \\(0 speaking the pre-4.0 dialect, 1 DSE 6 node\\(s\\) known from gossip only\\)"))
+                             .contains(String.format("  %-45s %d  (DSE 6 node known from gossip only; reachable in DSE_6 mode only)", "127.0.0.46:7000", 1536))
+                             .contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)")
+                             .contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)")
+                             .contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)");
+            assertThat(DsePeersRecord.peers()).isEmpty();
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dseNode);
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         }
     }
 
@@ -233,7 +260,7 @@ public class CompatStatusTest extends CQLTester
         Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
         Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
         Mockito.when(probe.getDseAccessControlCheck()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseAccessControlCheck")));
-        Mockito.when(probe.getDseCompatRefusals()).thenReturn(Map.of("repair", 1L));
+        Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
 
         new CompatStatus().execute(probe);
 
@@ -247,8 +274,7 @@ public class CompatStatusTest extends CQLTester
                          String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
                          "DSE 6 peers on record        : unknown (this node does not report them)",
                          "DSE access controls ignored  : unknown (this node does not report them)",
-                         "Requests refused (upgrade)   : 1",
-                         String.format("  %-45s %d", "repair", 1));
+                         "Requests refused (upgrade)   : unknown (this node does not report them)");
 
         // any other failure is not hidden
         UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));

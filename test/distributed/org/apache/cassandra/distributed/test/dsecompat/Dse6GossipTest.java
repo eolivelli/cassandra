@@ -25,6 +25,7 @@ import org.junit.Test;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
@@ -52,10 +53,12 @@ public class Dse6GossipTest extends DseDialectTestBase
     @Test
     public void dse6NodesGossipTheDseVersionAndNegotiateTheirOwn() throws Throwable
     {
+        // the DSE_6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
         // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
-        try (Cluster cluster = formerDseNodes(Cluster.build(3)
+        try (WithProperties trieVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+             Cluster cluster = formerDseNodes(Cluster.build(3)
                                                      .withSubnet(8)
-                                                     .withConfig(config -> config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL))))
+                                                     .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
         {
             // the schema is frozen in DSE_6 mode (stage 9): the property lifts the freeze for the schema changes of the test
             try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
@@ -94,22 +97,24 @@ public class Dse6GossipTest extends DseDialectTestBase
         }
     }
 
+    /** The settings of the {@code DSE_6} mode without the mode itself: the storage a DSE 6 node can read. */
+    private static void formerDseNode(IInstanceConfig config)
+    {
+        configureDse6(config);
+        config.set("internode_compatibility_mode", InternodeCompatibilityMode.NONE.name());
+    }
+
     /**
      * As on a real upgrade, the nodes enter the mode on a restart, on data they wrote before: the operational guards of the
-     * mode (stage 9) refuse a node that has not completed its bootstrap. The nodes first start without the mode, on the
-     * storage settings of the mode and the trie sstable version DSE reads, and the test keyspace is created; then each node
-     * restarts in {@code DSE_6} mode.
+     * mode (stage 9) refuse a node that has not completed its bootstrap. The nodes of {@code builder}, configured with
+     * {@link #formerDseNode}, first start without the mode, with the trie sstable version DSE reads, and the test keyspace
+     * is created; then each node restarts in {@code DSE_6} mode.
      */
     private static Cluster formerDseNodes(Cluster.Builder builder) throws Throwable
     {
         Cluster cluster = builder.createWithoutStarting();
         try
         {
-            for (IInvokableInstance instance : cluster)
-            {
-                configureDse6(instance.config());
-                instance.config().set("internode_compatibility_mode", InternodeCompatibilityMode.NONE.name());
-            }
             try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
             {
                 cluster.startup();

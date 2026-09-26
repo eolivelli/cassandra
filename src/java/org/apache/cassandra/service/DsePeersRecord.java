@@ -54,12 +54,17 @@ import org.apache.cassandra.utils.SyncUtil;
  * that time are only those it persisted itself: this file is what lets a start with
  * {@code internode_compatibility_mode: NONE} be refused while a DSE 6 peer was still in the cluster the last
  * time this node ran (the second source of {@code StartupChecks.checkDsePeersWithoutFlag}, next to the upgrade
- * marker). No release-version heuristics are involved. A peer enters the record when a handshake or a gossip
- * {@code NET_VERSION} puts it at a pre-4.0 version (DSE gossips its own relative version, 256 or more, mapped
- * by {@link DseCompat#messagingVersionFromGossip}); it leaves the record only when it is seen at 4.0 or later (it
- * was upgraded) or its version is forgotten (it left the ring). At a {@code DSE_6} start the persisted record is
- * loaded first ({@code StartupChecks.loadDsePeersRecord}), so a DSE peer that stays down during a whole run of
- * this node is not forgotten, and a peer upgraded while this node was down leaves the record when it is seen.
+ * marker). No release-version heuristics are involved. A peer enters the record when the node's own messaging
+ * version map ({@code MessagingService.versions}) puts it at a pre-4.0 version: an inbound handshake, or a gossip
+ * {@code NET_VERSION}, which the storage service stores in DSE 6 compatibility mode as the dialect when DSE gossips
+ * its own relative version (256 or more; the record also reads such a raw value as the dialect, through
+ * {@link DseCompat#messagingVersionFromGossip}). An outbound handshake records the version in the copy of the map its
+ * connection works from, not in the node's map: a DSE peer this node has only connected to is recorded when it
+ * connects back or its gossip state arrives, as in any cluster where both sides gossip. It leaves the record only when
+ * it is seen at 4.0 or later (it was upgraded) or its version is forgotten (it left the ring). At a {@code DSE_6}
+ * start the persisted record is loaded first ({@code StartupChecks.loadDsePeersRecord}), so a DSE peer that stays
+ * down during a whole run of this node is not forgotten, and a peer upgraded while this node was down leaves the
+ * record when it is seen.
  * <p>
  * The file is rewritten off the calling thread (the version is recorded on event loops and the gossip stage),
  * atomically and synced. Only maintained while the DSE 6 compatibility mode is on; with {@code NONE} nothing

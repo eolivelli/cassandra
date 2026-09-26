@@ -268,20 +268,6 @@ public final class Dse6AccessControlCheck
         return lastCheck;
     }
 
-    /** How the last check was made, or null before the first check. */
-    public static String latestSource()
-    {
-        LastCheck check = lastCheck;
-        return check == null ? null : check.source;
-    }
-
-    /** What the last check found that would grant access; empty before the first check. */
-    public static List<String> latestFindings()
-    {
-        LastCheck check = lastCheck;
-        return check == null ? List.of() : check.findings;
-    }
-
     @VisibleForTesting
     public static void resetLastCheck()
     {

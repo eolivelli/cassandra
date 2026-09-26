@@ -347,21 +347,10 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
         {
             // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
-            if (e.getKey().equals(self) || Gossiper.instance.isDeadState(e.getValue()))
+            if (e.getKey().equals(self) || DsePeers.hasLeftTheRing(e.getValue()))
                 continue;
-            VersionedValue netVersion = e.getValue().getApplicationState(ApplicationState.NET_VERSION);
-            if (netVersion == null)
-                continue;
-            int version;
-            try
-            {
-                version = Integer.parseInt(netVersion.value);
-            }
-            catch (NumberFormatException ignored)
-            {
-                continue;
-            }
-            if (version < DseCompat.DSE_HANDSHAKE_MIN)
+            int version = DsePeers.gossipedDseVersion(e.getValue());
+            if (version < 0)
                 continue;
             VersionedValue release = e.getValue().getApplicationState(ApplicationState.RELEASE_VERSION);
             StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
@@ -382,7 +371,7 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         {
             String key = e.getKey().getHostAddressAndPort();
             EndpointState state = Gossiper.instance.endpointStateMap.get(e.getKey());
-            if (e.getKey().equals(self) || result.containsKey(key) || (state != null && Gossiper.instance.isDeadState(state)))
+            if (e.getKey().equals(self) || result.containsKey(key) || DsePeers.hasLeftTheRing(state))
                 continue;
             VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
             result.put(key, "NET_VERSION " + (netVersion == null ? "unknown" : netVersion.value) + ", " + ordinals(e.getValue()));

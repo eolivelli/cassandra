@@ -156,14 +156,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
         .containsExactly("The periodic check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM " +
                          "(Cannot achieve consistency level LOCAL_QUORUM); only this node's replica was checked");
-        assertThat(Dse6AccessControlCheck.latestFindings()).isEmpty();
-        assertThat(Dse6AccessControlCheck.latestSource())
+        assertThat(Dse6AccessControlCheck.lastCheck().findings).isEmpty();
+        assertThat(Dse6AccessControlCheck.lastCheck().source)
         .isEqualTo("this node's replica only: the cluster-wide read failed (Cannot achieve consistency level LOCAL_QUORUM)");
 
         // a DSE node grants row-level access after this node started: reported, the node keeps running
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         assertThat(Dse6AccessControlCheck.recheck()).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
-        assertThat(Dse6AccessControlCheck.latestFindings()).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
+        assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
 
         execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
         assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
@@ -255,8 +255,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
                              "(this node's replica): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]");
         }
         // compatstatus shows what was dropped knowingly from the start, not only after the first periodic check
-        assertThat(Dse6AccessControlCheck.latestFindings()).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
-        assertThat(Dse6AccessControlCheck.latestSource()).isEqualTo("this node's replica");
+        assertThat(Dse6AccessControlCheck.lastCheck().findings).containsExactly("row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
+        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo("this node's replica");
         assertThatThrownBy(Dse6AccessControlCheck::verifyAtStartup).isInstanceOf(StartupException.class);
     }
 
@@ -276,8 +276,11 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void noneModeReadsNothing() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        Dse6AccessControlCheck.resetLastCheck();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         Dse6AccessControlCheck.verifyAtStartup();
         Dse6AccessControlCheck.verifyAfterJoin();
+        // no check was made: nothing to report
+        assertThat(Dse6AccessControlCheck.lastCheck()).isNull();
     }
 }

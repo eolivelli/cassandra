@@ -24,6 +24,10 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 
 /**
@@ -169,6 +173,41 @@ public final class DsePeers
     {
         if (peerVersion >= DseCompat.DSE_HANDSHAKE_MIN)
             identify(peer, "handshake reply with the DSE messaging version " + peerVersion);
+    }
+
+    /**
+     * True when the gossip state of a node says it left the ring: decommissioned ({@code LEFT}) or removed
+     * ({@code REMOVED_TOKEN}). Such a node stays in gossip for days, and a DSE node gone that way is no longer a DSE
+     * peer. A node that is only down, hibernating (being replaced) or whose removal is still streaming
+     * ({@code REMOVING_TOKEN}) still is one. The one definition used by {@code nodetool compatstatus} and by the
+     * operational guards of the upgrade ({@code DseUpgradeGuards}); a null state has not left.
+     */
+    public static boolean hasLeftTheRing(EndpointState state)
+    {
+        String status = Gossiper.getGossipStatus(state);
+        return VersionedValue.STATUS_LEFT.equals(status) || VersionedValue.REMOVED_TOKEN.equals(status);
+    }
+
+    /**
+     * DSE's own messaging version (256 or more) that the gossip state of a node carries as its {@code NET_VERSION}, or -1
+     * when the state is null or carries none, a smaller value or one that is not a number. The test of "gossips a DSE
+     * version" used by {@code nodetool compatstatus} and by the DSE peers the operational guards name; the refusal of a
+     * joining node counts the dialect too ({@code DseUpgradeGuards.refuseJoinWithDsePeersInGossip}).
+     */
+    public static int gossipedDseVersion(EndpointState state)
+    {
+        VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
+        if (netVersion == null)
+            return -1;
+        try
+        {
+            int version = Integer.parseInt(netVersion.value);
+            return version >= DseCompat.DSE_HANDSHAKE_MIN ? version : -1;
+        }
+        catch (NumberFormatException e)
+        {
+            return -1;
+        }
     }
 
     /** The identified peers with the evidence that identified each, in DSE 6 compatibility mode; empty otherwise. */

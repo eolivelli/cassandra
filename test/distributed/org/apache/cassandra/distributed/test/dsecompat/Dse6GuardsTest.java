@@ -21,8 +21,11 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
@@ -62,7 +65,28 @@ public class Dse6GuardsTest extends TestBaseImpl
     private static final String REFUSED = "is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6)";
     private static final String SCHEMA_FROZEN = "schema changes are frozen during the DSE 6 upgrade; run them after the flag is dropped";
     /** A DSE node that exists only in the gossip state injected on node 1. */
-    private static final String DSE_NODE = "127.0.0.99:7012";
+    private static final String DSE_NODE = "127.0.10.99:7012";
+    /** A subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes. */
+    private static final int SUBNET = 10;
+
+    /**
+     * The {@code DSE_6} mode sets {@code cassandra.trie_index_format_version} as a system property, which the in-JVM
+     * instances share: every test starts without it and restores it, so that the order of the tests does not matter
+     * (the {@code NONE} test must not run with the trie version of the mode).
+     */
+    private WithProperties trieIndexFormatVersion;
+
+    @Before
+    public void clearTrieIndexFormatVersion()
+    {
+        trieIndexFormatVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+    }
+
+    @After
+    public void restoreTrieIndexFormatVersion()
+    {
+        trieIndexFormatVersion.close();
+    }
 
     private static void dseStorage(IInstanceConfig config)
     {
@@ -74,12 +98,12 @@ public class Dse6GuardsTest extends TestBaseImpl
     /** Starts the nodes without the mode on DSE-readable storage settings, creates the test keyspace, then restarts each node in DSE_6 mode. */
     private static Cluster formerDseNodes(int nodes, Consumer<Cluster.Builder> more) throws Throwable
     {
-        Cluster.Builder builder = Cluster.build(nodes).withDynamicPortAllocation(true).withConfig(Dse6GuardsTest::dseStorage);
+        Cluster.Builder builder = Cluster.build(nodes).withSubnet(SUBNET).withDynamicPortAllocation(true).withConfig(Dse6GuardsTest::dseStorage);
         more.accept(builder);
         Cluster cluster = builder.createWithoutStarting();
         try
         {
-            try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, "bb"))
+            try (WithProperties properties = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
             {
                 cluster.startup();
                 init(cluster);
@@ -244,6 +268,10 @@ public class Dse6GuardsTest extends TestBaseImpl
                 }
             }));
 
+            // node 1 (DSE_6 mode) names the DSE node known only from its gossip state, in its refusals and in compatstatus
+            assertRefused(cluster.get(1).nodetoolResult("move", "0"), "DSE 6 peers: [/" + DSE_NODE + "]");
+            assertThat(cluster.get(1).nodetoolResult("compatstatus").getStdout()).containsPattern("DSE peers +: 1\n  " + DSE_NODE.replace(".", "\\.") + " +release ");
+
             // a new node without the mode, with and without auto_bootstrap: refused by the shadow round of its start
             for (boolean autoBootstrap : new boolean[]{ true, false })
             {
@@ -315,7 +343,7 @@ public class Dse6GuardsTest extends TestBaseImpl
     @Test
     public void noneModeIsUnchanged() throws Throwable
     {
-        try (Cluster cluster = init(Cluster.build(1).withDynamicPortAllocation(true).withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)).start()))
+        try (Cluster cluster = init(Cluster.build(1).withSubnet(SUBNET).withDynamicPortAllocation(true).withConfig(c -> c.with(Feature.NETWORK, Feature.GOSSIP)).start()))
         {
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (id int PRIMARY KEY, v text)"));
             cluster.coordinator(1).execute(withKeyspace("ALTER TABLE %s.t ADD w int"), ConsistencyLevel.ALL);
