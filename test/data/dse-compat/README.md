@@ -66,6 +66,59 @@ naming (6.9.26, `SAI+ca+…`). Produced by the lab playbook `dse-write-t-sstable
 the collector (A29), both with the statements above. Both sets were read by this tree in the lab,
 cold, with the index served in place (plan §6.17).
 
+## `sstables/dse-6.8.65-mv/`
+
+The sstables of a DSE 6.8.65 materialized view (`wide_by_v/`) and of its base table (`wide/`); the
+first stopped the start of this software on an upgraded lab node (milestone M1, second attempt) with
+`Unknown column .v during deserialization`. Schema and data come from the lab's data set (Ansible role
+`roles/dataset`, template `dataset.cql.j2` with the role defaults, at the submodule commit above;
+keyspace `lab`, `NetworkTopologyStrategy` with `dc1: 3`), loaded with `cqlsh` in this order (the
+other tables of the data set left out):
+
+```
+CREATE TABLE IF NOT EXISTS lab.wide (pk int, ck int, v text, PRIMARY KEY (pk, ck));
+CREATE MATERIALIZED VIEW IF NOT EXISTS lab.wide_by_v AS
+  SELECT pk, ck, v FROM lab.wide WHERE v IS NOT NULL AND pk IS NOT NULL AND ck IS NOT NULL
+  PRIMARY KEY (v, pk, ck);
+-- for p in 0..9, for r in 0..499:
+INSERT INTO lab.wide (pk, ck, v) VALUES (<p>, <r>, 'v<r % 7>');
+```
+
+Both sstables were flushed by DSE on `192.168.57.13` (the node drained before the upgrade) and copied
+unchanged from `/var/lib/cassandra/data/lab/wide_by_v-aa20e6b0b80b11f1acb39d12a1a4d70a/` and
+`…/lab/wide-a6472ef0b80b11f1acb39d12a1a4d70a/`; trie format `bb`, generation 1, LZ4 compression. The
+base sstable holds the 5000 rows in 10 partitions. The view sstable holds the 5000 view rows in 7
+partitions (`v0` to `v2` with 720 rows, `v3` to `v6` with 710). DSE's schema lists `v` (partition key),
+`pk` and `ck` (clustering) in `system_schema.columns` and one more column in
+`system_schema.hidden_columns`: `.v`, kind `regular`, type `text`, `required_for_liveness = true`
+(`system-schema-wide_by_v.txt`: cqlsh output, on the same node, of `SELECT *` from
+`system_schema.views`, `system_schema.hidden_columns`, the view's rows of `system_schema.columns`
+and `system_schema.dropped_columns`). The
+serialization header of the view sstable lists `.v` as the only regular column; DSE's `sstabledump`
+(`sstabledump-wide_by_v.json.gz`, gzipped) shows every row with the primary key liveness of its base
+row and one `.v` cell with an empty value and the same timestamp, no TTL and no tombstone, and DSE's
+`sstablemetadata` (`sstablemetadata-wide_by_v.txt`) counts `totalColumnsSet: 5000` and
+`RegularColumns: .v:org.apache.cassandra.db.marshal.UTF8Type`; both ran on the DSE node against the
+sstable as copied. DSE keeps such a hidden column for
+a regular base column in the view primary key and decides the liveness of a view row by its cell alone
+(`org.apache.cassandra.db.view.DseViewHiddenColumns` describes the rules).
+
+`select-star.txt` is what DSE answered, unchanged cqlsh output, for
+
+```
+CONSISTENCY ALL;
+PAGING OFF;
+SELECT * FROM lab.wide_by_v;
+```
+
+run on the same node while the whole cluster ran DSE 6.8.65: 5000 rows, in the order of the sstable.
+
+Every row of this view sstable was written by an `INSERT`, so its hidden cell has the timestamp of its
+primary key liveness; rows whose hidden cell differs (base rows written by `UPDATE`, a changed, deleted
+or expiring `v`) are not in it. The tests cover those with sstables written through a table that has a
+regular column named `.v`; a DSE-written set needs writes on a DSE cluster that this fixture's
+collection did not make.
+
 ## `handshake/<version>.txt`
 
 The first bytes of storage-port connections between two DSE nodes of the same version (three-node

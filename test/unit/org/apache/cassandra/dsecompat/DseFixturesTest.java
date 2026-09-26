@@ -22,18 +22,22 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableMap;
 import org.junit.Assume;
 import org.junit.Test;
 
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
+import org.apache.cassandra.utils.JsonUtils;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -122,6 +126,49 @@ public class DseFixturesTest
         }
         assertEquals(DseFixtures.COLLECTION_TABLE_COUNT_STAR,
                      DseFixtures.COLLECTION_TABLE_LIVE_REGULAR_ROWS + DseFixtures.COLLECTION_TABLE_STATIC_ONLY_PARTITIONS);
+    }
+
+    @Test
+    public void viewFixtureIsWhatTheReadmeSays() throws IOException
+    {
+        for (List<Path> components : Arrays.asList(DseFixtures.viewSSTableComponents(), DseFixtures.viewBaseSSTableComponents()))
+        {
+            Path dir = components.get(0).getParent();
+            List<String> names = components.stream().map(p -> p.getFileName().toString().substring("bb-1-bti-".length())).collect(Collectors.toList());
+            List<String> toc = Files.readAllLines(dir.resolve("bb-1-bti-TOC.txt"));
+            assertEquals(dir + ": TOC and files", names.stream().sorted().collect(Collectors.toList()), toc.stream().sorted().collect(Collectors.toList()));
+        }
+
+        // DSE's own dump of the view sstable: every row has a primary key liveness and one cell of the hidden column
+        // .v, empty, with the row's timestamp (sstabledump omits a cell timestamp equal to the row's) and no TTL or
+        // deletion; the rows are the ones, in the order, DSE answered for SELECT *
+        JsonNode dump;
+        try (InputStream in = new GZIPInputStream(Files.newInputStream(DseFixtures.viewSSTableDump())))
+        {
+            dump = JsonUtils.JSON_OBJECT_MAPPER.readTree(in);
+        }
+        List<String> dumped = new ArrayList<>();
+        for (JsonNode partition : dump)
+        {
+            String v = partition.get("partition").get("key").get(0).asText();
+            for (JsonNode row : partition.get("rows"))
+            {
+                assertEquals("row", row.get("type").asText());
+                assertTrue(row.toString(), row.get("liveness_info").has("tstamp"));
+                assertFalse(row.toString(), row.get("liveness_info").has("ttl"));
+                assertFalse(row.toString(), row.has("deletion_info"));
+                JsonNode cells = row.get("cells");
+                assertEquals(row.toString(), 1, cells.size());
+                JsonNode cell = cells.get(0);
+                assertEquals("\".v\"", cell.get("name").asText());
+                assertEquals("", cell.get("value").asText());
+                assertEquals(row.toString(), 2, cell.size());
+                dumped.add(v + ',' + row.get("clustering").get(0).asInt() + ',' + row.get("clustering").get(1).asInt());
+            }
+        }
+        List<String> answered = DseFixtures.viewSelectStar().stream().map(r -> r[0] + "," + r[1] + ',' + r[2]).collect(Collectors.toList());
+        assertEquals(5000, answered.size());
+        assertEquals(answered, dumped);
     }
 
     @Test
