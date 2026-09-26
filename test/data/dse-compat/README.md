@@ -113,3 +113,10 @@ The header starts with the int `0xFFFFFFFF` (not a Cassandra hints descriptor ve
 timestamp (8 bytes) and the host id (16 bytes) of the file name, then the parameters as
 `len = 2`, a crc, `{}`, a crc. The scheme of those crcs is not identified yet: it is neither CRC32
 nor CRC32C over what Cassandra's `HintsDescriptor` covers.
+
+## `gossip/<version>/gossipinfo.txt`
+
+`nodetool gossipinfo` of the first 6.9.26 node (A27): the application states DSE publishes, with the
+values a peer of this software receives at messaging version 11 (`DSE_GOSSIP_STATE` JSON,
+`NET_VERSION` 1536, `RELEASE_VERSION` 4.0.0.6926, the DSE-only port states). The names map to DSE's
+`ApplicationState` ordinals as listed in collection answer A14 Q14.01; `TOKENS` is printed hidden.

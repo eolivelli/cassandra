@@ -59,6 +59,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.messages.PrepareMessage;
 import org.apache.cassandra.schema.TableId;
@@ -441,6 +442,36 @@ public class Dse6UpgradeGuardsTest
         assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(down);
         assertThat(DseUpgradeGuards.statusLine()).contains("1 peer(s) speaking the pre-4.0 dialect or on record as DSE 6 peers: [" + down + "]");
         assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("move")).hasMessageContaining("DSE 6 peers: [" + down + "]");
+    }
+
+    @Test
+    public void aPeerIdentifiedAsDseBeforeItsVersionIsRecordedIsNamed() throws Exception
+    {
+        InetAddressAndPort identified = InetAddressAndPort.getByName("127.0.0.49:7000");
+        try
+        {
+            none();
+            // with NONE nothing is identified and nothing is named
+            DsePeers.fromGossipedNetVersion(identified, 1536);
+            assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
+
+            dse6();
+            // a DSE NET_VERSION relayed by another node identifies the peer before any version is recorded for it
+            DsePeers.fromGossipedNetVersion(identified, 1536);
+            assertThat(DseUpgradeGuards.pre40Peers()).isEmpty();
+            assertThat(DsePeersRecord.peers()).isEmpty();
+            assertThat(DseUpgradeGuards.knownDsePeers()).containsExactly(identified);
+            assertThat(DseUpgradeGuards.statusLine()).contains("1 peer(s) speaking the pre-4.0 dialect or on record as DSE 6 peers: [" + identified + "]");
+            assertThatThrownBy(() -> DseUpgradeGuards.refuseWhileUpgrading("move")).hasMessageContaining("DSE 6 peers: [" + identified + "]");
+
+            // gossip that says it is not a DSE node (an upgraded node gossips 12) clears the identification
+            DsePeers.fromGossipedNetVersion(identified, 12);
+            assertThat(DseUpgradeGuards.knownDsePeers()).isEmpty();
+        }
+        finally
+        {
+            DsePeers.reset();
+        }
     }
 
     private interface Operation

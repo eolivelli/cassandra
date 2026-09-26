@@ -37,6 +37,7 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 
 /**
@@ -116,13 +117,18 @@ public final class DseUpgradeGuards
 
     /**
      * The DSE 6 peers this node knows of: those recorded at a pre-4.0 messaging version now, and in {@code DSE_6} mode
-     * those on record from earlier (a DSE peer that is down is only on record). Sorted.
+     * those on record from earlier (a DSE peer that is down is only on record) and those {@link DsePeers} identified as
+     * DSE nodes (by a handshake or a gossiped DSE {@code NET_VERSION}, possibly before their version is recorded).
+     * Sorted.
      */
     public static Set<InetAddressAndPort> knownDsePeers()
     {
         Set<InetAddressAndPort> peers = pre40Peers();
         if (DseCompat.enabled())
+        {
             peers.addAll(DsePeersRecord.peers());
+            peers.addAll(DsePeers.snapshot().keySet());
+        }
         return peers;
     }
 
