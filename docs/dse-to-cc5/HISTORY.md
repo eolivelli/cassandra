@@ -578,3 +578,17 @@ they exist; `SECURITY.md` documents it and becomes the first section of the runb
 **Decisions recorded:** `AGENTS.md` stays tracked and is deleted in the final commit; the upgrade goes from DSE
 straight to `main-5.0` (HCD 2.0), HCD 1.2 is only a test stand-in. Open: the reconciliation-read deviation
 (stage 7) awaits sign-off; the RLAC extensions check; the SAI version pin; collector questions Q32 and Q33.
+
+## 2026-09-26 — Lab milestone M1 on DSE 6.8.65: two attempts, two blockers found and fixed
+
+**What happened.** The collector does not work at weekends, so the local lab went first. The umbrella build was
+installed in place on node 3 of the DSE 6.8.65 cluster in `DSE_6` mode. Attempt 1 did not start: upstream
+`main-5.0` refuses any loaded keyspace with LocalStrategy, and DSE has two (`dse_system_local`,
+`dse_insights_local`). They stay after the flag is dropped, so stage 4 now accepts exactly these two in every
+mode and keeps them out of ring operations. The rollback exposed a lab bug (the upgrade playbook recomputed its
+timestamp at each use and scattered the backups); the node was recovered by hand and the playbook fixed.
+Attempt 2 got through the schema, DSE's data files and SAI indexes, and stopped on a hidden column (`.v`) of a
+materialized view: DSE decides a view row's liveness by that hidden cell. Stage 4 now reads it as the row's
+liveness, proven on the real DSE sstable. The rollback was clean. The lab's permission table also showed that
+DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`; decision: the pair becomes `MODIFY`, a single one is never
+widened (`SECURITY.md`). Open: views in the mixed phase (mutations, digests, repair disagree on the hidden column).

@@ -511,4 +511,20 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   Stage 9 is stacked on stage 8 (PR #25 → #22 → #24).
 * **Lab, additional check:** HCD 1.2 and `main-5.0` number `DISK_USAGE`/`SSTABLE_VERSIONS` the other way round
   (gossip ordinals 18/19), at every messaging version; check what DSE uses at those ordinals in the M1 capture.
+* **Lab M1 on DSE 6.8.65, attempts 1 and 2 (2026-09-26):** node 3 upgraded in place with the umbrella build.
+  Attempt 1 stopped on `AssertionError: LocalStrategy should not be used` (DSE's `dse_system_local` and
+  `dse_insights_local`), fixed in stage 4. Attempt 2 loaded DSE's whole schema, opened its `bb` sstables and SAI
+  indexes without rebuild, reused the imported node identity, then stopped on `Unknown column .v` in a
+  materialized-view sstable: DSE views keep hidden columns (`system_schema.hidden_columns`); for a regular base
+  column in the view primary key DSE decides row liveness by the hidden cell alone. Stage 4 now turns that
+  cell into the row liveness (`db/view/DseViewHiddenColumns`, fixture `sstables/dse-6.8.65-mv`, in every mode,
+  `.v` stripped from every sstable this software writes) and refuses the other hidden kinds with a remedy. Both
+  rollbacks returned the node to DSE with one schema version (the second after the lab fixed its upgrade
+  timestamp, lab `351570a`). DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE` (decision 3f).
+* **Open, views in the mixed phase (next M1 risk):** view mutations from DSE carry `.v` (refused by the internode
+  path, stage 7) and ours lack it (DSE reads them as dead rows); view digests and repair disagree on `.v`;
+  a rolled-back node must rebuild its views (DSE treats view rows this software wrote as dead);
+  `sstableloader` refuses DSE view sstables. Runbook preflight: `SELECT * FROM system_schema.hidden_columns`;
+  views with other hidden kinds (filtered unselected columns, virtual cells) must be dropped before the upgrade
+  and recreated after; do not scrub in `DSE_6` mode without `--reinsert-overflowed-ttl` (bb/cc drop TTL rows).
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
