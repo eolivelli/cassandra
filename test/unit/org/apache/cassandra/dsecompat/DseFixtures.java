@@ -27,6 +27,8 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
@@ -37,9 +39,10 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Access to the artefacts produced by real DataStax Enterprise nodes that the DSE 6 compatibility
- * work is tested against: node metadata files, sstables with SAI components, internode handshake
- * bytes, a commit log segment, a hints file and a schema dump. The files live under {@code test/data/dse-compat}
- * and their provenance is documented in the README of that directory.
+ * work is tested against: node metadata files, sstables with SAI components, the sstables of a
+ * materialized view and its base table, internode handshake bytes, a commit log segment, a hints file
+ * and a schema dump. The files live under {@code test/data/dse-compat} and their provenance is
+ * documented in the README of that directory.
  */
 public final class DseFixtures
 {
@@ -135,6 +138,89 @@ public final class DseFixtures
         }
         assertTrue("no components under " + sstableDirectory(version), files.size() >= 8);
         return files;
+    }
+
+    /**
+     * Directory holding one complete trie ({@code bb}) sstable of the DSE 6.8.65 materialized view
+     * {@code lab.wide_by_v (v text, pk int, ck int, PRIMARY KEY (v, pk, ck))} over
+     * {@code lab.wide (pk int, ck int, v text, PRIMARY KEY (pk, ck))}: 5000 rows, each with the primary key
+     * liveness of its base row and a cell of DSE's hidden column {@code .v} (empty value, same timestamp),
+     * which the header lists as the only regular column. {@link #viewSelectStar()} is what DSE answers for
+     * {@code SELECT * FROM lab.wide_by_v}.
+     */
+    public static Path viewSSTableDirectory()
+    {
+        return existing(viewFixtureRoot().resolve("wide_by_v"));
+    }
+
+    /**
+     * Directory holding the sstable of the base table {@code lab.wide} flushed by the same node at the same time as
+     * {@link #viewSSTableDirectory()}: 10 partitions ({@code pk} 0 to 9) of 500 rows ({@code ck} 0 to 499) with
+     * {@code v = 'v<ck % 7>'}.
+     */
+    public static Path viewBaseSSTableDirectory()
+    {
+        return existing(viewFixtureRoot().resolve("wide"));
+    }
+
+    /** DSE's {@code sstabledump} of {@link #viewSSTableDirectory()}, gzipped JSON. */
+    public static Path viewSSTableDump()
+    {
+        return existing(viewFixtureRoot().resolve("sstabledump-wide_by_v.json.gz"));
+    }
+
+    /** Every component file of {@link #viewSSTableDirectory()}. */
+    public static List<Path> viewSSTableComponents() throws IOException
+    {
+        return components(viewSSTableDirectory());
+    }
+
+    /** Every component file of {@link #viewBaseSSTableDirectory()}. */
+    public static List<Path> viewBaseSSTableComponents() throws IOException
+    {
+        return components(viewBaseSSTableDirectory());
+    }
+
+    /** The directory of the DSE 6.8.65 materialized view fixture: the view's sstable, the base table's, and what DSE answered. */
+    private static Path viewFixtureRoot()
+    {
+        return ROOT.resolve("sstables").resolve(DseVersion.DSE_6_8_65.dir + "-mv");
+    }
+
+    /** The 8 components of the sstable {@code bb-1-bti} under {@code dir}. */
+    private static List<Path> components(Path dir) throws IOException
+    {
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> s = Files.list(dir))
+        {
+            s.filter(p -> p.getFileName().toString().startsWith("bb-1-bti-")).sorted().forEach(files::add);
+        }
+        assertTrue("expected the 8 components of the sstable under " + dir + ", found " + files, files.size() == 8);
+        return files;
+    }
+
+    /**
+     * The rows DSE 6.8.65 answered for {@code SELECT * FROM lab.wide_by_v} (consistency ALL, paging off) over the
+     * data of {@link #viewSSTableDirectory()}, in the order cqlsh printed them, as {@code [v, pk, ck]} triples.
+     */
+    public static List<Object[]> viewSelectStar() throws IOException
+    {
+        Path file = existing(viewFixtureRoot().resolve("select-star.txt"));
+        Pattern row = Pattern.compile("^\\s*(v\\d+)\\s*\\|\\s*(\\d+)\\s*\\|\\s*(\\d+)\\s*$");
+        Pattern count = Pattern.compile("^\\((\\d+) rows\\)$");
+        List<Object[]> rows = new ArrayList<>();
+        int announced = -1;
+        for (String line : Files.readAllLines(file))
+        {
+            Matcher m = row.matcher(line);
+            if (m.matches())
+                rows.add(new Object[]{ m.group(1), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)) });
+            Matcher c = count.matcher(line.trim());
+            if (c.matches())
+                announced = Integer.parseInt(c.group(1));
+        }
+        assertTrue("cqlsh announced " + announced + " rows in " + file + " but " + rows.size() + " were parsed", announced == rows.size());
+        return rows;
     }
 
     /**
