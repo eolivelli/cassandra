@@ -381,30 +381,59 @@ public class InboundConnectionInitiator
          * A pre-4.0 first message, only decoded in DSE 6 compatibility mode: DSE's own first message (0xFF plus its
          * relative version) or a plain pre-4.0 one. We answer with the 3.0.14 dialect at once, whatever was
          * requested, and wait for the third message; DSE accepts the lower version on the same socket (A19 Q19.02).
-         * The peer's address is not known before the third message, so the encryption requirement is checked then.
+         * <p>
+         * Everything that can refuse the connection before the third message is checked before we answer, so a refused
+         * peer gets no second message: streaming, an obsolete version (below 3.0, which DSE also closes without an
+         * answer, A19 Q19.01) and the encryption requirement, evaluated here on the socket's remote IP address with the
+         * default storage port (see {@link #pre40EncryptionCheckAddress}). The peer's broadcast address is only known
+         * from the third message, where the encryption requirement is checked again.
          */
-        private void initiatePre40(ChannelHandlerContext ctx) throws IOException
+        private void initiatePre40(ChannelHandlerContext ctx)
         {
             int requested = initiate.requestMessagingVersion;
+            InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
             if (initiate.type.isStreaming())
             {
                 logger.warn("peer {} attempted a pre-4.0 streaming connection (requested version {}): streaming with DSE 6 peers is not supported in internode_compatibility_mode DSE_6",
-                            ctx.channel().remoteAddress(), requested);
+                            remote, requested);
                 failHandshake(ctx);
                 return;
             }
 
-            logger.debug("peer {} sent a pre-4.0 handshake (requested version {}); answering {}", ctx.channel().remoteAddress(), requested, DseCompat.DSE_DIALECT);
+            if (requested != DseCompat.DSE_VERSION_BYTE && requested < DseCompat.OLDEST_PRE40_VERSION)
+            {
+                logger.warn("peer {} requested the obsolete messaging version {}; the earliest version supported is 3.0.0 (10), closing",
+                            remote, requested);
+                failHandshake(ctx);
+                return;
+            }
+
+            if (isEncryptionRequired(pre40EncryptionCheckAddress(remote)) && !isChannelEncrypted(ctx))
+            {
+                logger.warn("peer {} attempted to establish an unencrypted pre-4.0 connection", remote);
+                failHandshake(ctx);
+                return;
+            }
+
+            logger.debug("peer {} sent a pre-4.0 handshake (requested version {}); answering {}", remote, requested, DseCompat.DSE_DIALECT);
             ByteBuf response = HandshakeProtocol.Accept.respondPre40(DseCompat.DSE_DIALECT, ctx.alloc());
             AsyncChannelPromise.writeAndFlush(ctx, response, (ChannelFutureListener) future -> {
                 if (!future.isSuccess())
                     exceptionCaught(future.channel(), future.cause());
             });
 
-            if (requested != DseCompat.DSE_VERSION_BYTE && requested < DseCompat.OLDEST_PRE40_VERSION)
-                throw new IOException(String.format("Unable to read obsolete message version %s from %s; the earliest version supported is 3.0.0", requested, ctx.channel().remoteAddress()));
-
             // the pipeline is set up once the third message arrives (confirmPre40)
+        }
+
+        /**
+         * The address the encryption requirement of a pre-4.0 first message is evaluated on: the socket's source port is
+         * ephemeral, so the peer is looked up by IP address with the default storage port, as the snitch knows it
+         * ({@code internode_encryption: dc} or {@code rack}).
+         */
+        @VisibleForTesting
+        static InetAddressAndPort pre40EncryptionCheckAddress(InetSocketAddress remote)
+        {
+            return InetAddressAndPort.getByAddress(remote.getAddress());
         }
 
         /**
@@ -433,6 +462,9 @@ public class InboundConnectionInitiator
                 failHandshake(ctx);
                 return;
             }
+            // the first message may have been one only DSE sends, which identifies the peer the third message names as a
+            // DSE node, for the ordinals of gossip (DsePeers)
+            DsePeers.fromPre40Initiate(confirmOutboundPre40.from, initiate.requestMessagingVersion);
             setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 

@@ -178,6 +178,8 @@ import org.apache.cassandra.metrics.Sampler;
 import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -762,6 +764,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         InetAddressAndPort replaceAddress = DatabaseDescriptor.getReplaceAddress();
         logger.info("Gathering node replacement information for {}", replaceAddress);
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound();
+        DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "replacing a node");
         // as we've completed the shadow round of gossip, we should be able to find the node we're replacing
         EndpointState state = epStates.get(replaceAddress);
         if (state == null)
@@ -868,6 +871,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         return bootstrapTokens;
     }
 
+    /**
+     * Also refuses a new node whose shadow round shows DSE 6 nodes (see {@code DseUpgradeGuards}); like the collision
+     * check itself, that check is skipped with {@code -Dcassandra.allow_unsafe_join=true}, which skips the shadow round.
+     */
     public synchronized void checkForEndpointCollision(UUID localHostId, Set<InetAddressAndPort> peers) throws ConfigurationException
     {
         if (ALLOW_UNSAFE_JOIN.getBoolean())
@@ -878,6 +885,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
         logger.debug("Starting shadow gossip round to check for endpoint collision");
         Map<InetAddressAndPort, EndpointState> epStates = Gossiper.instance.doShadowRound(peers);
+        if (!SystemKeyspace.bootstrapComplete())
+            DseUpgradeGuards.refuseJoinWithDsePeersInGossip(epStates, "bootstrapping a new node");
 
         if (epStates.isEmpty() && DatabaseDescriptor.getSeeds().contains(FBUtilities.getBroadcastAddressAndPort()))
             logger.info("Unable to gossip with any peers but continuing anyway since node is in its own seed list. Broadcast address: {}, seeds: {}", FBUtilities.getBroadcastAddressAndPort(), DatabaseDescriptor.getSeeds());
@@ -1211,6 +1220,18 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DatabaseDescriptor.getReplaceTokens().size() > 0 || DatabaseDescriptor.getReplaceNode() != null)
                 throw new RuntimeException("Replace method removed; use " + REPLACE_ADDRESS.getKey() + " system property instead.");
 
+            // a former DSE 6 node restarts on its own data (its bootstrap state is COMPLETED, imported from the DSE node
+            // files); a new node, whether it would stream (auto_bootstrap) or not (a seed, auto_bootstrap: false), and a
+            // replacement node cannot join a cluster that still has DSE 6 peers. The shadow rounds below check the gossip
+            // states too, for a node that does not run the mode.
+            if (DseUpgradeGuards.upgradeInProgress())
+            {
+                if (replacing)
+                    DseUpgradeGuards.refuseAtStartupWhileUpgrading("replacing a node");
+                else if (!SystemKeyspace.bootstrapComplete())
+                    DseUpgradeGuards.refuseAtStartupWhileUpgrading("bootstrapping a new node (bootstrap state " + SystemKeyspace.getBootstrapState() + ')');
+            }
+
             DatabaseDescriptor.getInternodeAuthenticator().setupInternode();
             MessagingService.instance().listen();
 
@@ -1288,6 +1309,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             HintsService.instance.startDispatch();
             BatchlogManager.instance.start();
             startSnapshotManager();
+            DseUpgradeGuards.startStatusLog();
         }
     }
 
@@ -1538,6 +1560,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void rebuild(String sourceDc, String keyspace, String tokens, String specificSources, boolean excludeLocalDatacenterNodes)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("rebuild");
+
         // fail if source DC is local and --exclude-local-dc is set
         if (sourceDc != null && sourceDc.equals(DatabaseDescriptor.getLocalDataCenter()) && excludeLocalDatacenterNodes)
         {
@@ -2362,6 +2386,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public boolean resumeBootstrap()
     {
+        DseUpgradeGuards.refuseWhileUpgrading("bootstrap resume");
+
         if (isBootstrapMode && SystemKeyspace.bootstrapInProgress())
         {
             logger.info("Resuming bootstrap...");
@@ -2956,14 +2982,47 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     private void updateNetVersion(InetAddressAndPort endpoint, VersionedValue value)
     {
+        int version;
         try
         {
-            MessagingService.instance().versions.set(endpoint, Integer.parseInt(value.value));
+            version = Integer.parseInt(value.value);
         }
         catch (NumberFormatException e)
         {
+            // DSE 6 compatibility mode: a value this software cannot parse must not break the gossip stage
+            if (DseCompat.enabled())
+            {
+                logger.warn("Ignoring the NET_VERSION {} gossiped by {}: not a number; the messaging version of the peer stays {}",
+                            value.value, endpoint, MessagingService.instance().versions.knows(endpoint) ? MessagingService.instance().versions.getRaw(endpoint) : "unknown");
+                return;
+            }
             throw new AssertionError("Got invalid value for NET_VERSION application state: " + value.value);
         }
+        if (DseCompat.enabled())
+        {
+            // whether the peer is a DSE 6 node, which decides the ordinals of the gossip states exchanged with it
+            DsePeers.fromGossipedNetVersion(endpoint, version);
+            // A DSE 6 peer gossips its own messaging version (256 or more); we speak the pre-4.0 dialect with it.
+            int dialect = DseCompat.messagingVersionFromGossip(version);
+            if (dialect != version)
+            {
+                // DsePeers logged the peer as a DSE node at INFO the first time
+                logger.debug("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
+                version = dialect;
+            }
+            // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake
+            // with it negotiated, which schema pulls, read digests and hints rely on.
+            if (version == DseCompat.NET_VERSION_PUBLISHED && MessagingService.instance().versions.knows(endpoint))
+            {
+                int negotiated = MessagingService.instance().versions.getRaw(endpoint);
+                if (negotiated > version)
+                {
+                    logger.debug("Peer {} gossips NET_VERSION {}; keeping the messaging version {} negotiated with it", endpoint, version, negotiated);
+                    return;
+                }
+            }
+        }
+        MessagingService.instance().versions.set(endpoint, version);
     }
 
     public void updateTopology(InetAddressAndPort endpoint)
@@ -4205,6 +4264,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                                int jobs,
                                String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
+        refuseSSTableRewriteWhileUpgrading("upgradesstables");
         return rewriteSSTables(keyspaceName, skipIfCurrentVersion, skipIfNewerThanTimestamp, false, jobs, tableNames);
     }
 
@@ -4212,9 +4272,30 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                                   int jobs,
                                   String... tableNames) throws IOException, ExecutionException, InterruptedException
     {
+        refuseSSTableRewriteWhileUpgrading("recompress_sstables");
         return rewriteSSTables(keyspaceName, false, Long.MAX_VALUE, true, jobs, tableNames);
     }
 
+    /**
+     * The plan (stage 9) lists upgradesstables among the operations refused while the DSE 6 upgrade is in progress: it
+     * is the maintenance step of a finished upgrade, and nothing in the mixed cluster needs it; recompress_sstables is
+     * the same rewrite. The other rewrites (scrub, garbagecollect, relocatesstables, cleanup) repair or reclaim and stay
+     * allowed: like compaction they write trie {@code bb} sstables. Their storage-attached index components are written
+     * at this software's SAI version, not pinned for DSE yet (WP8 part 2 of the implementation plan, deferred by stage 9
+     * to the coordinator). The refusal is a checked exception: nodetool upgradesstables retries and then swallows a
+     * RuntimeException (CASSANDRA-18635), and the operator must see it.
+     */
+    private static void refuseSSTableRewriteWhileUpgrading(String operation) throws IOException
+    {
+        try
+        {
+            DseUpgradeGuards.refuseWhileUpgrading(operation);
+        }
+        catch (UnsupportedOperationException e)
+        {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
 
     public int rewriteSSTables(String keyspaceName,
                                final boolean skipIfCurrentVersion,
@@ -4756,6 +4837,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public Pair<Integer, Future<?>> repair(String keyspace, RepairOption option, List<ProgressListener> listeners)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("repair");
+
         // if ranges are not specified
         if (option.getRanges().isEmpty())
         {
@@ -5280,6 +5363,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void decommission(boolean force) throws InterruptedException
     {
+        DseUpgradeGuards.refuseWhileUpgrading("decommission");
+
         if (operationMode == DECOMMISSIONED)
         {
             logger.info("This node was already decommissioned. There is no point in decommissioning it again.");
@@ -5632,6 +5717,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void move(String newToken) throws IOException
     {
+        DseUpgradeGuards.refuseWhileUpgrading("move");
+
         try
         {
             getTokenFactory().validate(newToken);
@@ -5759,6 +5846,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void forceRemoveCompletion()
     {
+        DseUpgradeGuards.refuseWhileUpgrading("removenode force");
+
         if (!replicatingNodes.isEmpty()  || getTokenMetadata().getSizeOfLeavingEndpoints() > 0)
         {
             logger.warn("Removal not confirmed for for {}", StringUtils.join(this.replicatingNodes, ","));
@@ -5788,6 +5877,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
      */
     public void removeNode(String hostIdString)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("removenode");
+
         InetAddressAndPort myAddress = FBUtilities.getBroadcastAddressAndPort();
         UUID localHostId = getTokenMetadata().getHostId(myAddress);
         UUID hostId = UUID.fromString(hostIdString);
@@ -6624,6 +6715,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     @Deprecated(since = "4.0")
     public void loadNewSSTables(String ksName, String cfName)
     {
+        DseUpgradeGuards.refuseWhileUpgrading("refresh");
         if (!isInitialized())
             throw new RuntimeException("Not yet initialized, can't load new sstables");
         verifyKeyspaceIsValid(ksName);
@@ -6742,6 +6834,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
 
     public void resetLocalSchema() throws IOException
     {
+        // the reset waits for schema pushed by peers, which DSE 6 peers never send to this software
+        DseUpgradeGuards.refuseWhileUpgrading("resetlocalschema");
         Schema.instance.resetLocalSchema();
     }
 

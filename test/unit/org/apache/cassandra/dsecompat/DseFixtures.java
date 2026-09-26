@@ -23,12 +23,16 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
+import org.apache.cassandra.utils.Hex;
+
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -78,7 +82,10 @@ public final class DseFixtures
         return existing(ROOT.resolve("nodes").resolve(version.dir).resolve("peers"));
     }
 
-    /** {@code nodes/peers} as DSE 6.9.26 writes it on a single node: an empty msgpack map. */
+    /**
+     * {@code nodes/peers} as DSE 6.9.26 writes it on a single node: an empty msgpack map. The file is
+     * version-independent: {@link #installNodesDirectory} uses it for either version.
+     */
     public static Path nodesPeersEmpty()
     {
         return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_9_26.dir).resolve("peers-empty"));
@@ -92,7 +99,8 @@ public final class DseFixtures
 
     /**
      * Copies the node files of a version into {@code <metadataDir>/nodes/} as a DSE node leaves them,
-     * so that a reader can be pointed at {@code metadataDir}.
+     * so that a reader can be pointed at {@code metadataDir}. With {@code emptyPeers} the peers file is
+     * {@link #nodesPeersEmpty()}, the same version-independent empty map whatever the version.
      */
     public static Path installNodesDirectory(Path metadataDir, DseVersion version, boolean emptyPeers) throws IOException
     {
@@ -106,8 +114,11 @@ public final class DseFixtures
      * Directory holding one complete trie ({@code bb}) sstable of the collection table
      * {@code t (id int, ck text, fu frozen<addr>, l list<int>, m map<text,int>, n bigint, s int static,
      * tp frozen<tuple<int,text>>, u addr, v text, PRIMARY KEY (id, ck))} with an SAI index on {@code v}:
-     * 100 partitions of two rows, partition 1 deleted, cell {@code v} of (2, ck1) deleted, the
-     * clustering range of partition 3 deleted; 197 live rows, {@code v = 'val50'} is row (25, ck2).
+     * 100 partitions of two rows (200 rows), then {@code DELETE FROM t WHERE id = 1},
+     * {@code DELETE v FROM t WHERE id = 2 AND ck = 'ck1'} and
+     * {@code DELETE FROM t WHERE id = 3 AND ck >= 'ck1' AND ck <= 'ck2'}: 196 live regular rows, plus the
+     * static row of partition 3 that survives the range deletion, so {@code SELECT count(*)} answers 197;
+     * {@code v = 'val50'} is row (25, ck2).
      */
     public static Path sstableDirectory(DseVersion version)
     {
@@ -126,12 +137,22 @@ public final class DseFixtures
         return files;
     }
 
-    /** Live rows of the collection table (see {@link #sstableDirectory(DseVersion)}). */
-    public static final int COLLECTION_TABLE_LIVE_ROWS = 197;
+    /**
+     * What {@code SELECT count(*)} answers on the collection table (see {@link #sstableDirectory(DseVersion)}):
+     * the {@link #COLLECTION_TABLE_LIVE_REGULAR_ROWS} plus one row for each of the
+     * {@link #COLLECTION_TABLE_STATIC_ONLY_PARTITIONS}.
+     */
+    public static final int COLLECTION_TABLE_COUNT_STAR = 197;
+
+    /** Live regular (clustered) rows of the collection table: 200 inserted, the two of partition 1 and the two of partition 3 deleted. */
+    public static final int COLLECTION_TABLE_LIVE_REGULAR_ROWS = 196;
+
+    /** Partitions of the collection table left with only their static row: partition 3 ({@code s = 30}). */
+    public static final int COLLECTION_TABLE_STATIC_ONLY_PARTITIONS = 1;
 
     /**
      * One captured storage-port handshake: the three messages and the first frame after them,
-     * as sent between two DSE nodes of the same version.
+     * as sent between two DSE nodes of the same version. Every part is present in the fixture files.
      */
     public static final class Handshake
     {
@@ -143,19 +164,32 @@ public final class DseFixtures
         public final byte[] msg2;
         /** Message 3, sent by the connecting node: version, address, DSE parameters. */
         public final byte[] msg3;
-        /** The first frame after the handshake (DSE's own framing, a gossip SYN); may be null. */
+        /**
+         * The first frame the connecting node sends after the handshake (DSE's own framing, a gossip SYN):
+         * a 4-byte big-endian length and that many bytes. It is cut out of the TCP segment that follows
+         * message 3, which can carry more than one frame and was itself cut by the capture's 256-byte snaplen.
+         */
         public final byte[] frame1;
 
-        Handshake(String client, String server, Map<String, byte[]> parts)
+        Handshake(String client, String server, Map<String, byte[]> parts, Path file)
         {
             this.client = client;
             this.server = server;
-            this.msg1 = parts.get("msg1");
-            this.msg2 = parts.get("msg2");
-            this.msg3 = parts.get("msg3");
-            this.frame1 = parts.get("frame1");
+            this.msg1 = part(parts, "msg1", file);
+            this.msg2 = part(parts, "msg2", file);
+            this.msg3 = part(parts, "msg3", file);
+            this.frame1 = part(parts, "frame1", file);
+        }
+
+        private byte[] part(Map<String, byte[]> parts, String label, Path file)
+        {
+            byte[] bytes = parts.get(label);
+            assertTrue("connection " + client + " -> " + server + " in " + file + " lacks " + label, bytes != null);
+            return bytes;
         }
     }
+
+    private static final List<String> HANDSHAKE_PARTS = Arrays.asList("msg1", "msg2", "msg3", "frame1");
 
     /** The handshakes captured for a version, in capture order (two per file). */
     public static List<Handshake> handshakes(DseVersion version) throws IOException
@@ -173,46 +207,112 @@ public final class DseFixtures
             String[] tokens = line.split("\\s+");
             if (tokens[0].equals("connection"))
             {
+                assertTrue("malformed line in " + file + ": " + line, tokens.length == 4 && tokens[2].equals("->"));
                 if (client != null)
-                    result.add(new Handshake(client, server, parts));
+                    result.add(new Handshake(client, server, parts, file));
                 client = tokens[1];
                 server = tokens[3];
                 parts = new LinkedHashMap<>();
             }
             else
             {
-                parts.put(tokens[0], hex(tokens[1]));
+                assertTrue("malformed line in " + file + ": " + line, tokens.length == 2);
+                assertTrue("unknown label " + tokens[0] + " in " + file, HANDSHAKE_PARTS.contains(tokens[0]));
+                assertTrue(tokens[0] + " before any connection line in " + file, client != null);
+                assertTrue("duplicate " + tokens[0] + " in " + file, parts.put(tokens[0], hex(tokens[1])) == null);
             }
         }
         if (client != null)
-            result.add(new Handshake(client, server, parts));
+            result.add(new Handshake(client, server, parts, file));
         assertTrue("no handshake in " + file, !result.isEmpty());
         return result;
+    }
+
+    /** The directory holding the commit log segment of a version (it may not exist for every version). */
+    public static Path commitLogDirectory(DseVersion version)
+    {
+        return ROOT.resolve("commitlog").resolve(version.dir);
     }
 
     /** The gzipped commit log segment (version 680) written by a node of the given version. */
     public static Path commitLogSegmentGz(DseVersion version) throws IOException
     {
-        return single(ROOT.resolve("commitlog").resolve(version.dir), "CommitLog-680-", ".log.gz");
+        return single(commitLogDirectory(version), "CommitLog-680-", ".log.gz");
+    }
+
+    /** Opens {@link #commitLogSegmentGz(DseVersion)} for reading the uncompressed segment. */
+    public static InputStream openCommitLogSegment(DseVersion version) throws IOException
+    {
+        InputStream raw = Files.newInputStream(commitLogSegmentGz(version));
+        try
+        {
+            return new GZIPInputStream(raw);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            raw.close();
+            throw e;
+        }
     }
 
     /** Unpacks {@link #commitLogSegmentGz(DseVersion)} into {@code targetDir} under its original name. */
     public static Path unpackCommitLogSegment(DseVersion version, Path targetDir) throws IOException
     {
-        Path gz = commitLogSegmentGz(version);
-        String name = gz.getFileName().toString();
+        String name = commitLogSegmentGz(version).getFileName().toString();
         Path target = Files.createDirectories(targetDir).resolve(name.substring(0, name.length() - ".gz".length()));
-        try (InputStream in = new GZIPInputStream(Files.newInputStream(gz)))
+        try (InputStream in = openCommitLogSegment(version))
         {
             Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
         }
         return target;
     }
 
+    /** The directory holding the hints file of a version (it may not exist for every version). */
+    public static Path hintsDirectory(DseVersion version)
+    {
+        return ROOT.resolve("hints").resolve(version.dir);
+    }
+
     /** The hints file written by a node of the given version for a peer that was down. */
     public static Path hintsFile(DseVersion version) throws IOException
     {
-        return single(ROOT.resolve("hints").resolve(version.dir), "", ".hints");
+        return single(hintsDirectory(version), "", ".hints");
+    }
+
+    /** One application state of a DSE node as {@code nodetool gossipinfo} prints it: {@code NAME:version:value}. */
+    public static final class GossipState
+    {
+        public final String name;
+        public final int version;
+        public final String value;
+
+        GossipState(String name, int version, String value)
+        {
+            this.name = name;
+            this.version = version;
+            this.value = value;
+        }
+    }
+
+    /**
+     * The application states of the first node of the given version, in the order {@code nodetool gossipinfo}
+     * printed them ({@code gossip/<version>/gossipinfo.txt}); {@code TOKENS} is {@code <hidden>} in that output.
+     */
+    public static List<GossipState> gossipStates(DseVersion version) throws IOException
+    {
+        Path file = existing(ROOT.resolve("gossip").resolve(version.dir).resolve("gossipinfo.txt"));
+        List<GossipState> states = new ArrayList<>();
+        for (String line : Files.readAllLines(file))
+        {
+            if (!line.startsWith("  "))
+                continue; // the endpoint line
+            String[] parts = line.trim().split(":", 3);
+            if (parts.length < 3)
+                continue; // generation and heartbeat
+            states.add(new GossipState(parts[0], Integer.parseInt(parts[1]), parts[2]));
+        }
+        assertFalse("no application state in " + file, states.isEmpty());
+        return states;
     }
 
     private static Path single(Path dir, String prefix, String suffix) throws IOException
@@ -236,9 +336,7 @@ public final class DseFixtures
 
     private static byte[] hex(String s)
     {
-        byte[] out = new byte[s.length() / 2];
-        for (int i = 0; i < out.length; i++)
-            out[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
-        return out;
+        assertTrue("not an even number of hex digits: " + s, s.matches("([0-9a-fA-F]{2})+"));
+        return Hex.hexToBytes(s);
     }
 }

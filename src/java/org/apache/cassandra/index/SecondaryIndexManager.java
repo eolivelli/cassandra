@@ -65,6 +65,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.concurrent.FutureTask;
 import org.apache.cassandra.concurrent.ImmediateExecutor;
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.PageSize;
@@ -193,6 +194,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
     // default page size (in rows) when rebuilding the index for a whole partition
     public static final int DEFAULT_PAGE_SIZE = 10000;
+
+    /** The package of the DataStax Enterprise index implementations (Solr, ...) this software does not have. */
+    public static final String DSE_INDEX_CLASS_PREFIX = "com.datastax.bdp.";
 
     /**
      * All registered indexes.
@@ -964,6 +968,16 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return indexes.get(indexName);
     }
 
+    /** The text of the refusal to load a DSE-only index outside the DSE 6 compatibility mode (the runbook quotes it). */
+    @VisibleForTesting
+    static String dseOnlyIndexRefusal(ColumnFamilyStore baseCfs, IndexMetadata indexDef, String className)
+    {
+        return "internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
+               baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "); drop it while in DSE_6 mode " +
+               "first (once every node runs this software, with -D" + CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
+               "=true), or start with -D" + INDEX_UNKNOWN_IGNORE.getKey() + "=true to load it as a no-op index";
+    }
+
     @Nullable
     private Index createInstance(IndexMetadata indexDef)
     {
@@ -997,8 +1011,15 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                     {
                         // a DataStax Enterprise index type (Solr, …) left in the schema by the product being upgraded from
                         logger.warn("Cannot find index type {} of index {}; running in internode_compatibility_mode DSE_6, " +
-                                    "so it is loaded as a no-op index (drop it once the upgrade is complete)", className, indexDef.name);
+                                    "so it is loaded as a no-op index (drop it before switching internode_compatibility_mode back to NONE; " +
+                                    "a node in NONE mode refuses to load it)", className, indexDef.name);
                         indexClass = NoopIndex.class;
+                    }
+                    else if (className.startsWith(DSE_INDEX_CLASS_PREFIX))
+                    {
+                        // a DataStax Enterprise index type left in the schema by an in-place upgrade: without the DSE 6
+                        // compatibility mode the schema cannot load; say what to do instead of "Unable to find Index class"
+                        throw new ConfigurationException(dseOnlyIndexRefusal(baseCfs, indexDef, className), e);
                     }
                     else
                     {

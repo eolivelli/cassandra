@@ -1,0 +1,534 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.gms;
+
+import java.io.IOException;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.io.IVersionedSerializer;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DsePeers;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
+
+import static org.apache.cassandra.config.CassandraRelevantProperties.GOSSIP_DISABLE_THREAD_VALIDATION;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The gossip states exchanged at the pre-4.0 dialect use DSE's application-state ordinals only with the peers identified
+ * as DSE 6 nodes ({@link DsePeers}): HCD 1.2 at version 11 exchanges the 4.0 line's ordinals, and so does this node with
+ * it. The identification by handshake is covered by {@code DseHandshakeTest}.
+ */
+public class DsePeerGossipTest
+{
+    private static final int DIALECT = DseCompat.DSE_DIALECT;
+    private static final List<Token> TOKENS = Collections.singletonList(Murmur3Partitioner.instance.getToken(ByteBufferUtil.bytes("k")));
+
+    // DSE's ordinals (A14 Q14.01) that differ from this software's
+    private static final int DSE_NATIVE_TRANSPORT_PORT = 15;
+    private static final int DSE_STORAGE_PORT = 17;
+
+    // the pre-4.0 layout carries no port: endpoints are read back with the default storage port, known once the
+    // configuration is loaded
+    private static InetAddressAndPort dsePeer;
+    private static InetAddressAndPort hcdPeer;
+    private static InetAddressAndPort relayed;
+    private static InetAddressAndPort subject;
+
+    private InternodeCompatibilityMode modeBefore;
+
+    private static InetAddressAndPort address(String address)
+    {
+        try
+        {
+            return InetAddressAndPort.getByAddress(InetAddressAndPort.getByName(address).getAddress());
+        }
+        catch (Exception e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
+    @BeforeClass
+    public static void startup()
+    {
+        DatabaseDescriptor.daemonInitialization();
+        dsePeer = address("127.0.0.211");
+        hcdPeer = address("127.0.0.212");
+        relayed = address("127.0.0.213");
+        subject = address("127.0.0.214");
+        // the gossiper checks that state changes run on the gossip stage; the property is read when the class initialises
+        try (WithProperties properties = new WithProperties().set(GOSSIP_DISABLE_THREAD_VALIDATION, true))
+        {
+            Gossiper.instance.getClass();
+        }
+    }
+
+    @Before
+    public void dse6()
+    {
+        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        DsePeers.reset();
+    }
+
+    @After
+    public void restore()
+    {
+        DsePeers.reset();
+        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+    }
+
+    /** The state this node gossips about an endpoint of this software. */
+    private static EndpointState ourState() throws Exception
+    {
+        VersionedValue.VersionedValueFactory factory = new VersionedValue.VersionedValueFactory(Murmur3Partitioner.instance);
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.STATUS_WITH_PORT, factory.normal(TOKENS));
+        states.put(ApplicationState.NATIVE_ADDRESS_AND_PORT, factory.nativeaddressAndPort(InetAddressAndPort.getByName("10.0.0.5:9042")));
+        states.put(ApplicationState.INTERNAL_ADDRESS_AND_PORT, factory.internalAddressAndPort(InetAddressAndPort.getByName("10.0.0.5:7000")));
+        states.put(ApplicationState.SSTABLE_VERSIONS, VersionedValue.unsafeMakeVersionedValue("bti-da", 4));
+        states.put(ApplicationState.NET_VERSION, factory.networkVersion());
+        states.put(ApplicationState.DC, factory.datacenter("dc1"));
+        states.put(ApplicationState.RELEASE_VERSION, factory.releaseVersion("5.0.7.0-abc1234def"));
+        return new EndpointState(new HeartBeatState(7, 8), states);
+    }
+
+    /**
+     * {@link #ourState()} by ordinal as a peer at the dialect that is not a DSE node reads it: this software's ordinals,
+     * only the release version without the suffix a 3.x parser rejects, as before.
+     */
+    private static Map<Integer, String> oursAtTheDialect() throws Exception
+    {
+        Map<Integer, String> values = byOrdinal(ourState());
+        values.put(ApplicationState.RELEASE_VERSION.ordinal(), "5.0.7.0");
+        return values;
+    }
+
+    /** A state as its sender wrote it: {@code ordinal, value} pairs keyed by the constants of this software with those ordinals. */
+    private static EndpointState raw(Object... ordinalsAndValues)
+    {
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        for (int i = 0; i < ordinalsAndValues.length; i += 2)
+            states.put(ApplicationState.values()[(Integer) ordinalsAndValues[i]], VersionedValue.unsafeMakeVersionedValue((String) ordinalsAndValues[i + 1], 1));
+        return new EndpointState(new HeartBeatState(5, 6), states);
+    }
+
+    private static Map<Integer, String> byOrdinal(EndpointState state)
+    {
+        Map<Integer, String> values = new HashMap<>();
+        for (Map.Entry<ApplicationState, VersionedValue> e : state.states())
+            values.put(e.getKey().ordinal(), e.getValue().value);
+        return values;
+    }
+
+    private static <T> byte[] write(IVersionedSerializer<T> serializer, T message, int version) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            serializer.serialize(message, out, version);
+            assertThat((long) out.getLength()).as("serialized size").isEqualTo(serializer.serializedSize(message, version));
+            return out.toByteArray();
+        }
+    }
+
+    private static <T> T read(IVersionedSerializer<T> serializer, byte[] bytes, int version) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(bytes))
+        {
+            return serializer.deserialize(in, version);
+        }
+    }
+
+    /** The state of {@link #subject} as the recipient of an ack and of an ack2 reads it, by the ordinals on the wire. */
+    private static List<Map<Integer, String>> sentTo(InetAddressAndPort recipient, int version) throws Exception
+    {
+        return sentTo(recipient, version, () -> {});
+    }
+
+    /** As {@link #sentTo(InetAddressAndPort, int)}; {@code before} runs before each of the two messages is written. */
+    private static List<Map<Integer, String>> sentTo(InetAddressAndPort recipient, int version, Runnable before) throws Exception
+    {
+        Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(subject, ourState());
+        before.run();
+        GossipDigestAck ack = new GossipDigestAck(Collections.emptyList(), states, recipient);
+        GossipDigestAck ackRead = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, ack, version), version);
+        before.run();
+        GossipDigestAck2 ack2 = new GossipDigestAck2(states, recipient);
+        GossipDigestAck2 ack2Read = read(GossipDigestAck2.serializer, write(GossipDigestAck2.serializer, ack2, version), version);
+        return List.of(byOrdinal(ackRead.epStateMap.get(subject)), byOrdinal(ack2Read.epStateMap.get(subject)));
+    }
+
+    @Test
+    public void statesSentToADsePeerHaveDseOrdinalsAndToAnotherPeerAtTheDialectOurs() throws Exception
+    {
+        DsePeers.identify(dsePeer, "test");
+        Map<Integer, String> ours = byOrdinal(ourState());
+
+        for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT))
+        {
+            assertThat(sent).containsEntry(ApplicationState.STATUS.ordinal(), "NORMAL," + TOKENS.get(0))
+                            .containsEntry(ApplicationState.RPC_ADDRESS.ordinal(), "10.0.0.5")
+                            .containsEntry(DSE_NATIVE_TRANSPORT_PORT, "9042")
+                            .containsEntry(ApplicationState.INTERNAL_IP.ordinal(), "10.0.0.5")
+                            .containsEntry(DSE_STORAGE_PORT, "7000")
+                            .containsEntry(ApplicationState.NET_VERSION.ordinal(), "12")
+                            .containsEntry(ApplicationState.DC.ordinal(), "dc1")
+                            .containsEntry(ApplicationState.RELEASE_VERSION.ordinal(), "5.0.7.0")
+                            .hasSize(8);
+        }
+        // HCD 1.2 at the dialect, never identified: the states with this software's ordinals
+        for (Map<Integer, String> sent : sentTo(hcdPeer, DIALECT))
+            assertThat(sent).isEqualTo(oursAtTheDialect());
+        // at 4.0 and later the states go as they are, even to an identified DSE peer
+        for (Map<Integer, String> sent : sentTo(dsePeer, MessagingService.current_version))
+            assertThat(sent).isEqualTo(ours);
+    }
+
+    @Test
+    public void theOrdinalsOfAMessageAreDecidedOnceSoItsSizeAndBytesAgree() throws Exception
+    {
+        Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(subject, ourState());
+
+        // sized for an identified DSE peer, then written after the record is gone: DSE's ordinals, the size matches
+        DsePeers.identify(dsePeer, "test");
+        GossipDigestAck2 toDse = new GossipDigestAck2(states, dsePeer);
+        long size = GossipDigestAck2.serializer.serializedSize(toDse, DIALECT);
+        DsePeers.reset();
+        byte[] bytes;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            GossipDigestAck2.serializer.serialize(toDse, out, DIALECT);
+            bytes = out.toByteArray();
+        }
+        assertThat((long) bytes.length).isEqualTo(size);
+        assertThat(byOrdinal(read(GossipDigestAck2.serializer, bytes, DIALECT).epStateMap.get(subject))).containsEntry(DSE_STORAGE_PORT, "7000");
+
+        // sized before the peer is identified: this software's ordinals, also once it is
+        GossipDigestAck2 beforeIdentification = new GossipDigestAck2(states, dsePeer);
+        size = GossipDigestAck2.serializer.serializedSize(beforeIdentification, DIALECT);
+        DsePeers.identify(dsePeer, "test");
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            GossipDigestAck2.serializer.serialize(beforeIdentification, out, DIALECT);
+            bytes = out.toByteArray();
+        }
+        assertThat((long) bytes.length).isEqualTo(size);
+        assertThat(byOrdinal(read(GossipDigestAck2.serializer, bytes, DIALECT).epStateMap.get(subject))).isEqualTo(oursAtTheDialect());
+    }
+
+    /** An ack carrying {@code states}, as its sender writes it at the dialect, read back: not translated yet. */
+    private static GossipDigestAck receivedAck(Map<InetAddressAndPort, EndpointState> states) throws IOException
+    {
+        // written without a recipient: the states go on the wire with the ordinals they are keyed by, as the sender wrote them
+        GossipDigestAck ack = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, new GossipDigestAck(Collections.emptyList(), states), DIALECT), DIALECT);
+        assertThat(ack.readInDialect).isTrue();
+        return ack;
+    }
+
+    /** As {@link #receivedAck}, for an ack2. */
+    private static GossipDigestAck2 receivedAck2(Map<InetAddressAndPort, EndpointState> states) throws IOException
+    {
+        GossipDigestAck2 ack2 = read(GossipDigestAck2.serializer, write(GossipDigestAck2.serializer, new GossipDigestAck2(states), DIALECT), DIALECT);
+        assertThat(ack2.readInDialect).isTrue();
+        return ack2;
+    }
+
+    /**
+     * The states of an ack and of an ack2 carrying {@code states} from {@code sender}, translated as their verb handlers
+     * do; {@code before} runs before each of the two translations (to reset what the other one identified).
+     */
+    private static List<Map<InetAddressAndPort, EndpointState>> receivedFrom(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> states,
+                                                                             Runnable before) throws IOException
+    {
+        GossipDigestAck ack = receivedAck(states);
+        GossipDigestAck2 ack2 = receivedAck2(states);
+        before.run();
+        Map<InetAddressAndPort, EndpointState> fromAck = ack.getEndpointStateMap(sender);
+        before.run();
+        Map<InetAddressAndPort, EndpointState> fromAck2 = ack2.getEndpointStateMap(sender);
+        return List.of(fromAck, fromAck2);
+    }
+
+    private static List<Map<InetAddressAndPort, EndpointState>> receivedFrom(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> states) throws IOException
+    {
+        return receivedFrom(sender, states, () -> {});
+    }
+
+    private static void assertTranslatedFromDse(Map<InetAddressAndPort, EndpointState> received)
+    {
+        assertThat(received.get(relayed).getApplicationState(DseGossipStates.STORAGE_PORT_SLOT).value).isEqualTo("7000");
+        assertThat(received.get(relayed).getApplicationState(ApplicationState.STATUS_WITH_PORT)).isNull();
+    }
+
+    @Test
+    public void statesReceivedFromADsePeerAreTranslatedAndFromAnotherPeerAtTheDialectNot() throws Exception
+    {
+        // a DSE node sends its own state, with its NET_VERSION, and relays another one: identified by each message itself
+        Map<InetAddressAndPort, EndpointState> fromDse = new HashMap<>();
+        fromDse.put(dsePeer, raw(ApplicationState.NET_VERSION.ordinal(), "1536",
+                                 ApplicationState.RPC_ADDRESS.ordinal(), "10.0.0.8",
+                                 DSE_NATIVE_TRANSPORT_PORT, "9042"));
+        fromDse.put(relayed, raw(DSE_STORAGE_PORT, "7000"));
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, fromDse, DsePeers::reset))
+        {
+            assertThat(DsePeers.isDse(dsePeer)).isTrue();
+            assertThat(received.get(dsePeer).getApplicationState(DseGossipStates.NATIVE_TRANSPORT_PORT_SLOT).value).isEqualTo("9042");
+            assertThat(received.get(dsePeer).getApplicationState(ApplicationState.INTERNAL_ADDRESS_AND_PORT)).isNull();
+            assertThat(received.get(dsePeer).getApplicationState(ApplicationState.RPC_ADDRESS).value).isEqualTo("10.0.0.8");
+            assertTranslatedFromDse(received);
+        }
+
+        // HCD 1.2 at the dialect sends its 4.0 ordinals: kept as they are, and it is not identified
+        EndpointState hcd = raw(ApplicationState.NET_VERSION.ordinal(), "11",
+                                ApplicationState.STATUS_WITH_PORT.ordinal(), "NORMAL," + TOKENS.get(0),
+                                ApplicationState.INTERNAL_ADDRESS_AND_PORT.ordinal(), "10.0.0.9:7000");
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(hcdPeer, Collections.singletonMap(hcdPeer, hcd)))
+        {
+            assertThat(DsePeers.isDse(hcdPeer)).isFalse();
+            assertThat(byOrdinal(received.get(hcdPeer))).isEqualTo(byOrdinal(hcd));
+        }
+
+        // at 4.0 and later nothing is translated, whoever the sender is
+        GossipDigestAck2 at40 = read(GossipDigestAck2.serializer, write(GossipDigestAck2.serializer, new GossipDigestAck2(fromDse), MessagingService.current_version),
+                                     MessagingService.current_version);
+        assertThat(at40.readInDialect).isFalse();
+        assertThat(byOrdinal(at40.getEndpointStateMap(dsePeer).get(relayed))).containsEntry(DSE_STORAGE_PORT, "7000");
+    }
+
+    @Test
+    public void identificationSurvivesMessagesWithoutTheSendersStateUntilGossipSaysOtherwise() throws Exception
+    {
+        // identified by a handshake: a later message relaying another endpoint only is still translated
+        DsePeers.identify(dsePeer, "test");
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, Collections.singletonMap(relayed, raw(DSE_STORAGE_PORT, "7000"))))
+            assertTranslatedFromDse(received);
+
+        // the node was upgraded to this software and gossips 12: not a DSE node any more, its message is not translated
+        Map<InetAddressAndPort, EndpointState> upgraded = new HashMap<>();
+        upgraded.put(dsePeer, raw(ApplicationState.NET_VERSION.ordinal(), "12"));
+        upgraded.put(relayed, raw(ApplicationState.STATUS_WITH_PORT.ordinal(), "NORMAL," + TOKENS.get(0)));
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, upgraded))
+        {
+            assertThat(DsePeers.isDse(dsePeer)).isFalse();
+            assertThat(received.get(relayed).getApplicationState(ApplicationState.STATUS_WITH_PORT).value).isEqualTo("NORMAL," + TOKENS.get(0));
+        }
+    }
+
+    /** Stores {@code state} for {@code endpoint} as the gossiper keeps a state relayed by another node, without its side effects. */
+    private static void storedInGossip(InetAddressAndPort endpoint, EndpointState state)
+    {
+        Gossiper.instance.endpointStateMap.put(endpoint, state);
+    }
+
+    /** The stored state of a DSE node that is not a ring member: its NET_VERSION only. */
+    private static EndpointState dseNodeState(String netVersion)
+    {
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue(netVersion, 2));
+        return new EndpointState(new HeartBeatState((int) FBUtilities.now().getEpochSecond(), 3), states);
+    }
+
+    /**
+     * A DSE node first heard of through another node, whose state this node stores (and whose NET_VERSION the storage
+     * service did not look at: it is not subscribed to gossip here, as for a node that is not a ring member), is
+     * identified by that stored NET_VERSION the first time gossip is exchanged with it: a message it sends without its
+     * own state is translated, and a message sent to it has DSE's ordinals.
+     */
+    @Test
+    public void anEndpointWhoseStoredStateHasADseNetVersionIsIdentifiedWhenGossipIsExchanged() throws Exception
+    {
+        try
+        {
+            storedInGossip(dsePeer, dseNodeState("1536"));
+            assertThat(DsePeers.isDse(dsePeer)).isFalse();
+            for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, Collections.singletonMap(relayed, raw(DSE_STORAGE_PORT, "7000")), DsePeers::reset))
+            {
+                assertThat(DsePeers.isDse(dsePeer)).isTrue();
+                assertTranslatedFromDse(received);
+            }
+
+            for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT, DsePeers::reset))
+                assertThat(sent).containsEntry(DSE_STORAGE_PORT, "7000").containsEntry(ApplicationState.STATUS.ordinal(), "NORMAL," + TOKENS.get(0));
+            assertThat(DsePeers.isDse(dsePeer)).isTrue();
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(dsePeer);
+        }
+    }
+
+    /**
+     * A stored NET_VERSION below 256 does not clear an identification by handshake: it may be the one of the node's
+     * previous life (a node of this software rolled back to DSE on the same address). Only a NET_VERSION the node
+     * gossips again clears it.
+     */
+    @Test
+    public void aStoredNetVersionNeverClearsAnIdentification() throws Exception
+    {
+        try
+        {
+            storedInGossip(dsePeer, dseNodeState("12"));
+            DsePeers.identify(dsePeer, "DSE-flagged first handshake message");
+            for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, Collections.singletonMap(relayed, raw(DSE_STORAGE_PORT, "7000"))))
+                assertTranslatedFromDse(received);
+            for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT))
+                assertThat(sent).containsEntry(DSE_STORAGE_PORT, "7000");
+            assertThat(DsePeers.isDse(dsePeer)).isTrue();
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(dsePeer);
+        }
+    }
+
+    /**
+     * From a sender not identified as a DSE node, the state of an endpoint with a bare number at any of the ordinals 15
+     * to 20 is a DSE node's (ports, JMX port, schema compatibility version): it is left out whole, never stored in this
+     * software's address, status, sstable versions, disk usage or index status.
+     */
+    @Test
+    public void dseStatesFromAnUnidentifiedSenderAreLeftOut() throws Exception
+    {
+        Object[][] dseValues = { { DSE_NATIVE_TRANSPORT_PORT, "9042" }, { 16, "9142" }, { DSE_STORAGE_PORT, "7000" },
+                                 { 18, "7001" }, { 19, "7199" }, { 20, "2" } };
+        for (Object[] dseValue : dseValues)
+        {
+            Map<InetAddressAndPort, EndpointState> states = new HashMap<>();
+            states.put(relayed, raw(dseValue[0], dseValue[1], ApplicationState.DC.ordinal(), "dc1"));
+            states.put(subject, raw(ApplicationState.DC.ordinal(), "dc2"));
+            for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(hcdPeer, states))
+            {
+                assertThat(DsePeers.isDse(hcdPeer)).isFalse();
+                assertThat(received).as("ordinal " + dseValue[0]).containsOnlyKeys(subject);
+            }
+            // the sender's own state, without its NET_VERSION: a DSE node not identified yet, left out as well
+            Map<InetAddressAndPort, EndpointState> own = new HashMap<>();
+            own.put(dsePeer, raw(dseValue[0], dseValue[1], ApplicationState.DC.ordinal(), "dc1"));
+            own.put(subject, raw(ApplicationState.DC.ordinal(), "dc2"));
+            for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, own))
+            {
+                assertThat(DsePeers.isDse(dsePeer)).isFalse();
+                assertThat(received).as("own state, ordinal " + dseValue[0]).containsOnlyKeys(subject);
+            }
+        }
+        // real addresses, statuses, sstable versions, disk usage and index status are kept
+        EndpointState hcd = raw(ApplicationState.INTERNAL_ADDRESS_AND_PORT.ordinal(), "10.0.0.9:7000",
+                                ApplicationState.NATIVE_ADDRESS_AND_PORT.ordinal(), "10.0.0.9:9042",
+                                ApplicationState.STATUS_WITH_PORT.ordinal(), "NORMAL," + TOKENS.get(0),
+                                ApplicationState.SSTABLE_VERSIONS.ordinal(), "big-nb",
+                                ApplicationState.DISK_USAGE.ordinal(), "SPACIOUS",
+                                ApplicationState.INDEX_STATUS.ordinal(), "{}");
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(hcdPeer, Collections.singletonMap(relayed, hcd)))
+            assertThat(byOrdinal(received.get(relayed))).isEqualTo(byOrdinal(hcd));
+    }
+
+    private static void gossipedNetVersion(InetAddressAndPort endpoint, String netVersion)
+    {
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue(netVersion, 1));
+        EndpointState state = new EndpointState(new HeartBeatState(5, 6), states);
+        state.markDead(); // onRestart would otherwise first treat the peer as one that went down
+        StorageService.instance.onRestart(endpoint, state);
+    }
+
+    @Test
+    public void aNetVersionAppliedByTheStorageServiceIdentifiesTheEndpoint()
+    {
+        try
+        {
+            // the state of a DSE node relayed by any peer, before any handshake with it
+            gossipedNetVersion(relayed, "1536");
+            assertThat(DsePeers.isDse(relayed)).isTrue();
+            assertThat(MessagingService.instance().versions.getRaw(relayed)).isEqualTo(DIALECT);
+            // the same node upgraded in place gossips 12, and HCD 1.2 at the dialect 11: neither is a DSE node
+            gossipedNetVersion(relayed, "12");
+            assertThat(DsePeers.isDse(relayed)).isFalse();
+            gossipedNetVersion(relayed, "1280");
+            assertThat(DsePeers.isDse(relayed)).isTrue();
+            gossipedNetVersion(relayed, "11");
+            assertThat(DsePeers.isDse(relayed)).isFalse();
+            // a value that is not a number says nothing
+            gossipedNetVersion(relayed, "1536");
+            gossipedNetVersion(relayed, "6.9.26");
+            assertThat(DsePeers.isDse(relayed)).isTrue();
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(relayed);
+        }
+    }
+
+    @Test
+    public void identificationIsForgottenWhenTheEndpointIsRemovedOrEvicted()
+    {
+        DsePeers.identify(dsePeer, "test");
+        DsePeers.identify(hcdPeer, "test");
+        try
+        {
+            Gossiper.instance.removeEndpoint(dsePeer);
+            assertThat(DsePeers.isDse(dsePeer)).isFalse();
+            assertThat(DsePeers.isDse(hcdPeer)).isTrue();
+
+            Gossiper.instance.evictFromMembership(hcdPeer);
+            assertThat(DsePeers.isDse(hcdPeer)).isFalse();
+        }
+        finally
+        {
+            // out of quarantine, for the other tests of the JVM
+            Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
+            Gossiper.instance.unsafeAnnulEndpoint(hcdPeer);
+        }
+    }
+
+    @Test
+    public void nothingIsIdentifiedOrTranslatedWithTheModeOff() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DsePeers.identify(dsePeer, "test");
+        DsePeers.fromGossipedNetVersion(relayed, "1536");
+        // the recipient of a message is not even recorded, and nothing read at a pre-4.0 version is marked for translation
+        assertThat(new GossipDigestAck2(Collections.emptyMap(), dsePeer).recipient).isNull();
+        assertThat(new GossipDigestAck(Collections.emptyList(), Collections.emptyMap(), dsePeer).recipient).isNull();
+        assertThat(GossipDigestAck2.received(Collections.emptyMap(), DIALECT).readInDialect).isFalse();
+        assertThat(GossipDigestAck.received(Collections.emptyList(), Collections.emptyMap(), DIALECT).readInDialect).isFalse();
+
+        // nothing was recorded either: back in DSE_6 mode, neither peer is identified
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThat(DsePeers.isDse(dsePeer)).isFalse();
+        assertThat(DsePeers.isDse(relayed)).isFalse();
+    }
+}

@@ -22,13 +22,21 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -79,12 +87,180 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                   Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
                                                                          IndexTarget.TARGET_OPTION_NAME, "c"));
 
+        // without the mode a DSE index class is refused with the runbook's text (stage 9), any other missing class as before
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
-        .hasMessageContaining("Unable to find Index class");
+        .hasMessageContaining("internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
+                              KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex); " +
+                              "drop it while in DSE_6 mode first (once every node runs this software, with " +
+                              "-Dcassandra.internode_compatibility_mode.allow_ddl=true), or start with " +
+                              "-Dcassandra.index.unknown_custom_class.ignore=true to load it as a no-op index");
+        IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index",
+                                                                 IndexMetadata.Kind.CUSTOM,
+                                                                 Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.example.MissingIndex",
+                                                                        IndexTarget.TARGET_OPTION_NAME, "c"));
+        assertThatThrownBy(() -> cfs.indexManager.addIndex(foreign, true))
+        .hasMessageContaining("Unable to find Index class")
+        .hasMessageNotContaining("DSE-only");
 
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        cfs.indexManager.addIndex(solrLike, true);
-        assertThat(cfs.indexManager.getIndexByName("dse_solr_index")).isInstanceOf(NoopIndex.class);
+        withLogAppender(SecondaryIndexManager.class, managerLog -> withLogAppender(NoopIndex.class, noopLog -> {
+            cfs.indexManager.addIndex(solrLike, true);
+            // one warning, from the manager; the no-op index does not repeat it (and never logs at ERROR in this mode)
+            assertThat(managerLog.list.stream().filter(e -> e.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage))
+            .containsExactly("Cannot find index type com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex of index dse_solr_index; running in " +
+                             "internode_compatibility_mode DSE_6, so it is loaded as a no-op index (drop it before switching " +
+                             "internode_compatibility_mode back to NONE; a node in NONE mode refuses to load it)");
+            assertThat(managerLog.list).noneMatch(e -> e.getLevel() == Level.ERROR);
+            assertThat(noopLog.list).isEmpty();
+        }));
+        Index noop = cfs.indexManager.getIndexByName("dse_solr_index");
+        assertThat(noop).isInstanceOf(NoopIndex.class);
+        assertThat(((NoopIndex) noop).getUnsupportedMessage())
+        .isEqualTo("Custom index " + KEYSPACE + ".dse_solr_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column c " +
+                   "is not supported by this software. The DSE 6 compatibility mode (internode_compatibility_mode: DSE_6) is enabled " +
+                   "so using a noop index that will ignore writes and won't be queryable. Please drop this index before switching " +
+                   "internode_compatibility_mode back to NONE and/or use a Storage Attached Index (SAI) instead.");
+    }
+
+    @Test
+    public void searchIndexOnTheSolrQueryPseudoColumnLoadsAsNoopInDse6Mode() throws Throwable
+    {
+        // DSE search indexes target solr_query, which is not a column of the table
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        IndexMetadata search = IndexMetadata.fromSchemaMetadata("t_solr_query_index",
+                                                                IndexMetadata.Kind.CUSTOM,
+                                                                Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                       IndexTarget.TARGET_OPTION_NAME, "solr_query"));
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        cfs.indexManager.addIndex(search, true);
+        Index noop = cfs.indexManager.getIndexByName("t_solr_query_index");
+        assertThat(noop).isInstanceOf(NoopIndex.class);
+        assertThat(((NoopIndex) noop).getUnsupportedMessage())
+        .startsWith("Custom index " + KEYSPACE + ".t_solr_query_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column solr_query " +
+                    "is not supported by this software.");
+        assertThat(noop.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("v", false)))).isFalse();
+        execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
+        assertRows(execute("SELECT v FROM %s WHERE k = 1"), row("one"));
+
+        // an index with no target at all loads too
+        IndexMetadata noTarget = IndexMetadata.fromSchemaMetadata("dse_no_target_index",
+                                                                  IndexMetadata.Kind.CUSTOM,
+                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex"));
+        cfs.indexManager.addIndex(noTarget, true);
+        Index noTargetNoop = cfs.indexManager.getIndexByName("dse_no_target_index");
+        assertThat(noTargetNoop).isInstanceOf(NoopIndex.class);
+        assertThat(((NoopIndex) noTargetNoop).getUnsupportedMessage())
+        .startsWith("Custom index " + KEYSPACE + ".dse_no_target_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column (no target) " +
+                    "is not supported by this software.");
+        assertThat(noTargetNoop.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("v", false)))).isFalse();
+    }
+
+    @Test
+    public void ignorePropertyWinsOverDse6Mode() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        IndexMetadata solrLike = IndexMetadata.fromSchemaMetadata("dse_solr_index",
+                                                                  IndexMetadata.Kind.CUSTOM,
+                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                         IndexTarget.TARGET_OPTION_NAME, "c"));
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE, true))
+        {
+            withLogAppender(SecondaryIndexManager.class, managerLog -> withLogAppender(NoopIndex.class, noopLog -> {
+                cfs.indexManager.addIndex(solrLike, true);
+                // as without the DSE 6 mode: two errors that name the property
+                assertThat(managerLog.list).noneMatch(e -> e.getFormattedMessage().contains("DSE_6"));
+                assertThat(managerLog.list).anyMatch(e -> e.getLevel() == Level.ERROR &&
+                                                          e.getFormattedMessage().contains("'" + CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() + "' is true so creating noop index dse_solr_index"));
+                assertThat(noopLog.list).hasSize(1);
+                assertThat(noopLog.list.get(0).getLevel()).isEqualTo(Level.ERROR);
+            }));
+            Index noop = cfs.indexManager.getIndexByName("dse_solr_index");
+            assertThat(((NoopIndex) noop).getUnsupportedMessage())
+            .isEqualTo("Custom index " + KEYSPACE + ".dse_solr_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column c " +
+                       "is not supported anymore. " + CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() + " is enabled so using an noop " +
+                       "index that will ignore writes and won't be queryable. Please drop this index and/or use a Storage Attached Index (SAI) instead.");
+
+            // a search index on the solr_query pseudo-column still loads: the lenient target parsing follows the mode alone
+            IndexMetadata search = IndexMetadata.fromSchemaMetadata("t_solr_query_index",
+                                                                    IndexMetadata.Kind.CUSTOM,
+                                                                    Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                           IndexTarget.TARGET_OPTION_NAME, "solr_query"));
+            cfs.indexManager.addIndex(search, true);
+            Index searchNoop = cfs.indexManager.getIndexByName("t_solr_query_index");
+            assertThat(((NoopIndex) searchNoop).getUnsupportedMessage())
+            .startsWith("Custom index " + KEYSPACE + ".t_solr_query_index of type 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex' on column solr_query " +
+                        "is not supported anymore. " + CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getKey() + " is enabled");
+        }
+    }
+
+    @Test
+    public void tableWithUnknownIndexClassCanBeAlteredInDse6Mode() throws Throwable
+    {
+        // the schema freeze of DSE_6 (stage 9) is lifted by its property here: the point is what the no-op index allows
+        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            alterTableWithUnknownIndexClass();
+        }
+    }
+
+    private void alterTableWithUnknownIndexClass() throws Throwable
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        // the schema as loaded from a DSE node: the table carries a Solr index, loaded as a no-op index
+        TableMetadata current = currentTableMetadata();
+        IndexMetadata solr = IndexMetadata.fromSchemaMetadata("dse_solr_index",
+                                                              IndexMetadata.Kind.CUSTOM,
+                                                              Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                     IndexTarget.TARGET_OPTION_NAME, "v"));
+        IndexMetadata search = IndexMetadata.fromSchemaMetadata("t_solr_query_index",
+                                                                IndexMetadata.Kind.CUSTOM,
+                                                                Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex",
+                                                                       IndexTarget.TARGET_OPTION_NAME, "solr_query"));
+        TableMetadata withSolr = current.unbuild().indexes(current.indexes.with(solr).with(search)).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata ksm = schema.getNullable(KEYSPACE);
+            return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(withSolr)));
+        });
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("dse_solr_index")).isInstanceOf(NoopIndex.class);
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("t_solr_query_index")).isInstanceOf(NoopIndex.class);
+
+        // NONE mode, as before: the table cannot be altered while the unknown index is in its schema
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        assertThatThrownBy(() -> execute("ALTER TABLE %s ADD d int"))
+        .hasMessageContaining("Unable to find custom indexer class 'com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex'");
+
+        // with the ignore property the index validates as it loads (as a no-op index)
+        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE, true))
+        {
+            execute("ALTER TABLE %s ADD d int");
+        }
+
+        // DSE_6 mode: altering the table works, the index stays a no-op index
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        execute("ALTER TABLE %s ADD e int");
+        execute("INSERT INTO %s (k, v, d, e) VALUES (1, 'one', 2, 3)");
+        assertRows(execute("SELECT k, v, d, e FROM %s"), row(1, "one", 2, 3));
+        assertThat(currentTableMetadata().indexes.get("dse_solr_index")).isPresent();
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("dse_solr_index")).isInstanceOf(NoopIndex.class);
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("t_solr_query_index")).isInstanceOf(NoopIndex.class);
+        // the search index depends on no column, so it does not block dropping one
+        execute("ALTER TABLE %s DROP e");
+
+        // but a new index must still name a class that exists
+        assertThatThrownBy(() -> execute("CREATE CUSTOM INDEX ON %s (d) USING 'com.example.NoSuchIndex'"))
+        .hasMessageContaining("Unable to find custom indexer class 'com.example.NoSuchIndex'");
+        assertThat(currentTableMetadata().indexes.size()).isEqualTo(2);
+
+        // and dropping them works
+        execute("DROP INDEX " + KEYSPACE + ".dse_solr_index");
+        execute("DROP INDEX " + KEYSPACE + ".t_solr_query_index");
+        assertThat(currentTableMetadata().indexes.isEmpty()).isTrue();
     }
 }

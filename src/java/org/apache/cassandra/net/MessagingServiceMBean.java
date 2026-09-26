@@ -21,6 +21,7 @@ package org.apache.cassandra.net;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -156,8 +157,33 @@ public interface MessagingServiceMBean
     /** The configured {@code storage_compatibility_mode}. */
     public String getStorageCompatibilityMode();
 
+    /** The selected sstable format and the version it writes, e.g. {@code bti-bb}. */
+    public String getSSTableFormatVersion();
+
     /** The raw messaging version recorded for every known peer, keyed by address with port. */
     public Map<String, Integer> getEndpointMessagingVersions();
+
+    /**
+     * In DSE 6 compatibility mode, the peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more),
+     * that is the DSE 6 nodes of the cluster, and the peers identified as DSE nodes by a handshake, keyed by address
+     * with port; the value names their release version, the gossiped {@code NET_VERSION}, when they gossip one their
+     * DSE version, and whether gossip with them uses DSE's ordinals. This node and the nodes that left the ring
+     * (decommissioned or removed, {@code DsePeers.hasLeftTheRing}) are not listed. Empty with the mode off.
+     */
+    public Map<String, String> getDsePeers();
+
+    /** The requests refused because of the DSE 6 compatibility mode, by reason (see {@code DseCompatRefusals}). */
+    public Map<String, Long> getDseCompatRefusals();
+
+    /** The peers on record as speaking the pre-4.0 dialect (DSE 6), address with port, as this node also persists them; empty outside {@code DSE_6}. */
+    public List<String> getDsePeersOnRecord();
+
+    /**
+     * The last check of the DSE access controls (RESTRICT, row-level grants) this node does not enforce, in
+     * {@code DSE_6} mode: one entry, from how the check was made ({@code a LOCAL_QUORUM read}, ..., or
+     * {@code not checked: <reason>}) to what it found; empty before the first check and outside {@code DSE_6}.
+     */
+    public Map<String, List<String>> getDseAccessControlCheck();
 
     void reloadSslCertificates() throws IOException;
 }

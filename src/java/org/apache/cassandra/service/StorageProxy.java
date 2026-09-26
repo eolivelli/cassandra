@@ -2233,6 +2233,9 @@ public class StorageProxy implements StorageProxyMBean
                                          QueryInfoTracker.ReadTracker readTracker)
     throws UnavailableException, IsBootstrappingException, ReadFailureException, ReadTimeoutException, InvalidRequestException
     {
+        for (SinglePartitionReadCommand command : group.queries)
+            DseReadGuard.checkReadCommand(command);
+
         ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(group.metadata().keyspace);
         ColumnFamilyStore cfs = Keyspace.openAndGetStore(group.metadata());
 
@@ -2734,6 +2737,8 @@ public class StorageProxy implements StorageProxyMBean
                                                   Dispatcher.RequestTime requestTime,
                                                   ClientState clientState)
     {
+        DseReadGuard.checkReadCommand(command);
+
         if (DatabaseDescriptor.getPartitionDenylistEnabled() && DatabaseDescriptor.getDenylistRangeReadsEnabled())
         {
             final int denylisted = partitionDenylist.getDeniedKeysInRangeCount(command.metadata().id, command.dataRange().keyRange());
@@ -3746,7 +3751,12 @@ public class StorageProxy implements StorageProxyMBean
     public void setPaxosVariant(String variant)
     {
         Preconditions.checkNotNull(variant);
-        Paxos.setPaxosVariant(Config.PaxosVariant.valueOf(variant));
+        Config.PaxosVariant newVariant = Config.PaxosVariant.valueOf(variant);
+        // DSE 6 only speaks Paxos v1: the DSE_6 mode accepts both v1 variants at startup and refuses any other, and so does
+        // a change at run time (counted and worded as the other upgrade guards; the check of Paxos.setPaxosVariant stays)
+        if (!DatabaseDescriptor.isPaxosV1Variant(newVariant))
+            DseUpgradeGuards.refuseWhileUpgrading("changing paxos_variant to " + newVariant);
+        Paxos.setPaxosVariant(newVariant);
     }
 
     @Override

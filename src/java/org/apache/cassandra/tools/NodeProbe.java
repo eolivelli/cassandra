@@ -1566,9 +1566,34 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getStorageCompatibilityMode();
     }
 
+    public String getSSTableFormatVersion()
+    {
+        return msProxy.getSSTableFormatVersion();
+    }
+
     public Map<String, Integer> getEndpointMessagingVersions()
     {
         return msProxy.getEndpointMessagingVersions();
+    }
+
+    public Map<String, String> getDsePeers()
+    {
+        return msProxy.getDsePeers();
+    }
+
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return msProxy.getDseCompatRefusals();
+    }
+
+    public List<String> getDsePeersOnRecord()
+    {
+        return msProxy.getDsePeersOnRecord();
+    }
+
+    public Map<String, List<String>> getDseAccessControlCheck()
+    {
+        return msProxy.getDseAccessControlCheck();
     }
 
     /** @deprecated See CASSANDRA-6719 */
