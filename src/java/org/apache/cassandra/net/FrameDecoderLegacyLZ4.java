@@ -62,6 +62,31 @@ class FrameDecoderLegacyLZ4 extends FrameDecoderLegacy
     }
 
     /**
+     * Takes the decompressed bytes of each LZ4 block that {@link LZ4Decoder} hands on, with one reference that we own
+     * from here on: {@link FrameDecoderLegacy#decode} always releases it. Once we have been discarded after a fatal
+     * error, the blocks still handed on are released unread: one read can carry several LZ4 blocks, and the LZ4
+     * decoder hands on the rest of them after the failure; decoding them would queue frames that nothing ever
+     * releases, and keep channelInactive from reaching the handlers after us.
+     */
+    @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws IOException
+    {
+        if (!(msg instanceof ShareableBytes))
+        {
+            super.channelRead(ctx, msg);
+            return;
+        }
+
+        ShareableBytes bytes = (ShareableBytes) msg;
+        if (isDiscarded())
+        {
+            bytes.release();
+            return;
+        }
+        channelRead(bytes);
+    }
+
+    /**
      * An implementation of LZ4 decoder, used for legacy (3.0, 3.11) connections.
      *
      * Netty's provided implementation - {@link Lz4FrameDecoder} couldn't be reused for
