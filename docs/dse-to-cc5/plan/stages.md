@@ -283,11 +283,27 @@ Tests:
   The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
 Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
 
+<<<<<<< ours
 Follow-up 8b (decision 2026-09-25, after stage 8): the DSE gossip-ordinal translation applies only to
 peers identified as DSE (DSE-flagged first handshake message, or a gossiped `NET_VERSION` of 256 or
 more), recorded per peer. Other peers at version 11, such as HCD 1.2 in the in-JVM harness, keep the
 4.0 ordinals, so the harness remains a stand-in for everything except DSE's gossip itself (lab M1).
 Done right after stage 7 is merged, before the stage 7 mixed-mode tests are merged forward.
+=======
+Status and deviations (stage 8 and follow-up 8b, merged on stage 7):
+* `compatstatus` lists the DSE peers from their gossiped `NET_VERSION`, not from the stored versions
+  (a stored 11 cannot tell a DSE node from HCD 1.2 at the dialect), and the peers identified by a handshake,
+  with the ordinals gossip uses with each.
+* The HCD-241 translation did not "already apply": it garbled DSE's port states. It is replaced by
+  `gms.DseGossipStates`, applied only to peers identified as DSE nodes (`net.DsePeers`: DSE-flagged or
+  12-requesting first handshake message, a DSE version in a handshake answer, a gossiped `NET_VERSION` of 256
+  or more); HCD 1.2 and any other peer at the dialect keep this software's ordinals (8b).
+* The in-JVM case "H(v11) node joins them" (`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes`) stays in the
+  tree, ignored: HCD 1.2 forced to version 11 refuses inbound pre-4.0 connections requesting 11, so a cluster of
+  HCD 1.2 nodes with gossip over real sockets never forms. The gate relies on lab milestone M1 instead, which
+  covers the mixed membership with real DSE nodes.
+* Lab milestone M1, the gate, is still pending.
+>>>>>>> theirs
 
 ### Stage 9 — Operational guards and the DDL freeze (3 days) — WP7 blocks, WP8 part 2
 
@@ -448,4 +464,18 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   response verb ids in the capture; GROUP BY and FETCH_ALL_STATICS reads; digest parity (read-repair counters
   under mixed QUORUM reads); DSE's log on our responses to its one-way HINT and SCHEMA_PUSH; paging across
   coordinators of the two products.
+* **Stage 10, rollback (supersedes "`rollback-node.yml` stays as written" in the stage 10 section):** in `DSE_6`
+  mode every DSE commit log segment (version 680) read at start is renamed `*.log.replayed` after its replay,
+  so it is never replayed again (a kept segment would resurrect purged deletions at every start). Stage 11
+  extends `rollback-node.yml` to delete `commitlog/*.log.replayed`, CC5 hints (`*-2.hints`, `*-2.crc32`,
+  `*-2-Statistics.hints`), `saved_caches/*`, `data/system/_paxos_repair_state/`,
+  `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp` and stage 9's
+  `dse-peers-seen`/`dse-peers-seen.tmp`; it keeps the `bb` sstables, DSE's own `*-v*.hints`,
+  `snapshots/upgrade-*`, `nodes/local` and `nodes/peers` (byte for byte) and `dse-upgrade-in-progress` while the
+  cluster is mixed. `drop-compat.yml` refuses while a DSE `*-v*.hints` file remains and deletes
+  `commitlog/*.log.replayed`. Deleting the set-aside DSE segments at rollback loses DSE's unflushed writes to
+  DSE-only tables: drain DSE before the switch. Lab M3 checks that imported truncation records suppress replay
+  and `system_auth` replay on a real node; M5 the system tables after a rollback.
+* **Lab, additional check:** HCD 1.2 and `main-5.0` number `DISK_USAGE`/`SSTABLE_VERSIONS` the other way round
+  (gossip ordinals 18/19), at every messaging version; check what DSE uses at those ordinals in the M1 capture.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
