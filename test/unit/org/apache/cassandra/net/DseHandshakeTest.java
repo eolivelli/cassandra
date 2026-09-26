@@ -113,6 +113,7 @@ public class DseHandshakeTest
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DsePeers.reset();
     }
 
     private static void dse6()
@@ -456,6 +457,62 @@ public class DseHandshakeTest
         finally
         {
             MessagingService.instance().versions.reset(dsePeer);
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A pre-4.0 handshake with our inbound side: the given first message, our answer, then the third message naming {@code peer}. */
+    private static void pre40HandshakeFrom(InetAddressAndPort endpoint, byte[] firstMessage, InetAddressAndPort peer) throws Exception
+    {
+        try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+        {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.write(firstMessage);
+            out.flush();
+            assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
+            out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, peer).encode()));
+            out.flush();
+            awaitKnown(peer);
+        }
+        MessagingService.instance().versions.reset(peer);
+    }
+
+    private static byte[] plainFirstMessage(int version)
+    {
+        return new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 };
+    }
+
+    /**
+     * The first message tells a DSE node from HCD 1.2 at the dialect, for the ordinals of gossip: DSE's flagged one and a
+     * pre-4.0 one requesting 12 (DSE once it knows our NET_VERSION) identify the peer, a plain one at 11 does not. A DSE
+     * node identified once stays identified when it reconnects with a plain message at 11, which it sends once it has
+     * stored 11 for us.
+     */
+    @Test
+    public void inboundFirstMessageIdentifiesDseNodes() throws Exception
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort flagged = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.81").getAddress());
+        InetAddressAndPort requesting12 = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.82").getAddress());
+        InetAddressAndPort hcd = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.83").getAddress());
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            pre40HandshakeFrom(endpoint, DseFixtures.handshakes(DseVersion.DSE_6_9_26).get(0).msg1, flagged);
+            pre40HandshakeFrom(endpoint, plainFirstMessage(VERSION_40), requesting12);
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), hcd);
+            assertThat(DsePeers.isDse(flagged)).isTrue();
+            assertThat(DsePeers.isDse(requesting12)).isTrue();
+            assertThat(DsePeers.isDse(hcd)).isFalse();
+
+            // the DSE node reconnects with a plain first message at 11
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), flagged);
+            assertThat(DsePeers.isDse(flagged)).isTrue();
+        }
+        finally
+        {
             inbound.close().await(1L, TimeUnit.SECONDS);
         }
     }
@@ -836,10 +893,29 @@ public class DseHandshakeTest
             assertThat(dse.firstMessages.get(1)).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS);
             assertThat(dse.answers.get(1)).isEqualTo(DseCompat.DSE_DIALECT);
             second.success().channel.close();
+            // the DSE version in the first answer identified the peer as a DSE node, for the ordinals of gossip
+            assertThat(DsePeers.isDse(settings.to)).isTrue();
             dse.thread.join(10_000);
             byte[] address = settings.from.getAddress().getAddress();
             assertThat(dse.thirdMessages).hasSize(1);
             assertThat(dse.thirdMessages.get(0)).containsExactly(concat(new byte[]{ 0, 0, 0, 11, 4 }, address));
+        }
+    }
+
+    /**
+     * A pre-4.0 peer that answers our 4.0-style first message with 11 (HCD 1.2 at the dialect) is retried at the dialect
+     * like DSE, but is not identified as a DSE node: gossip with it keeps this software's ordinals.
+     */
+    @Test
+    public void pre40AnswerWithoutADseVersionDoesNotIdentifyADseNode() throws Exception
+    {
+        dse6();
+        try (FakeDse hcd = new FakeDse(1, DseCompat.DSE_DIALECT))
+        {
+            Result<MessagingSuccess> result = connect(hcd.endpoint(), current_version).get(20, TimeUnit.SECONDS);
+            assertThat(result.outcome).isEqualTo(Result.Outcome.RETRY);
+            assertThat(result.retry().withMessagingVersion).isEqualTo(DseCompat.DSE_DIALECT);
+            assertThat(DsePeers.isDse(hcd.endpoint())).isFalse();
         }
     }
 

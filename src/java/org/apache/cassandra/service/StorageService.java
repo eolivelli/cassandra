@@ -179,6 +179,7 @@ import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.repair.RepairCoordinator;
@@ -2975,11 +2976,14 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         }
         if (DseCompat.enabled())
         {
+            // whether the peer is a DSE 6 node, which decides the ordinals of the gossip states exchanged with it
+            DsePeers.fromGossipedNetVersion(endpoint, version);
             // A DSE 6 peer gossips its own messaging version (256 or more); we speak the pre-4.0 dialect with it.
             int dialect = DseCompat.messagingVersionFromGossip(version);
             if (dialect != version)
             {
-                logger.info("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
+                // DsePeers logged the peer as a DSE node at INFO the first time
+                logger.debug("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
                 version = dialect;
             }
             // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake

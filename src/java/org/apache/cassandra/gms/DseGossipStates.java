@@ -19,6 +19,7 @@ package org.apache.cassandra.gms;
 import java.net.InetAddress;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +33,8 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DsePeers;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
@@ -60,9 +63,15 @@ import org.apache.cassandra.utils.NoSpamLogger;
  *       address-and-port state otherwise; {@code STATUS_WITH_PORT} becomes {@code STATUS} when the endpoint has no
  *       {@code STATUS}; states DSE does not know are not sent; no ordinal is written twice.</li>
  * </ul>
- * Only a connection at a pre-4.0 messaging version reaches the two translations of the serializer, and this software
- * opens one only in DSE 6 compatibility mode, with a DSE node. HCD 1.2 started at version 11 is not such a peer for
- * gossip: it exchanges its own 4.0 ordinals at version 11 without any translation.
+ * The two translations apply only to the gossip messages ({@code GossipDigestAck}, {@code GossipDigestAck2}) exchanged
+ * at a pre-4.0 messaging version, which this software speaks only in DSE 6 compatibility mode, with a peer identified as
+ * a DSE node ({@link DsePeers}, which documents how a peer is identified and what happens before it is). HCD 1.2 started
+ * at version 11 is not such a peer: it exchanges the 4.0 line's ordinals at version 11, as at 4.0 and later, and so does
+ * this node with it (as each side numbers them: HCD 1.2 has DISK_USAGE at 18 and SSTABLE_VERSIONS at 19, this software
+ * the other way round, at every version; a difference older than the DSE 6 compatibility mode). The
+ * serializer cannot tell the two apart, since it does not know the peer: a message to send is bound to its recipient
+ * ({@link Recipient}), and a received one is translated by its verb handler, which knows the sender
+ * ({@link #receivedFrom}).
  */
 final class DseGossipStates
 {
@@ -146,6 +155,142 @@ final class DseGossipStates
                 states.put(state.getKey(), value);
         }
         return states;
+    }
+
+    /**
+     * The endpoint states of a gossip message read at a pre-4.0 messaging version from {@code sender}, translated from
+     * DSE's ordinals when the sender is a DSE node, as they are otherwise. Before that the sender's {@code NET_VERSION},
+     * which has the same ordinal on both sides, is looked at ({@link #identify}): in its own state when the message
+     * carries it, so that the first message a DSE node sends with its full state is already translated, or else in the
+     * state this node stores for it.
+     * <p>
+     * From a sender that is not identified as a DSE node, the state of an endpoint with a bare number at any of the
+     * ordinals 15 to 20 is left out: this software never has a bare number there ({@code INTERNAL_ADDRESS_AND_PORT},
+     * {@code NATIVE_ADDRESS_AND_PORT}, {@code STATUS_WITH_PORT}, {@code SSTABLE_VERSIONS}, {@code DISK_USAGE},
+     * {@code INDEX_STATUS}), and neither has HCD 1.2, so it is the state of a DSE node (DSE's ports, JMX port and schema
+     * compatibility version) sent by a DSE node not identified yet, or relayed by a node that stored DSE's values at those
+     * ordinals (HCD 1.2 forced to version 11, which does not translate). Applied, those values would sit in this
+     * software's states until the DSE node restarts, since a value is not sent again once this node's digest covers it;
+     * left out, the endpoint's version does not move here, and the state is asked for again later.
+     */
+    static Map<InetAddressAndPort, EndpointState> receivedFrom(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> received)
+    {
+        identify(sender, received.get(sender));
+        if (DsePeers.isDse(sender))
+        {
+            Map<InetAddressAndPort, EndpointState> translated = new HashMap<>(received.size());
+            for (Map.Entry<InetAddressAndPort, EndpointState> e : received.entrySet())
+                translated.put(e.getKey(), fromDse(e.getValue()));
+            return translated;
+        }
+        Map<InetAddressAndPort, EndpointState> kept = null;
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : received.entrySet())
+        {
+            int dseOrdinal = bareNumberAtDseOnlyOrdinals(e.getValue());
+            if (dseOrdinal < 0)
+                continue;
+            if (kept == null)
+                kept = new HashMap<>(received);
+            kept.remove(e.getKey());
+            noSpamLogger.info("Leaving out the gossip state of {} received from {}, a peer not identified as a DSE node: it has '{}' at ordinal {}, where DSE " +
+                              "has a port or its schema compatibility version and this software never a number; the state is asked for again later",
+                              e.getKey(), sender, e.getValue().getApplicationState(atDseOrdinal(dseOrdinal)).value, dseOrdinal);
+        }
+        return kept == null ? received : kept;
+    }
+
+    /**
+     * The first of the ordinals 15 to 20, where DSE has its ports and this software never has a number, at which
+     * {@code state} has a bare number; -1 when there is none.
+     */
+    private static int bareNumberAtDseOnlyOrdinals(EndpointState state)
+    {
+        for (int dseOrdinal : DSE_ONLY_SLOTS.keySet())
+        {
+            VersionedValue value = state.getApplicationState(atDseOrdinal(dseOrdinal));
+            if (value != null && !value.value.isEmpty() && value.value.chars().allMatch(c -> c >= '0' && c <= '9'))
+                return dseOrdinal;
+        }
+        return -1;
+    }
+
+    /**
+     * Identifies {@code peer} by its {@code NET_VERSION}. The one of {@code state}, when it has one, is authoritative
+     * both ways ({@link DsePeers#fromGossipedNetVersion}). Otherwise the one this node stores for the peer can only
+     * identify it as a DSE node: it may be older than a handshake that identified the peer (a node of this software
+     * rolled back to DSE on the same address), so it never clears a record.
+     */
+    static void identify(InetAddressAndPort peer, @Nullable EndpointState state)
+    {
+        VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
+        if (netVersion != null)
+        {
+            DsePeers.fromGossipedNetVersion(peer, netVersion.value);
+            return;
+        }
+        EndpointState stored = Gossiper.instance.getEndpointStateForEndpoint(peer);
+        VersionedValue storedNetVersion = stored == null ? null : stored.getApplicationState(ApplicationState.NET_VERSION);
+        if (storedNetVersion == null)
+            return;
+        try
+        {
+            int version = Integer.parseInt(storedNetVersion.value);
+            if (version >= DseCompat.DSE_HANDSHAKE_MIN)
+                DsePeers.identify(peer, "gossiped NET_VERSION " + version);
+        }
+        catch (NumberFormatException ignored)
+        {
+            // a value that is not a number says nothing
+        }
+    }
+
+    /** An endpoint state received from a DSE node, with its states translated by {@link #fromDse(Map)}. */
+    static EndpointState fromDse(EndpointState received)
+    {
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        for (Map.Entry<ApplicationState, VersionedValue> state : received.states())
+            states.put(state.getKey(), state.getValue());
+        return new EndpointState(received.getHeartBeatState(), fromDse(states));
+    }
+
+    /**
+     * The recipient of a gossip message to send, in DSE 6 compatibility mode, or null outside it: the message's endpoint
+     * states are written with DSE's ordinals when it is sent at a pre-4.0 version to a peer identified as a DSE node.
+     */
+    @Nullable
+    static Recipient recipient(InetAddressAndPort peer)
+    {
+        return DseCompat.enabled() ? new Recipient(peer) : null;
+    }
+
+    /**
+     * The recipient of one gossip message. Whether the message is written with DSE's ordinals is decided the first time it
+     * is sized or written at a pre-4.0 version, that is on the connection to the peer, once the handshake that may have
+     * identified the peer is over, and it does not change afterwards: the size and the bytes of a message must agree.
+     */
+    static final class Recipient
+    {
+        private final InetAddressAndPort peer;
+        private Boolean dseOrdinals;
+
+        private Recipient(InetAddressAndPort peer)
+        {
+            this.peer = peer;
+        }
+
+        /** Synchronized: the first two calls must not decide differently, whichever threads make them. */
+        synchronized boolean dseOrdinals(int version)
+        {
+            if (version >= MessagingService.VERSION_40)
+                return false;
+            if (dseOrdinals == null)
+            {
+                // the gossiped NET_VERSION this node stores for the peer identifies it too
+                identify(peer, null);
+                dseOrdinals = DsePeers.isDse(peer);
+            }
+            return dseOrdinals;
+        }
     }
 
     /** The states of an endpoint as a DSE node reads them: at DSE's ordinals, each at most once (see the class comment). */

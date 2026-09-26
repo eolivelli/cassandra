@@ -163,9 +163,11 @@ public interface MessagingServiceMBean
     public Map<String, Integer> getEndpointMessagingVersions();
 
     /**
-     * The peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more), that is the DSE 6 nodes
-     * of the cluster, keyed by address with port; the value names their release version, the gossiped
-     * {@code NET_VERSION} and, when they gossip one, their DSE version.
+     * In DSE 6 compatibility mode, the peers whose gossip {@code NET_VERSION} is a DSE messaging version (256 or more),
+     * that is the DSE 6 nodes of the cluster, and the peers identified as DSE nodes by a handshake, keyed by address
+     * with port; the value names their release version, the gossiped {@code NET_VERSION}, when they gossip one their
+     * DSE version, and whether gossip with them uses DSE's ordinals. This node and the nodes in a dead state (left or
+     * removed) are not listed. Empty with the mode off.
      */
     public Map<String, String> getDsePeers();
 

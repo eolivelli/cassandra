@@ -74,7 +74,7 @@ public class EndpointState
 
     static volatile boolean LOOSE_DEF_OF_EMPTY_ENABLED = CassandraRelevantProperties.LOOSE_DEF_OF_EMPTY_ENABLED.getBoolean();
 
-    public final static IVersionedSerializer<EndpointState> serializer = new EndpointStateSerializer();
+    public final static IVersionedSerializer<EndpointState> serializer = EndpointStateSerializer.instance;
     public final static IVersionedSerializer<EndpointState> nullableSerializer = NullableSerializer.wrap(serializer);
 
     private static class View
@@ -490,14 +490,29 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
     private static final Logger logger = LoggerFactory.getLogger(EndpointStateSerializer.class);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
+    static final EndpointStateSerializer instance = new EndpointStateSerializer();
+
+    private EndpointStateSerializer()
+    {
+    }
+
     public void serialize(EndpointState epState, DataOutputPlus out, int version) throws IOException
+    {
+        serialize(epState, out, version, false);
+    }
+
+    /**
+     * @param dseOrdinals whether the recipient is a peer identified as a DSE 6 node, whose ordinals the states are
+     *                    written with at a pre-4.0 version (see {@link DseGossipStates})
+     */
+    void serialize(EndpointState epState, DataOutputPlus out, int version, boolean dseOrdinals) throws IOException
     {
         /* serialize the HeartBeatState */
         HeartBeatState hbState = epState.getHeartBeatState();
         HeartBeatState.serializer.serialize(hbState, out, version);
 
         /* serialize the map of ApplicationState objects */
-        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version);
+        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version, dseOrdinals);
         out.writeInt(states.size());
         for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
@@ -506,6 +521,11 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
         }
     }
 
+    /**
+     * The states as the sender wrote them: a state received at a pre-4.0 version from a DSE 6 node still has DSE's
+     * ordinals, which the gossip message that carried it translates once it knows its sender
+     * ({@link DseGossipStates#receivedFrom}).
+     */
     public EndpointState deserialize(DataInputPlus in, int version) throws IOException
     {
         HeartBeatState hbState = HeartBeatState.serializer.deserialize(in, version);
@@ -527,13 +547,19 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
             states.put(Gossiper.STATES[key], value);
         }
 
-        return new EndpointState(hbState, filterIncomingStates(states, version));
+        return new EndpointState(hbState, states);
     }
 
     public long serializedSize(EndpointState epState, int version)
     {
+        return serializedSize(epState, version, false);
+    }
+
+    /** The size of what {@link #serialize(EndpointState, DataOutputPlus, int, boolean)} writes. */
+    long serializedSize(EndpointState epState, int version, boolean dseOrdinals)
+    {
         long size = HeartBeatState.serializer.serializedSize(epState.getHeartBeatState(), version);
-        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version);
+        Set<Map.Entry<ApplicationState, VersionedValue>> states = filterOutgoingStates(epState.states(), version, dseOrdinals);
         size += TypeSizes.sizeof(states.size());
         for (Map.Entry<ApplicationState, VersionedValue> state : states)
         {
@@ -553,26 +579,20 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
     }
 
     /**
-     * The states written to a peer at a pre-4.0 messaging version, that is a DSE 6 node: at DSE's ordinals
-     * ({@link DseGossipStates#toDse}); at 4.0 and later, the states as they are.
+     * The states written to a peer at a pre-4.0 messaging version: at DSE's ordinals to a peer identified as a DSE 6
+     * node ({@link DseGossipStates#toDse}); with this software's ordinals to any other (HCD 1.2 at the dialect), only the
+     * release version cut as {@link #filterValue} does. At 4.0 and later, the states as they are.
      */
     @VisibleForTesting
-    static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version)
+    static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version, boolean dseOrdinals)
     {
-        if (version < MessagingService.VERSION_40)
+        if (version >= MessagingService.VERSION_40)
+            return states;
+        if (dseOrdinals)
             return DseGossipStates.toDse(states).entrySet();
-        return states;
-    }
-
-    /**
-     * The states received from a peer at a pre-4.0 messaging version, that is a DSE 6 node, translated from DSE's
-     * ordinals ({@link DseGossipStates#fromDse}); at 4.0 and later, the states as they are.
-     */
-    @VisibleForTesting
-    static Map<ApplicationState, VersionedValue> filterIncomingStates(Map<ApplicationState, VersionedValue> states, int version)
-    {
-        if (version < MessagingService.VERSION_40)
-            return DseGossipStates.fromDse(states);
-        return states;
+        Map<ApplicationState, VersionedValue> filtered = new EnumMap<>(ApplicationState.class);
+        for (Map.Entry<ApplicationState, VersionedValue> state : states)
+            filtered.put(state.getKey(), filterValue(state.getKey(), state.getValue(), version));
+        return filtered.entrySet();
     }
 }

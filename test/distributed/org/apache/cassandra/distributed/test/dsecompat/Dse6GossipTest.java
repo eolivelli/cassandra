@@ -83,7 +83,7 @@ public class Dse6GossipTest extends DseDialectTestBase
 
             // peers of this software are not DSE peers, whatever they gossip
             for (int node = 1; node <= 3; node++)
-                assertThat(compatStatus(cluster, node)).contains("DSE peers seen in gossip     : 0");
+                assertThat(compatStatus(cluster, node)).contains("DSE peers                    : 0");
         }
     }
 
@@ -139,18 +139,25 @@ public class Dse6GossipTest extends DseDialectTestBase
     }
 
     /**
-     * The plan's "HCD 1.2 node at version 11 joins the DSE_6 nodes". It cannot pass as the harness stands: besides the
-     * message codec of stage 7, HCD 1.2 started at version 11 exchanges its own 4.0 application-state ordinals without
-     * translation, while this software writes DSE's ordinals at version 11 (HCD 1.2 would read the storage port at
-     * ordinal 17 as its STATUS_WITH_PORT). Gossip with a node speaking the DSE dialect is covered by the unit tests
-     * against the captured DSE states and by the lab (milestone M1); this case stays as the specification of the
-     * mixed membership until the harness has a peer that gossips like DSE.
+     * The plan's "HCD 1.2 node at version 11 joins the DSE_6 nodes". HCD 1.2 started at version 11 exchanges its own 4.0
+     * application-state ordinals without translation; the upgraded nodes never identify it as a DSE node (its first
+     * handshake message is a plain one at 11, its answer to theirs is 11 and it gossips NET_VERSION 11), so they exchange
+     * this software's ordinals with it too (unit test {@code DsePeerGossipTest}).
+     * <p>
+     * It still cannot run: the cluster starts as three HCD 1.2 nodes at version 11, which gossip needs to connect over
+     * real sockets, and HCD 1.2 forced to version 11 refuses an inbound pre-4.0 connection from a peer requesting 11 (its
+     * inbound handshake asserts "cndb-6.8 peer with bad requestMessagingVersion: 11 == 10": with its messaging version
+     * overridden it accepts only its minimum, 10), so the first node's shadow round fails with "Unable to gossip with any
+     * peers". The other tests of the harness run without the network, with the in-JVM message delivery. Gossip with a
+     * real DSE node is covered by the unit tests against the captured DSE states and by the lab (milestone M1).
      */
     @Test
-    @Ignore("HCD 1.2 at version 11 gossips 4.0 ordinals, not DSE's: not a stand-in for DSE gossip (see javadoc); also needs the stage 7 codec")
+    @Ignore("HCD 1.2 at version 11 refuses inbound pre-4.0 connections requesting 11, so an HCD 1.2 cluster with gossip never forms (see javadoc)")
     public void hcd12PeerAtTheDialectJoinsDse6Nodes() throws Throwable
     {
-        dse6TestCase(3)
+        dse6TestCase(3, config -> config.with(GOSSIP).with(NETWORK))
+        // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
+        .withBuilder(builder -> builder.withSubnet(9))
         .nodesToUpgrade(1, 2)
         .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
         .runAfterClusterUpgrade(cluster -> {
@@ -159,7 +166,7 @@ public class Dse6GossipTest extends DseDialectTestBase
             {
                 String status = compatStatus(cluster, node);
                 assertThat(status).contains("Peers with a known version   : 2 (1 speaking the pre-4.0 dialect)");
-                assertThat(status).contains("DSE peers seen in gossip     : 0"); // HCD 1.2 gossips 11, not a DSE version
+                assertThat(status).contains("DSE peers                    : 0"); // HCD 1.2 gossips 11, not a DSE version
             }
             // the HCD 1.2 node sees the upgraded nodes at 12, the version DSE parses, and still UN
             String gossip = cluster.get(3).nodetoolResult("gossipinfo").getStdout();

@@ -18,6 +18,7 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -333,7 +334,11 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     @Override
     public Map<String, String> getDsePeers()
     {
+        // outside DSE 6 compatibility mode no peer is a DSE node this node talks to
+        if (!DseCompat.enabled())
+            return Collections.emptyMap();
         Map<String, String> result = new HashMap<>();
+        Map<InetAddressAndPort, String> identified = DsePeers.snapshot();
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
         {
@@ -365,9 +370,26 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
                 if (dseVersion.find())
                     description.append(", DSE ").append(dseVersion.group(1));
             }
-            result.put(e.getKey().getHostAddressAndPort(), description.toString());
+            result.put(e.getKey().getHostAddressAndPort(), description.append(", ").append(ordinals(identified.get(e.getKey()))).toString());
+        }
+        // the other identified peers: identified by a handshake, with no gossip state yet, a state without NET_VERSION
+        // (after a restart) or a NET_VERSION of an earlier life (a node of this software rolled back to DSE)
+        for (Map.Entry<InetAddressAndPort, String> e : identified.entrySet())
+        {
+            String key = e.getKey().getHostAddressAndPort();
+            EndpointState state = Gossiper.instance.endpointStateMap.get(e.getKey());
+            if (e.getKey().equals(self) || result.containsKey(key) || (state != null && Gossiper.instance.isDeadState(state)))
+                continue;
+            VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
+            result.put(key, "NET_VERSION " + (netVersion == null ? "unknown" : netVersion.value) + ", " + ordinals(e.getValue()));
         }
         return result;
+    }
+
+    /** Which ordinals gossip with a peer uses, from what {@link DsePeers} identified it by (null when it did not). */
+    private static String ordinals(String evidence)
+    {
+        return evidence == null ? "gossip ordinals: this software's (not identified as DSE yet)" : "gossip ordinals: DSE's (" + evidence + ')';
     }
 
     @Override

@@ -22,16 +22,18 @@ import java.util.Map;
 import java.util.TreeMap;
 import javax.management.AttributeNotFoundException;
 
+import com.google.common.annotations.VisibleForTesting;
 import io.airlift.airline.Command;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.NodeTool;
 
 /**
- * Shows the compatibility modes the node runs with and what it knows about its peers' messaging
- * versions: the operator's view during an in-place upgrade from DataStax Enterprise 6.
+ * Shows the compatibility modes the node runs with, the sstable format it writes, what it knows about its peers'
+ * messaging versions, the DSE peers it sees in gossip or has identified by a handshake, and the requests it refused
+ * because of the upgrade: the operator's view during an in-place upgrade from DataStax Enterprise 6.
  */
-@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE peers seen in gossip and the requests refused during the upgrade")
+@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE peers seen in gossip or identified by a handshake and the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
     @Override
@@ -63,7 +65,8 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %d%n", e.getKey(), e.getValue());
     }
 
-    private static void printDsePeers(NodeProbe probe, PrintStream out)
+    @VisibleForTesting
+    static void printDsePeers(NodeProbe probe, PrintStream out)
     {
         Map<String, String> dsePeers;
         try
@@ -75,10 +78,10 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             // a server of an earlier build of the DSE 6 compatibility work does not have this attribute
             if (!(e.getCause() instanceof AttributeNotFoundException))
                 throw e;
-            out.printf("DSE peers seen in gossip     : unknown (this node does not report them)%n");
+            out.printf("DSE peers                    : unknown (this node does not report them)%n");
             return;
         }
-        out.printf("DSE peers seen in gossip     : %d%n", dsePeers.size());
+        out.printf("DSE peers                    : %d%n", dsePeers.size());
         for (Map.Entry<String, String> e : dsePeers.entrySet())
             out.printf("  %-45s %s%n", e.getKey(), e.getValue());
     }

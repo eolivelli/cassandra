@@ -43,6 +43,7 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.PeerInfo;
 import org.apache.cassandra.service.StorageService;
@@ -106,6 +107,8 @@ public class DseGossipTest
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        // updateNetVersion records the DSE peers it sees
+        DsePeers.reset();
     }
 
     private static void dse6()
@@ -265,11 +268,12 @@ public class DseGossipTest
         return states;
     }
 
+    /** Reads a state received at the dialect from a peer identified as a DSE node, as the gossip messages translate it. */
     private static EndpointState read(byte[] bytes) throws IOException
     {
         try (DataInputBuffer in = new DataInputBuffer(bytes))
         {
-            return EndpointState.serializer.deserialize(in, DSE_DIALECT);
+            return DseGossipStates.fromDse(EndpointState.serializer.deserialize(in, DSE_DIALECT));
         }
     }
 
@@ -545,13 +549,13 @@ public class DseGossipTest
      * Endpoint state sent to a DSE node
      */
 
-    /** Reads what a DSE node receives: the raw (DSE ordinal, value) pairs. */
+    /** Reads what a DSE node receives from this node, which has identified it: the raw (DSE ordinal, value) pairs. */
     private static Map<Integer, VersionedValue> asDseReadsIt(EndpointState state) throws IOException
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
-            EndpointState.serializer.serialize(state, out, DSE_DIALECT);
-            assertThat(out.getLength()).isEqualTo(EndpointState.serializer.serializedSize(state, DSE_DIALECT));
+            EndpointStateSerializer.instance.serialize(state, out, DSE_DIALECT, true);
+            assertThat(out.getLength()).isEqualTo(EndpointStateSerializer.instance.serializedSize(state, DSE_DIALECT, true));
             try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
             {
                 assertThat(in.readInt()).isEqualTo(state.getHeartBeatState().getGeneration());
@@ -643,19 +647,53 @@ public class DseGossipTest
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.203:7000");
         InetAddressAndPort hcdPeer = InetAddressAndPort.getByName("127.0.0.204:7000");
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.205:7000");
+        InetAddressAndPort byHandshake = InetAddressAndPort.getByName("127.0.0.207:7000");
+        InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.208:7000");
+        InetAddressAndPort saved = InetAddressAndPort.getByName("127.0.0.209:7000");
+        InetAddressAndPort rolledBack = InetAddressAndPort.getByName("127.0.0.200:7000");
         try
         {
+            dse6();
             Gossiper.instance.endpointStateMap.put(dsePeer, read(dseEndpointState(capturedStates())));
             Gossiper.instance.endpointStateMap.put(hcdPeer, stateWithNetVersion("11"));
             Gossiper.instance.endpointStateMap.put(peer, stateWithNetVersion(String.valueOf(MessagingService.current_version)));
-            Map<String, String> dsePeers = MessagingService.instance().getDsePeers();
-            assertThat(dsePeers).containsEntry("127.0.0.203:7000", "release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26").hasSize(1);
+            // seen in gossip but not identified yet: listed, with the ordinals gossip with it still uses
+            assertThat(MessagingService.instance().getDsePeers())
+            .containsEntry("127.0.0.203:7000", "release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26, gossip ordinals: this software's (not identified as DSE yet)")
+            .hasSize(1);
+
+            DsePeers.identify(dsePeer, "gossiped NET_VERSION 1536");
+            DsePeers.identify(byHandshake, "DSE-flagged first handshake message");
+            // a DSE node that left stays in gossip, and identified, until it is evicted: it is not a peer any more
+            Map<ApplicationState, VersionedValue> leftStates = new EnumMap<>(ApplicationState.class);
+            leftStates.put(ApplicationState.STATUS_WITH_PORT, factory().left(TOKENS, 1790256234000L));
+            leftStates.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue("1536", 2));
+            Gossiper.instance.endpointStateMap.put(left, new EndpointState(new HeartBeatState(DSE_GENERATION, DSE_HEARTBEAT), leftStates));
+            DsePeers.identify(left, "gossiped NET_VERSION 1536");
+            // after a restart a saved peer has a state without NET_VERSION; a node rolled back to DSE may still have 12
+            Gossiper.instance.endpointStateMap.put(saved, new EndpointState(new HeartBeatState(DSE_GENERATION, DSE_HEARTBEAT)));
+            DsePeers.identify(saved, "handshake reply with the DSE messaging version 1536");
+            Gossiper.instance.endpointStateMap.put(rolledBack, stateWithNetVersion("12"));
+            DsePeers.identify(rolledBack, "DSE-flagged first handshake message");
+            assertThat(MessagingService.instance().getDsePeers())
+            .containsEntry("127.0.0.203:7000", "release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26, gossip ordinals: DSE's (gossiped NET_VERSION 1536)")
+            .containsEntry("127.0.0.207:7000", "NET_VERSION unknown, gossip ordinals: DSE's (DSE-flagged first handshake message)")
+            .containsEntry("127.0.0.209:7000", "NET_VERSION unknown, gossip ordinals: DSE's (handshake reply with the DSE messaging version 1536)")
+            .containsEntry("127.0.0.200:7000", "NET_VERSION 12, gossip ordinals: DSE's (DSE-flagged first handshake message)")
+            .hasSize(4);
+
+            // with the mode off no peer is a DSE node this node talks to
+            none();
+            assertThat(MessagingService.instance().getDsePeers()).isEmpty();
         }
         finally
         {
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             Gossiper.instance.endpointStateMap.remove(hcdPeer);
             Gossiper.instance.endpointStateMap.remove(peer);
+            Gossiper.instance.endpointStateMap.remove(left);
+            Gossiper.instance.endpointStateMap.remove(saved);
+            Gossiper.instance.endpointStateMap.remove(rolledBack);
         }
     }
 }

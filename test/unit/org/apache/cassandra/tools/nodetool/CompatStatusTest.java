@@ -16,15 +16,23 @@
 
 package org.apache.cassandra.tools.nodetool;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.lang.reflect.UndeclaredThrowableException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import javax.management.AttributeNotFoundException;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -37,10 +45,12 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class CompatStatusTest extends CQLTester
 {
@@ -85,7 +95,7 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            assertThat(out).contains("DSE peers seen in gossip     : 0");
+            assertThat(out).contains("DSE peers                    : 0");
         }
         finally
         {
@@ -114,6 +124,11 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
+            // the peer versions, then the DSE peers, then the refusals
+            String out = tool.getStdout();
+            assertThat(out.indexOf("Peers with a known version")).isNotNegative()
+                                                                  .isLessThan(out.indexOf("DSE peers                    :"));
+            assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
             assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
         }
@@ -121,6 +136,25 @@ public class CompatStatusTest extends CQLTester
         {
             DseCompatRefusals.reset();
         }
+    }
+
+    @Test
+    public void dsePeersOfAServerWithoutTheAttributeAreUnknown()
+    {
+        NodeProbe probe = Mockito.mock(NodeProbe.class);
+        Mockito.when(probe.getDsePeers()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeers")));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8))
+        {
+            CompatStatus.printDsePeers(probe, out);
+        }
+        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo(String.format("DSE peers                    : unknown (this node does not report them)%n"));
+
+        // any other failure is not hidden
+        UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
+        Mockito.doThrow(other).when(probe).getDsePeers();
+        assertThatThrownBy(() -> CompatStatus.printDsePeers(probe, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)))
+        .isSameAs(other);
     }
 
     @Test
@@ -134,16 +168,21 @@ public class CompatStatusTest extends CQLTester
         // a ring member: gossip evicts an endpoint without tokens ("fat client") after a second of silence
         StorageService.instance.getTokenMetadata().updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), dsePeer);
         Gossiper.instance.endpointStateMap.put(dsePeer, new EndpointState(new HeartBeatState(1, 1), states));
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        // the DSE peers are listed in DSE 6 compatibility mode only
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         try
         {
             ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
             tool.assertOnCleanExit();
-            assertThat(tool.getStdout()).contains("DSE peers seen in gossip     : 1")
-                                        .contains("127.0.0.44:7000")
-                                        .contains("release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65");
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            assertThat(lines).contains("DSE peers                    : 1")
+                             .contains(String.format("  %-45s %s", "127.0.0.44:7000",
+                                                     "release 4.0.0.6865, NET_VERSION 1024, DSE 6.8.65, gossip ordinals: this software's (not identified as DSE yet)"));
         }
         finally
         {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
         }

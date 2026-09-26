@@ -462,6 +462,9 @@ public class InboundConnectionInitiator
                 failHandshake(ctx);
                 return;
             }
+            // the first message may have been one only DSE sends, which identifies the peer the third message names as a
+            // DSE node, for the ordinals of gossip (DsePeers)
+            DsePeers.fromPre40Initiate(confirmOutboundPre40.from, initiate.requestMessagingVersion);
             setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 
