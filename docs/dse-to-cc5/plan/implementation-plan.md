@@ -227,8 +227,7 @@ Scope: the per-node rollback procedure and its code support: `nodetool drain` on
 `cassandra.yaml`/`dse.yaml`, start DSE 6.9; DSE must accept the node (Q06.12). Code support: CC5 in
 compat mode writes nothing DSE refuses at startup, or the automation deletes/relocates it
 (commit log segments after drain are empty; hints files at `VERSION_40` moved aside; saved caches
-deleted). The list proven by stage 10 (`stages.md`, stage 10 outcome) adds the
-`nodes/.imported-by-cc5-*` import marker to the deletions and keeps DSE's own hints files. `SystemKeyspace.snapshotOnVersionChange` already snapshots system tables on first CC5 start;
+deleted). `SystemKeyspace.snapshotOnVersionChange` already snapshots system tables on first CC5 start;
 document how to restore them if DSE refuses the rewritten `system.local`.
 
 Depends on: Q06.12, WP7. Acceptance: rollback rehearsal in the lab after 1 h of mixed traffic,
