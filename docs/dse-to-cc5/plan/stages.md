@@ -474,6 +474,11 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `commitlog/*.log.replayed`. Deleting the set-aside DSE segments at rollback loses DSE's unflushed writes to
   DSE-only tables: drain DSE before the switch. Lab M3 checks that imported truncation records suppress replay
   and `system_auth` replay on a real node; M5 the system tables after a rollback.
+* **Stage 9, deviations:** DDL that changes nothing (`CREATE … IF NOT EXISTS` of an existing object, `DROP … IF
+  EXISTS` of a missing one) passes the schema freeze in `DSE_6` (decision 3 refuses only schema changes); with
+  `NONE`, a `com.datastax.bdp.*` index fails with a message naming the index and the fix. A new node is refused
+  while any peer speaks the dialect (gossiped 11 included, not only DSE's 256+), since it could not talk to it.
+  Stage 9 is stacked on stage 8 (PR #25 → #22 → #24).
 * **Lab, additional check:** HCD 1.2 and `main-5.0` number `DISK_USAGE`/`SSTABLE_VERSIONS` the other way round
   (gossip ordinals 18/19), at every messaging version; check what DSE uses at those ordinals in the M1 capture.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
