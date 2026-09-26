@@ -543,5 +543,19 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
     follow-up, connect at 11 directly to peers known as DSE (imported `nodes/peers` release versions, gossip).
   - The stage 9 access-control check timed out twice at LOCAL_QUORUM during startup (third start passed):
     follow-up, retry while the DSE connections come up instead of refusing the start.
-  - Pending in M1: the one-hour soak, LZ4 (`internode_compression: all`), the handshake byte comparison.
+  - **Soak passed:** the mixed cluster stayed `UN` on both products from 11:26 to 17:38 UTC (about six hours),
+    no connection churn after the NodeSync step, no error but the deliberate view read.
+  - **View translation delivered** (stage 7, commit `c0a64d7e0f`, `DseViewWireFormat`,
+    `DseViewHiddenColumnCatalog`, test `DseViewWireFormatTest`): at version 11 in `DSE_6`, `.v` is accepted and
+    turned into row liveness on everything DSE sends (read commands, responses, mutations, hints, batchlog, read
+    repair) and added, with DSE's tombstones, to everything sent to DSE; digests at version 11 follow A13 Q13.06.
+    Which views have `.v` comes from DSE's own `system_schema.hidden_columns`, read from the node's data
+    directories at startup (old-format views have none); views with other hidden kinds refuse the start.
+    Known limit: rows DSE wrote by UPDATE digest differently on the two products (one extra data read per such
+    read above ONE; same rows, nothing repaired). Runbook preflight: views with other hidden kinds dropped on DSE
+    before the upgrade; every node keeps its `system_schema/hidden_columns-*` directory.
+  - Pending in M1: re-run of the view checks on the new build (ALL count via DSE, write via the upgraded node seen
+    in the view on DSE, delete of `v`, TTL'd `v`, golden DSE bytes for the view), LZ4
+    (`internode_compression: all`), the handshake byte comparison. Collector: A13 Q13.06 vs A03 Q03.08 on the
+    hidden cell's local deletion time in digests; A21 Q21.04 on old-format views.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
