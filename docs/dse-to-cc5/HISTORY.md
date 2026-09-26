@@ -592,3 +592,15 @@ materialized view: DSE decides a view row's liveness by that hidden cell. Stage 
 liveness, proven on the real DSE sstable. The rollback was clean. The lab's permission table also showed that
 DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`; decision: the pair becomes `MODIFY`, a single one is never
 widened (`SECURITY.md`). Open: views in the mixed phase (mutations, digests, repair disagree on the hidden column).
+
+## 2026-09-27 — Lab milestone M1 reached on DSE 6.8.65
+
+**What happened.** Over the weekend the local lab went from the first failed start to a working mixed cluster:
+node 3 on this software in `DSE_6` mode, nodes 1–2 on DSE 6.8.65. The attempts found and fixed, in order:
+DSE's LocalStrategy keyspaces, DSE's hidden view columns on disk and then on the wire (owner decision: translate
+them), this software adding its tables to DSE's replicated system keyspaces (now frozen in `DSE_6`, DSE's schema
+pulls answered empty), and the legacy LZ4 hand-off main-5.0 had dropped. Operationally: DSE's NodeSync kills its
+own connections to a non-DSE peer (runbook: disable it first); a rollback must restore `system` and
+`system_schema` from the upgrade snapshot. Final state: handshake at 11 confirmed on the wire, all nodes `UN` on
+both products for hours, every table and the view right at ALL through either product with LZ4 on, view writes,
+deletes and TTLs visible across the products, DSE's schema untouched.
