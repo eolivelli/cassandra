@@ -424,6 +424,10 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 2. DS-only read features towards a mixed cluster fail fast in `DSE_6` mode; no silent replica
    exclusion (stage 7).
 3. DDL is refused in `DSE_6` mode, not merely warned about (stage 9).
+3c. (2026-09-26) Filtered/indexed reads above CL ONE are accepted during the mixed phase with DSE 6's own
+   pre-CASSANDRA-19018 semantics (runbook note), not refused.
+3d. (2026-09-26) The RLAC table-`extensions` check warns until the RLAC keys are known (Q33.02), then refuses on them.
+3e. (2026-09-26) Adding or replacing a node is refused while any peer speaks the pre-4.0 dialect (runbook note).
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
@@ -437,7 +441,7 @@ Approved to start with stage 0.
 All stages 0–6 were reviewed after delivery and every finding fixed (PRs #14–#20 updated); stages 7–10 were
 reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 
-* **Stage 7, reconciliation reads (deviation from decision 2, recommended, awaiting owner sign-off):** filtered
+* **Stage 7, reconciliation reads (deviation from decision 2, accepted by the owner 2026-09-26):** filtered
   and indexed reads above CL ONE are accepted and the `NEEDS_RECONCILIATION`/`ACCEPTS_TRANSIENT` flags left out
   below 4.0, instead of refused: DSE applications run such queries today. Runbook text: *while DSE 6 nodes
   remain, a filtered read above CL ONE that involves a DSE 6 replica can miss a row whose matching values were
@@ -450,8 +454,9 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 * **Stage 7, refusals:** verbs the dialect lacks are refused before queuing and counted (`DseCompatRefusals`,
   `nodetool compatstatus`).
 * **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
-* **Stage 9, open:** the RLAC table-`extensions` check only warns (keys unknown, Q33.02) — owner decision
-  pending; the SAI version pin (WP8 part 2) is deferred: until it lands, an SAI-indexed table flushed or
+* **Stage 9, RLAC extensions (owner decision 2026-09-26):** the table-`extensions` check warns until the
+  collector names DSE's RLAC keys (Q33.02); then it refuses on those keys only (search and graph keys keep
+  warning). **Stage 9, open:** the SAI version pin (WP8 part 2) is deferred: until it lands, an SAI-indexed table flushed or
   compacted by an upgraded node needs an index rebuild on DSE after a rollback (Q33.06).
 * **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
   `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
@@ -477,7 +482,9 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 * **Stage 9, deviations:** DDL that changes nothing (`CREATE … IF NOT EXISTS` of an existing object, `DROP … IF
   EXISTS` of a missing one) passes the schema freeze in `DSE_6` (decision 3 refuses only schema changes); with
   `NONE`, a `com.datastax.bdp.*` index fails with a message naming the index and the fix. A new node is refused
-  while any peer speaks the dialect (gossiped 11 included, not only DSE's 256+), since it could not talk to it.
+  while any peer speaks the dialect (gossiped 11 included, not only DSE's 256+), since it could not talk to it
+  (owner decision 2026-09-26: keep, and document it in the runbook: no node may be added or replaced until
+  every node runs this software and the mode is dropped).
   Stage 9 is stacked on stage 8 (PR #25 → #22 → #24).
 * **Lab, additional check:** HCD 1.2 and `main-5.0` number `DISK_USAGE`/`SSTABLE_VERSIONS` the other way round
   (gossip ordinals 18/19), at every messaging version; check what DSE uses at those ordinals in the M1 capture.
