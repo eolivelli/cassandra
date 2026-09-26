@@ -7,14 +7,15 @@ never by hand, and are read through `org.apache.cassandra.dsecompat.DseFixtures`
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
 | `dse-6.8.65` | 6.8.65, the public release (no build hash recorded) | `4.0.0.6865` | 4 | three-node lab cluster `dse-lab` (192.168.57.11–13, DC `dc1`) |
-| `dse-6.9.26` | 6.9.26-0c77b67 (tag `6.9.26`, commit `0c77b67`) | `4.0.0.6926` | 6 | two different clusters, see below |
+| `dse-6.9.26` | 6.9.26-0c77b67 (tag `6.9.26`, commit `0c77b67`) | `4.0.0.6926` | 6 | three different clusters, see below |
 
-The 6.9.26 fixtures come from two clusters: `nodes/` from a two-node cluster on the loopback
+The 6.9.26 fixtures come from three clusters: `nodes/` from a two-node cluster on the loopback
 interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`; collection answer A28),
-while `handshake/` (A31) and `sstables/` (A29) were taken on the three-node lab cluster `dse-lab`
-at 192.168.57.11–13 running 6.9.26. The lab itself (Vagrant and Ansible) is a private submodule,
-`docs/dse-to-cc5/lab`, pinned at `6b2e50b8e2`; everything needed to reproduce the fixtures is spelled
-out below, so the submodule is not needed to read them.
+`schema/` from a single-node cluster on the loopback interface (127.0.0.1, DC `Cassandra`;
+collection answer A27), while `handshake/` (A31) and `sstables/` (A29) were taken on the three-node
+lab cluster `dse-lab` at 192.168.57.11–13 running 6.9.26. The lab itself (Vagrant and Ansible) is a
+private submodule, `docs/dse-to-cc5/lab`, pinned at `6b2e50b8e2`; everything needed to reproduce the
+fixtures is spelled out below, so the submodule is not needed to read them.
 
 ## `nodes/<version>/`
 
@@ -120,3 +121,21 @@ nor CRC32C over what Cassandra's `HintsDescriptor` covers.
 values a peer of this software receives at messaging version 11 (`DSE_GOSSIP_STATE` JSON,
 `NET_VERSION` 1536, `RELEASE_VERSION` 4.0.0.6926, the DSE-only port states). The names map to DSE's
 `ApplicationState` ordinals as listed in collection answer A14 Q14.01; `TOKENS` is printed hidden.
+
+## `schema/<version>/describe-schema.txt`
+
+The whole schema of the single-node 6.9.26 cluster of collection answer A27 (Q27.05) as cqlsh
+describes it, copied unchanged from
+`docs/dse-to-cc5/collect/answers/captures/dse-6.9.26-0c77b67/schema-full.txt`: the system keyspaces,
+every keyspace DSE creates (`dse_system_local` and `dse_insights_local` with `LocalStrategy`,
+`dse_system`, `dse_insights`, `solr_admin` and `system_backups` with `EverywhereStrategy`, `dse_leases`,
+`dse_perf`, `dse_security`, `system_auth`, `system_distributed` and `system_traces` with
+`SimpleStrategy`), their types and tables with DSE's table options (`nodesync`, `read_repair = 'BLOCKING'`,
+`speculative_retry = '99PERCENTILE'`), the user keyspace `test_ks`, then the virtual keyspaces as
+comments. `DseSchemaLoadTest` turns it back into the `system_schema` rows DSE stores and loads them as
+a node does at startup. The row format it follows is the one of the `system-schema-*.json` files of the
+same capture directory; they come from the separate two-node run of A28 and cover only its `test_ks.c`
+and `test_ks.t`. Only 6.9.26 so far: the replication classes of DSE's keyspaces come from DSE 6.9.25's
+code (A21.01), and the DSE 6.8.65 lab cluster of milestone M1 was reported with the same keyspaces and
+classes (`dse_system_local` and `dse_insights_local` with `LocalStrategy`), but no 6.8.65 schema
+artefact (neither the full schema nor `system_schema.keyspaces`) is committed yet.
