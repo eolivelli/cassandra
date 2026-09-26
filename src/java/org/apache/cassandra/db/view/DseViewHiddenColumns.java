@@ -1,0 +1,194 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.db.view;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.db.LivenessInfo;
+import org.apache.cassandra.db.SerializationHeader;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.exceptions.UnknownColumnException;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.ViewMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
+
+/**
+ * The hidden columns DataStax Enterprise 6.7+ keeps in the sstables of its materialized views.
+ * <p>
+ * A DSE view created in the "new" format stores, next to the columns the view shows, columns named
+ * {@code .<base column>} that DSE lists in {@code system_schema.hidden_columns}, not in
+ * {@code system_schema.columns}: this software does not load them, so they reach it only as names in the
+ * serialization header of a view sstable written by DSE. Their cells have an empty value and carry the
+ * timestamp, TTL and deletion of a base cell. There are three kinds:
+ * <ul>
+ *     <li>a regular base column that is part of the view primary key ({@code .v} of
+ *     {@code PRIMARY KEY (v, pk, ck)} over a base table keyed by {@code (pk, ck)}). DSE marks it
+ *     {@code required_for_liveness}: a view row is live if and only if its {@code .v} cell is present and
+ *     live, whatever the row's primary key liveness. DSE copies the base row's liveness there (which may be
+ *     empty), writes the {@code .v} cell in every update of the view entry, and turns it into a tombstone at
+ *     the timestamp of the old base cell when the base cell is deleted or changes value;</li>
+ *     <li>a base column the view does not select but filters on (also {@code required_for_liveness});</li>
+ *     <li>a base column the view does not select, in a view without required columns: a "virtual cell"
+ *     keeping the view row alive while only unselected base columns are live.</li>
+ * </ul>
+ * This software encodes the first kind in the view row's primary key liveness instead:
+ * {@link ViewUpdateGenerator} gives a view entry the liveness of the base cell (timestamp, TTL, expiration)
+ * and, when the base cell is deleted or changes value, an expired liveness at the timestamp of the old base
+ * cell, which is exactly what DSE writes in the {@code .v} cell. So a DSE row reads correctly here once
+ * its {@code .v} cell becomes its primary key liveness: {@link #livenessOf(Cell)}, applied by
+ * {@link org.apache.cassandra.db.rows.UnfilteredSerializer} to every row of the sstable before the row meets
+ * any other source. A row without the cell gets no primary key liveness, since DSE ignores it: DSE writes
+ * such a row only for an update that deletes the base row (a row deletion, possibly with the liveness of a
+ * base row inserted again without the view key column), which DSE does not show either. The cell itself is
+ * dropped, and so is the column from the header of every sstable this software writes
+ * ({@link SerializationHeader#withoutDseViewLivenessColumn()}, applied by {@link SerializationHeader#make}
+ * and by the sstable writer builder): only sstables written by DSE name it, so the rule above never reaches
+ * a row this software wrote. Entire-sstable streaming is the one exception, and a consistent one: it copies a
+ * DSE sstable byte for byte, header and hidden cells together, and the copy is read by the same rule. The expired liveness of a converted hidden tombstone shadows nothing when
+ * compaction looks for overlapping tombstones, like the expired liveness this software writes itself: it
+ * only purges less, it never resurrects.
+ * <p>
+ * The other two kinds have no counterpart in this software (the liveness of several cells cannot be folded
+ * into one primary key liveness), so an sstable carrying them is refused with an error naming the remedy,
+ * as is a view with more than one regular base column in its primary key. This applies in every
+ * compatibility mode: DSE view sstables stay on disk until compaction rewrites them, and in
+ * {@code internode_compatibility_mode: NONE} such a header was refused before this class existed, so no
+ * sstable this software could read before is read differently.
+ * <p>
+ * Limits: this covers the view sstables a node finds on disk or receives by streaming, nothing else. View
+ * rows this software writes (its own view updates, and every sstable compaction or scrub rewrites) carry no
+ * hidden cell, so DSE considers them dead: after a rollback to DSE, the views of the rolled-back node must be
+ * rebuilt from their base tables. View mutations exchanged with DSE nodes in a mixed cluster carry (from DSE)
+ * or lack (towards DSE) the hidden column, DSE's read digests and repair Merkle trees include it, and
+ * {@code sstableloader} builds its table metadata without the view kind, so it still refuses a DSE view sstable;
+ * this class handles none of them.
+ */
+public final class DseViewHiddenColumns
+{
+    private static final Logger logger = LoggerFactory.getLogger(DseViewHiddenColumns.class);
+
+    /** The first character of every DSE hidden column name. */
+    public static final String HIDDEN_COLUMN_PREFIX = ".";
+
+    private static final String REMEDY = "Drop the view on DSE before the upgrade and create it again once no node runs DSE; " +
+                                         "a node already running this software must first be rolled back to DSE";
+
+    private static final Set<TableId> loggedViews = ConcurrentHashMap.newKeySet();
+
+    private DseViewHiddenColumns()
+    {
+    }
+
+    /**
+     * Resolves a column named in an sstable serialization header that is neither in the table's schema nor
+     * a dropped column.
+     *
+     * @param source the sstable or stream the header comes from, for the messages
+     * @return the metadata to deserialize the cells of a DSE hidden column of the first kind with, or
+     * {@code null} when {@code name} is not a DSE hidden column (the table is not a view, the column is static,
+     * or the name does not start with {@value #HIDDEN_COLUMN_PREFIX}); the caller then fails as before
+     * @throws UnknownColumnException for a DSE hidden column this software cannot give the right meaning to
+     */
+    public static ColumnMetadata resolve(String source, TableMetadata metadata, ByteBuffer name, AbstractType<?> type, boolean isStatic)
+    throws UnknownColumnException
+    {
+        if (!metadata.isView() || isStatic)
+            return null;
+
+        String columnName;
+        try
+        {
+            columnName = ByteBufferUtil.string(name);
+        }
+        catch (CharacterCodingException e)
+        {
+            return null;
+        }
+        if (columnName.length() < 2 || !columnName.startsWith(HIDDEN_COLUMN_PREFIX))
+            return null;
+
+        String baseColumnName = columnName.substring(HIDDEN_COLUMN_PREFIX.length());
+        ColumnMetadata viewColumn = metadata.getColumn(ByteBufferUtil.bytes(baseColumnName));
+        if (viewColumn == null || !viewColumn.isPrimaryKeyColumn() || !isRegularBaseColumn(metadata, viewColumn))
+            throw new UnknownColumnException(String.format("The sstable header of %s, for materialized view %s, holds the DSE hidden column %s for the base column %s, " +
+                                                           "which is not a regular base column in the view primary key; this software cannot " +
+                                                           "reproduce the liveness DSE gives such columns and refuses the sstable rather than " +
+                                                           "return wrong view rows. %s",
+                                                           source, metadata, columnName, baseColumnName, REMEDY));
+        if (!type.unwrap().equals(viewColumn.type.unwrap()))
+            throw new UnknownColumnException(String.format("The sstable header of %s, for materialized view %s, holds the DSE hidden column %s of type %s, but the view " +
+                                                           "column %s has type %s: the sstable does not belong to this view",
+                                                           source, metadata, columnName, type.asCQL3Type(), baseColumnName, viewColumn.type.unwrap().asCQL3Type()));
+
+        if (loggedViews.add(metadata.id))
+            logger.info("Materialized view {} has sstables written by DSE with the hidden column {} (first seen in {}): " +
+                        "its cells give those view rows their liveness, as DSE reads them", metadata, columnName, source);
+        return ColumnMetadata.regularColumn(metadata, name, type);
+    }
+
+    /**
+     * Whether the view primary key column {@code viewColumn} comes from a regular column of the base table. When the
+     * view is not in the schema (offline tools), DSE's own rule decides: it creates a hidden column for a view
+     * primary key column only when that column is regular in the base table. The same holds while the base table is
+     * not in the schema.
+     */
+    private static boolean isRegularBaseColumn(TableMetadata view, ColumnMetadata viewColumn)
+    {
+        ViewMetadata viewMetadata = Schema.instance.getView(view.keyspace, view.name);
+        if (viewMetadata == null)
+            return true;
+        TableMetadata baseTable = viewMetadata.baseTableMetadata();
+        if (baseTable == null)
+            return true;
+        ColumnMetadata baseColumn = baseTable.getColumn(viewColumn.name);
+        return baseColumn != null && baseColumn.isRegular();
+    }
+
+    /**
+     * The error for a DSE view sstable whose header names more than one hidden column of the first kind, that
+     * is a DSE view with several regular base columns in its primary key.
+     */
+    public static UnknownColumnException multipleRequiredColumns(String source, TableMetadata metadata, ColumnMetadata first, ColumnMetadata second)
+    {
+        return new UnknownColumnException(String.format("The sstable header of %s, for materialized view %s, holds the DSE hidden columns %s and %s: the view has more than " +
+                                                        "one regular base column in its primary key, which this software does not support. %s",
+                                                        source, metadata, first.name, second.name, REMEDY));
+    }
+
+    /**
+     * The primary key liveness this software gives a view row whose DSE hidden cell (of a regular base column
+     * in the view primary key) is {@code hiddenCell}: the cell's own liveness when it is live or expiring, an
+     * expired liveness at its timestamp when it is a tombstone. That is what {@link ViewUpdateGenerator}
+     * writes for the same base cell, and it is live exactly when DSE considers the row live.
+     */
+    public static LivenessInfo livenessOf(Cell<?> hiddenCell)
+    {
+        if (hiddenCell.isTombstone())
+            return LivenessInfo.withExpirationTime(hiddenCell.timestamp(), LivenessInfo.EXPIRED_LIVENESS_TTL, hiddenCell.localDeletionTime());
+        return LivenessInfo.withExpirationTime(hiddenCell.timestamp(), hiddenCell.ttl(), hiddenCell.localDeletionTime());
+    }
+}
