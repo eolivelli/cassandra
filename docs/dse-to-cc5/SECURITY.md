@@ -37,9 +37,14 @@ per name.
 | DSE control | Effect after the upgrade | What to do |
 |---|---|---|
 | `AUTHORIZE FOR` delegations (`system_auth.role_permissions.grantables`) | The delegate can no longer grant the permission. | Re-grant `AUTHORIZE` where needed. |
-| DSE-only permissions: `UPDATE`, `TRUNCATE`, `BACKUP`, `READ`, `WRITE`, `PROXY.LOGIN`, `PROXY.EXECUTE`, `SEARCH.*` | The role loses what they gave. | Grant the nearest equivalent (`MODIFY` covers `UPDATE` and `TRUNCATE` but grants more). |
+| `GRANT MODIFY` as DSE stores it: the pair `UPDATE` + `TRUNCATE` on one resource (seen in the M1 lab cluster) | Mapped to this software's `MODIFY`, which covers exactly inserts, updates, deletes and truncate: no access change. | Nothing. |
+| `UPDATE` alone, or `TRUNCATE` alone, on a resource | Dropped with a warning: mapping either to `MODIFY` would also grant the other and widen access. The role loses what it gave (writes, or truncate). The node lists these roles at startup and in `nodetool compatstatus`. | Before upgrading, grant `MODIFY` on DSE where both are wanted, or accept the loss; the runbook preflight lists them. |
+| Other DSE-only permissions: `BACKUP`, `READ`, `WRITE`, `PROXY.LOGIN`, `PROXY.EXECUTE`, `SEARCH.*` | The role loses what they gave. | Grant the nearest equivalent. |
 | DSE-only resources: `authentication_schemes/…`, `search/…`, `rpc/…`, workpool resources | Ignored. | Remove on DSE before the upgrade. |
 | DSE authentication (`DseAuthenticator`, LDAP/Kerberos schemes, proxy login) | Not available in this software. | Plan the authenticator change before the upgrade. |
+
+Decision of the project owner (2026-09-26): the `UPDATE` + `TRUNCATE` pair becomes `MODIFY`; a single one is never
+widened to `MODIFY` (security first: no access is granted that DSE did not grant).
 
 ## 3. During the mixed phase
 
@@ -52,4 +57,5 @@ still make requests coordinated by upgraded nodes fail where DSE nodes accept th
 
 - Confirm with the collector how DSE 6.8/6.9 stores and enforces `RESTRICT` and RLAC (tables,
   columns, `dse.yaml` keys, caching) so the stage 9 check covers every place.
-- Confirm how DSE stores `GRANT MODIFY`, `UPDATE` and `TRUNCATE`.
+- Confirmed in the lab (M1, DSE 6.8.65): DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`. To confirm with the
+  collector: whether DSE 6.9 does the same, and whether `GRANT UPDATE` alone exists as a user-facing grant.

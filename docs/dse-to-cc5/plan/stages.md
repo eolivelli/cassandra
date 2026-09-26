@@ -448,6 +448,9 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    pre-CASSANDRA-19018 semantics (runbook note), not refused.
 3d. (2026-09-26) The RLAC table-`extensions` check warns until the RLAC keys are known (Q33.02), then refuses on them.
 3e. (2026-09-26) Adding or replacing a node is refused while any peer speaks the pre-4.0 dialect (runbook note).
+3f. (2026-09-26, found in lab M1) DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the pair maps to `MODIFY`; a
+   single one is dropped with a warning and listed (startup, `compatstatus`, runbook preflight), never widened.
+   Stage 4 follow-up, after the M1 re-run (`SECURITY.md` §2).
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
