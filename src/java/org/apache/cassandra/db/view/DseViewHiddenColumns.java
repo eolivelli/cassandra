@@ -79,13 +79,15 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * {@code internode_compatibility_mode: NONE} such a header was refused before this class existed, so no
  * sstable this software could read before is read differently.
  * <p>
- * Limits: this covers the view sstables a node finds on disk or receives by streaming, nothing else. View
- * rows this software writes (its own view updates, and every sstable compaction or scrub rewrites) carry no
- * hidden cell, so DSE considers them dead: after a rollback to DSE, the views of the rolled-back node must be
- * rebuilt from their base tables. View mutations exchanged with DSE nodes in a mixed cluster carry (from DSE)
- * or lack (towards DSE) the hidden column, DSE's read digests and repair Merkle trees include it, and
+ * The view data exchanged with DSE nodes in a mixed cluster carries the same hidden column, and is translated by
+ * {@link DseViewWireFormat} with the same rule, for the views DSE lists that column for in its
+ * {@code system_schema.hidden_columns} ({@link DseViewHiddenColumnCatalog}).
+ * <p>
+ * Limits: view rows this software writes to disk (its own view updates, and every sstable compaction or scrub
+ * rewrites) carry no hidden cell, so DSE considers them dead: after a rollback to DSE, the views of the rolled-back
+ * node must be rebuilt from their base tables. DSE's repair Merkle trees include the hidden cells, and
  * {@code sstableloader} builds its table metadata without the view kind, so it still refuses a DSE view sstable;
- * this class handles none of them.
+ * this class handles neither.
  */
 public final class DseViewHiddenColumns
 {
@@ -94,8 +96,8 @@ public final class DseViewHiddenColumns
     /** The first character of every DSE hidden column name. */
     public static final String HIDDEN_COLUMN_PREFIX = ".";
 
-    private static final String REMEDY = "Drop the view on DSE before the upgrade and create it again once no node runs DSE; " +
-                                         "a node already running this software must first be rolled back to DSE";
+    static final String REMEDY = "Drop the view on DSE before the upgrade and create it again once no node runs DSE; " +
+                                 "a node already running this software must first be rolled back to DSE";
 
     private static final Set<TableId> loggedViews = ConcurrentHashMap.newKeySet();
 
@@ -148,6 +150,42 @@ public final class DseViewHiddenColumns
             logger.info("Materialized view {} has sstables written by DSE with the hidden column {} (first seen in {}): " +
                         "its cells give those view rows their liveness, as DSE reads them", metadata, columnName, source);
         return ColumnMetadata.regularColumn(metadata, name, type);
+    }
+
+    /**
+     * The DSE hidden column of the regular base column in the primary key of the view {@code view} (the first kind
+     * above), as DSE names it when it creates the view: {@code .<column>}, regular, of the type of the view column without
+     * its clustering order (DSE lists the base type, {@code text} in the DSE 6.8.65 fixture). It is derived from the view
+     * definition; whether DSE keeps it for the view (not for a view DSE's table lists nothing for, taken to be of DSE's
+     * old format, which the lab has still to confirm) is for {@link DseViewHiddenColumnCatalog} to say.
+     *
+     * @return the column, or {@code null} when {@code view} is not a materialized view in the schema, its base table
+     * is not in the schema, or its primary key holds no regular base column or more than one (DSE's hidden columns of
+     * such a view have no counterpart here)
+     */
+    public static ColumnMetadata requiredHiddenColumn(TableMetadata view)
+    {
+        if (!view.isView())
+            return null;
+        ViewMetadata viewMetadata = Schema.instance.getView(view.keyspace, view.name);
+        if (viewMetadata == null)
+            return null;
+        TableMetadata baseTable = viewMetadata.baseTableMetadata();
+        if (baseTable == null)
+            return null;
+        ColumnMetadata regularBaseColumn = null;
+        for (ColumnMetadata viewColumn : view.primaryKeyColumns())
+        {
+            ColumnMetadata baseColumn = baseTable.getColumn(viewColumn.name);
+            if (baseColumn == null || !baseColumn.isRegular())
+                continue;
+            if (regularBaseColumn != null)
+                return null;
+            regularBaseColumn = viewColumn;
+        }
+        if (regularBaseColumn == null)
+            return null;
+        return ColumnMetadata.regularColumn(view, ByteBufferUtil.bytes(HIDDEN_COLUMN_PREFIX + regularBaseColumn.name), regularBaseColumn.type.unwrap());
     }
 
     /**
