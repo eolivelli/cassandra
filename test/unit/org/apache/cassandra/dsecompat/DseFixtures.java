@@ -38,7 +38,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Access to the artefacts produced by real DataStax Enterprise nodes that the DSE 6 compatibility
  * work is tested against: node metadata files, sstables with SAI components, internode handshake
- * bytes, a commit log segment and a hints file. The files live under {@code test/data/dse-compat}
+ * bytes, a commit log segment, a hints file and a schema dump. The files live under {@code test/data/dse-compat}
  * and their provenance is documented in the README of that directory.
  */
 public final class DseFixtures
@@ -226,6 +226,16 @@ public final class DseFixtures
             result.add(new Handshake(client, server, parts, file));
         assertTrue("no handshake in " + file, !result.isEmpty());
         return result;
+    }
+
+    /**
+     * The whole schema of a DSE cluster as cqlsh describes it: the system keyspaces and every keyspace DSE creates
+     * (with their replication, types and tables, and table options such as {@code nodesync}) plus the user keyspace
+     * {@code test_ks}, then the virtual keyspaces as comments. Only 6.9.26 so far.
+     */
+    public static Path describeSchema(DseVersion version)
+    {
+        return existing(ROOT.resolve("schema").resolve(version.dir).resolve("describe-schema.txt"));
     }
 
     /** The directory holding the commit log segment of a version (it may not exist for every version). */
