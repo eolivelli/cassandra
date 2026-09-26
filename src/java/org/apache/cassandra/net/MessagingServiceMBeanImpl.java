@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
@@ -304,11 +305,24 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     }
 
     @Override
+    public String getSSTableFormatVersion()
+    {
+        SSTableFormat<?, ?> format = DatabaseDescriptor.getSelectedSSTableFormat();
+        return format.name() + '-' + format.getLatestVersion().version;
+    }
+
+    @Override
     public Map<String, Integer> getEndpointMessagingVersions()
     {
         Map<String, Integer> result = new HashMap<>();
         for (Map.Entry<InetAddressAndPort, Integer> e : versions.snapshot().entrySet())
             result.put(e.getKey().getHostAddressAndPort(), e.getValue());
         return result;
+    }
+
+    @Override
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return DseCompatRefusals.snapshot();
     }
 }

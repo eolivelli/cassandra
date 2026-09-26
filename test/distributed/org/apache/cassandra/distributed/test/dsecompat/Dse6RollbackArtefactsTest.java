@@ -66,11 +66,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a restart,
  *     tested): delete them all after the drain;</li>
  * <li>hints: only this software's {@code <host id>-<ts>-2.hints}, {@code .crc32} and {@code -2-Statistics.hints}
- *     (version 2 of {@code HCD_1}), which DSE does not read: delete (the writes they hold reach the peer only by
- *     a repair once every node runs the same product again: repair is refused while the cluster is mixed);</li>
+ *     (version 2 of {@code HCD_1}), which DSE does not read: delete. While this software runs it delivers them to
+ *     a DSE peer that is up (one-way: DSE does not acknowledge hints, a hint counts as delivered once sent); the
+ *     writes of the hints still pending at the rollback reach the peer only by a repair once every node runs the same
+ *     product again (repair is refused while the cluster is mixed). Here the peer stays down, so they are pending;</li>
  * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte as before the upgrade: keep; the import
  *     marker {@code nodes/.imported-by-cc5-<host id>}: delete, otherwise a later upgrade of the node skips the
- *     import of the files DSE kept updating after the rollback; the upgrade marker {@code dse-upgrade-in-progress}:
+ *     import of the files DSE kept updating after the rollback; its temporary file {@code nodes/.cc5-import-marker.tmp},
+ *     left only by a crash while the marker is written: delete too; the upgrade marker {@code dse-upgrade-in-progress}:
  *     keep while the cluster is mixed (it is what refuses a start of this software without the mode);</li>
  * <li>saved caches: only cache files of this software, if any (none after a forced save here): delete.</li>
  * </ul>
@@ -126,8 +129,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
             {
                 throw new RuntimeException(e);
             }
+            // the harness has already configured the node for the DSE_6 mode
             IInstanceConfig config = cluster.get(node).config();
-            configureDse6(config);
             Path nodes = Path.of(config.getString("metadata_directory")).resolve("nodes");
             for (String name : new String[]{ "local", "peers" })
                 nodeFilesBeforeUpgrade.put(name, read(nodes.resolve(name)));
@@ -143,7 +146,8 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
         .runAfterNodeUpgrade((cluster, node) -> {
             assertThat(compatStatus(cluster, node)).contains("Internode compatibility mode : DSE_6");
             // the DSE segment was replayed at the start: the data set of the fixtures README
-            assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0]).isEqualTo(197L);
+            assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])
+            .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR);
             assertThat(cluster.get(node).executeInternal("SELECT v FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25 AND ck = 'ck2'")[0][0]).isEqualTo("val50");
 
             String downPeer = cluster.get(2).config().hostId().toString();
@@ -219,7 +223,9 @@ public class Dse6RollbackArtefactsTest extends DseDialectTestBase
 
             // restart: the moved-aside segment is not replayed, the purged partition stays deleted
             cluster.get(node).startup();
-            assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0]).isEqualTo(195L);
+            // partition 25 held two regular rows (ck1, ck2)
+            assertThat(cluster.get(node).executeInternal("SELECT count(*) FROM " + FIXTURE_KEYSPACE + ".t")[0][0])
+            .isEqualTo((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR - 2);
             assertThat(cluster.get(node).executeInternal("SELECT * FROM " + FIXTURE_KEYSPACE + ".t WHERE id = 25")).isEmpty();
         })
         .run();

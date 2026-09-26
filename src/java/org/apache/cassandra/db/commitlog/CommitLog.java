@@ -308,7 +308,7 @@ public class CommitLog implements CommitLogMBean
     {
         if (!DatabaseDescriptor.isDse6CompatibilityMode() || !hasInvalidMutations || hasFailedMutations)
             return false;
-        if (CommitLogDescriptor.fromFileName(segment.name()).version != CommitLogDescriptor.VERSION_DSE_68)
+        if (CommitLogDescriptor.fromFileName(segment.name()).version() != CommitLogDescriptor.VERSION_DSE_68)
             return false;
         File target = new File(segment.parent(), segment.name() + REPLAYED_DSE_SEGMENT_SUFFIX);
         try

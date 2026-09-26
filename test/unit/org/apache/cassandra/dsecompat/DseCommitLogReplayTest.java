@@ -224,9 +224,10 @@ public class DseCommitLogReplayTest extends CQLTester
         assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
 
         // the data set of the fixtures README: 100 partitions of two rows, partition 1 deleted, cell v of (2, ck1)
-        // deleted, the clustering range ck1..ck2 of partition 3 deleted (its static row survives): 197 live rows
+        // deleted, the clustering range ck1..ck2 of partition 3 deleted (its static row survives): count(*) counts the
+        // live regular rows plus one row for the partition left with only its static row
         String t = FIXTURE_KEYSPACE + ".t";
-        assertRows(execute("SELECT count(*) FROM " + t), row(197L));
+        assertRows(execute("SELECT count(*) FROM " + t), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
         assertRows(execute("SELECT id, ck FROM " + t + " WHERE id = 1"));
         assertRows(execute("SELECT id, ck, s FROM " + t + " WHERE id = 3"), row(3, null, 30));
         assertRows(execute("SELECT id, ck, v, n, s FROM " + t + " WHERE id = 2"),

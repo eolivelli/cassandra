@@ -29,7 +29,7 @@ import org.apache.cassandra.tools.NodeTool;
  * Shows the compatibility modes the node runs with and what it knows about its peers' messaging
  * versions: the operator's view during an in-place upgrade from DataStax Enterprise 6.
  */
-@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes and the messaging version of every known peer")
+@Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer and the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
     @Override
@@ -39,6 +39,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         String mode = probe.getInternodeCompatibilityMode();
         out.printf("Internode compatibility mode : %s%n", mode);
         out.printf("Storage compatibility mode   : %s%n", probe.getStorageCompatibilityMode());
+        out.printf("SSTable format written       : %s%n", probe.getSSTableFormatVersion());
 
         Map<String, Integer> versions = new TreeMap<>(probe.getEndpointMessagingVersions());
         int dsePeers = 0;
@@ -47,6 +48,14 @@ public class CompatStatus extends NodeTool.NodeToolCmd
                 dsePeers++;
         out.printf("Peers with a known version   : %d (%d speaking the pre-4.0 dialect)%n", versions.size(), dsePeers);
         for (Map.Entry<String, Integer> e : versions.entrySet())
-            out.printf("  %-45s %d%s%n", e.getKey(), e.getValue(), e.getValue() < MessagingService.VERSION_40 ? "  (DSE 6 dialect)" : "");
+            out.printf("  %-45s %d%s%n", e.getKey(), e.getValue(), e.getValue() < MessagingService.VERSION_40 ? "  (pre-4.0 dialect)" : "");
+
+        Map<String, Long> refusals = probe.getDseCompatRefusals();
+        long total = 0;
+        for (long count : refusals.values())
+            total += count;
+        out.printf("Requests refused (upgrade)   : %d%n", total);
+        for (Map.Entry<String, Long> e : refusals.entrySet())
+            out.printf("  %-45s %d%n", e.getKey(), e.getValue());
     }
 }

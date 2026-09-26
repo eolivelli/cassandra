@@ -96,4 +96,34 @@ public final class DseCompat
     {
         return dialectFor(netVersion);
     }
+
+    /**
+     * True when a payload serializer must use the pre-4.0 layout: a messaging version below 4.0 in DSE 6 compatibility
+     * mode. With the mode off such a version keeps the layout it had before the mode existed, byte for byte: messaging
+     * version 10 is still used then (the DSE to CC migration path of {@code DataLimits}), and the serializers that
+     * asserted version 4.0 keep asserting it.
+     */
+    public static boolean isPre40Layout(int version)
+    {
+        return version < MessagingService.VERSION_40 && enabled();
+    }
+
+    /**
+     * Refuses the pre-4.0 message codec when the mode is off: outside DSE 6 compatibility mode no peer speaks it. An
+     * {@link AssertionError} whether or not assertions are enabled, as for the pre-4.0 address layout (the handshake
+     * stage): without the mode the message header has no pre-4.0 layout to fall back to.
+     *
+     * @throws AssertionError when the mode is off
+     */
+    public static void checkPre40Layout(int version)
+    {
+        if (!enabled())
+            throw new AssertionError("pre-4.0 serialization version " + version);
+    }
+
+    /** The {@code compatstatus} refusal reason of a request whose verb does not exist in the pre-4.0 dialect. */
+    public static String refusedVerb(Verb verb)
+    {
+        return "verb " + verb + " to a DSE 6 peer";
+    }
 }
