@@ -283,20 +283,6 @@ Tests:
   The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
 Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
 
-Status and deviations (stage 8 and follow-up 8b, merged on stage 7):
-* `compatstatus` lists the DSE peers from their gossiped `NET_VERSION`, not from the stored versions
-  (a stored 11 cannot tell a DSE node from HCD 1.2 at the dialect), and the peers identified by a handshake,
-  with the ordinals gossip uses with each.
-* The HCD-241 translation did not "already apply": it garbled DSE's port states. It is replaced by
-  `gms.DseGossipStates`, applied only to peers identified as DSE nodes (`net.DsePeers`: DSE-flagged or
-  12-requesting first handshake message, a DSE version in a handshake answer, a gossiped `NET_VERSION` of 256
-  or more); HCD 1.2 and any other peer at the dialect keep this software's ordinals (8b).
-* The in-JVM case "H(v11) node joins them" (`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes`) stays in the
-  tree, ignored: HCD 1.2 forced to version 11 refuses inbound pre-4.0 connections requesting 11, so a cluster of
-  HCD 1.2 nodes with gossip over real sockets never forms. The gate relies on lab milestone M1 instead, which
-  covers the mixed membership with real DSE nodes.
-* Lab milestone M1, the gate, is still pending.
-
 ### Stage 9 — Operational guards and the DDL freeze (3 days) — WP7 blocks, WP8 part 2
 
 Content:
