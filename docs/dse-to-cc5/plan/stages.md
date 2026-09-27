@@ -382,7 +382,7 @@ Gate: M4 and M5 green on 6.9.26 with zero failed canary requests.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
-Content: operator runbook whose **first section is `SECURITY.md`** (the DSE access controls this
+Content: operator runbook (the product deliverable, decision 3g: detailed manual procedures, not playbooks) whose **first section is `SECURITY.md`** (the DSE access controls this
 software ignores, and the fail-fast checks), then the preflight checklist, per-node procedure, rollback, flag drop, error
 texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, the list of guarded
 call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
@@ -448,9 +448,21 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    pre-CASSANDRA-19018 semantics (runbook note), not refused.
 3d. (2026-09-26) The RLAC table-`extensions` check warns until the RLAC keys are known (Q33.02), then refuses on them.
 3e. (2026-09-26) Adding or replacing a node is refused while any peer speaks the pre-4.0 dialect (runbook note).
+3g. (2026-09-27) The runbook is the product deliverable: production operators do not use the lab playbooks, which
+   only automate our tests. Every operational step is written as a detailed manual procedure (exact commands,
+   checks before and after, expected output, what to do on a deviation, how to undo), kept in sync with the
+   matching lab playbook step. First items: disable NodeSync on every DSE node before the first upgrade; per-node
+   upgrade; rollback, including restoring `system` and `system_schema` from the upgrade snapshot; the flag drop;
+   rebuilding `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE restart
+   (decision: runbook step, not a startup backfill); the mandatory repair after the flag drop.
 3f. (2026-09-26, found in lab M1) DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the pair maps to `MODIFY`; a
    single one is dropped with a warning and listed (startup, `compatstatus`, runbook preflight), never widened.
-   Stage 4 follow-up, after the M1 re-run (`SECURITY.md` §2).
+   Delivered in stage 4 (`403eda0ae7`): data resources only; every mode (DSE's rows outlive the flag, a deliberate
+   NONE change for rows holding DSE names, plain rows byte-identical); in `DSE_6` GRANT MODIFY writes DSE's form
+   and REVOKE MODIFY removes DSE's names (`SECURITY.md` §2). Lab question: DSE's exact storage on GRANT/REVOKE
+   MODIFY for tables, keyspaces and MBeans; `GRANT ALL` in `DSE_6` also writes `UNMASK`/`SELECT_MASKED`, which DSE
+   lacks: delivered in stage 9 (in `DSE_6` they are not written, an explicit grant is refused); the lone-grant scan runs
+   inside stage 9's `Dse6AccessControlCheck`.
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
@@ -585,4 +597,16 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   - Open decision: `system_auth.resource_role_permissons_index` is created empty at the first NONE start (DSE has
     none); recommended: mandatory runbook step, automated by the drop-compat playbook, copying (resource, role)
     from `role_permissions` into it.
+* **Lab M1 on DSE 6.8.65: reached (2026-09-27, umbrella `d8329e7f92`).** Stage 6 LZ4 fix (`b2cbcf4c74`: the hand-off
+  of decompressed blocks main-5.0 had dropped, plus a guard for blocks after a fatal error; DSE's blocks carry
+  HCD 1.2's xxHash32 checksum, A12 Q12.05 erratum). With `internode_compression: all` on every node, all
+  connections between the products are LZ4, every table counts right at ALL through DSE and through this software
+  (views included), both products see all nodes `UN`. With the earlier results (handshake at 11 confirmed on the
+  wire, six-hour soak, view checks, schema freeze), M1 is reached on 6.8.65; M1 on 6.9.26 waits for the collector.
+  **Rollback, second finding:** moving this software's `system`/`system_schema` files aside was not enough — it
+  compacts DSE's own sstables there, and DSE then lost part of its schema ("Error reading the schema of table ...
+  in system_schema.columns"). Lab `f01595a`: `rollback-node.yml` restores `system` and `system_schema` from the
+  `pre-cc5-<timestamp>` snapshot DSE takes at the upgrade (current files moved aside). Stage 10 and the runbook
+  follow: rollback = restore those two keyspaces from the upgrade snapshot; LWTs in flight and batchlog entries
+  of the run are lost (drain first).
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
