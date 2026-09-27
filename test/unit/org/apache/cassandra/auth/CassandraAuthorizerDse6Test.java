@@ -26,6 +26,8 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -40,6 +42,7 @@ import org.apache.cassandra.schema.TableMetadata;
 
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link CassandraAuthorizer} and the reverse index {@code system_auth.resource_role_permissons_index} in the DSE 6
@@ -48,6 +51,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * and the roles holding permissions on a dropped resource are found in the permissions themselves.
  * <p>
  * The test without the index removes the table from this JVM's schema, as DSE's definition lacks it, and adds it back.
+ * <p>
+ * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on data
+ * resources: {@code GRANT ALL} grants the others with a warning, a {@code GRANT} naming them is refused.
  */
 public class CassandraAuthorizerDse6Test extends CQLTester
 {
@@ -140,6 +146,65 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             SchemaTestUtil.announceNewTable(index);
         }
         assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
+    }
+
+    @Test
+    public void grantAllInDse6ModeWritesOnlyWhatDseHas() throws Throwable
+    {
+        useSuperUser();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String resource = "data/" + KEYSPACE + '/' + table;
+        String role = "dse6_grant_all";
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = 'secret'", role));
+        String notGranted = "GRANT ALL did not grant UNMASK and SELECT_MASKED to role '" + role + "' on " + resource + ": with " +
+                            "internode_compatibility_mode DSE_6 only the permissions DataStax Enterprise also has are written. Grant them " +
+                            "once the upgrade is complete (internode_compatibility_mode NONE on every node)";
+        try
+        {
+            // without the mode, as before
+            ResultSet none = executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role));
+            assertThat(none.getExecutionInfo().getWarnings()).isEmpty();
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "UNMASK", "SELECT_MASKED");
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(permissions(role, resource)).isEmpty();
+
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+            // MODIFY in DSE's form, and neither UNMASK nor SELECT_MASKED, with a warning
+            ResultSet all = executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role));
+            assertThat(all.getExecutionInfo().getWarnings()).containsExactly(notGranted);
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+
+            // naming them is refused, and nothing is written
+            assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessage("UNMASK cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, which reads the same " +
+                        "system_auth.role_permissions, does not have it. Grant it once the upgrade is complete (internode_compatibility_mode " +
+                        "NONE on every node)");
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThatThrownBy(() -> executeNet(format("GRANT SELECT, SELECT_MASKED, UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessageStartingWith("UNMASK and SELECT_MASKED cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, " +
+                                    "which reads the same system_auth.role_permissions, does not have them. Grant them once");
+            assertThat(permissions(role, resource)).isEmpty();
+
+            // a role that holds them already, granted before the mode, is told so as without the mode; REVOKE ALL removes them
+            execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'UNMASK', 'SELECT_MASKED'})", role, resource));
+            assertThat(executeNet(format("GRANT ALL ON %s.%s TO %s", KEYSPACE, table, role)).getExecutionInfo().getWarnings())
+            .containsExactly("Role '" + role + "' was already granted UNMASK, SELECT_MASKED on <table " + KEYSPACE + '.' + table + '>');
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE",
+                                                                              "UNMASK", "SELECT_MASKED");
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(permissions(role, resource)).isEmpty();
+
+            // on other resources nothing changes: none of their permissions is missing on DSE
+            executeNet(format("GRANT ALL ON ROLE %s TO %s", role, role));
+            assertThat(permissions(role, "roles/" + role)).containsExactlyInAnyOrder("ALTER", "DROP", "AUTHORIZE", "DESCRIBE");
+        }
+        finally
+        {
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            executeNet(format("DROP ROLE %s", role));
+        }
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

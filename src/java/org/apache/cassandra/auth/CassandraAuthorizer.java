@@ -61,6 +61,7 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
@@ -98,6 +99,17 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final String DSE_UPDATE = "UPDATE";
     private static final String DSE_TRUNCATE = "TRUNCATE";
     private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
+    // the permissions of this software that DSE 6 does not have: DSE's own are CREATE, ALTER, DROP, SELECT, MODIFY,
+    // AUTHORIZE, DESCRIBE, EXECUTE, UPDATE, TRUNCATE and BACKUP (A21, Q21.03), and how it reads a name it does not have
+    // is not known, so they are not written to the table DSE nodes read in the DSE 6 compatibility mode, see grant()
+    private static final Set<Permission> UNKNOWN_TO_DSE = Sets.immutableEnumSet(EnumSet.complementOf(EnumSet.of(Permission.CREATE,
+                                                                                                                 Permission.ALTER,
+                                                                                                                 Permission.DROP,
+                                                                                                                 Permission.SELECT,
+                                                                                                                 Permission.MODIFY,
+                                                                                                                 Permission.AUTHORIZE,
+                                                                                                                 Permission.DESCRIBE,
+                                                                                                                 Permission.EXECUTE)));
     private static final AtomicBoolean dseModifyPairLogged = new AtomicBoolean();
     // (role, resource) -> the DSE name granted alone on it, as last read on this node
     private static final ConcurrentMap<Pair<String, String>, String> dseLoneWriteGrants = new ConcurrentHashMap<>();
@@ -166,22 +178,52 @@ public class CassandraAuthorizer implements IAuthorizer
      * table, and a node rolled back to DSE grant it too, and a {@code REVOKE MODIFY} issued on a DSE node, which removes
      * those two names, revokes it here as well (a literal {@code MODIFY} could outlive it). The two names are written
      * whenever {@code MODIFY} is granted in the mode, even if it looks held, since the row is read at {@code LOCAL_ONE}.
+     * <p>
+     * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data
+     * resource either, since how a DSE node reads a name it does not have is not known: {@code GRANT ALL} grants the
+     * others, and the client gets a warning naming those it did not grant, also logged at INFO (they are returned as
+     * granted, so that the statement does not report them as already granted); a {@code GRANT} naming them is refused.
      * Without the mode only this software's names are written, as before.
+     *
+     * @throws InvalidRequestException in the DSE 6 compatibility mode, for a {@code GRANT} naming a permission DSE 6
+     *                                 does not have on a data resource, other than {@code GRANT ALL}
      */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
     {
+        Set<Permission> unknownToDse = writesDseModify(resource) ? Sets.intersection(permissions, UNKNOWN_TO_DSE) : Collections.emptySet();
+        if (!unknownToDse.isEmpty() && !permissions.equals(resource.applicablePermissions()))
+            throw new InvalidRequestException(String.format("%s cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, which reads " +
+                                                            "the same %s.%s, does not have %s. Grant %s once the upgrade is complete " +
+                                                            "(internode_compatibility_mode NONE on every node)",
+                                                            joined(unknownToDse), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
+                                                            unknownToDse.size() == 1 ? "it" : "them", unknownToDse.size() == 1 ? "it" : "them"));
+
         Set<String> storedNames = storedPermissionNames(grantee, resource);
         Set<Permission> existingPermissions = existingPermissions(grantee, resource, storedNames, permissions);
         Set<Permission> nonExistingPermissions = Sets.difference(permissions, existingPermissions);
 
         boolean dseForm = permissions.contains(Permission.MODIFY) && writesDseModify(resource);
         List<String> names = new ArrayList<>(nonExistingPermissions.size() + DSE_MODIFY.size());
+        Set<Permission> notGranted = EnumSet.noneOf(Permission.class);
         for (Permission permission : nonExistingPermissions)
-            if (!dseForm || permission != Permission.MODIFY)
+        {
+            if (unknownToDse.contains(permission))
+                notGranted.add(permission);
+            else if (!dseForm || permission != Permission.MODIFY)
                 names.add(permission.name());
+        }
         if (dseForm)
             names.addAll(DSE_MODIFY);
+        if (!notGranted.isEmpty())
+        {
+            String message = String.format("GRANT ALL did not grant %s to role '%s' on %s: with internode_compatibility_mode DSE_6 only the " +
+                                           "permissions DataStax Enterprise also has are written. Grant %s once the upgrade is complete " +
+                                           "(internode_compatibility_mode NONE on every node)",
+                                           joined(notGranted), grantee.getRoleName(), resource.getName(), notGranted.size() == 1 ? "it" : "them");
+            logger.info(message);
+            ClientWarn.instance.warn(message);
+        }
 
         if (!names.isEmpty())
         {
@@ -248,7 +290,14 @@ public class CassandraAuthorizer implements IAuthorizer
         return existingPermissions;
     }
 
-    // whether MODIFY is written in DSE's form, UPDATE + TRUNCATE: in the DSE 6 compatibility mode, on data resources
+    // the names of the permissions, in their order, joined by "and": "UNMASK and SELECT_MASKED"
+    private static String joined(Set<Permission> permissions)
+    {
+        return permissions.stream().sorted().map(Permission::name).collect(Collectors.joining(" and "));
+    }
+
+    // whether MODIFY is written in DSE's form, UPDATE + TRUNCATE, and only the permissions DSE has are written: in the
+    // DSE 6 compatibility mode, on data resources
     private static boolean writesDseModify(IResource resource)
     {
         return DatabaseDescriptor.isDse6CompatibilityMode() && resource instanceof DataResource;
