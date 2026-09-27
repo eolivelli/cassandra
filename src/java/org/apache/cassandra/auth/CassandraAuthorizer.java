@@ -19,6 +19,7 @@ package org.apache.cassandra.auth;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -27,12 +28,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
@@ -57,6 +61,7 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
@@ -64,6 +69,7 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.messages.ResultMessage;
@@ -86,6 +92,30 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final Set<String> unknownPermissionsLogged = ConcurrentHashMap.newKeySet();
     private static final Set<String> unknownResourcePrefixesLogged = ConcurrentHashMap.newKeySet();
     private static final Set<String> unparseableResourcesLogged = ConcurrentHashMap.newKeySet();
+
+    // DataStax Enterprise stores GRANT MODIFY on a data resource as these two names (decision 3f of the upgrade plan, found
+    // in the lab cluster on 6.8.65; A21 lists the names): together they are read as MODIFY, one alone is dropped (MODIFY
+    // would also grant the other) and listed, see permissions()
+    private static final String DSE_UPDATE = "UPDATE";
+    private static final String DSE_TRUNCATE = "TRUNCATE";
+    private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
+    // the permissions of this software that DSE 6 does not have: DSE's own are CREATE, ALTER, DROP, SELECT, MODIFY,
+    // AUTHORIZE, DESCRIBE, EXECUTE, UPDATE, TRUNCATE and BACKUP (A21, Q21.03), and how it reads a name it does not have
+    // is not known, so they are not written to the table DSE nodes read in the DSE 6 compatibility mode, see grant()
+    private static final Set<Permission> UNKNOWN_TO_DSE = Sets.immutableEnumSet(EnumSet.complementOf(EnumSet.of(Permission.CREATE,
+                                                                                                                 Permission.ALTER,
+                                                                                                                 Permission.DROP,
+                                                                                                                 Permission.SELECT,
+                                                                                                                 Permission.MODIFY,
+                                                                                                                 Permission.AUTHORIZE,
+                                                                                                                 Permission.DESCRIBE,
+                                                                                                                 Permission.EXECUTE)));
+    private static final AtomicBoolean dseModifyPairLogged = new AtomicBoolean();
+    // (role, resource) -> the DSE name granted alone on it, as last read on this node
+    private static final ConcurrentMap<Pair<String, String>, String> dseLoneWriteGrants = new ConcurrentHashMap<>();
+    // how dseLoneWriteGrants was filled, for nodetool compatstatus (see loneDseWriteGrantsSource): set by the checks of
+    // Dse6AccessControlCheck in the DSE 6 compatibility mode, which scan role_permissions; null before the first one
+    private static volatile String dseLoneWriteGrantsScan;
 
     private static final String ROLE = "role";
     private static final String RESOURCE = "resource";
@@ -140,35 +170,140 @@ public class CassandraAuthorizer implements IAuthorizer
         }
     }
 
+    /**
+     * Grants the permissions the role does not have yet. A {@code MODIFY} that DataStax Enterprise stored as
+     * {@code UPDATE} + {@code TRUNCATE} on a data resource counts as held. In the DSE 6 compatibility mode, a
+     * {@code MODIFY} granted on a data resource is written in DSE's form, {@code UPDATE} + {@code TRUNCATE}, which this
+     * software reads as {@code MODIFY} in every mode: the DSE nodes of the cluster, which read the same replicated
+     * table, and a node rolled back to DSE grant it too, and a {@code REVOKE MODIFY} issued on a DSE node, which removes
+     * those two names, revokes it here as well (a literal {@code MODIFY} could outlive it). The two names are written
+     * whenever {@code MODIFY} is granted in the mode, even if it looks held, since the row is read at {@code LOCAL_ONE}.
+     * <p>
+     * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data
+     * resource either, since how a DSE node reads a name it does not have is not known: {@code GRANT ALL}, and the
+     * permissions granted to the creator of a keyspace or table (with {@code allow_ddl}), grant the others, and the
+     * client gets a warning naming those not granted, also logged at INFO (they are returned as granted, so that
+     * {@code GRANT} does not report them as already granted: the other callers ignore the result); a {@code GRANT}
+     * naming them is refused, unless it names every permission of the resource, which is {@code GRANT ALL}.
+     * Without the mode only this software's names are written, as before.
+     *
+     * @throws InvalidRequestException in the DSE 6 compatibility mode, for a {@code GRANT} naming a permission DSE 6
+     *                                 does not have on a data resource, other than {@code GRANT ALL} (or a
+     *                                 {@code GRANT} naming every permission of the resource, the same set)
+     */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
     {
-        Set<Permission> existingPermissions = getExistingPermissions(grantee, resource, permissions);
+        Set<Permission> unknownToDse = writesDseModify(resource) ? Sets.intersection(permissions, UNKNOWN_TO_DSE) : Collections.emptySet();
+        if (!unknownToDse.isEmpty() && !permissions.equals(resource.applicablePermissions()))
+            throw new InvalidRequestException(String.format("%s cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, which reads " +
+                                                            "the same %s.%s, does not have %s. Grant %s once the upgrade is complete " +
+                                                            "(internode_compatibility_mode NONE on every node)",
+                                                            joined(unknownToDse), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
+                                                            unknownToDse.size() == 1 ? "it" : "them", unknownToDse.size() == 1 ? "it" : "them"));
+
+        Set<String> storedNames = storedPermissionNames(grantee, resource);
+        Set<Permission> existingPermissions = existingPermissions(grantee, resource, storedNames, permissions);
         Set<Permission> nonExistingPermissions = Sets.difference(permissions, existingPermissions);
 
-        if (!nonExistingPermissions.isEmpty())
+        boolean dseForm = permissions.contains(Permission.MODIFY) && writesDseModify(resource);
+        List<String> names = new ArrayList<>(nonExistingPermissions.size() + DSE_MODIFY.size());
+        Set<Permission> notGranted = EnumSet.noneOf(Permission.class);
+        for (Permission permission : nonExistingPermissions)
         {
-            modifyRolePermissions(nonExistingPermissions, resource, grantee, "+");
+            if (unknownToDse.contains(permission))
+                notGranted.add(permission);
+            else if (!dseForm || permission != Permission.MODIFY)
+                names.add(permission.name());
+        }
+        if (dseForm)
+            names.addAll(DSE_MODIFY);
+        if (!notGranted.isEmpty())
+        {
+            String message = String.format("%s not granted to role '%s' on %s: with internode_compatibility_mode DSE_6 only the " +
+                                           "permissions DataStax Enterprise also has are written. Grant %s once the upgrade is complete " +
+                                           "(internode_compatibility_mode NONE on every node)",
+                                           joined(notGranted), grantee.getRoleName(), resource.getName(), notGranted.size() == 1 ? "it" : "them");
+            logger.info(message);
+            ClientWarn.instance.warn(message);
+        }
+
+        if (!names.isEmpty())
+        {
+            modifyRolePermissions(names, resource, grantee, "+");
             if (maintainsResourceIndex())
                 addLookupEntry(resource, grantee);
+            // the row now holds MODIFY: a DSE name it held alone is covered
+            if (permissions.contains(Permission.MODIFY))
+                forgetLoneDseWriteGrant(grantee.getRoleName(), resource.getName());
         }
 
         return nonExistingPermissions;
     }
 
+    /**
+     * Revokes the permissions the role has. Revoking {@code MODIFY} on a data resource also removes DSE's
+     * {@code UPDATE} and {@code TRUNCATE} from the row, together or alone: otherwise the DSE nodes of the cluster (and
+     * a node rolled back to DSE) would keep granting them, and a pair left behind would still read as {@code MODIFY}
+     * here. In the DSE 6 compatibility mode both names are always removed, because the row is read at
+     * {@code LOCAL_ONE} and may miss what a DSE node just granted; without the mode only the names read are, so a row
+     * without them is written as before. DSE names removed while the role did not hold {@code MODIFY} here are not
+     * reported as revoked, but the client gets a warning naming them, which is also logged at INFO. On other resources,
+     * where what DSE stores for {@code MODIFY} is not known, the two names are left alone like any unknown name.
+     */
     public Set<Permission> revoke(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource revokee)
     throws RequestValidationException, RequestExecutionException
     {
-        Set<Permission> existingPermissions = getExistingPermissions(revokee, resource, permissions);
+        Set<String> storedNames = storedPermissionNames(revokee, resource);
+        Set<Permission> existingPermissions = existingPermissions(revokee, resource, storedNames, permissions);
 
-        if (!existingPermissions.isEmpty())
+        List<String> names = names(existingPermissions);
+        List<String> unhonouredDseNames = new ArrayList<>(DSE_MODIFY.size());
+        if (permissions.contains(Permission.MODIFY) && resource instanceof DataResource)
         {
-            modifyRolePermissions(existingPermissions, resource, revokee, "-");
-            if (maintainsResourceIndex())
+            boolean always = writesDseModify(resource);
+            for (String dseName : DSE_MODIFY)
+            {
+                boolean stored = storedNames.contains(dseName);
+                if (always || stored)
+                    names.add(dseName);
+                if (stored && !existingPermissions.contains(Permission.MODIFY))
+                    unhonouredDseNames.add(dseName);
+            }
+        }
+
+        if (!names.isEmpty())
+        {
+            modifyRolePermissions(names, resource, revokee, "-");
+            // as before when a permission of this software was revoked; also when DSE names alone were, and nothing is left
+            if ((!existingPermissions.isEmpty() || (!unhonouredDseNames.isEmpty() && names.containsAll(storedNames))) && maintainsResourceIndex())
                 removeLookupEntry(resource, revokee);
+            if (permissions.contains(Permission.MODIFY) && resource instanceof DataResource)
+                forgetLoneDseWriteGrant(revokee.getRoleName(), resource.getName());
+        }
+
+        if (!unhonouredDseNames.isEmpty())
+        {
+            String message = String.format("Revoked %s, granted by DataStax Enterprise to role '%s' on %s, which this software did not honour",
+                                           String.join(" and ", unhonouredDseNames), revokee.getRoleName(), resource.getName());
+            logger.info(message);
+            ClientWarn.instance.warn(message);
         }
 
         return existingPermissions;
+    }
+
+    // the names of the permissions, in their order, joined by "and": "UNMASK and SELECT_MASKED"
+    private static String joined(Set<Permission> permissions)
+    {
+        return permissions.stream().sorted().map(Permission::name).collect(Collectors.joining(" and "));
+    }
+
+    // whether MODIFY is written in DSE's form, UPDATE + TRUNCATE, and only the permissions DSE has are written: in the
+    // DSE 6 compatibility mode, on data resources
+    private static boolean writesDseModify(IResource resource)
+    {
+        return DatabaseDescriptor.isDse6CompatibilityMode() && resource instanceof DataResource;
     }
 
     // Called when deleting a role with DROP ROLE query.
@@ -210,6 +345,8 @@ public class CassandraAuthorizer implements IAuthorizer
                                                        ClientState.forInternalCalls()));
 
             executeLoggedBatch(statements);
+            if (!dseLoneWriteGrants.isEmpty())
+                dseLoneWriteGrants.keySet().removeIf(key -> key.left.equals(revokee.getRoleName()));
         }
         catch (RequestExecutionException | RequestValidationException e)
         {
@@ -262,6 +399,8 @@ public class CassandraAuthorizer implements IAuthorizer
 
             if (!statements.isEmpty())
                 executeLoggedBatch(statements);
+            if (!dseLoneWriteGrants.isEmpty())
+                dseLoneWriteGrants.keySet().removeIf(key -> key.right.equals(droppedResource.getName()));
         }
         catch (RequestExecutionException | RequestValidationException e)
         {
@@ -272,16 +411,11 @@ public class CassandraAuthorizer implements IAuthorizer
     }
 
     /**
-     * Checks that the specified role has at least one of the expected permissions on the resource.
-     *
-     * @param role the role
-     * @param resource the resource
-     * @param expectedPermissions the permissions to check for
-     * @return The existing permissions
+     * The permission names stored for the role on the resource, as written (DataStax Enterprise's names included),
+     * or an empty set when there is no row or the row has no permissions (DSE writes its rows with INSERT, so a row
+     * can exist with a null set: it used to fail GRANT and REVOKE with a NullPointerException).
      */
-    private Set<Permission> getExistingPermissions(RoleResource role,
-                                                   IResource resource,
-                                                   Set<Permission> expectedPermissions)
+    private Set<String> storedPermissionNames(RoleResource role, IResource resource)
     {
         UntypedResultSet rs = process(String.format("SELECT permissions FROM %s.%s WHERE role = '%s' AND resource = '%s'",
                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
@@ -294,14 +428,42 @@ public class CassandraAuthorizer implements IAuthorizer
             return Collections.emptySet();
 
         Row one = rs.one();
+        return one.has(PERMISSIONS) ? one.getSet(PERMISSIONS, UTF8Type.instance) : Collections.emptySet();
+    }
+
+    /**
+     * The expected permissions that the role has on the resource.
+     *
+     * @param role the role
+     * @param resource the resource
+     * @param storedNames the permission names stored for the role on the resource, see {@link #storedPermissionNames}
+     * @param expectedPermissions the permissions to check for
+     * @return The existing permissions
+     */
+    private static Set<Permission> existingPermissions(RoleResource role,
+                                                       IResource resource,
+                                                       Set<String> storedNames,
+                                                       Set<Permission> expectedPermissions)
+    {
+        if (storedNames.isEmpty())
+            return Collections.emptySet();
 
         Set<Permission> existingPermissions = Sets.newHashSetWithExpectedSize(expectedPermissions.size());
-        for (Permission permission : permissions(role.getRoleName(), resource.getName(), one.getSet("permissions", UTF8Type.instance)))
+        for (Permission permission : permissions(role.getRoleName(), resource.getName(), storedNames, null))
         {
             if (expectedPermissions.contains(permission))
                 existingPermissions.add(permission);
         }
         return existingPermissions;
+    }
+
+    // the names of the permissions, in their iteration order, in a list the caller can extend
+    private static List<String> names(Set<Permission> permissions)
+    {
+        List<String> names = new ArrayList<>(permissions.size() + DSE_MODIFY.size());
+        for (Permission permission : permissions)
+            names.add(permission.name());
+        return names;
     }
 
     private void executeLoggedBatch(List<CQLStatement> statements)
@@ -328,11 +490,11 @@ public class CassandraAuthorizer implements IAuthorizer
         UntypedResultSet result = UntypedResultSet.create(rows.result);
 
         if (!result.isEmpty() && result.one().has(PERMISSIONS))
-            permissions.addAll(permissions(role.getRoleName(), resource.getName(), result.one().getSet(PERMISSIONS, UTF8Type.instance)));
+            permissions.addAll(permissions(role.getRoleName(), resource.getName(), result.one().getSet(PERMISSIONS, UTF8Type.instance), null));
     }
 
-    // Adds or removes permissions from a role_permissions table (adds if op is "+", removes if op is "-")
-    private void modifyRolePermissions(Set<Permission> permissions, IResource resource, RoleResource role, String op)
+    // Adds or removes permissions, by name, from a role_permissions table (adds if op is "+", removes if op is "-")
+    private void modifyRolePermissions(Collection<String> permissions, IResource resource, RoleResource role, String op)
             throws RequestExecutionException
     {
         process(String.format("UPDATE %s.%s SET permissions = permissions %s {%s} WHERE role = '%s' AND resource = '%s'",
@@ -411,7 +573,7 @@ public class CassandraAuthorizer implements IAuthorizer
                 IResource rowResource = knownResource(rowRole, rowResourceName);
                 if (rowResource == null)
                     continue;
-                for (Permission permission : permissions(rowRole, rowResourceName, row.getSet(PERMISSIONS, UTF8Type.instance)))
+                for (Permission permission : permissions(rowRole, rowResourceName, row.getSet(PERMISSIONS, UTF8Type.instance), null))
                 {
                     if (permissions.contains(permission))
                         details.add(new PermissionDetails(rowRole, rowResource, permission));
@@ -462,6 +624,127 @@ public class CassandraAuthorizer implements IAuthorizer
     public void setup()
     {
         authorizeRoleStatement = prepare(ROLE, AuthKeyspace.ROLE_PERMISSIONS);
+    }
+
+    /**
+     * Reads the permission names of a {@code role_permissions} row as the authorizer does (see {@link #permissions}),
+     * without the warning of each lone grant, for the scans of {@code Dse6AccessControlCheck}, which log them in one
+     * warning per pass (the periodic check: those it lists first): the lone {@code UPDATE} or {@code TRUNCATE} the
+     * row grants on a data resource is listed, or forgotten when the row no longer holds one alone. A row with no
+     * permissions is passed as an empty set.
+     *
+     * @param newlyListed where the lone grant is added when this read lists it, or lists another name for the row
+     *                    (decided by the update of the list itself): like the authorizer's own read, which logs what
+     *                    it lists first, the scan then logs it
+     * @return the lone grant this read found, {@code role '<role>' on <resource>: <name>}, or null when the row holds
+     *         none, or names a resource this software cannot parse
+     */
+    public static String readDseLoneWriteGrant(String role, String resourceName, Set<String> permissionNames, Collection<String> newlyListed)
+    {
+        if (knownResource(role, resourceName) == null)
+            return null;
+        LoneGrantRead read = new LoneGrantRead();
+        permissions(role, resourceName, permissionNames, read);
+        if (read.entry != null && read.newlyListed)
+            newlyListed.add(read.entry);
+        return read.entry;
+    }
+
+    /** What a read for a scan found: the lone grant of the row, and whether the read listed it first. */
+    private static final class LoneGrantRead
+    {
+        private String entry;
+        private boolean newlyListed;
+    }
+
+    /**
+     * Forgets the lone grants listed by a scan that failed before it could log them, so that the next read of their
+     * rows, by the authorizer or a scan, lists and logs them.
+     *
+     * @param entries the lone grants, as {@link #readDseLoneWriteGrant} returns them
+     */
+    public static void forgetDseLoneWriteGrants(Collection<String> entries)
+    {
+        if (entries.isEmpty())
+            return;
+        Set<String> forgotten = new HashSet<>(entries);
+        dseLoneWriteGrants.entrySet().removeIf(e -> forgotten.contains(loneDseWriteGrant(e.getKey(), e.getValue())));
+    }
+
+    /**
+     * Records how the lone grants were last read by a scan of {@code role_permissions}, for {@code nodetool
+     * compatstatus}. A complete scan, a read of the whole table at the authorizer's consistency level, also forgets
+     * the entries of the rows it did not find granting one alone (a row that a DSE node deleted, for instance, which
+     * no read would otherwise remove); an entry added meanwhile for a row the scan read before a grant is forgotten
+     * too, until the row is read again. A lone grant held only in a partition this node keeps but no longer owns
+     * (until {@code nodetool cleanup}) is forgotten by each complete scan and listed, and logged, again by the next
+     * periodic check that falls back to this node's replica.
+     *
+     * @param how how the scan was made, as shown by compatstatus
+     * @param found the lone grants the scan found, see {@link #readDseLoneWriteGrant}
+     * @param complete whether the scan read the whole table at the authorizer's consistency level
+     */
+    public static void dseLoneWriteGrantsScanned(String how, Collection<String> found, boolean complete)
+    {
+        if (complete)
+        {
+            Set<String> seen = new HashSet<>(found);
+            dseLoneWriteGrants.entrySet().removeIf(e -> !seen.contains(loneDseWriteGrant(e.getKey(), e.getValue())));
+        }
+        dseLoneWriteGrantsScan = how;
+    }
+
+    private static String loneDseWriteGrant(Pair<String, String> key, String name)
+    {
+        return String.format("role '%s' on %s: %s", key.left, key.right, name);
+    }
+
+    /**
+     * The grants of DataStax Enterprise's {@code UPDATE} or {@code TRUNCATE} alone on data resources that this node
+     * drops, as last read on this node, as {@code role '<role>' on <resource>: <name>}, sorted; see
+     * {@link #loneDseWriteGrantsSource} for how complete it is. Being the last read, it can lag behind the table: a
+     * change made through another node shows once this node reads the row again (a GRANT here that races with a read of
+     * the row by the permissions cache can leave the entry listed until then), and DROP ROLE and the drop of a resource
+     * forget their entries even when rows are left behind (where the reverse index is maintained, a drop finds the rows
+     * through it, and it lacks DSE's rows until it is rebuilt). Conversely, an entry a scan adds for a row that a
+     * concurrent drop deletes stays listed until the next complete scan (see {@link #dseLoneWriteGrantsScanned}).
+     */
+    public static List<String> loneDseWriteGrants()
+    {
+        List<String> result = new ArrayList<>(dseLoneWriteGrants.size());
+        for (Map.Entry<Pair<String, String>, String> e : dseLoneWriteGrants.entrySet())
+            result.add(loneDseWriteGrant(e.getKey(), e.getValue()));
+        Collections.sort(result);
+        return result;
+    }
+
+    /**
+     * How the list of {@link #loneDseWriteGrants} was made: in the DSE 6 compatibility mode, the last scan of
+     * {@code role_permissions} by the checks of {@code Dse6AccessControlCheck} (at startup, then periodically), then
+     * the rows read since; otherwise only the rows this node has read since it started.
+     */
+    public static String loneDseWriteGrantsSource()
+    {
+        String scan = dseLoneWriteGrantsScan;
+        if (scan != null)
+            return scan;
+        if (DatabaseDescriptor.isDse6CompatibilityMode())
+            return "startup check not run yet; only the rows read so far";
+        return "the rows read since startup; no startup check with internode_compatibility_mode " + DatabaseDescriptor.getInternodeCompatibilityMode();
+    }
+
+    private static void forgetLoneDseWriteGrant(String role, String resource)
+    {
+        if (!dseLoneWriteGrants.isEmpty())
+            dseLoneWriteGrants.remove(Pair.create(role, resource));
+    }
+
+    @VisibleForTesting
+    public static void resetLoneDseWriteGrants()
+    {
+        dseLoneWriteGrants.clear();
+        dseLoneWriteGrantsScan = null;
+        dseModifyPairLogged.set(false);
     }
 
     private SelectStatement prepare(String entityname, String permissionsTable)
@@ -540,7 +823,7 @@ public class CassandraAuthorizer implements IAuthorizer
                     if (resource != null)
                         individualRolePermissions.put(role,
                                                       resource,
-                                                      permissions(role, resourceName, row.getSet(PERMISSIONS, UTF8Type.instance)));
+                                                      permissions(role, resourceName, row.getSet(PERMISSIONS, UTF8Type.instance), null));
                 }
             });
 
@@ -583,26 +866,88 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * The permissions of a {@code role_permissions} row that this software knows. Rows written by DataStax Enterprise
-     * before an in-place upgrade can name permissions it does not have ({@code UPDATE}, {@code TRUNCATE},
-     * {@code BACKUP}, {@code PROXY.LOGIN}, {@code SEARCH.*}, …); they are skipped, and logged once per name, instead
-     * of failing every authorization of the role. This applies in every {@code internode_compatibility_mode}: the
-     * rows stay in {@code system_auth} after the upgrade is complete.
+     * before an in-place upgrade can name permissions it does not have ({@code BACKUP}, {@code PROXY.LOGIN},
+     * {@code SEARCH.*}, …); they are skipped, and logged once per name, instead of failing every authorization of the
+     * role. On a data resource DSE stores {@code GRANT MODIFY} as {@code UPDATE} + {@code TRUNCATE}: the two together
+     * are read as {@code MODIFY}, which covers exactly what they grant (inserts, updates, deletes, truncate). One alone
+     * is never widened to {@code MODIFY}, which would also grant the other: it is dropped, logged once per role and
+     * resource, and listed by {@code nodetool compatstatus} ({@link #loneDseWriteGrants}), unless the row holds
+     * {@code MODIFY} as well. On other resources, where what DSE stores for {@code MODIFY} is not known, the two names
+     * are unknown names like the others. This applies in every {@code internode_compatibility_mode}: the rows stay in
+     * {@code system_auth} after the upgrade is complete; a row without DSE's names is read as before.
+     *
+     * @param scanRead null for a read of the authorizer, which logs a lone {@code UPDATE} or {@code TRUNCATE} it lists
+     *                 first; for a read of the scans of {@code Dse6AccessControlCheck}, which log them in one warning
+     *                 per pass instead, where the lone grant found is recorded
      */
-    private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames)
+    private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames, LoneGrantRead scanRead)
     {
         Set<Permission> permissions = new HashSet<>(permissionNames.size());
+        boolean dseUpdate = false;
+        boolean dseTruncate = false;
+        boolean dataResource = isDataResourceName(resource);
         for (String name : permissionNames)
         {
             Permission permission = PERMISSIONS_BY_NAME.get(name);
             if (permission != null)
                 permissions.add(permission);
+            else if (dataResource && DSE_UPDATE.equals(name))
+                dseUpdate = true;
+            else if (dataResource && DSE_TRUNCATE.equals(name))
+                dseTruncate = true;
             else if (unknownPermissionsLogged.add(name))
                 logger.warn("Ignoring the unknown permission '{}' granted to role '{}' on resource '{}' in {}.{}: it was probably " +
                             "granted by DataStax Enterprise and does not exist here, so the access it gave is not granted; where an equivalent " +
-                            "exists, grant it instead (MODIFY covers UPDATE and TRUNCATE, and grants more than either) (logged once per permission name)",
+                            "exists, grant it instead (logged once per permission name)",
                             name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
         }
+        if (dseUpdate || dseTruncate)
+            mapDseWriteGrants(role, resource, permissions, dseUpdate, dseTruncate, scanRead);
+        else
+            forgetLoneDseWriteGrant(role, resource);
         return permissions;
+    }
+
+    // the names DataResource gives: "data", "data/<keyspace>", "data/<keyspace>/*", "data/<keyspace>/<table>"
+    private static boolean isDataResourceName(String resource)
+    {
+        return resource.equals("data") || resource.startsWith("data/");
+    }
+
+    private static void mapDseWriteGrants(String role, String resource, Set<Permission> permissions, boolean dseUpdate, boolean dseTruncate, LoneGrantRead scanRead)
+    {
+        if (dseUpdate && dseTruncate)
+        {
+            // logged only when the pair is what grants MODIFY
+            if (permissions.add(Permission.MODIFY) && dseModifyPairLogged.compareAndSet(false, true))
+                logger.info("Reading the permissions UPDATE and TRUNCATE granted together to role '{}' on resource '{}' in {}.{} as MODIFY: " +
+                            "DataStax Enterprise stores GRANT MODIFY this way (logged once)",
+                            role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
+            forgetLoneDseWriteGrant(role, resource);
+            return;
+        }
+        if (permissions.contains(Permission.MODIFY))
+        {
+            forgetLoneDseWriteGrant(role, resource);
+            return;
+        }
+
+        String name = dseUpdate ? DSE_UPDATE : DSE_TRUNCATE;
+        Pair<String, String> key = Pair.create(role, resource);
+        String listed = dseLoneWriteGrants.put(key, name);
+        if (scanRead != null)
+        {
+            scanRead.entry = loneDseWriteGrant(key, name);
+            scanRead.newlyListed = !name.equals(listed);
+        }
+        else if (!name.equals(listed))
+            logger.warn("Ignoring the permission '{}' granted alone to role '{}' on resource '{}' in {}.{}: DataStax Enterprise grants it " +
+                        "without {}, and this software has MODIFY only, which grants both, so the role loses {}. GRANT MODIFY if the role " +
+                        "should also {}, or accept the loss (logged once per role and resource; nodetool compatstatus lists them)",
+                        name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
+                        dseUpdate ? DSE_TRUNCATE : DSE_UPDATE,
+                        dseUpdate ? "inserts, updates and deletes" : "truncate",
+                        dseUpdate ? "truncate" : "insert, update and delete");
     }
 
     /**
