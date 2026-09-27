@@ -17,6 +17,7 @@
 package org.apache.cassandra.service;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -56,10 +57,11 @@ import org.apache.cassandra.schema.TableMetadata;
  *     ({@code rows/<target>/data/<ks>/<table>}, A21).</li>
  * </ul>
  * A non-empty {@code grantables} set (a DSE {@code AUTHORIZE FOR} delegation) only removes access when dropped and
- * is reported with one warning per entry. So does a DSE {@code UPDATE} or {@code TRUNCATE} granted alone on a data
- * resource, which {@code CassandraAuthorizer} drops (DSE stores {@code GRANT MODIFY} as the two together, read as
- * {@code MODIFY}): with {@code CassandraAuthorizer} configured, the rows are read through its parsing, the lone grants
- * are listed by {@code nodetool compatstatus}, and the cluster-wide pass logs them in one warning. The RLAC settings
+ * is reported with one warning per entry. A DSE {@code UPDATE} or {@code TRUNCATE} granted alone on a data resource,
+ * which {@code CassandraAuthorizer} drops (DSE stores {@code GRANT MODIFY} as the two together, read as
+ * {@code MODIFY}), is also dropped with a warning: with {@code CassandraAuthorizer} configured, the rows are read
+ * through its parsing, the lone grants are listed by {@code nodetool compatstatus}, the cluster-wide pass logs them
+ * all in one warning, and the periodic check logs those it finds first in one warning. The RLAC settings
  * DSE may keep in a table's {@code extensions} map are not matched, because the collection answers name the map (A05)
  * but not its keys: every user table with a non-empty {@code extensions} map is listed in a warning instead, with its
  * keys, so that nothing is silent.
@@ -85,9 +87,11 @@ public final class Dse6AccessControlCheck
     static final String ROWS_RESOURCE_PREFIX = "rows/";
     static final String LOCAL_SOURCE = "this node's replica";
     private static final int PAGE_SIZE = 1000;
-    /** The lone DSE write grants named in the warning of the cluster-wide pass; compatstatus lists them all. */
+    /** The lone DSE write grants named in a warning; compatstatus lists them all. */
     @VisibleForTesting
     static final int LONE_GRANTS_LOGGED = 20;
+    private static final String LONE_GRANTS_REMEDY = "GRANT MODIFY where the role should also have the other, or accept the loss " +
+                                                     "(nodetool compatstatus lists them)";
 
     /** The source of a check that could read nothing: compatstatus shows it as unknown, never as an all-clear. */
     public static final String NOT_CHECKED = "not checked";
@@ -203,7 +207,7 @@ public final class Dse6AccessControlCheck
                 record(new Findings(), "nothing: the cluster-wide read failed and " +
                                        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true");
                 // what the first pass found, which it did not log
-                logLoneWriteGrants(CassandraAuthorizer.loneDseWriteGrants());
+                logLoneWriteGrants(CassandraAuthorizer.loneDseWriteGrants(), "found by " + LOCAL_SOURCE + " at startup", false);
                 return;
             }
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
@@ -226,6 +230,10 @@ public final class Dse6AccessControlCheck
     {
         if (!DseCompat.enabled())
             return List.of();
+        // the lone grants listed before the scan, which lists them: those it adds are logged
+        Set<String> listedBefore = DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer
+                                   ? new HashSet<>(CassandraAuthorizer.loneDseWriteGrants())
+                                   : Set.of();
         Findings findings;
         String source;
         boolean complete = false;
@@ -254,8 +262,16 @@ public final class Dse6AccessControlCheck
             }
         }
         List<String> found = record(findings, source);
-        // listed by compatstatus, not logged again: the cluster-wide pass at startup logged them, and a row read later logs its own
         loneWriteGrantsScanned(findings, "the periodic check (" + source + ')', complete);
+        // those listed already were logged, by a startup pass, an earlier periodic check or the read of their row
+        List<String> newLoneGrants = new ArrayList<>(findings.loneWriteGrants);
+        newLoneGrants.removeAll(listedBefore);
+        if (!newLoneGrants.isEmpty())
+            logger.warn("The periodic check ({}) found {} new grant(s) of UPDATE or TRUNCATE alone in {}.{}, written by DataStax Enterprise: this " +
+                        "software has MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " +
+                        LONE_GRANTS_REMEDY,
+                        source, newLoneGrants.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
+                        firstLoneGrants(newLoneGrants), moreLoneGrants(newLoneGrants));
         if (!found.isEmpty() && !CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
             logger.error("The periodic check ({}) found DSE access controls this node does not enforce: {}; remove them on DSE, and do not " +
                          "run GRANT, REVOKE, RESTRICT or UNRESTRICT on DSE nodes during the upgrade", source, describe(findings));
@@ -310,20 +326,33 @@ public final class Dse6AccessControlCheck
             CassandraAuthorizer.dseLoneWriteGrantsScanned(how + ", then the rows read since", findings.loneWriteGrants, complete);
     }
 
-    /** Logs the lone DSE write grants in one warning; nothing with another authorizer, which does not drop them. */
-    private static void logLoneWriteGrants(List<String> lone)
+    /**
+     * Logs the lone DSE write grants a startup pass found in one warning, naming how they were found; nothing with
+     * another authorizer, which does not drop them. That there are none is said at INFO after a complete read only:
+     * a read of this node's replica does not see the rows of the other replicas.
+     */
+    private static void logLoneWriteGrants(List<String> lone, String source, boolean complete)
     {
         if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
             return;
-        if (lone.isEmpty())
-            logger.info("No grant of UPDATE or TRUNCATE alone found in {}.{}", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
-        else
-            logger.warn("Found {} grant(s) of UPDATE or TRUNCATE alone in {}.{}, written by DataStax Enterprise: this software has " +
-                        "MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " +
-                        "GRANT MODIFY where the role should also have the other, or accept the loss (nodetool compatstatus lists them)",
-                        lone.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
-                        lone.size() <= LONE_GRANTS_LOGGED ? lone : lone.subList(0, LONE_GRANTS_LOGGED),
-                        lone.size() <= LONE_GRANTS_LOGGED ? "" : " and " + (lone.size() - LONE_GRANTS_LOGGED) + " more");
+        if (!lone.isEmpty())
+            logger.warn("Found {} grant(s) of UPDATE or TRUNCATE alone in {}.{} ({}), written by DataStax Enterprise: this software has " +
+                        "MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " + LONE_GRANTS_REMEDY,
+                        lone.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, source,
+                        firstLoneGrants(lone), moreLoneGrants(lone));
+        else if (complete)
+            logger.info("No grant of UPDATE or TRUNCATE alone found in {}.{} ({})", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, source);
+    }
+
+    // the lone grants named in a warning, then how many more there are
+    private static List<String> firstLoneGrants(List<String> lone)
+    {
+        return lone.size() <= LONE_GRANTS_LOGGED ? lone : lone.subList(0, LONE_GRANTS_LOGGED);
+    }
+
+    private static String moreLoneGrants(List<String> lone)
+    {
+        return lone.size() <= LONE_GRANTS_LOGGED ? "" : " and " + (lone.size() - LONE_GRANTS_LOGGED) + " more";
     }
 
     /**
@@ -339,7 +368,7 @@ public final class Dse6AccessControlCheck
         if (logDropped)
         {
             logDelegations(findings);
-            logLoneWriteGrants(findings.loneWriteGrants);
+            logLoneWriteGrants(findings.loneWriteGrants, "found by " + source, complete);
         }
         if (!findings.wouldGrantAccessIfDropped())
             return;

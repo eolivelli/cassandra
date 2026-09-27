@@ -72,13 +72,13 @@ public class Dse6AccessControlCheckTest extends CQLTester
                                          " to drop them knowingly";
     private static final String LONE_GRANTS_REMEDY = ". GRANT MODIFY where the role should also have the other, or accept the loss " +
                                                      "(nodetool compatstatus lists them)";
+    private static final String DELEGATE_TRUNCATE = "role 'delegate' on data/ks2: TRUNCATE";
     private static final String LOCAL_QUORUM_FAILED = "Cannot achieve consistency level LOCAL_QUORUM";
     private static final String ANALYST_UPDATE = "role 'analyst' on data/ks1/t1: UPDATE";
     private static final String AUDITOR_TRUNCATE = "role 'auditor' on data/ks1: TRUNCATE";
-    private static final String BOTH_FOUND = "Found 2 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions, written by " +
-                                             "DataStax Enterprise: this software has MODIFY only, which grants both, so they are dropped and " +
-                                             "these roles lose the access they gave: [" + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' +
-                                             LONE_GRANTS_REMEDY;
+    private static final String LOCAL_ONLY = "this node's replica only: the cluster-wide read failed (" + LOCAL_QUORUM_FAILED + ')';
+    private static final String DROPPED = ", written by DataStax Enterprise: this software has MODIFY only, which grants both, so they are " +
+                                          "dropped and these roles lose the access they gave: ";
     private InternodeCompatibilityMode modeBefore;
     private boolean ownsAToken;
     private final List<String> rolesToDelete = new ArrayList<>(List.of("analyst", "auditor", "delegate"));
@@ -327,7 +327,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         Dse6AccessControlCheck.verifyAfterJoin();
         // no check was made: nothing to report
         assertThat(Dse6AccessControlCheck.lastCheck()).isNull();
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup scan with internode_compatibility_mode NONE");
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup check with internode_compatibility_mode NONE");
+    }
+
+    /** The warning of a startup pass that found the two lone grants of {@link #insertLoneWriteGrants}. */
+    private static String bothFound(String source)
+    {
+        return "Found 2 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (found by " + source + ')' + DROPPED +
+               '[' + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' + LONE_GRANTS_REMEDY;
     }
 
     private void insertLoneWriteGrants() throws Throwable
@@ -360,10 +367,9 @@ public class Dse6AccessControlCheckTest extends CQLTester
             // the cluster-wide pass logs them once (here it cannot reach LOCAL_QUORUM, and relies on this node's replica)
             try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
-                assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(BOTH_FOUND);
+                assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(LOCAL_ONLY));
             }
-            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource())
-            .isEqualTo("the startup check (this node's replica only: the cluster-wide read failed (" + LOCAL_QUORUM_FAILED + ")), then the rows read since");
+            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the startup check (" + LOCAL_ONLY + "), then the rows read since");
         });
         // not one warning per row as well
         assertThat(authorizerWarnings).noneMatch(message -> message.startsWith("Ignoring the permission '"));
@@ -371,13 +377,14 @@ public class Dse6AccessControlCheckTest extends CQLTester
         // the override that accepts an unchecked cluster logs what the first pass listed
         try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
         {
-            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(BOTH_FOUND);
+            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound("this node's replica at startup"));
         }
     }
 
     /**
      * A complete read (the whole table at the authorizer's consistency level) lists the lone grants and forgets the
-     * entries of the rows it no longer finds; a read of this node's replica only forgets the rows it reads.
+     * entries of the rows it no longer finds; a read of this node's replica only forgets the rows it reads. A lone
+     * grant the periodic check finds first is logged by it, once: not again by the authorizer's read of its row.
      */
     @Test
     public void thePeriodicCheckKeepsTheListCurrent() throws Throwable
@@ -385,7 +392,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         insertLoneWriteGrants();
         joinTheRing();
-        assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsExactly(BOTH_FOUND);
+        assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsExactly(bothFound("a LOCAL_QUORUM read"));
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
         assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the startup check (a LOCAL_QUORUM read), then the rows read since");
 
@@ -394,29 +401,52 @@ public class Dse6AccessControlCheckTest extends CQLTester
         execute("UPDATE system_auth.role_permissions SET permissions = permissions - {'SELECT', 'UPDATE'} WHERE role = 'analyst' AND resource = 'data/ks1/t1'");
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks2', {'TRUNCATE'})");
 
-        // this node's replica only: the row read with no permissions is forgotten, the deleted one is not
+        // this node's replica only: the row read with no permissions is forgotten, the deleted one is not; the new one is logged
         leaveTheRing();
-        List<String> periodicWarnings = warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty());
-        assertThat(periodicWarnings).noneMatch(message -> message.startsWith("Found "));
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(AUDITOR_TRUNCATE, "role 'delegate' on data/ks2: TRUNCATE");
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource())
-        .isEqualTo("the periodic check (this node's replica only: the cluster-wide read failed (" + LOCAL_QUORUM_FAILED + ")), then the rows read since");
+        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        .containsExactly("The periodic check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM (" +
+                         LOCAL_QUORUM_FAILED + "); only this node's replica was checked",
+                         "The periodic check (" + LOCAL_ONLY + ") found 1 new grant(s) of UPDATE or TRUNCATE alone in " +
+                         "system_auth.role_permissions" + DROPPED + '[' + DELEGATE_TRUNCATE + ']' + LONE_GRANTS_REMEDY);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(AUDITOR_TRUNCATE, DELEGATE_TRUNCATE);
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the periodic check (" + LOCAL_ONLY + "), then the rows read since");
 
-        // a complete read forgets the deleted row too, and logs nothing: compatstatus lists them
+        // logged once: the authorizer's read of the row does not log it again
+        CassandraAuthorizer authorizer = (CassandraAuthorizer) DatabaseDescriptor.getAuthorizer();
+        assertThat(messages(CassandraAuthorizer.class, Level.WARN, () -> authorizer.bulkLoader().get()))
+        .noneMatch(message -> message.startsWith("Ignoring the permission 'TRUNCATE' granted alone to role 'delegate'"));
+
+        // conversely, a lone grant the authorizer read first, and logged, is not logged by the periodic check
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks3', {'UPDATE'})");
+        assertThat(messages(CassandraAuthorizer.class, Level.WARN, () -> authorizer.bulkLoader().get()))
+        .containsOnlyOnce("Ignoring the permission 'UPDATE' granted alone to role 'delegate' on resource 'data/ks3' in system_auth.role_permissions: " +
+                          "DataStax Enterprise grants it without TRUNCATE, and this software has MODIFY only, which grants both, so the role " +
+                          "loses inserts, updates and deletes. GRANT MODIFY if the role should also truncate, or accept the loss (logged once " +
+                          "per role and resource; nodetool compatstatus lists them)");
+
+        // a complete read forgets the deleted row too, and logs nothing new: compatstatus lists them
         joinTheRing();
         assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
-        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly("role 'delegate' on data/ks2: TRUNCATE");
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(DELEGATE_TRUNCATE, "role 'delegate' on data/ks3: UPDATE");
         assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the periodic check (a LOCAL_QUORUM read), then the rows read since");
     }
 
-    /** The warning names the first 20 lone grants and counts the others; none is said at INFO. */
+    /**
+     * The warning names the first 20 lone grants and counts the others; that there are none is said at INFO after a
+     * complete read only.
+     */
     @Test
     public void theLoneWriteGrantsWarningIsBounded() throws Throwable
     {
         dse6();
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+        {
+            assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
+            .noneMatch(message -> message.startsWith("No grant of UPDATE or TRUNCATE alone"));
+        }
         joinTheRing();
         assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
-        .containsOnlyOnce("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions");
+        .containsOnlyOnce("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (found by a LOCAL_QUORUM read)");
 
         List<String> lone = new ArrayList<>();
         for (int i = 0; i < Dse6AccessControlCheck.LONE_GRANTS_LOGGED + 1; i++)
@@ -427,9 +457,8 @@ public class Dse6AccessControlCheckTest extends CQLTester
             lone.add("role '" + role + "' on data/ks1: TRUNCATE");
         }
         assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
-        .containsExactly("Found 21 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions, written by DataStax Enterprise: " +
-                         "this software has MODIFY only, which grants both, so they are dropped and these roles lose the access they " +
-                         "gave: " + lone.subList(0, 20) + " and 1 more" + LONE_GRANTS_REMEDY);
+        .containsExactly("Found 21 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (found by a LOCAL_QUORUM read)" +
+                         DROPPED + lone.subList(0, 20) + " and 1 more" + LONE_GRANTS_REMEDY);
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEqualTo(lone);
     }
 
@@ -454,6 +483,6 @@ public class Dse6AccessControlCheckTest extends CQLTester
             DatabaseDescriptor.setAuthorizer(authorizer);
         }
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup scan not started yet; only the rows read so far");
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup check not run yet; only the rows read so far");
     }
 }

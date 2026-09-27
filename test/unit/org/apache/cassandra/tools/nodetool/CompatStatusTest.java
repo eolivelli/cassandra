@@ -347,13 +347,13 @@ public class CompatStatusTest extends CQLTester
         // what DSE leaves for a role granted UPDATE alone, and for one granted MODIFY (the pair, read as MODIFY: not listed)
         execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_lone', '%s', {'SELECT', 'UPDATE'})", resource));
         execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_pair', '%s', {'UPDATE', 'TRUNCATE'})", resource));
-        String source = "(the rows read since startup; no startup scan with internode_compatibility_mode NONE)";
+        String source = "(the rows read since startup; no startup check with internode_compatibility_mode NONE)";
         CassandraAuthorizer.resetLoneDseWriteGrants();
         ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
         tool.assertOnCleanExit();
         assertThat(tool.getStdout().split("\\R")).contains("DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node " + source);
 
-        // the cache warm-up reads every row; without the mode there is no startup scan
+        // the cache warm-up reads every row; without the mode there is no startup check
         ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
         tool = ToolRunner.invokeNodetool("compatstatus");
         tool.assertOnCleanExit();

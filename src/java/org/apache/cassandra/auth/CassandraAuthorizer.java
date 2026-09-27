@@ -180,9 +180,11 @@ public class CassandraAuthorizer implements IAuthorizer
      * whenever {@code MODIFY} is granted in the mode, even if it looks held, since the row is read at {@code LOCAL_ONE}.
      * <p>
      * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on a data
-     * resource either, since how a DSE node reads a name it does not have is not known: {@code GRANT ALL} grants the
-     * others, and the client gets a warning naming those it did not grant, also logged at INFO (they are returned as
-     * granted, so that the statement does not report them as already granted); a {@code GRANT} naming them is refused.
+     * resource either, since how a DSE node reads a name it does not have is not known: {@code GRANT ALL}, and the
+     * permissions granted to the creator of a keyspace or table (with {@code allow_ddl}), grant the others, and the
+     * client gets a warning naming those not granted, also logged at INFO (they are returned as granted, so that
+     * {@code GRANT} does not report them as already granted: the other callers ignore the result); a {@code GRANT}
+     * naming them is refused.
      * Without the mode only this software's names are written, as before.
      *
      * @throws InvalidRequestException in the DSE 6 compatibility mode, for a {@code GRANT} naming a permission DSE 6
@@ -217,7 +219,7 @@ public class CassandraAuthorizer implements IAuthorizer
             names.addAll(DSE_MODIFY);
         if (!notGranted.isEmpty())
         {
-            String message = String.format("GRANT ALL did not grant %s to role '%s' on %s: with internode_compatibility_mode DSE_6 only the " +
+            String message = String.format("%s not granted to role '%s' on %s: with internode_compatibility_mode DSE_6 only the " +
                                            "permissions DataStax Enterprise also has are written. Grant %s once the upgrade is complete " +
                                            "(internode_compatibility_mode NONE on every node)",
                                            joined(notGranted), grantee.getRoleName(), resource.getName(), notGranted.size() == 1 ? "it" : "them");
@@ -698,8 +700,8 @@ public class CassandraAuthorizer implements IAuthorizer
         if (scan != null)
             return scan;
         if (DatabaseDescriptor.isDse6CompatibilityMode())
-            return "startup scan not started yet; only the rows read so far";
-        return "the rows read since startup; no startup scan with internode_compatibility_mode " + DatabaseDescriptor.getInternodeCompatibilityMode();
+            return "startup check not run yet; only the rows read so far";
+        return "the rows read since startup; no startup check with internode_compatibility_mode " + DatabaseDescriptor.getInternodeCompatibilityMode();
     }
 
     private static void forgetLoneDseWriteGrant(String role, String resource)

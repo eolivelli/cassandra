@@ -53,7 +53,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The test without the index removes the table from this JVM's schema, as DSE's definition lacks it, and adds it back.
  * <p>
  * In the mode, the permissions DSE 6 does not have ({@code UNMASK}, {@code SELECT_MASKED}) are not written on data
- * resources: {@code GRANT ALL} grants the others with a warning, a {@code GRANT} naming them is refused.
+ * resources: {@code GRANT ALL} and the grant to the creator of a table grant the others with a warning, a
+ * {@code GRANT} naming them is refused.
  */
 public class CassandraAuthorizerDse6Test extends CQLTester
 {
@@ -156,9 +157,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         String resource = "data/" + KEYSPACE + '/' + table;
         String role = "dse6_grant_all";
         executeNet(format("CREATE ROLE %s WITH login = true AND password = 'secret'", role));
-        String notGranted = "GRANT ALL did not grant UNMASK and SELECT_MASKED to role '" + role + "' on " + resource + ": with " +
-                            "internode_compatibility_mode DSE_6 only the permissions DataStax Enterprise also has are written. Grant them " +
-                            "once the upgrade is complete (internode_compatibility_mode NONE on every node)";
+        String notGranted = notGranted(role, resource);
         try
         {
             // without the mode, as before
@@ -167,6 +166,10 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "UNMASK", "SELECT_MASKED");
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
+            // and naming them is accepted
+            assertThat(executeNet(format("GRANT UNMASK, SELECT_MASKED ON %s.%s TO %s", KEYSPACE, table, role)).getExecutionInfo().getWarnings()).isEmpty();
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("UNMASK", "SELECT_MASKED");
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
 
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
             // MODIFY in DSE's form, and neither UNMASK nor SELECT_MASKED, with a warning
@@ -196,6 +199,27 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
 
+            // on a keyspace and on all keyspaces too
+            assertThat(executeNet(format("GRANT ALL ON KEYSPACE %s TO %s", KEYSPACE, role)).getExecutionInfo().getWarnings())
+            .containsExactly(notGranted(role, "data/" + KEYSPACE));
+            assertThat(permissions(role, "data/" + KEYSPACE)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+            assertThat(executeNet(format("GRANT ALL ON ALL KEYSPACES TO %s", role)).getExecutionInfo().getWarnings())
+            .containsExactly(notGranted(role, "data"));
+            assertThat(permissions(role, "data")).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+            executeNet(format("REVOKE ALL ON KEYSPACE %s FROM %s", KEYSPACE, role));
+            executeNet(format("REVOKE ALL ON ALL KEYSPACES FROM %s", role));
+
+            // the permissions granted to the creator of a table, when DDL is allowed in the mode
+            try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                String created = "data/" + KEYSPACE + "/created_in_dse6";
+                assertThat(executeNet(format("CREATE TABLE %s.created_in_dse6 (k int PRIMARY KEY)", KEYSPACE)).getExecutionInfo().getWarnings())
+                .contains(notGranted("cassandra", created));
+                assertThat(permissions("cassandra", created)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+                executeNet(format("DROP TABLE %s.created_in_dse6", KEYSPACE));
+                assertThat(permissions("cassandra", created)).isEmpty();
+            }
+
             // on other resources nothing changes: none of their permissions is missing on DSE
             executeNet(format("GRANT ALL ON ROLE %s TO %s", role, role));
             assertThat(permissions(role, "roles/" + role)).containsExactlyInAnyOrder("ALTER", "DROP", "AUTHORIZE", "DESCRIBE");
@@ -205,6 +229,14 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             executeNet(format("DROP ROLE %s", role));
         }
+    }
+
+    /** The warning of a grant in the mode that leaves out UNMASK and SELECT_MASKED. */
+    private static String notGranted(String role, String resource)
+    {
+        return "UNMASK and SELECT_MASKED not granted to role '" + role + "' on " + resource + ": with internode_compatibility_mode DSE_6 " +
+               "only the permissions DataStax Enterprise also has are written. Grant them once the upgrade is complete " +
+               "(internode_compatibility_mode NONE on every node)";
     }
 
     /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */

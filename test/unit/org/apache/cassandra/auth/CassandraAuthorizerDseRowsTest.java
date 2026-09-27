@@ -278,7 +278,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         // what nodetool compatstatus reads, without the mode: only the rows read so far
         assertThat(MessagingService.instance().getDseLoneWriteGrants()).containsExactly(entry);
         assertThat(MessagingService.instance().getDseLoneWriteGrantsSource())
-        .isEqualTo("the rows read since startup; no startup scan with internode_compatibility_mode NONE");
+        .isEqualTo("the rows read since startup; no startup check with internode_compatibility_mode NONE");
 
         // DROP ROLE forgets the role's entries
         useSuperUser();
@@ -605,10 +605,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             }
         };
         recording.setup();
-        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup scan with internode_compatibility_mode NONE");
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup check with internode_compatibility_mode NONE");
         withMode(InternodeCompatibilityMode.DSE_6, () -> {
             recording.setup();
-            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup scan not started yet; only the rows read so far");
+            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup check not run yet; only the rows read so far");
         });
         assertThat(queries).isEmpty();
     }
