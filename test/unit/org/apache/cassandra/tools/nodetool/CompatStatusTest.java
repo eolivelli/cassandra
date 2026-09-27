@@ -139,6 +139,11 @@ public class CompatStatusTest extends CQLTester
         List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
         assertThat(lines).containsSequence("DSE UPDATE/TRUNCATE alone    : 1 dropped, as last read on this node " + source,
                                            "  role 'compat_lone' on " + resource + ": UPDATE");
+        // after the peer versions, before the refusals
+        String out = tool.getStdout();
+        assertThat(out.indexOf("Peers with a known version")).isNotNegative()
+                                                              .isLessThan(out.indexOf("DSE UPDATE/TRUNCATE alone    :"));
+        assertThat(out.indexOf("DSE UPDATE/TRUNCATE alone    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
         CassandraAuthorizer.resetLoneDseWriteGrants();
 
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
