@@ -20,12 +20,14 @@ package org.apache.cassandra.net;
 import java.net.UnknownHostException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -396,5 +398,21 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     public Map<String, Long> getDseCompatRefusals()
     {
         return DseCompatRefusals.snapshot();
+    }
+
+    @Override
+    public List<String> getDseLoneWriteGrants()
+    {
+        if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
+            return Collections.emptyList();
+        return CassandraAuthorizer.loneDseWriteGrants();
+    }
+
+    @Override
+    public String getDseLoneWriteGrantsSource()
+    {
+        if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
+            return null;
+        return CassandraAuthorizer.loneDseWriteGrantsSource();
     }
 }

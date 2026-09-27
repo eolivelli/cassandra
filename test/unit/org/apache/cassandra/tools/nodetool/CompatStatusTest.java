@@ -31,6 +31,9 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import org.apache.cassandra.auth.AllowAllAuthorizer;
+import org.apache.cassandra.auth.CassandraAuthorizer;
+import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
@@ -57,6 +60,7 @@ public class CompatStatusTest extends CQLTester
     @BeforeClass
     public static void setup() throws Exception
     {
+        requireAuthentication();
         requireNetwork();
         startJMXServer();
     }
@@ -158,6 +162,25 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
+    public void dseLoneWriteGrantsOfAServerWithoutTheAttributeAreUnknown()
+    {
+        NodeProbe probe = Mockito.mock(NodeProbe.class);
+        Mockito.when(probe.getDseLoneWriteGrantsSource()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseLoneWriteGrantsSource")));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8))
+        {
+            CompatStatus.printDseLoneWriteGrants(probe, out);
+        }
+        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo(String.format("DSE UPDATE/TRUNCATE alone    : unknown (this node does not report them)%n"));
+
+        // any other failure is not hidden
+        UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
+        Mockito.doThrow(other).when(probe).getDseLoneWriteGrantsSource();
+        assertThatThrownBy(() -> CompatStatus.printDseLoneWriteGrants(probe, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)))
+        .isSameAs(other);
+    }
+
+    @Test
     public void listsTheDsePeersSeenInGossip() throws Exception
     {
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
@@ -185,6 +208,43 @@ public class CompatStatusTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             StorageService.instance.getTokenMetadata().removeEndpoint(dsePeer);
+        }
+    }
+
+    @Test
+    public void printsDseLoneWriteGrants() throws Throwable
+    {
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        String resource = "data/" + KEYSPACE + '/' + table;
+        // what DSE leaves for a role granted UPDATE alone, and for one granted MODIFY (the pair, read as MODIFY: not listed)
+        execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_lone', '%s', {'SELECT', 'UPDATE'})", resource));
+        execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_pair', '%s', {'UPDATE', 'TRUNCATE'})", resource));
+        String source = "(the rows read since startup; no startup scan with internode_compatibility_mode NONE)";
+        CassandraAuthorizer.resetLoneDseWriteGrants();
+        ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+        tool.assertOnCleanExit();
+        assertThat(tool.getStdout().split("\\R")).contains("DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node " + source);
+
+        // the cache warm-up reads every row; without the mode there is no startup scan
+        ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
+        tool = ToolRunner.invokeNodetool("compatstatus");
+        tool.assertOnCleanExit();
+        List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+        assertThat(lines).containsSequence("DSE UPDATE/TRUNCATE alone    : 1 dropped, as last read on this node " + source,
+                                           "  role 'compat_lone' on " + resource + ": UPDATE");
+        CassandraAuthorizer.resetLoneDseWriteGrants();
+
+        IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+        DatabaseDescriptor.setAuthorizer(new AllowAllAuthorizer());
+        try
+        {
+            tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            assertThat(tool.getStdout()).contains("DSE UPDATE/TRUNCATE alone    : not tracked (the authorizer is not CassandraAuthorizer)");
+        }
+        finally
+        {
+            DatabaseDescriptor.setAuthorizer(authorizer);
         }
     }
 }
