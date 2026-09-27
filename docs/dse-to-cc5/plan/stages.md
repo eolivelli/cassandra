@@ -457,7 +457,11 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    (decision: runbook step, not a startup backfill); the mandatory repair after the flag drop.
 3f. (2026-09-26, found in lab M1) DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the pair maps to `MODIFY`; a
    single one is dropped with a warning and listed (startup, `compatstatus`, runbook preflight), never widened.
-   Stage 4 follow-up, after the M1 re-run (`SECURITY.md` §2).
+   Delivered in stage 4 (`403eda0ae7`): data resources only; every mode (DSE's rows outlive the flag, a deliberate
+   NONE change for rows holding DSE names, plain rows byte-identical); in `DSE_6` GRANT MODIFY writes DSE's form
+   and REVOKE MODIFY removes DSE's names (`SECURITY.md` §2). Lab question: DSE's exact storage on GRANT/REVOKE
+   MODIFY for tables, keyspaces and MBeans; `GRANT ALL` in `DSE_6` also writes `UNMASK`/`SELECT_MASKED`, which DSE
+   lacks (to handle in stage 9).
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
