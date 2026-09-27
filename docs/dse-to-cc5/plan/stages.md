@@ -461,7 +461,8 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    NONE change for rows holding DSE names, plain rows byte-identical); in `DSE_6` GRANT MODIFY writes DSE's form
    and REVOKE MODIFY removes DSE's names (`SECURITY.md` §2). Lab question: DSE's exact storage on GRANT/REVOKE
    MODIFY for tables, keyspaces and MBeans; `GRANT ALL` in `DSE_6` also writes `UNMASK`/`SELECT_MASKED`, which DSE
-   lacks (to handle in stage 9).
+   lacks: delivered in stage 9 (in `DSE_6` they are not written, an explicit grant is refused); the lone-grant scan runs
+   inside stage 9's `Dse6AccessControlCheck`.
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
