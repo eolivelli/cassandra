@@ -58,8 +58,25 @@ public class CompatStatus extends NodeTool.NodeToolCmd
 
         printDsePeers(probe, out);
         printDseLoneWriteGrants(probe, out);
+        printDseCompatRefusals(probe, out);
+    }
 
-        Map<String, Long> refusals = probe.getDseCompatRefusals();
+    @VisibleForTesting
+    static void printDseCompatRefusals(NodeProbe probe, PrintStream out)
+    {
+        Map<String, Long> refusals;
+        try
+        {
+            refusals = probe.getDseCompatRefusals();
+        }
+        catch (UndeclaredThrowableException e)
+        {
+            // a server of an earlier build of the DSE 6 compatibility work does not have this attribute
+            if (!(e.getCause() instanceof AttributeNotFoundException))
+                throw e;
+            out.printf("Requests refused (upgrade)   : unknown (this node does not report them)%n");
+            return;
+        }
         long total = 0;
         for (long count : refusals.values())
             total += count;

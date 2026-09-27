@@ -162,6 +162,25 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
+    public void refusalsOfAServerWithoutTheAttributeAreUnknown()
+    {
+        NodeProbe probe = Mockito.mock(NodeProbe.class);
+        Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8))
+        {
+            CompatStatus.printDseCompatRefusals(probe, out);
+        }
+        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo(String.format("Requests refused (upgrade)   : unknown (this node does not report them)%n"));
+
+        // any other failure is not hidden
+        UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
+        Mockito.doThrow(other).when(probe).getDseCompatRefusals();
+        assertThatThrownBy(() -> CompatStatus.printDseCompatRefusals(probe, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)))
+        .isSameAs(other);
+    }
+
+    @Test
     public void dseLoneWriteGrantsOfAServerWithoutTheAttributeAreUnknown()
     {
         NodeProbe probe = Mockito.mock(NodeProbe.class);
@@ -232,10 +251,11 @@ public class CompatStatusTest extends CQLTester
         List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
         assertThat(lines).containsSequence("DSE UPDATE/TRUNCATE alone    : 1 dropped, as last read on this node " + source,
                                            "  role 'compat_lone' on " + resource + ": UPDATE");
-        // after the peer versions, before the refusals
+        // after the peer versions and the DSE peers, before the refusals
         String out = tool.getStdout();
         assertThat(out.indexOf("Peers with a known version")).isNotNegative()
-                                                              .isLessThan(out.indexOf("DSE UPDATE/TRUNCATE alone    :"));
+                                                              .isLessThan(out.indexOf("DSE peers                    :"));
+        assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE UPDATE/TRUNCATE alone    :"));
         assertThat(out.indexOf("DSE UPDATE/TRUNCATE alone    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
         CassandraAuthorizer.resetLoneDseWriteGrants();
 
