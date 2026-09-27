@@ -382,7 +382,7 @@ Gate: M4 and M5 green on 6.9.26 with zero failed canary requests.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
-Content: operator runbook whose **first section is `SECURITY.md`** (the DSE access controls this
+Content: operator runbook (the product deliverable, decision 3g: detailed manual procedures, not playbooks) whose **first section is `SECURITY.md`** (the DSE access controls this
 software ignores, and the fail-fast checks), then the preflight checklist, per-node procedure, rollback, flag drop, error
 texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, the list of guarded
 call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
@@ -448,6 +448,13 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    pre-CASSANDRA-19018 semantics (runbook note), not refused.
 3d. (2026-09-26) The RLAC table-`extensions` check warns until the RLAC keys are known (Q33.02), then refuses on them.
 3e. (2026-09-26) Adding or replacing a node is refused while any peer speaks the pre-4.0 dialect (runbook note).
+3g. (2026-09-27) The runbook is the product deliverable: production operators do not use the lab playbooks, which
+   only automate our tests. Every operational step is written as a detailed manual procedure (exact commands,
+   checks before and after, expected output, what to do on a deviation, how to undo), kept in sync with the
+   matching lab playbook step. First items: disable NodeSync on every DSE node before the first upgrade; per-node
+   upgrade; rollback, including restoring `system` and `system_schema` from the upgrade snapshot; the flag drop;
+   rebuilding `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE restart
+   (decision: runbook step, not a startup backfill); the mandatory repair after the flag drop.
 3f. (2026-09-26, found in lab M1) DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the pair maps to `MODIFY`; a
    single one is dropped with a warning and listed (startup, `compatstatus`, runbook preflight), never widened.
    Stage 4 follow-up, after the M1 re-run (`SECURITY.md` §2).
