@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.net.UnknownHostException;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -26,8 +28,12 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
+import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -84,6 +90,161 @@ public class Dse6GossipTest extends DseDialectTestBase
             // peers of this software are not DSE peers, whatever they gossip
             for (int node = 1; node <= 3; node++)
                 assertThat(compatStatus(cluster, node)).contains("DSE peers                    : 0");
+        }
+    }
+
+    /**
+     * A node restarting with stale peer rows that give its peers of this software a DSE 6 release (as after a peer was
+     * upgraded while the node was down) takes them for DSE nodes: its first connections to them are attempted with the
+     * pre-4.0 handshake. It and its peers come back to the current version as soon as they know each other's version,
+     * every connection of the restarted node ends at the current version, and the cluster keeps working.
+     */
+    @Test
+    public void peersTakenForDseNodesByAStaleReleaseAreBackAtTheCurrentVersion() throws Throwable
+    {
+        // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
+        try (Cluster cluster = init(Cluster.build(3)
+                                           .withSubnet(10)
+                                           .withConfig(config -> {
+                                               config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL);
+                                               configureDse6(config);
+                                           })
+                                           .start()))
+        {
+            cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
+            for (int node = 1; node <= 3; node++)
+                awaitPeersAtCurrentVersion(cluster, node);
+
+            // the rows are saved at once and not rewritten on shutdown: gossip rewrites a peer row only when a state changes
+            String[] peers = { hostAddressAndPort(cluster, 1), hostAddressAndPort(cluster, 2) };
+            String staleRelease = DseVersion.DSE_6_9_26.releaseVersion;
+            for (String peer : peers)
+                cluster.get(3).runOnInstance(() -> Nodes.peers().update(address(peer), p -> p.setReleaseVersion(new CassandraVersion(staleRelease)), true));
+            long mark = cluster.get(3).logs().mark();
+            cluster.get(3).shutdown().get();
+            cluster.get(3).startup();
+            awaitNewGeneration(cluster, 3);
+            List<String> seeded = cluster.get(3).logs().grep(mark, "stored with a DSE 6 release \\(4\\.0\\.0\\.<build>\\); connecting to them with the pre-4.0 handshake at version 11").getResult();
+            assertThat(seeded).as("the stale rows took both peers for DSE nodes").hasSize(1);
+            for (String peer : peers)
+                assertThat(seeded.get(0)).contains('/' + peer);
+            for (int node = 1; node <= 3; node++)
+                awaitPeersAtCurrentVersion(cluster, node);
+            ClusterUtils.awaitGossipSchemaMatch(cluster);
+            cluster.schemaChange("ALTER TABLE " + KEYSPACE + ".t ADD w int");
+            ClusterUtils.awaitGossipSchemaMatch(cluster);
+            cluster.coordinator(3).execute("INSERT INTO " + KEYSPACE + ".t (k, v, w) VALUES (1, 'one', 1)", ConsistencyLevel.ALL);
+            assertThat(cluster.coordinator(1).execute("SELECT v, w FROM " + KEYSPACE + ".t WHERE k = 1", ConsistencyLevel.ALL))
+            .isEqualTo(new Object[][]{ { "one", 1 } });
+
+            // the recovery ran for both peers: their version rose out of the dialect the stale rows had put them at
+            List<String> raised = cluster.get(3).logs().grep(mark, "is at messaging version \\d+, not at the pre-4.0 dialect; reconnecting to it with the 4.0-style handshake").getResult();
+            for (String peer : peers)
+                assertThat(raised).as("version of " + peer + " raised").anyMatch(line -> line.contains('/' + peer + " is at messaging version"));
+            // every connection the restarted node made to its peers ended at the current version: gossip (urgent) and
+            // the writes above (small) made one to each peer, a large one may or may not exist
+            int current = cluster.get(3).callOnInstance(() -> MessagingService.current_version);
+            List<String> connected = cluster.get(3).logs().grep(mark, "successfully connected, version = ").getResult();
+            for (String peer : peers)
+            {
+                for (String type : new String[]{ "URGENT_MESSAGES", "SMALL_MESSAGES", "LARGE_MESSAGES" })
+                {
+                    String last = null;
+                    for (String line : connected)
+                        if (line.contains("->/" + peer + '-' + type + '-'))
+                            last = line;
+                    if (last == null && type.equals("LARGE_MESSAGES"))
+                        continue;
+                    assertThat(last).as(type + " connection to " + peer).isNotNull();
+                    assertThat(last).as(type + " connection to " + peer).contains("successfully connected, version = " + current + ',');
+                }
+            }
+            // the peers gossip the release of this software again: the next start connects to them with the 4.0-style handshake
+            for (String peer : peers)
+            {
+                await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS).untilAsserted(() -> {
+                    String release = cluster.get(3).callOnInstance(() -> String.valueOf(Nodes.peers().get(address(peer)).getReleaseVersion()));
+                    assertThat(release).doesNotStartWith("4.0.0.");
+                });
+            }
+        }
+    }
+
+    /**
+     * Two nodes of this software both restarted with a stale DSE 6 release stored for the other, as in an upgrade of the
+     * whole cluster at once: each presumes the other to be a DSE node and sends it no endpoint state at first. Each
+     * presumption ends, by the other's message without any state or by the other's NET_VERSION (in whichever order the
+     * shadow round and the first gossip messages go; the first way is covered by DsePeerGossipTest). Both are then up, at
+     * the current version, and the cluster works.
+     */
+    @Test
+    public void twoNodesPresumingEachOtherToBeDseNodesStillExchangeTheirStates() throws Throwable
+    {
+        // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
+        try (Cluster cluster = init(Cluster.build(2)
+                                           .withSubnet(11)
+                                           .withConfig(config -> {
+                                               config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL);
+                                               configureDse6(config);
+                                           })
+                                           .start()))
+        {
+            cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)");
+            for (int node = 1; node <= 2; node++)
+                awaitPeersAtCurrentVersion(cluster, node);
+
+            String[] addresses = { hostAddressAndPort(cluster, 1), hostAddressAndPort(cluster, 2) };
+            String staleRelease = DseVersion.DSE_6_8_65.releaseVersion;
+            long[] marks = new long[2];
+            for (int node = 1; node <= 2; node++)
+            {
+                String other = addresses[2 - node];
+                cluster.get(node).runOnInstance(() -> Nodes.peers().update(address(other), p -> p.setReleaseVersion(new CassandraVersion(staleRelease)), true));
+                marks[node - 1] = cluster.get(node).logs().mark();
+            }
+            cluster.get(2).shutdown().get();
+            cluster.get(1).shutdown().get();
+            cluster.get(1).startup();
+            cluster.get(2).startup();
+
+            for (int node = 1; node <= 2; node++)
+            {
+                List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "stored with a DSE 6 release").getResult();
+                assertThat(seeded).as("node " + node + " seeded the other").hasSize(1);
+                assertThat(seeded.get(0)).contains('/' + addresses[2 - node]);
+            }
+            for (int node = 1; node <= 2; node++)
+            {
+                awaitPeersAtCurrentVersion(cluster, node);
+                int n = node;
+                await().atMost(1, TimeUnit.MINUTES).pollInterval(1, TimeUnit.SECONDS).untilAsserted(() -> {
+                    String status = cluster.get(n).nodetoolResult("status").getStdout();
+                    assertThat(Pattern.compile("^UN ", Pattern.MULTILINE).matcher(status).results().count()).as("node " + n + ":\n" + status).isEqualTo(2);
+                });
+                List<String> ended = cluster.get(node).logs().grep(marks[node - 1], "is not a DSE 6 node .*it was presumed one").getResult();
+                assertThat(ended).as("node " + node + " ended its presumption of the other").anyMatch(line -> line.contains('/' + addresses[2 - n] + " is not a DSE 6 node"));
+            }
+            cluster.coordinator(2).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
+            assertThat(cluster.coordinator(1).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1", ConsistencyLevel.ALL))
+            .isEqualTo(new Object[][]{ { "one" } });
+        }
+    }
+
+    private static String hostAddressAndPort(Cluster cluster, int node)
+    {
+        return cluster.get(node).callOnInstance(() -> FBUtilities.getBroadcastAddressAndPort().getHostAddressAndPort());
+    }
+
+    /** {@code address:port} as an endpoint, inside an instance. */
+    private static InetAddressAndPort address(String hostAddressAndPort)
+    {
+        try
+        {
+            return InetAddressAndPort.getByName(hostAddressAndPort);
+        }
+        catch (UnknownHostException e)
+        {
+            throw new AssertionError(e);
         }
     }
 

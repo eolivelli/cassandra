@@ -22,6 +22,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.After;
 import org.junit.Before;
@@ -456,6 +457,171 @@ public class DsePeerGossipTest
             assertThat(byOrdinal(received.get(relayed))).isEqualTo(byOrdinal(hcd));
     }
 
+    /**
+     * A peer presumed to be a DSE node (stored with a DSE 6 release, before any evidence) is sent acks without any
+     * endpoint state, only digests, at the dialect; what it sends is read as from a peer not identified. Its own state
+     * gossiping 12 clears the presumption; DSE evidence turns it into a record.
+     */
+    @Test
+    public void aPresumedDsePeerIsSentNoEndpointStateUntilItsGossipSettlesIt() throws Exception
+    {
+        DsePeers.presume(dsePeer, "stored release 4.0.0.6926");
+        assertThat(DsePeers.isDse(dsePeer)).isFalse();
+        assertThat(DsePeers.isPresumed(dsePeer)).isTrue();
+        Map<InetAddressAndPort, EndpointState> states = Collections.singletonMap(subject, ourState());
+        List<GossipDigest> digests = Collections.singletonList(new GossipDigest(subject, 7, 8));
+        GossipDigestAck ack = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, new GossipDigestAck(digests, states, dsePeer), DIALECT), DIALECT);
+        assertThat(ack.epStateMap).isEmpty();
+        assertThat(ack.gDigestList).hasSize(1);
+        assertThat(ack.gDigestList.get(0).endpoint).isEqualTo(subject);
+        GossipDigestAck2 ack2 = read(GossipDigestAck2.serializer, write(GossipDigestAck2.serializer, new GossipDigestAck2(states, dsePeer), DIALECT), DIALECT);
+        assertThat(ack2.epStateMap).isEmpty();
+        // at 4.0 and later the states go as they are
+        for (Map<Integer, String> sent : sentTo(dsePeer, MessagingService.current_version))
+            assertThat(sent).isEqualTo(byOrdinal(ourState()));
+
+        // a relayed DSE state is left out, not translated
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, Collections.singletonMap(relayed, raw(DSE_STORAGE_PORT, "7000"))))
+            assertThat(received).doesNotContainKey(relayed);
+
+        // a node of this software after all: its own state gossiping 12 clears the presumption, the states go with our ordinals
+        for (Map<InetAddressAndPort, EndpointState> received : receivedFrom(dsePeer, Collections.singletonMap(dsePeer, raw(ApplicationState.NET_VERSION.ordinal(), "12"))))
+            assertThat(received).containsOnlyKeys(dsePeer);
+        assertThat(DsePeers.isPresumed(dsePeer)).isFalse();
+        for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT))
+            assertThat(sent).isEqualTo(oursAtTheDialect());
+
+        // DSE evidence turns a presumption into a record, which reads and writes DSE's ordinals
+        DsePeers.presume(dsePeer, "stored release 4.0.0.6926");
+        DsePeers.identify(dsePeer, "handshake reply with the DSE messaging version 1536");
+        assertThat(DsePeers.isPresumed(dsePeer)).isFalse();
+        assertThat(DsePeers.isDse(dsePeer)).isTrue();
+        for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT))
+            assertThat(sent).containsEntry(DSE_STORAGE_PORT, "7000");
+
+        // forgotten with the endpoint, and nothing is presumed with the mode off
+        DsePeers.presume(hcdPeer, "stored release 4.0.0.6926");
+        DsePeers.forget(hcdPeer);
+        assertThat(DsePeers.isPresumed(hcdPeer)).isFalse();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        DsePeers.presume(hcdPeer, "stored release 4.0.0.6926");
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertThat(DsePeers.isPresumed(hcdPeer)).isFalse();
+    }
+
+    /** The states of an ack from {@code sender} asking for {@code digests} and carrying {@code states}, as its handler reads them. */
+    private static Map<InetAddressAndPort, EndpointState> ackFrom(InetAddressAndPort sender, List<GossipDigest> digests,
+                                                                  Map<InetAddressAndPort, EndpointState> states) throws IOException
+    {
+        GossipDigestAck ack = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, new GossipDigestAck(digests, states), DIALECT), DIALECT);
+        return ack.getEndpointStateMap(sender);
+    }
+
+    /** As {@link #ackFrom}, for an ack2. */
+    private static Map<InetAddressAndPort, EndpointState> ack2From(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> states) throws IOException
+    {
+        return receivedAck2(states).getEndpointStateMap(sender);
+    }
+
+    /**
+     * The ways a presumption ends besides the peer's own state. A message without any state answering a request (an
+     * ack2, or an ack asking for states itself) while this node holds an entry of the peer without its NET_VERSION: only
+     * a node of this software presuming this node withholds its state (two such nodes would otherwise never exchange
+     * one). Not an ack with states, not the minimal ack of a node in its shadow round (it asks for nothing), not when this
+     * node holds no entry of the peer (its digests did not ask for the peer's state), nor one with a NET_VERSION (it may
+     * simply be up to date). And a stored NET_VERSION of 12 or more.
+     */
+    @Test
+    public void aPresumptionEndsWithAMessageWithoutStatesAnsweringARequestOrAStoredVersion40OrLater() throws Exception
+    {
+        String presumption = "stored release 4.0.0.6926";
+        List<GossipDigest> request = Collections.singletonList(new GossipDigest(subject, 7, 8));
+        Gossiper.instance.addSavedEndpoint(dsePeer);
+        try
+        {
+            DsePeers.presume(dsePeer, presumption);
+            assertThat(ackFrom(dsePeer, request, Collections.singletonMap(subject, raw(ApplicationState.DC.ordinal(), "dc2")))).containsOnlyKeys(subject);
+            assertThat(DsePeers.isPresumed(dsePeer)).as("an ack with states").isTrue();
+            assertThat(ackFrom(dsePeer, Collections.emptyList(), Collections.emptyMap())).isEmpty();
+            assertThat(DsePeers.isPresumed(dsePeer)).as("a minimal ack").isTrue();
+
+            assertThat(ackFrom(dsePeer, request, Collections.emptyMap())).isEmpty();
+            assertThat(DsePeers.isPresumed(dsePeer)).as("an ack asking for states, without any").isFalse();
+            DsePeers.presume(dsePeer, presumption);
+            assertThat(ack2From(dsePeer, Collections.emptyMap())).isEmpty();
+            assertThat(DsePeers.isPresumed(dsePeer)).as("an ack2 without states").isFalse();
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
+        }
+
+        // no entry of the peer: this node's digests did not ask for its state
+        DsePeers.presume(dsePeer, presumption);
+        assertThat(ackFrom(dsePeer, request, Collections.emptyMap())).isEmpty();
+        assertThat(ack2From(dsePeer, Collections.emptyMap())).isEmpty();
+        assertThat(DsePeers.isPresumed(dsePeer)).as("no entry").isTrue();
+
+        // an entry with a NET_VERSION that neither identifies nor refutes (11, HCD 1.2 at the dialect): this node may be up to date
+        Gossiper.instance.initializeNodeUnsafe(dsePeer, UUID.randomUUID(), DIALECT, 1);
+        try
+        {
+            assertThat(ackFrom(dsePeer, request, Collections.emptyMap())).isEmpty();
+            assertThat(ack2From(dsePeer, Collections.emptyMap())).isEmpty();
+            assertThat(DsePeers.isPresumed(dsePeer)).as("a stored NET_VERSION 11").isTrue();
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
+        }
+
+        // a stored NET_VERSION: 12 clears the presumption before a message is written, 1536 turns it into a record
+        Gossiper.instance.initializeNodeUnsafe(dsePeer, UUID.randomUUID(), MessagingService.VERSION_40, 1);
+        try
+        {
+            // the endpoint removed above took its presumption with it
+            DsePeers.presume(dsePeer, presumption);
+            assertThat(DsePeers.isPresumed(dsePeer)).isTrue();
+            for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT))
+                assertThat(sent).isEqualTo(oursAtTheDialect());
+            assertThat(DsePeers.isPresumed(dsePeer)).isFalse();
+            assertThat(DsePeers.isDse(dsePeer)).isFalse();
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
+        }
+        Gossiper.instance.initializeNodeUnsafe(dsePeer, UUID.randomUUID(), 1536, 1);
+        try
+        {
+            DsePeers.presume(dsePeer, presumption);
+            for (Map<Integer, String> sent : sentTo(dsePeer, DIALECT))
+                assertThat(sent).containsEntry(DSE_STORAGE_PORT, "7000");
+            assertThat(DsePeers.isDse(dsePeer)).isTrue();
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
+        }
+    }
+
+    /**
+     * The answer to a shadow round is never left out: to a peer presumed to be a DSE node it goes with DSE's ordinals, so
+     * that it cannot be taken for the minimal ack of a seed in its own shadow round.
+     */
+    @Test
+    public void theAnswerToAShadowRoundOfAPresumedPeerIsNotWithheld() throws Exception
+    {
+        DsePeers.presume(dsePeer, "stored release 4.0.0.6926");
+        GossipDigestAck answer = GossipDigestAck.shadowRoundAnswer(Collections.singletonMap(subject, ourState()), dsePeer);
+        GossipDigestAck read = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, answer, DIALECT), DIALECT);
+        assertThat(read.gDigestList).isEmpty();
+        assertThat(byOrdinal(read.epStateMap.get(subject))).containsEntry(DSE_STORAGE_PORT, "7000").containsEntry(DSE_NATIVE_TRANSPORT_PORT, "9042");
+        // to a peer that is neither identified nor presumed, this software's ordinals, as before
+        GossipDigestAck toHcd = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, GossipDigestAck.shadowRoundAnswer(Collections.singletonMap(subject, ourState()), hcdPeer), DIALECT), DIALECT);
+        assertThat(byOrdinal(toHcd.epStateMap.get(subject))).isEqualTo(oursAtTheDialect());
+    }
+
     private static void gossipedNetVersion(InetAddressAndPort endpoint, String netVersion)
     {
         Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
@@ -523,6 +689,7 @@ public class DsePeerGossipTest
         // the recipient of a message is not even recorded, and nothing read at a pre-4.0 version is marked for translation
         assertThat(new GossipDigestAck2(Collections.emptyMap(), dsePeer).recipient).isNull();
         assertThat(new GossipDigestAck(Collections.emptyList(), Collections.emptyMap(), dsePeer).recipient).isNull();
+        assertThat(GossipDigestAck.shadowRoundAnswer(Collections.emptyMap(), dsePeer).recipient).isNull();
         assertThat(GossipDigestAck2.received(Collections.emptyMap(), DIALECT).readInDialect).isFalse();
         assertThat(GossipDigestAck.received(Collections.emptyList(), Collections.emptyMap(), DIALECT).readInDialect).isFalse();
 

@@ -65,7 +65,8 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * </ul>
  * The two translations apply only to the gossip messages ({@code GossipDigestAck}, {@code GossipDigestAck2}) exchanged
  * at a pre-4.0 messaging version, which this software speaks only in DSE 6 compatibility mode, with a peer identified as
- * a DSE node ({@link DsePeers}, which documents how a peer is identified and what happens before it is). HCD 1.2 started
+ * a DSE node ({@link DsePeers}, which documents how a peer is identified and what happens before it is); the acks sent to
+ * a peer only presumed to be one carry no endpoint state ({@link DsePeers#isPresumed}). HCD 1.2 started
  * at version 11 is not such a peer: it exchanges the 4.0 line's ordinals at version 11, as at 4.0 and later, and so does
  * this node with it (as each side numbers them: HCD 1.2 has DISK_USAGE at 18 and SSTABLE_VERSIONS at 19, this software
  * the other way round, at every version; a difference older than the DSE 6 compatibility mode). The
@@ -172,9 +173,19 @@ final class DseGossipStates
      * ordinals (HCD 1.2 forced to version 11, which does not translate). Applied, those values would sit in this
      * software's states until the DSE node restarts, since a value is not sent again once this node's digest covers it;
      * left out, the endpoint's version does not move here, and the state is asked for again later.
+     * <p>
+     * A message without any state from a peer presumed to be a DSE node can end the presumption (see {@link DsePeers}):
+     * when it answers a request (an ack2, or an ack asking for states itself, unlike the minimal ack of a node in its
+     * shadow round), outside this node's shadow round, and this node holds an entry of the peer without its
+     * {@code NET_VERSION}: its digest then asked for the peer's state, which a DSE node sends, while a node of this
+     * software presuming this node to be a DSE node withholds it.
+     *
+     * @param answersRequest false for an ack that asks for no state (the only kind a node in its shadow round sends)
      */
-    static Map<InetAddressAndPort, EndpointState> receivedFrom(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> received)
+    static Map<InetAddressAndPort, EndpointState> receivedFrom(InetAddressAndPort sender, Map<InetAddressAndPort, EndpointState> received, boolean answersRequest)
     {
+        if (received.isEmpty() && answersRequest && DsePeers.isPresumed(sender) && !Gossiper.instance.isInShadowRound() && heldWithoutNetVersion(sender))
+            DsePeers.refutePresumption(sender, "a gossip message without any endpoint state, which a DSE node does not send when asked for its own");
         identify(sender, received.get(sender));
         if (DsePeers.isDse(sender))
         {
@@ -214,11 +225,27 @@ final class DseGossipStates
         return -1;
     }
 
+    /** True when this node holds an entry of {@code peer} (its digests cover it) without a {@code NET_VERSION}. */
+    private static boolean heldWithoutNetVersion(InetAddressAndPort peer)
+    {
+        EndpointState stored = Gossiper.instance.getEndpointStateForEndpoint(peer);
+        return stored != null && stored.getApplicationState(ApplicationState.NET_VERSION) == null;
+    }
+
+    /** The {@code NET_VERSION} this node stores for {@code peer}, or null. */
+    @Nullable
+    private static VersionedValue storedNetVersion(InetAddressAndPort peer)
+    {
+        EndpointState stored = Gossiper.instance.getEndpointStateForEndpoint(peer);
+        return stored == null ? null : stored.getApplicationState(ApplicationState.NET_VERSION);
+    }
+
     /**
      * Identifies {@code peer} by its {@code NET_VERSION}. The one of {@code state}, when it has one, is authoritative
      * both ways ({@link DsePeers#fromGossipedNetVersion}). Otherwise the one this node stores for the peer can only
      * identify it as a DSE node: it may be older than a handshake that identified the peer (a node of this software
-     * rolled back to DSE on the same address), so it never clears a record.
+     * rolled back to DSE on the same address), so it never clears a record. It does clear a mere presumption (a stored
+     * DSE 6 release, older still) when it is 12 or more.
      */
     static void identify(InetAddressAndPort peer, @Nullable EndpointState state)
     {
@@ -228,8 +255,7 @@ final class DseGossipStates
             DsePeers.fromGossipedNetVersion(peer, netVersion.value);
             return;
         }
-        EndpointState stored = Gossiper.instance.getEndpointStateForEndpoint(peer);
-        VersionedValue storedNetVersion = stored == null ? null : stored.getApplicationState(ApplicationState.NET_VERSION);
+        VersionedValue storedNetVersion = storedNetVersion(peer);
         if (storedNetVersion == null)
             return;
         try
@@ -237,6 +263,8 @@ final class DseGossipStates
             int version = Integer.parseInt(storedNetVersion.value);
             if (version >= DseCompat.DSE_HANDSHAKE_MIN)
                 DsePeers.identify(peer, "gossiped NET_VERSION " + version);
+            else if (version >= MessagingService.VERSION_40)
+                DsePeers.refutePresumption(peer, "stored NET_VERSION " + version);
         }
         catch (NumberFormatException ignored)
         {
@@ -255,27 +283,65 @@ final class DseGossipStates
 
     /**
      * The recipient of a gossip message to send, in DSE 6 compatibility mode, or null outside it: the message's endpoint
-     * states are written with DSE's ordinals when it is sent at a pre-4.0 version to a peer identified as a DSE node.
+     * states are written with DSE's ordinals when it is sent at a pre-4.0 version to a peer identified as a DSE node, and
+     * left out when it is sent at such a version to a peer only presumed to be one ({@link DsePeers#isPresumed}).
      */
     @Nullable
     static Recipient recipient(InetAddressAndPort peer)
     {
-        return DseCompat.enabled() ? new Recipient(peer) : null;
+        return DseCompat.enabled() ? new Recipient(peer, false) : null;
     }
 
     /**
-     * The recipient of one gossip message. Whether the message is written with DSE's ordinals is decided the first time it
-     * is sized or written at a pre-4.0 version, that is on the connection to the peer, once the handshake that may have
-     * identified the peer is over, and it does not change afterwards: the size and the bytes of a message must agree.
+     * As {@link #recipient}, for the answer to a shadow round, whose states are never left out: they go with DSE's ordinals
+     * to a peer presumed to be a DSE node as well (see {@link DsePeers}).
+     */
+    @Nullable
+    static Recipient shadowRoundRecipient(InetAddressAndPort peer)
+    {
+        return DseCompat.enabled() ? new Recipient(peer, true) : null;
+    }
+
+    /**
+     * The recipient of one gossip message. Whether the message is written with DSE's ordinals, and whether its states are
+     * left out, is decided the first time it is sized or written at a pre-4.0 version, that is on the connection to the
+     * peer, once the handshake that may have identified the peer is over, and it does not change afterwards: the size and
+     * the bytes of a message must agree.
      */
     static final class Recipient
     {
         private final InetAddressAndPort peer;
+        private final boolean shadowRoundAnswer;
         private Boolean dseOrdinals;
+        private boolean withheld;
 
-        private Recipient(InetAddressAndPort peer)
+        private Recipient(InetAddressAndPort peer, boolean shadowRoundAnswer)
         {
             this.peer = peer;
+            this.shadowRoundAnswer = shadowRoundAnswer;
+        }
+
+        /** Decides, once, whether the states go with DSE's ordinals or are left out; at a pre-4.0 version only. */
+        private void decide()
+        {
+            if (dseOrdinals != null)
+                return;
+            // the gossiped NET_VERSION this node stores for the peer identifies it too
+            identify(peer, null);
+            // the presumption first: identifying the peer records it before it ends the presumption, so a peer identified
+            // between the two reads is still written to with DSE's ordinals
+            boolean presumed = DsePeers.isPresumed(peer);
+            boolean dse = DsePeers.isDse(peer);
+            if (shadowRoundAnswer)
+            {
+                dseOrdinals = dse || presumed;
+                withheld = false;
+            }
+            else
+            {
+                dseOrdinals = dse;
+                withheld = presumed && !dse;
+            }
         }
 
         /** Synchronized: the first two calls must not decide differently, whichever threads make them. */
@@ -283,13 +349,20 @@ final class DseGossipStates
         {
             if (version >= MessagingService.VERSION_40)
                 return false;
-            if (dseOrdinals == null)
-            {
-                // the gossiped NET_VERSION this node stores for the peer identifies it too
-                identify(peer, null);
-                dseOrdinals = DsePeers.isDse(peer);
-            }
+            decide();
             return dseOrdinals;
+        }
+
+        /**
+         * True when the message goes at a pre-4.0 version to a peer only presumed to be a DSE node: it carries no
+         * endpoint state. Decided with {@link #dseOrdinals}, once.
+         */
+        synchronized boolean withholdsStates(int version)
+        {
+            if (version >= MessagingService.VERSION_40)
+                return false;
+            decide();
+            return withheld;
         }
     }
 

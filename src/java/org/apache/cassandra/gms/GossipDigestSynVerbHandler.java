@@ -126,6 +126,6 @@ public class GossipDigestSynVerbHandler extends GossipVerbHandler<GossipDigestSy
     {
         Map<InetAddressAndPort, EndpointState> stateMap = Gossiper.instance.examineShadowState();
         logger.trace("sending 0 digests and {} deltas", stateMap.size());
-        return Message.out(GOSSIP_DIGEST_ACK, new GossipDigestAck(Collections.emptyList(), stateMap, to));
+        return Message.out(GOSSIP_DIGEST_ACK, GossipDigestAck.shadowRoundAnswer(stateMap, to));
     }
 }

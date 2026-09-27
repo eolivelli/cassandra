@@ -1160,6 +1160,14 @@ public class OutboundConnection
                         assert !state.isClosed();
 
                         MessagingSuccess success = result.success();
+                        // DSE 6 compatibility mode: the peer's version rose to 4.0 or later while this connection was made
+                        // in the dialect; it is made again, with the 4.0-style handshake
+                        if (DseCompat.enabled() && DseDialectVersions.supersededDialect(settings.to, success.messagingVersion, MessagingService.instance().versions))
+                        {
+                            success.channel.close();
+                            initiate();
+                            break;
+                        }
                         messagingVersion = success.messagingVersion;
                         settings.endpointToVersion.set(settings.to, messagingVersion);
                         debug.onConnect(success.messagingVersion, settings);
@@ -1206,6 +1214,9 @@ public class OutboundConnection
                         // the messaging version we connected with was incorrect; try again with the one supplied by the remote host
                         messagingVersion = result.retry().withMessagingVersion;
                         settings.endpointToVersion.set(settings.to, messagingVersion);
+                        // DSE 6 compatibility mode: a peer answering in the dialect is recorded at it by the node too
+                        if (DseCompat.enabled() && messagingVersion < MessagingService.VERSION_40)
+                            DseDialectVersions.answeredInTheDialect(settings.to, messagingVersion);
 
                         initiate();
                         break;
@@ -1244,6 +1255,10 @@ public class OutboundConnection
                  * port being selected if configured with legacy_ssl_storage_port_enabled=true.
                  */
                 int knownMessagingVersion = messagingVersion();
+                // DSE 6 compatibility mode: a peer taken for a pre-4.0 node that the node now knows at 4.0 or later
+                if (DseCompat.enabled())
+                    knownMessagingVersion = DseDialectVersions.connectionVersion(template.to, knownMessagingVersion, template.endpointToVersion(),
+                                                                                 MessagingService.instance().versions);
                 if (knownMessagingVersion != messagingVersion)
                 {
                     logger.trace("Endpoint version changed from {} to {} since connection initialized, updating.",
