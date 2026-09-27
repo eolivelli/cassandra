@@ -99,7 +99,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             printDseAccessControlCheck(probe, out);
         else
             out.printf("DSE access controls ignored  : not checked%s%n", notInTheMode);
-
+        // what the access-control check (and every read of role_permissions) finds dropped, in every mode
         printDseLoneWriteGrants(probe, out);
 
         Map<String, Long> refusals = ifReported(probe::getDseCompatRefusals);

@@ -29,8 +29,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
@@ -48,7 +46,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Attributes;
 import org.apache.cassandra.cql3.BatchQueryOptions;
@@ -101,17 +98,12 @@ public class CassandraAuthorizer implements IAuthorizer
     private static final String DSE_UPDATE = "UPDATE";
     private static final String DSE_TRUNCATE = "TRUNCATE";
     private static final List<String> DSE_MODIFY = ImmutableList.of(DSE_UPDATE, DSE_TRUNCATE);
-    // the lone grants named in the summary warning of the startup scan; compatstatus lists them all
-    private static final int LONE_GRANTS_LOGGED = 20;
     private static final AtomicBoolean dseModifyPairLogged = new AtomicBoolean();
     // (role, resource) -> the DSE name granted alone on it, as last read on this node
     private static final ConcurrentMap<Pair<String, String>, String> dseLoneWriteGrants = new ConcurrentHashMap<>();
-    // how dseLoneWriteGrants was filled, for nodetool compatstatus (see loneDseWriteGrantsSource); null without a scan
+    // how dseLoneWriteGrants was filled, for nodetool compatstatus (see loneDseWriteGrantsSource): set by the checks of
+    // Dse6AccessControlCheck in the DSE 6 compatibility mode, which scan role_permissions; null before the first one
     private static volatile String dseLoneWriteGrantsScan;
-    @VisibleForTesting
-    static final int LONE_GRANTS_SCAN_ATTEMPTS = 5;
-    @VisibleForTesting
-    static final String LONE_GRANTS_SCAN_RUNNING = "startup scan running; only the rows read so far";
 
     private static final String ROLE = "role";
     private static final String RESOURCE = "resource";
@@ -580,101 +572,51 @@ public class CassandraAuthorizer implements IAuthorizer
     public void setup()
     {
         authorizeRoleStatement = prepare(ROLE, AuthKeyspace.ROLE_PERMISSIONS);
-        if (DatabaseDescriptor.isDse6CompatibilityMode())
-        {
-            // in the background: the read needs the replicas of system_auth, and must not delay or fail the start
-            dseLoneWriteGrantsScan = LONE_GRANTS_SCAN_RUNNING;
-            try
-            {
-                ScheduledExecutors.nonPeriodicTasks.execute(() -> scanForLoneDseWriteGrants(1));
-            }
-            catch (RejectedExecutionException e)
-            {
-                // the node is shutting down
-                logger.debug("Could not start the scan of {}.{}", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, e);
-                dseLoneWriteGrantsScan = "not scanned at startup (shutting down); only the rows read since startup";
-            }
-        }
     }
 
     /**
-     * Reads every row of {@code system_auth.role_permissions} at the authorizer's read consistency level and logs one
-     * warning listing the grants of DataStax Enterprise's {@code UPDATE} or {@code TRUNCATE} alone on data resources,
-     * which this software drops (see {@link #permissions}); run at startup in the DSE 6 compatibility mode, where such
-     * rows are expected. The read is attempted up to {@value #LONE_GRANTS_SCAN_ATTEMPTS} times, the delay doubling from
-     * {@link #loneGrantsScanRetryDelayMillis} (10, 20, 40 and 80 seconds: the first upgraded nodes need DSE replicas
-     * to answer); a failure of the last attempt is logged and leaves the listing to the rows read afterwards. Like the warm-up of the permissions cache,
-     * the table is read in one query.
+     * Reads the permission names of a {@code role_permissions} row as the authorizer does (see {@link #permissions}),
+     * without the warning of each lone grant, for the scans of {@code Dse6AccessControlCheck}, which log them all in
+     * one warning: the lone {@code UPDATE} or {@code TRUNCATE} the row grants on a data resource is listed, or
+     * forgotten when the row no longer holds one alone. A row with no permissions is passed as an empty set.
      *
-     * @param attempt the attempt, from 1
+     * @return the lone grant as listed, {@code role '<role>' on <resource>: <name>}, or null when the row holds none,
+     *         or names a resource this software cannot parse
      */
-    @VisibleForTesting
-    void scanForLoneDseWriteGrants(int attempt)
+    public static String readDseLoneWriteGrant(String role, String resourceName, Set<String> permissionNames)
     {
-        ConsistencyLevel consistency = authReadConsistencyLevel();
-        try
-        {
-            UntypedResultSet results = process(String.format("SELECT %s, %s, %s FROM %s.%s", ROLE, RESOURCE, PERMISSIONS,
-                                                             SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS),
-                                               consistency);
-            for (UntypedResultSet.Row row : results)
-            {
-                if (!row.has(PERMISSIONS))
-                    continue;
-                String role = row.getString(ROLE);
-                String resourceName = row.getString(RESOURCE);
-                // registered without the warning of each row: the summary below lists them all
-                if (knownResource(role, resourceName) != null)
-                    permissions(role, resourceName, row.getSet(PERMISSIONS, UTF8Type.instance), false);
-            }
-        }
-        catch (RuntimeException e)
-        {
-            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            if (attempt < LONE_GRANTS_SCAN_ATTEMPTS)
-            {
-                long delayMillis = loneGrantsScanRetryDelayMillis() << (attempt - 1);
-                logger.info("Could not scan {}.{} at {} for grants of UPDATE or TRUNCATE alone ({}); retrying in {} ms (attempt {} of {})",
-                            SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, consistency, reason, delayMillis,
-                            attempt, LONE_GRANTS_SCAN_ATTEMPTS);
-                try
-                {
-                    ScheduledExecutors.nonPeriodicTasks.schedule(() -> scanForLoneDseWriteGrants(attempt + 1), delayMillis, TimeUnit.MILLISECONDS);
-                    return;
-                }
-                catch (RejectedExecutionException rejected)
-                {
-                    // the node is shutting down
-                    logger.debug("Could not schedule the next scan of {}.{}", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, rejected);
-                    dseLoneWriteGrantsScan = "not scanned at startup (" + reason + "); only the rows read since startup";
-                    return;
-                }
-            }
-            logger.warn("Could not scan {}.{} at {} for grants of UPDATE or TRUNCATE alone, written by DataStax Enterprise and dropped " +
-                        "here, in {} attempts ({}); they are logged and listed by nodetool compatstatus as their rows are read",
-                        SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, consistency, LONE_GRANTS_SCAN_ATTEMPTS, reason);
-            dseLoneWriteGrantsScan = "not scanned at startup (" + reason + "); only the rows read since startup";
-            return;
-        }
-
-        List<String> lone = loneDseWriteGrants();
-        if (lone.isEmpty())
-            logger.info("No grant of UPDATE or TRUNCATE alone found in {}.{}", SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
-        else
-            logger.warn("Found {} grant(s) of UPDATE or TRUNCATE alone in {}.{}, written by DataStax Enterprise: this software has " +
-                        "MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " +
-                        "GRANT MODIFY where the role should also have the other, or accept the loss (nodetool compatstatus lists them)",
-                        lone.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
-                        lone.size() <= LONE_GRANTS_LOGGED ? lone : lone.subList(0, LONE_GRANTS_LOGGED),
-                        lone.size() <= LONE_GRANTS_LOGGED ? "" : " and " + (lone.size() - LONE_GRANTS_LOGGED) + " more");
-        // last: compatstatus, and the tests, take it as the end of the scan
-        dseLoneWriteGrantsScan = "a " + consistency + " scan at startup, then the rows read since";
+        if (knownResource(role, resourceName) == null)
+            return null;
+        Pair<String, String> key = Pair.create(role, resourceName);
+        permissions(role, resourceName, permissionNames, false);
+        String name = dseLoneWriteGrants.get(key);
+        return name == null ? null : loneDseWriteGrant(key, name);
     }
 
-    @VisibleForTesting
-    long loneGrantsScanRetryDelayMillis()
+    /**
+     * Records how the lone grants were last read by a scan of {@code role_permissions}, for {@code nodetool
+     * compatstatus}. A complete scan, a read of the whole table at the authorizer's consistency level, also forgets
+     * the entries of the rows it did not find granting one alone (a row that a DSE node deleted, for instance, which
+     * no read would otherwise remove); an entry added meanwhile for a row the scan read before a grant is forgotten
+     * too, until the row is read again.
+     *
+     * @param how how the scan was made, as shown by compatstatus
+     * @param found the lone grants the scan found, see {@link #readDseLoneWriteGrant}
+     * @param complete whether the scan read the whole table at the authorizer's consistency level
+     */
+    public static void dseLoneWriteGrantsScanned(String how, Collection<String> found, boolean complete)
     {
-        return TimeUnit.SECONDS.toMillis(10);
+        if (complete)
+        {
+            Set<String> seen = new HashSet<>(found);
+            dseLoneWriteGrants.entrySet().removeIf(e -> !seen.contains(loneDseWriteGrant(e.getKey(), e.getValue())));
+        }
+        dseLoneWriteGrantsScan = how;
+    }
+
+    private static String loneDseWriteGrant(Pair<String, String> key, String name)
+    {
+        return String.format("role '%s' on %s: %s", key.left, key.right, name);
     }
 
     /**
@@ -683,22 +625,23 @@ public class CassandraAuthorizer implements IAuthorizer
      * {@link #loneDseWriteGrantsSource} for how complete it is. Being the last read, it can lag behind the table: a
      * change made through another node shows once this node reads the row again (a GRANT here that races with a read of
      * the row by the permissions cache can leave the entry listed until then), and DROP ROLE and the drop of a resource
-     * forget their entries even when rows are left behind (a drop finds the rows through the reverse index, which lacks
-     * DSE's rows until it is rebuilt). Conversely, an entry the startup scan adds for a row that a concurrent drop
-     * deletes stays listed until the node restarts.
+     * forget their entries even when rows are left behind (where the reverse index is maintained, a drop finds the rows
+     * through it, and it lacks DSE's rows until it is rebuilt). Conversely, an entry a scan adds for a row that a
+     * concurrent drop deletes stays listed until the next complete scan (see {@link #dseLoneWriteGrantsScanned}).
      */
     public static List<String> loneDseWriteGrants()
     {
         List<String> result = new ArrayList<>(dseLoneWriteGrants.size());
         for (Map.Entry<Pair<String, String>, String> e : dseLoneWriteGrants.entrySet())
-            result.add(String.format("role '%s' on %s: %s", e.getKey().left, e.getKey().right, e.getValue()));
+            result.add(loneDseWriteGrant(e.getKey(), e.getValue()));
         Collections.sort(result);
         return result;
     }
 
     /**
-     * How the list of {@link #loneDseWriteGrants} was made: a startup scan in the DSE 6 compatibility mode (running,
-     * done, or why it failed), otherwise only the rows this node has read since it started.
+     * How the list of {@link #loneDseWriteGrants} was made: in the DSE 6 compatibility mode, the last scan of
+     * {@code role_permissions} by the checks of {@code Dse6AccessControlCheck} (at startup, then periodically), then
+     * the rows read since; otherwise only the rows this node has read since it started.
      */
     public static String loneDseWriteGrantsSource()
     {
@@ -853,8 +796,8 @@ public class CassandraAuthorizer implements IAuthorizer
      * are unknown names like the others. This applies in every {@code internode_compatibility_mode}: the rows stay in
      * {@code system_auth} after the upgrade is complete; a row without DSE's names is read as before.
      *
-     * @param logLone whether a lone {@code UPDATE} or {@code TRUNCATE} not listed yet is logged (the startup scan logs
-     *                them all in one warning instead)
+     * @param logLone whether a lone {@code UPDATE} or {@code TRUNCATE} not listed yet is logged (the scans of
+     *                {@code Dse6AccessControlCheck} log them all in one warning instead)
      */
     private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames, boolean logLone)
     {

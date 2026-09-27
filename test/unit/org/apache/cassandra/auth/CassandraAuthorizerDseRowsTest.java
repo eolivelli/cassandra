@@ -23,11 +23,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
-import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -39,8 +36,6 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
-import org.apache.cassandra.Util;
-import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -49,7 +44,6 @@ import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
-import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.Pair;
 
@@ -593,20 +587,13 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
     }
 
-    /** In the mode, setup() scans role_permissions once in the background and lists the lone grants in one warning. */
+    /**
+     * setup() reads nothing, in the mode or not: in the mode the lone grants are listed by the scans of the
+     * access-control check ({@code Dse6AccessControlCheckTest}).
+     */
     @Test
-    public void startupScanListsLoneGrantsInTheMode() throws Throwable
+    public void setupReadsNothing() throws Throwable
     {
-        useSuperUser();
-        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        insertGrant("dse_scan_update", dataResource(table), "'SELECT', 'UPDATE'");
-        insertGrant("dse_scan_truncate", dataResource(table), "'TRUNCATE'");
-        insertGrant("dse_scan_pair", dataResource(table), "'UPDATE', 'TRUNCATE'");
-        insertGrant("dse_scan_covered", dataResource(table), "'UPDATE', 'MODIFY'");
-        String updateEntry = "role 'dse_scan_update' on " + dataResource(table) + ": UPDATE";
-        String truncateEntry = "role 'dse_scan_truncate' on " + dataResource(table) + ": TRUNCATE";
-
-        // without the mode, setup() reads nothing
         List<String> queries = new ArrayList<>();
         CassandraAuthorizer recording = new AuthTestUtils.LocalCassandraAuthorizer()
         {
@@ -618,147 +605,12 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             }
         };
         recording.setup();
-        // a scan would have been submitted before this task
-        ScheduledExecutors.nonPeriodicTasks.submit(() -> {}).get();
-        assertThat(queries).isEmpty();
         assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup scan with internode_compatibility_mode NONE");
-
-        String scanned = "a " + CassandraAuthorizer.authReadConsistencyLevel() + " scan at startup, then the rows read since";
-        CountDownLatch release = new CountDownLatch(1);
-        CassandraAuthorizer held = new AuthTestUtils.LocalCassandraAuthorizer()
-        {
-            @Override
-            UntypedResultSet process(String query, ConsistencyLevel cl)
-            {
-                Uninterruptibles.awaitUninterruptibly(release);
-                return super.process(query, cl);
-            }
-        };
-        withMode(InternodeCompatibilityMode.DSE_6, () -> withLogAppender(CassandraAuthorizer.class, appender -> {
+        withMode(InternodeCompatibilityMode.DSE_6, () -> {
+            recording.setup();
             assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup scan not started yet; only the rows read so far");
-            try
-            {
-                held.setup();
-                // what compatstatus shows while the scan runs
-                assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo(CassandraAuthorizer.LONE_GRANTS_SCAN_RUNNING);
-            }
-            finally
-            {
-                release.countDown();
-            }
-            // set last by the scan, after its warning
-            Util.spinAssertEquals(scanned, CassandraAuthorizer::loneDseWriteGrantsSource, 30);
-            List<String> lone = CassandraAuthorizer.loneDseWriteGrants();
-            assertThat(lone).contains(updateEntry, truncateEntry);
-            assertThat(lone).noneMatch(entry -> entry.contains("dse_scan_pair") || entry.contains("dse_scan_covered"));
-            List<ILoggingEvent> events = new ArrayList<>(appender.list);
-            assertLoggedOnce(events, "Found " + lone.size() + " grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions, " +
-                                     "written by DataStax Enterprise: this software has MODIFY only, which grants both, so they are " +
-                                     "dropped and these roles lose the access they gave: " + lone + ". GRANT MODIFY where the role " +
-                                     "should also have the other, or accept the loss (nodetool compatstatus lists them)");
-            // one warning in all: not one per row as well
-            assertThat(events).noneMatch(e -> e.getFormattedMessage().startsWith("Ignoring the permission '"));
-        }));
-    }
-
-    /** A scan that cannot read is retried, then gives up and leaves the listing to the rows read afterwards. */
-    @Test
-    public void startupScanRetriesThenGivesUp() throws Throwable
-    {
-        CassandraAuthorizer failing = new AuthTestUtils.LocalCassandraAuthorizer()
-        {
-            @Override
-            UntypedResultSet process(String query, ConsistencyLevel cl)
-            {
-                throw new ReadTimeoutException(cl, 0, 1, false);
-            }
-
-            @Override
-            long loneGrantsScanRetryDelayMillis()
-            {
-                return 1;
-            }
-        };
-        ConsistencyLevel consistency = CassandraAuthorizer.authReadConsistencyLevel();
-        withLogAppender(CassandraAuthorizer.class, appender -> {
-            failing.scanForLoneDseWriteGrants(1);
-            Util.spinAssertEquals("not scanned at startup (Operation timed out - received only 0 responses.); only the rows read since startup",
-                                  CassandraAuthorizer::loneDseWriteGrantsSource, 30);
-            List<ILoggingEvent> events = new ArrayList<>(appender.list);
-            // the delay doubles: 1, 2, 4 and 8 ms here
-            for (int attempt = 1; attempt < CassandraAuthorizer.LONE_GRANTS_SCAN_ATTEMPTS; attempt++)
-            {
-                String retry = "Could not scan system_auth.role_permissions at " + consistency + " for grants of UPDATE or TRUNCATE alone " +
-                               "(Operation timed out - received only 0 responses.); retrying in " + (1 << (attempt - 1)) + " ms (attempt " + attempt + " of 5)";
-                assertThat(events).anyMatch(e -> e.getLevel() == Level.INFO && e.getFormattedMessage().equals(retry));
-            }
-            assertLoggedOnce(events, "Could not scan system_auth.role_permissions at " + consistency + " for grants of UPDATE or TRUNCATE alone, " +
-                                     "written by DataStax Enterprise and dropped here, in 5 attempts (Operation timed out - received only 0 responses.); " +
-                                     "they are logged and listed by nodetool compatstatus as their rows are read");
         });
-    }
-
-    /** A scan whose first read fails succeeds on the second attempt. */
-    @Test
-    public void startupScanSucceedsOnRetry() throws Throwable
-    {
-        useSuperUser();
-        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        // named to sort first: the warning names the first 20 lone grants only
-        insertGrant("a_dse_retry_update", dataResource(table), "'UPDATE'");
-        String entry = "role 'a_dse_retry_update' on " + dataResource(table) + ": UPDATE";
-        AtomicInteger reads = new AtomicInteger();
-        CassandraAuthorizer flaky = new AuthTestUtils.LocalCassandraAuthorizer()
-        {
-            @Override
-            UntypedResultSet process(String query, ConsistencyLevel cl)
-            {
-                if (reads.incrementAndGet() == 1)
-                    throw new ReadTimeoutException(cl, 0, 1, false);
-                return super.process(query, cl);
-            }
-
-            @Override
-            long loneGrantsScanRetryDelayMillis()
-            {
-                return 1;
-            }
-        };
-        ConsistencyLevel consistency = CassandraAuthorizer.authReadConsistencyLevel();
-        withLogAppender(CassandraAuthorizer.class, appender -> {
-            flaky.scanForLoneDseWriteGrants(1);
-            Util.spinAssertEquals("a " + consistency + " scan at startup, then the rows read since", CassandraAuthorizer::loneDseWriteGrantsSource, 30);
-            List<ILoggingEvent> events = new ArrayList<>(appender.list);
-            assertThat(reads.get()).isEqualTo(2);
-            assertThat(events.stream().filter(e -> e.getFormattedMessage().startsWith("Could not scan ")).map(ILoggingEvent::getFormattedMessage))
-            .containsExactly("Could not scan system_auth.role_permissions at " + consistency + " for grants of UPDATE or TRUNCATE alone " +
-                             "(Operation timed out - received only 0 responses.); retrying in 1 ms (attempt 1 of 5)");
-            assertThat(CassandraAuthorizer.loneDseWriteGrants()).contains(entry);
-            assertThat(events.stream().filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().startsWith("Found ") &&
-                                                   e.getFormattedMessage().contains(entry))
-                             .count()).isEqualTo(1);
-            assertThat(events).noneMatch(e -> e.getFormattedMessage().startsWith("No grant of UPDATE"));
-        });
-    }
-
-    /** The summary warning of the scan names the first 20 lone grants and counts the others. */
-    @Test
-    public void startupScanWarningIsBounded() throws Throwable
-    {
-        useSuperUser();
-        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        for (int i = 0; i < 21; i++)
-            insertGrant(format("dse_bounded_%02d", i), dataResource(table), "'TRUNCATE'");
-        withLogAppender(CassandraAuthorizer.class, appender -> {
-            ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).scanForLoneDseWriteGrants(1);
-            List<String> lone = CassandraAuthorizer.loneDseWriteGrants();
-            assertThat(lone.size()).isGreaterThanOrEqualTo(21);
-            assertLoggedOnce(appender.list, "Found " + lone.size() + " grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions, " +
-                                            "written by DataStax Enterprise: this software has MODIFY only, which grants both, so they are " +
-                                            "dropped and these roles lose the access they gave: " + lone.subList(0, 20) + " and " +
-                                            (lone.size() - 20) + " more. GRANT MODIFY where the role should also have the other, or accept " +
-                                            "the loss (nodetool compatstatus lists them)");
-        });
+        assertThat(queries).isEmpty();
     }
 
     /**

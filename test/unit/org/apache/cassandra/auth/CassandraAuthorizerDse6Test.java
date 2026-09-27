@@ -116,6 +116,15 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             executeNet(format("REVOKE SELECT ON %s.%s FROM %s", KEYSPACE, table, role));
             assertThat(permissions(role, resource)).isEmpty();
 
+            // GRANT MODIFY is written in DSE's form; REVOKE MODIFY removes DSE's names, alone too, with no index to update
+            executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
+            executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(permissions(role, resource)).isEmpty();
+            execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'TRUNCATE'})", role, resource));
+            executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(permissions(role, resource)).isEmpty();
+
             // the hook of a dropped resource finds the role through the permissions and deletes them
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, table, role));
             assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, table))).containsExactly(RoleResource.role(role));
@@ -133,7 +142,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         assertThat(Schema.instance.getTableMetadata(SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.RESOURCE_ROLE_INDEX)).isNotNull();
     }
 
-    /** GRANT, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */
+    /** GRANT, REVOKE, the hook of a dropped resource and DROP ROLE keep the index up to date in the given mode. */
     private void checkIndexMaintained(InternodeCompatibilityMode mode, String role) throws Throwable
     {
         useSuperUser();
@@ -147,6 +156,13 @@ public class CassandraAuthorizerDse6Test extends CQLTester
         assertThat(DatabaseDescriptor.getAuthorizer().revokeAllOn(DataResource.table(KEYSPACE, table))).containsExactly(RoleResource.role(role));
         assertThat(indexedRoles(resource)).isEmpty();
         assertThat(execute(format("SELECT * FROM system_auth.role_permissions WHERE role = '%s'", role))).isEmpty();
+
+        // a REVOKE MODIFY that removes DSE's TRUNCATE alone, not honoured here, removes the entry once nothing is left
+        execute(format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('%s', '%s', {'TRUNCATE'})", role, resource));
+        execute(format("INSERT INTO system_auth.%s (resource, role) VALUES ('%s', '%s')", AuthKeyspace.RESOURCE_ROLE_INDEX, resource, role));
+        executeNet(format("REVOKE MODIFY ON %s.%s FROM %s", KEYSPACE, table, role));
+        assertThat(permissions(role, resource)).isEmpty();
+        assertThat(indexedRoles(resource)).isEmpty();
 
         executeNet(format("GRANT SELECT ON %s.%s TO %s", KEYSPACE, table, role));
         executeNet(format("DROP ROLE %s", role));

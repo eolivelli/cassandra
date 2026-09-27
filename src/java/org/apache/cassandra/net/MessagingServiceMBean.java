@@ -194,8 +194,9 @@ public interface MessagingServiceMBean
     public List<String> getDseLoneWriteGrants();
 
     /**
-     * How the list of {@link #getDseLoneWriteGrants()} was made: a startup scan in {@code DSE_6} mode (running, done,
-     * or why it failed), otherwise only the rows read since startup; null when another authorizer is configured.
+     * How the list of {@link #getDseLoneWriteGrants()} was made: in {@code DSE_6} mode the last scan of the access-control
+     * check (at startup, then periodically), otherwise only the rows read since startup; null when another authorizer
+     * is configured.
      */
     public String getDseLoneWriteGrantsSource();
 

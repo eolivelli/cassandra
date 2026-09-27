@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -30,7 +31,10 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
+import org.apache.cassandra.auth.AllowAllAuthorizer;
 import org.apache.cassandra.auth.AuthKeyspace;
+import org.apache.cassandra.auth.CassandraAuthorizer;
+import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
@@ -41,6 +45,7 @@ import org.apache.cassandra.exceptions.UnavailableException;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
@@ -52,8 +57,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * row-level grants refuse the start in {@code DSE_6} mode, delegations only warn, the override property and
  * {@code NONE} let the node start. The rows are written as DSE leaves them; the DSE-only columns are added to this
  * software's {@code role_permissions} table for the tests that need them. This node never joins a ring, so the
- * cluster-wide pass cannot reach its consistency level here: what it does then (refuse, unless overridden) is tested here, and what it
- * finds on a real cluster in the in-JVM {@code Dse6GuardsTest}.
+ * cluster-wide pass cannot reach its consistency level here: what it does then (refuse, unless overridden) is tested
+ * here, and what it finds on a real cluster in the in-JVM {@code Dse6GuardsTest}. The tests of the lone DSE write
+ * grants that need a complete cluster-wide read give this node a token, which makes it the replica of every partition.
+ * <p>
+ * The lone DSE write grants ({@code UPDATE} or {@code TRUNCATE} alone, which {@code CassandraAuthorizer} drops) are
+ * listed by every pass and logged in one warning by the cluster-wide pass.
  */
 public class Dse6AccessControlCheckTest extends CQLTester
 {
@@ -61,7 +70,18 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private static final String REMEDY = "Roll this node back to DSE (the rollback procedure of the runbook), remove them there " +
                                          "(UNRESTRICT the roles, REVOKE the row-level grants) and upgrade it again; or start with " + OVERRIDE +
                                          " to drop them knowingly";
+    private static final String LONE_GRANTS_REMEDY = ". GRANT MODIFY where the role should also have the other, or accept the loss " +
+                                                     "(nodetool compatstatus lists them)";
+    private static final String LOCAL_QUORUM_FAILED = "Cannot achieve consistency level LOCAL_QUORUM";
+    private static final String ANALYST_UPDATE = "role 'analyst' on data/ks1/t1: UPDATE";
+    private static final String AUDITOR_TRUNCATE = "role 'auditor' on data/ks1: TRUNCATE";
+    private static final String BOTH_FOUND = "Found 2 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions, written by " +
+                                             "DataStax Enterprise: this software has MODIFY only, which grants both, so they are dropped and " +
+                                             "these roles lose the access they gave: [" + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' +
+                                             LONE_GRANTS_REMEDY;
     private InternodeCompatibilityMode modeBefore;
+    private boolean ownsAToken;
+    private final List<String> rolesToDelete = new ArrayList<>(List.of("analyst", "auditor", "delegate"));
 
     @BeforeClass
     public static void setUpAuth()
@@ -73,15 +93,34 @@ public class Dse6AccessControlCheckTest extends CQLTester
     public void setUp()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        CassandraAuthorizer.resetLoneDseWriteGrants();
     }
 
     @After
     public void tearDown() throws Throwable
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        leaveTheRing();
         Dse6AccessControlCheck.resetLastCheck();
-        for (String role : new String[]{ "analyst", "auditor", "delegate" })
+        CassandraAuthorizer.resetLoneDseWriteGrants();
+        for (String role : rolesToDelete)
             execute("DELETE FROM system_auth.role_permissions WHERE role = ?", role);
+    }
+
+    /** Makes this node the replica of every partition, so that the cluster-wide read succeeds. */
+    private void joinTheRing()
+    {
+        StorageService.instance.getTokenMetadata().updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(),
+                                                                     FBUtilities.getBroadcastAddressAndPort());
+        ownsAToken = true;
+    }
+
+    /** Back to a node without tokens, whose cluster-wide read cannot reach its consistency level. */
+    private void leaveTheRing()
+    {
+        if (ownsAToken)
+            StorageService.instance.getTokenMetadata().removeEndpoint(FBUtilities.getBroadcastAddressAndPort());
+        ownsAToken = false;
     }
 
     private static void dse6()
@@ -97,7 +136,13 @@ public class Dse6AccessControlCheckTest extends CQLTester
     /** Runs {@code check} and returns the WARN messages {@link Dse6AccessControlCheck} logged meanwhile. */
     private static List<String> warnings(Check check) throws Exception
     {
-        Logger logger = (Logger) LoggerFactory.getLogger(Dse6AccessControlCheck.class);
+        return messages(Dse6AccessControlCheck.class, Level.WARN, check);
+    }
+
+    /** Runs {@code check} and returns the messages of {@code level} that the logger of {@code type} logged meanwhile. */
+    private static List<String> messages(Class<?> type, Level level, Check check) throws Exception
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(type);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
@@ -110,7 +155,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             logger.detachAppender(appender);
         }
         return appender.list.stream()
-                            .filter(e -> e.getLevel() == Level.WARN)
+                            .filter(e -> e.getLevel() == level)
                             .map(ILoggingEvent::getFormattedMessage)
                             .collect(Collectors.toList());
     }
@@ -282,5 +327,133 @@ public class Dse6AccessControlCheckTest extends CQLTester
         Dse6AccessControlCheck.verifyAfterJoin();
         // no check was made: nothing to report
         assertThat(Dse6AccessControlCheck.lastCheck()).isNull();
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup scan with internode_compatibility_mode NONE");
+    }
+
+    private void insertLoneWriteGrants() throws Throwable
+    {
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'data/ks1/t1', {'SELECT', 'UPDATE'})");
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('auditor', 'data/ks1', {'TRUNCATE'})");
+        // DSE's GRANT MODIFY, read as MODIFY, and a lone name covered by MODIFY: neither is listed
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks1/t1', {'UPDATE', 'TRUNCATE'})");
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks1/t2', {'UPDATE', 'MODIFY'})");
+    }
+
+    /**
+     * The startup passes list the lone grants for compatstatus through CassandraAuthorizer's parsing, without its
+     * warning for each row; the cluster-wide pass logs them in one warning, here from this node's replica.
+     */
+    @Test
+    public void loneWriteGrantsAreListedAndLoggedOnceAtStartup() throws Throwable
+    {
+        dse6();
+        insertLoneWriteGrants();
+        assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
+        CassandraAuthorizer.resetLoneDseWriteGrants();
+
+        List<String> authorizerWarnings = messages(CassandraAuthorizer.class, Level.WARN, () -> {
+            // the first pass lists them, and logs nothing
+            assertThat(warnings(Dse6AccessControlCheck::verifyAtStartup)).isEmpty();
+            assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
+            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the startup check (this node's replica), then the rows read since");
+
+            // the cluster-wide pass logs them once (here it cannot reach LOCAL_QUORUM, and relies on this node's replica)
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
+            {
+                assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(BOTH_FOUND);
+            }
+            assertThat(CassandraAuthorizer.loneDseWriteGrantsSource())
+            .isEqualTo("the startup check (this node's replica only: the cluster-wide read failed (" + LOCAL_QUORUM_FAILED + ")), then the rows read since");
+        });
+        // not one warning per row as well
+        assertThat(authorizerWarnings).noneMatch(message -> message.startsWith("Ignoring the permission '"));
+
+        // the override that accepts an unchecked cluster logs what the first pass listed
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+        {
+            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(BOTH_FOUND);
+        }
+    }
+
+    /**
+     * A complete read (the whole table at the authorizer's consistency level) lists the lone grants and forgets the
+     * entries of the rows it no longer finds; a read of this node's replica only forgets the rows it reads.
+     */
+    @Test
+    public void thePeriodicCheckKeepsTheListCurrent() throws Throwable
+    {
+        dse6();
+        insertLoneWriteGrants();
+        joinTheRing();
+        assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsExactly(BOTH_FOUND);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the startup check (a LOCAL_QUORUM read), then the rows read since");
+
+        // a DSE node drops the role 'auditor' and revokes UPDATE from 'analyst', whose row is left with no permissions
+        execute("DELETE FROM system_auth.role_permissions WHERE role = 'auditor'");
+        execute("UPDATE system_auth.role_permissions SET permissions = permissions - {'SELECT', 'UPDATE'} WHERE role = 'analyst' AND resource = 'data/ks1/t1'");
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('delegate', 'data/ks2', {'TRUNCATE'})");
+
+        // this node's replica only: the row read with no permissions is forgotten, the deleted one is not
+        leaveTheRing();
+        List<String> periodicWarnings = warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty());
+        assertThat(periodicWarnings).noneMatch(message -> message.startsWith("Found "));
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(AUDITOR_TRUNCATE, "role 'delegate' on data/ks2: TRUNCATE");
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource())
+        .isEqualTo("the periodic check (this node's replica only: the cluster-wide read failed (" + LOCAL_QUORUM_FAILED + ")), then the rows read since");
+
+        // a complete read forgets the deleted row too, and logs nothing: compatstatus lists them
+        joinTheRing();
+        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly("role 'delegate' on data/ks2: TRUNCATE");
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the periodic check (a LOCAL_QUORUM read), then the rows read since");
+    }
+
+    /** The warning names the first 20 lone grants and counts the others; none is said at INFO. */
+    @Test
+    public void theLoneWriteGrantsWarningIsBounded() throws Throwable
+    {
+        dse6();
+        joinTheRing();
+        assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
+        .containsOnlyOnce("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions");
+
+        List<String> lone = new ArrayList<>();
+        for (int i = 0; i < Dse6AccessControlCheck.LONE_GRANTS_LOGGED + 1; i++)
+        {
+            String role = String.format("dse_bounded_%02d", i);
+            rolesToDelete.add(role);
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES (?, 'data/ks1', {'TRUNCATE'})", role);
+            lone.add("role '" + role + "' on data/ks1: TRUNCATE");
+        }
+        assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
+        .containsExactly("Found 21 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions, written by DataStax Enterprise: " +
+                         "this software has MODIFY only, which grants both, so they are dropped and these roles lose the access they " +
+                         "gave: " + lone.subList(0, 20) + " and 1 more" + LONE_GRANTS_REMEDY);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEqualTo(lone);
+    }
+
+    /** With another authorizer the lone grants are not dropped: the scans neither list nor log them. */
+    @Test
+    public void loneWriteGrantsAreIgnoredWithAnotherAuthorizer() throws Throwable
+    {
+        dse6();
+        insertLoneWriteGrants();
+        joinTheRing();
+        IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
+        DatabaseDescriptor.setAuthorizer(new AllowAllAuthorizer());
+        try
+        {
+            assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants).isEmpty();
+            assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
+            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
+            assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
+        }
+        finally
+        {
+            DatabaseDescriptor.setAuthorizer(authorizer);
+        }
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
+        assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup scan not started yet; only the rows read so far");
     }
 }
