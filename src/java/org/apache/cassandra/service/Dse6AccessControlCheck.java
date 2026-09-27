@@ -59,8 +59,9 @@ import org.apache.cassandra.schema.TableMetadata;
  * is reported with one warning per entry. A DSE {@code UPDATE} or {@code TRUNCATE} granted alone on a data resource,
  * which {@code CassandraAuthorizer} drops (DSE stores {@code GRANT MODIFY} as the two together, read as
  * {@code MODIFY}), is also dropped with a warning: with {@code CassandraAuthorizer} configured, the rows are read
- * through its parsing, the lone grants are listed by {@code nodetool compatstatus}, the cluster-wide pass logs them
- * all in one warning, and the periodic check logs those it finds first in one warning. The RLAC settings
+ * through its parsing, the lone grants are listed by {@code nodetool compatstatus}, the second startup pass
+ * (cluster-wide, or this node's replica with {@code dse_restrictions_local_check_only}) logs them all in one warning,
+ * and the periodic check logs those it lists first in one warning. The RLAC settings
  * DSE may keep in a table's {@code extensions} map are not matched, because the collection answers name the map (A05)
  * but not its keys: every user table with a non-empty {@code extensions} map is listed in a warning instead, with its
  * keys, so that nothing is silent.
@@ -153,7 +154,7 @@ public final class Dse6AccessControlCheck
             return;
         warnAboutExtensions();
         // the delegations and the lone write grants are logged by the second pass (cluster-wide, or this node's replica
-        // with dse_restrictions_local_check_only): once per start
+        // with dse_restrictions_local_check_only, or, with ignore_dse_restrictions, from the list this pass makes): once per start
         verify(scanLocally(), LOCAL_SOURCE, false, false);
     }
 
@@ -225,6 +226,9 @@ public final class Dse6AccessControlCheck
      * RESTRICT or grant row-level access after this node started, and this node would not enforce it. What would grant
      * access is logged at ERROR and shown by {@code nodetool compatstatus}; the node keeps running (refusing to serve
      * would not remove the control). The cluster-wide read is tried first, this node's replica when it cannot be made.
+     * The lone DSE write grants it lists first are logged in one warning. The first periodic check can overlap a slow
+     * second startup pass (the status task starts before it): the scans are not serialized, which at worst logs a
+     * lone grant twice.
      *
      * @return what would grant access if dropped, as {@code RESTRICT [...]; row-level grants [...]}, or an empty list
      */
@@ -420,18 +424,7 @@ public final class Dse6AccessControlCheck
         // fails the check closed, with the local-only property as the way out)
         UntypedResultSet rows = consistency == null ? QueryProcessor.executeInternalWithPaging(query, PageSize.inRows(PAGE_SIZE))
                                                     : QueryProcessor.process(query, consistency);
-        boolean loneWriteGrants = DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer;
-        try
-        {
-            readRows(rows, findings, hasRestricted, hasGrantables, loneWriteGrants);
-        }
-        catch (RuntimeException e)
-        {
-            // a read that fails part-way (the next page of this node's replica) logs nothing: what it listed first is
-            // forgotten, so that the next read lists and logs it
-            CassandraAuthorizer.forgetDseLoneWriteGrants(findings.newLoneWriteGrants);
-            throw e;
-        }
+        readRows(rows, findings, hasRestricted, hasGrantables, DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer);
         findings.restrictions.sort(null);
         findings.rowLevelGrants.sort(null);
         findings.delegations.sort(null);
@@ -440,27 +433,43 @@ public final class Dse6AccessControlCheck
         return findings;
     }
 
-    private static void readRows(UntypedResultSet rows, Findings findings, boolean hasRestricted, boolean hasGrantables, boolean loneWriteGrants)
+    /**
+     * Reads the rows of a scan into its findings. A read that fails part-way (the next page of this node's replica)
+     * logs nothing: the lone grants it listed first are forgotten, so that the next read lists and logs them.
+     */
+    @VisibleForTesting
+    static void readRows(Iterable<UntypedResultSet.Row> rows, Findings findings, boolean hasRestricted, boolean hasGrantables, boolean loneWriteGrants)
     {
-        for (UntypedResultSet.Row row : rows)
+        try
         {
-            String role = row.getString("role");
-            String resource = row.getString("resource");
-            if (loneWriteGrants)
-            {
-                // a row left with no permissions is read too, so that a lone grant a DSE node revoked is forgotten
-                Set<String> permissions = row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of();
-                String lone = CassandraAuthorizer.readDseLoneWriteGrant(role, resource, permissions, findings.newLoneWriteGrants);
-                if (lone != null)
-                    findings.loneWriteGrants.add(lone);
-            }
-            if (hasRestricted && row.has(RESTRICTED_COLUMN) && !row.getSet(RESTRICTED_COLUMN, UTF8Type.instance).isEmpty())
-                findings.restrictions.add(entry(role, resource, row.getSet(RESTRICTED_COLUMN, UTF8Type.instance)));
-            if (resource.startsWith(ROWS_RESOURCE_PREFIX))
-                findings.rowLevelGrants.add(entry(role, resource, row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of()));
-            if (hasGrantables && row.has(GRANTABLES_COLUMN) && !row.getSet(GRANTABLES_COLUMN, UTF8Type.instance).isEmpty())
-                findings.delegations.add(entry(role, resource, row.getSet(GRANTABLES_COLUMN, UTF8Type.instance)));
+            for (UntypedResultSet.Row row : rows)
+                readRow(row, findings, hasRestricted, hasGrantables, loneWriteGrants);
         }
+        catch (RuntimeException | Error e)
+        {
+            CassandraAuthorizer.forgetDseLoneWriteGrants(findings.newLoneWriteGrants);
+            throw e;
+        }
+    }
+
+    private static void readRow(UntypedResultSet.Row row, Findings findings, boolean hasRestricted, boolean hasGrantables, boolean loneWriteGrants)
+    {
+        String role = row.getString("role");
+        String resource = row.getString("resource");
+        if (loneWriteGrants)
+        {
+            // a row left with no permissions is read too, so that a lone grant a DSE node revoked is forgotten
+            Set<String> permissions = row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of();
+            String lone = CassandraAuthorizer.readDseLoneWriteGrant(role, resource, permissions, findings.newLoneWriteGrants);
+            if (lone != null)
+                findings.loneWriteGrants.add(lone);
+        }
+        if (hasRestricted && row.has(RESTRICTED_COLUMN) && !row.getSet(RESTRICTED_COLUMN, UTF8Type.instance).isEmpty())
+            findings.restrictions.add(entry(role, resource, row.getSet(RESTRICTED_COLUMN, UTF8Type.instance)));
+        if (resource.startsWith(ROWS_RESOURCE_PREFIX))
+            findings.rowLevelGrants.add(entry(role, resource, row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of()));
+        if (hasGrantables && row.has(GRANTABLES_COLUMN) && !row.getSet(GRANTABLES_COLUMN, UTF8Type.instance).isEmpty())
+            findings.delegations.add(entry(role, resource, row.getSet(GRANTABLES_COLUMN, UTF8Type.instance)));
     }
 
     /** The user tables whose {@code extensions} map is not empty, as {@code ks.table: [keys]}, sorted. */

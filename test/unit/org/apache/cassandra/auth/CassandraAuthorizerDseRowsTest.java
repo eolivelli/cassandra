@@ -349,6 +349,12 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         ResultSet revoked = executeNet(format("REVOKE MODIFY ON MBEAN '%s' FROM %s", mbean, role));
         assertThat(revoked.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was not granted MODIFY on <mbean " + mbean + '>');
         assertThat(storedNamesOf(role, "mbean/" + mbean)).containsExactlyInAnyOrder("SELECT", "UPDATE", "TRUNCATE");
+
+        // the read of the scans of the access-control check lists nothing on them either (the names are logged above)
+        List<String> newlyListed = new ArrayList<>();
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant(role, "mbean/" + mbean, Set.of("UPDATE"), newlyListed)).isNull();
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant(role, "roles/" + other, Set.of("TRUNCATE"), newlyListed)).isNull();
+        assertThat(newlyListed).isEmpty();
     }
 
     /**
@@ -613,6 +619,10 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
         newlyListed.clear();
         assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("TRUNCATE"), newlyListed)).isEqualTo(truncate);
+        assertThat(newlyListed).containsExactly(truncate);
+
+        // a resource of a type this software does not have: nothing listed (a type of its own: each is logged once per JVM)
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", "dse_scan_type/t", Set.of("UPDATE"), newlyListed)).isNull();
         assertThat(newlyListed).containsExactly(truncate);
 
         // the pair, or no permissions at all: nothing listed, the entry forgotten

@@ -17,6 +17,7 @@
 package org.apache.cassandra.service;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -39,6 +40,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.exceptions.UnavailableException;
@@ -351,7 +353,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
 
     /**
      * The startup passes list the lone grants for compatstatus through CassandraAuthorizer's parsing, without its
-     * warning for each row; the cluster-wide pass logs them in one warning, here from this node's replica.
+     * warning for each row; the second startup pass logs them in one warning, here from this node's replica.
      */
     @Test
     public void loneWriteGrantsAreListedAndLoggedOnceAtStartup() throws Throwable
@@ -367,7 +369,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(ANALYST_UPDATE, AUDITOR_TRUNCATE);
             assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the startup check (this node's replica), then the rows read since");
 
-            // the cluster-wide pass logs them once (here it cannot reach LOCAL_QUORUM, and relies on this node's replica)
+            // the second pass logs them once (here it cannot reach LOCAL_QUORUM, and relies on this node's replica)
             try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY, true))
             {
                 assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).containsOnlyOnce(bothFound(LOCAL_ONLY));
@@ -438,6 +440,41 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
         .containsExactly("The periodic check (a LOCAL_QUORUM read) found 1 new grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions" +
                          DROPPED + "[role 'auditor' on data/ks4: TRUNCATE]" + LONE_GRANTS_REMEDY);
+    }
+
+    /** A scan that fails part-way forgets the lone grants it listed first: the next periodic check logs them. */
+    @Test
+    public void aScanThatFailsPartWayForgetsWhatItListed() throws Throwable
+    {
+        dse6();
+        insertLoneWriteGrants();
+        UntypedResultSet analyst = execute("SELECT role, resource, permissions FROM system_auth.role_permissions WHERE role = 'analyst'");
+        Iterable<UntypedResultSet.Row> failing = () -> new Iterator<>()
+        {
+            private final Iterator<UntypedResultSet.Row> rows = analyst.iterator();
+
+            public boolean hasNext()
+            {
+                return true;
+            }
+
+            public UntypedResultSet.Row next()
+            {
+                if (rows.hasNext())
+                    return rows.next();
+                throw new IllegalStateException("the next page cannot be read");
+            }
+        };
+        Dse6AccessControlCheck.Findings findings = new Dse6AccessControlCheck.Findings();
+        assertThatThrownBy(() -> Dse6AccessControlCheck.readRows(failing, findings, false, false, true))
+        .isInstanceOf(IllegalStateException.class);
+        assertThat(findings.newLoneWriteGrants).containsExactly(ANALYST_UPDATE);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
+
+        // the next check lists them first again, and logs them
+        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        .contains("The periodic check (" + LOCAL_ONLY + ") found 2 new grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions" +
+                  DROPPED + '[' + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' + LONE_GRANTS_REMEDY);
     }
 
     /**

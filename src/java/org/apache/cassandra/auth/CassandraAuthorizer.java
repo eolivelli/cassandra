@@ -449,7 +449,7 @@ public class CassandraAuthorizer implements IAuthorizer
             return Collections.emptySet();
 
         Set<Permission> existingPermissions = Sets.newHashSetWithExpectedSize(expectedPermissions.size());
-        for (Permission permission : permissions(role.getRoleName(), resource.getName(), storedNames, true))
+        for (Permission permission : permissions(role.getRoleName(), resource.getName(), storedNames, null))
         {
             if (expectedPermissions.contains(permission))
                 existingPermissions.add(permission);
@@ -490,7 +490,7 @@ public class CassandraAuthorizer implements IAuthorizer
         UntypedResultSet result = UntypedResultSet.create(rows.result);
 
         if (!result.isEmpty() && result.one().has(PERMISSIONS))
-            permissions.addAll(permissions(role.getRoleName(), resource.getName(), result.one().getSet(PERMISSIONS, UTF8Type.instance), true));
+            permissions.addAll(permissions(role.getRoleName(), resource.getName(), result.one().getSet(PERMISSIONS, UTF8Type.instance), null));
     }
 
     // Adds or removes permissions, by name, from a role_permissions table (adds if op is "+", removes if op is "-")
@@ -573,7 +573,7 @@ public class CassandraAuthorizer implements IAuthorizer
                 IResource rowResource = knownResource(rowRole, rowResourceName);
                 if (rowResource == null)
                     continue;
-                for (Permission permission : permissions(rowRole, rowResourceName, row.getSet(PERMISSIONS, UTF8Type.instance), true))
+                for (Permission permission : permissions(rowRole, rowResourceName, row.getSet(PERMISSIONS, UTF8Type.instance), null))
                 {
                     if (permissions.contains(permission))
                         details.add(new PermissionDetails(rowRole, rowResource, permission));
@@ -633,26 +633,28 @@ public class CassandraAuthorizer implements IAuthorizer
      * row grants on a data resource is listed, or forgotten when the row no longer holds one alone. A row with no
      * permissions is passed as an empty set.
      *
-     * @param newlyListed where the lone grant is added when this read lists it, or lists another name for the row: as
-     *                    the authorizer's own read, the scan then logs it (a read of the row by the authorizer between
-     *                    the two reads of the list here can make both log it)
-     * @return the lone grant as listed, {@code role '<role>' on <resource>: <name>}, or null when the row holds none,
-     *         or names a resource this software cannot parse
+     * @param newlyListed where the lone grant is added when this read lists it, or lists another name for the row
+     *                    (decided by the update of the list itself): like the authorizer's own read, which logs what
+     *                    it lists first, the scan then logs it
+     * @return the lone grant this read found, {@code role '<role>' on <resource>: <name>}, or null when the row holds
+     *         none, or names a resource this software cannot parse
      */
     public static String readDseLoneWriteGrant(String role, String resourceName, Set<String> permissionNames, Collection<String> newlyListed)
     {
         if (knownResource(role, resourceName) == null)
             return null;
-        Pair<String, String> key = Pair.create(role, resourceName);
-        String listed = dseLoneWriteGrants.get(key);
-        permissions(role, resourceName, permissionNames, false);
-        String name = dseLoneWriteGrants.get(key);
-        if (name == null)
-            return null;
-        String entry = loneDseWriteGrant(key, name);
-        if (!name.equals(listed))
-            newlyListed.add(entry);
-        return entry;
+        LoneGrantRead read = new LoneGrantRead();
+        permissions(role, resourceName, permissionNames, read);
+        if (read.entry != null && read.newlyListed)
+            newlyListed.add(read.entry);
+        return read.entry;
+    }
+
+    /** What a read for a scan found: the lone grant of the row, and whether the read listed it first. */
+    private static final class LoneGrantRead
+    {
+        private String entry;
+        private boolean newlyListed;
     }
 
     /**
@@ -676,7 +678,7 @@ public class CassandraAuthorizer implements IAuthorizer
      * no read would otherwise remove); an entry added meanwhile for a row the scan read before a grant is forgotten
      * too, until the row is read again. A lone grant held only in a partition this node keeps but no longer owns
      * (until {@code nodetool cleanup}) is forgotten by each complete scan and listed, and logged, again by the next
-     * scan of this node's replica.
+     * periodic check that falls back to this node's replica.
      *
      * @param how how the scan was made, as shown by compatstatus
      * @param found the lone grants the scan found, see {@link #readDseLoneWriteGrant}
@@ -821,7 +823,7 @@ public class CassandraAuthorizer implements IAuthorizer
                     if (resource != null)
                         individualRolePermissions.put(role,
                                                       resource,
-                                                      permissions(role, resourceName, row.getSet(PERMISSIONS, UTF8Type.instance), true));
+                                                      permissions(role, resourceName, row.getSet(PERMISSIONS, UTF8Type.instance), null));
                 }
             });
 
@@ -874,10 +876,11 @@ public class CassandraAuthorizer implements IAuthorizer
      * are unknown names like the others. This applies in every {@code internode_compatibility_mode}: the rows stay in
      * {@code system_auth} after the upgrade is complete; a row without DSE's names is read as before.
      *
-     * @param logLone whether a lone {@code UPDATE} or {@code TRUNCATE} not listed yet is logged (the scans of
-     *                {@code Dse6AccessControlCheck} log them in one warning per pass instead)
+     * @param scanRead null for a read of the authorizer, which logs a lone {@code UPDATE} or {@code TRUNCATE} it lists
+     *                 first; for a read of the scans of {@code Dse6AccessControlCheck}, which log them in one warning
+     *                 per pass instead, where the lone grant found is recorded
      */
-    private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames, boolean logLone)
+    private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames, LoneGrantRead scanRead)
     {
         Set<Permission> permissions = new HashSet<>(permissionNames.size());
         boolean dseUpdate = false;
@@ -899,7 +902,7 @@ public class CassandraAuthorizer implements IAuthorizer
                             name, role, resource, SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS);
         }
         if (dseUpdate || dseTruncate)
-            mapDseWriteGrants(role, resource, permissions, dseUpdate, dseTruncate, logLone);
+            mapDseWriteGrants(role, resource, permissions, dseUpdate, dseTruncate, scanRead);
         else
             forgetLoneDseWriteGrant(role, resource);
         return permissions;
@@ -911,7 +914,7 @@ public class CassandraAuthorizer implements IAuthorizer
         return resource.equals("data") || resource.startsWith("data/");
     }
 
-    private static void mapDseWriteGrants(String role, String resource, Set<Permission> permissions, boolean dseUpdate, boolean dseTruncate, boolean logLone)
+    private static void mapDseWriteGrants(String role, String resource, Set<Permission> permissions, boolean dseUpdate, boolean dseTruncate, LoneGrantRead scanRead)
     {
         if (dseUpdate && dseTruncate)
         {
@@ -930,8 +933,14 @@ public class CassandraAuthorizer implements IAuthorizer
         }
 
         String name = dseUpdate ? DSE_UPDATE : DSE_TRUNCATE;
-        String listed = dseLoneWriteGrants.put(Pair.create(role, resource), name);
-        if (logLone && !name.equals(listed))
+        Pair<String, String> key = Pair.create(role, resource);
+        String listed = dseLoneWriteGrants.put(key, name);
+        if (scanRead != null)
+        {
+            scanRead.entry = loneDseWriteGrant(key, name);
+            scanRead.newlyListed = !name.equals(listed);
+        }
+        else if (!name.equals(listed))
             logger.warn("Ignoring the permission '{}' granted alone to role '{}' on resource '{}' in {}.{}: DataStax Enterprise grants it " +
                         "without {}, and this software has MODIFY only, which grants both, so the role loses {}. GRANT MODIFY if the role " +
                         "should also {}, or accept the loss (logged once per role and resource; nodetool compatstatus lists them)",

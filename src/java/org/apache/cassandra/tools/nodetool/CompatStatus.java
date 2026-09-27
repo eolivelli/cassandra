@@ -104,8 +104,7 @@ public class CompatStatus extends NodeTool.NodeToolCmd
         printDseCompatRefusals(probe, out);
     }
 
-    @VisibleForTesting
-    static void printDseCompatRefusals(NodeProbe probe, PrintStream out)
+    private static void printDseCompatRefusals(NodeProbe probe, PrintStream out)
     {
         // the server never returns null: null is a server without the attribute
         Map<String, Long> refusals = ifReported(probe::getDseCompatRefusals);

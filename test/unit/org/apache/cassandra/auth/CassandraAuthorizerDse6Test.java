@@ -177,6 +177,13 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(all.getExecutionInfo().getWarnings()).containsExactly(notGranted);
             assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
 
+            // naming every permission of the table is GRANT ALL
+            executeNet(format("REVOKE ALL ON %s.%s FROM %s", KEYSPACE, table, role));
+            assertThat(executeNet(format("GRANT ALTER, DROP, SELECT, MODIFY, AUTHORIZE, UNMASK, SELECT_MASKED ON %s.%s TO %s", KEYSPACE, table, role))
+                       .getExecutionInfo().getWarnings())
+            .containsExactly(notGranted);
+            assertThat(permissions(role, resource)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+
             // naming them is refused, and nothing is written
             assertThatThrownBy(() -> executeNet(format("GRANT UNMASK ON %s.%s TO %s", KEYSPACE, table, role)))
             .isInstanceOf(InvalidQueryException.class)
