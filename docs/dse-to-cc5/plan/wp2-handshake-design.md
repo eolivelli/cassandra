@@ -38,6 +38,15 @@ inbound side (A12 Q12.08).
 
 Requested version = `versions.get(peer)` as today. Two paths:
 
+0. **Seeding (added in stage 8, 2026-09-27).** Path 2 below makes DSE log an ERROR stack
+   (`IndexOutOfBoundsException` decoding the third message) for every probe. So in `DSE_6`, before the node
+   listens, every saved peer (`Nodes.peers()`, imported from DSE's `nodes/peers` on the first start) whose
+   `release_version` has the form `4.0.0.<build>` (A01 erratum) and whose version is not already known is
+   *assumed* at 11 (`DseDialectVersions.seedFromSavedPeers`, INFO line "stored with a DSE 6 release"). The first
+   bytes to it are then `CA 55 2D FA 00 00 0B 12` (path 1). An assumed version is replaced by the first real
+   one (handshake or gossip), and it is not written to stage 9's record of DSE peers. A peer upgraded in the
+   meantime answers 11 once and is moved to its real version by gossip.
+
 1. **Version already known as 11** (from gossip mapping §4 or a previous inbound handshake): send a
    pre-4.0 Initiate (`flags = 11 << 8` plus framing/streaming bits, no min/max, no CRC, no address).
    DSE replies msg2 = 11 (A19 Q19.01, exact match). Send msg3 `ConfirmOutboundPre40(11, broadcastAddress)`,

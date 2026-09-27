@@ -132,6 +132,11 @@ In `InboundHandshakeHandler.handleMessagingStartResponse` (lines 276-311):
 
 ### Q12.05 — Compression framing
 
+> **Erratum (2026-09-27, lab M1 on 6.8.65).** The blocks DSE sends are not checksum-free: each LZ4 block carries
+> lz4-java's block header with an xxHash32 checksum (seed `0x9747B28C`, low 28 bits kept), the format HCD 1.2's
+> `FrameDecoderLegacyLZ4` reads. Stage 6 decodes it (commit `b2cbcf4c74`) and the lab ran all connections
+> between the products with `internode_compression: all`. "checksum = off" below is wrong.
+
 **Answer.**
 When `CMP` bit is negotiated (both sides set it in msg1), DSE uses **lz4-java's `LZ4BlockOutputStream` / `LZ4BlockInputStream`** (fast compressor, no checksum).
 

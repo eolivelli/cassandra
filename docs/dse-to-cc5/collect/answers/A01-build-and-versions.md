@@ -6,6 +6,12 @@
 | DSE version inspected | `6.9.25` (tag `6.9.25`, commit `aad46d0e2c1986ecdbcf45927bff6d9ece36f0f1`, date 2026-08-06) |
 | Secondary version (if any) | not inspected for Q01 |
 | Comparison baseline | Apache Cassandra `cassandra-3.11` |
+
+> **Erratum (2026-09-27, from A23, A24, A27 and the lab).** `release_version` is not the bare `4.0.0`: it has a
+> fourth component built from the DSE version, e.g. `4.0.0.6925` for 6.9.25, `4.0.0.6926` for 6.9.26 (capture
+> `captures/dse-6.9.26-0c77b67/`) and `4.0.0.6865` for 6.8.65 (lab, `system.peers` of an upgraded node). The same
+> string is in gossip `RELEASE_VERSION`, `system.local`, `system.peers` and `nodes/*`. This software recognises a
+> saved DSE 6 peer by the form `4.0.0.<build>` (stage 8). The statements below that say `4.0.0` are superseded.
 | Collector | collector-agent |
 | Date | 2026-08-29 |
 | Completeness | 10 answered / 10 total, 0 UNANSWERED |

@@ -604,3 +604,16 @@ own connections to a non-DSE peer (runbook: disable it first); a rollback must r
 `system_schema` from the upgrade snapshot. Final state: handshake at 11 confirmed on the wire, all nodes `UN` on
 both products for hours, every table and the view right at ALL through either product with LZ4 on, view writes,
 deletes and TTLs visible across the products, DSE's schema untouched.
+
+## 2026-09-27 — Upgraded node no longer makes DSE log handshake errors
+
+**What happened.** M1 had left two operational follow-ups. Every probe an upgraded node sent made each DSE node
+log an ERROR stack, and the startup access-control check could time out while the connections to DSE came up.
+Stage 8 now connects at version 11 straight away to the saved peers whose release has the DSE 6 form
+`4.0.0.<build>`. Stage 9 retries the check for up to two minutes (a property) before refusing the start. On the
+lab, node 3 was rolled back (restore from snapshot, clean DSE start) and upgraded again with the new build. DSE
+logged no handshake error at the first start or at a restart; the access-control check passed at once. The lab's
+install role kept the first extracted build (every build has the same version); it now re-extracts when the
+tarball changes (lab `f88cbd1`). Two errata on the collector's answers were recorded: A01 (`release_version` has
+a fourth component) and A12 Q12.05 (DSE's LZ4 blocks carry a checksum). Runbook text for a whole-cluster restart
+and for DSE's expected `Seed gossip version is 11` warning is in `plan/stages.md`.
