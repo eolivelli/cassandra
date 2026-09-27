@@ -57,10 +57,43 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * more from this software and the 4.0 line) clears the record. A handshake cannot clear it: a DSE node that stored 11
  * for this node reconnects with a plain pre-4.0 first message at 11, which looks exactly like HCD 1.2's, so the record
  * survives reconnects. It is forgotten when the gossiper removes or evicts the endpoint, and it is not persisted: after
- * a restart a DSE peer is identified again by the handshake (this node does not know its version and sends the
- * 4.0-style first message, which DSE answers with its own version) or by the first gossip message carrying its state.
- * The record of peers at a pre-4.0 version that {@code DsePeersRecord} persists for the startup checks does not tell
- * a DSE node from HCD 1.2 at the dialect, so it does not seed this one.
+ * a restart a DSE peer is identified again by an inbound first message only DSE sends, by the handshake when this node
+ * does not know its version and sends the 4.0-style first message, which DSE answers with its own version, or by the
+ * first gossip message carrying its state. The record of peers at a pre-4.0 version that {@code DsePeersRecord} persists
+ * for the startup checks does not tell a DSE node from HCD 1.2 at the dialect, so it neither identifies nor presumes a
+ * peer.
+ * <p>
+ * A peer stored with a DSE 6 release ({@link DseDialectVersions}) is first connected to at the dialect, which DSE
+ * answers with 11, like HCD 1.2: that handshake identifies nothing, while the 4.0-style probe used to identify a DSE peer
+ * before any gossip message could be sent to it. Such a peer is <em>presumed</em> to be a DSE node instead
+ * ({@link #presume}): the gossip acks this node sends it carry no endpoint state at all, only digests, since this node's
+ * ordinals would make DSE fail on its port states (A14 Q14.02) and DSE's would be misread, some states dropped, by a node
+ * of this software the stale release took for DSE. The states it sends are read as from a peer not identified. The
+ * presumption ends with the first of:
+ * <ul>
+ *   <li>any evidence above, which turns it into a record: a DSE node sends its own state in answer to this node's gossip
+ *       (after a restart this node has none of it, and asks for it);</li>
+ *   <li>a {@code NET_VERSION} of 12 or more, gossiped or stored for the peer, which clears it ({@link #refutePresumption});</li>
+ *   <li>a gossip ack or ack2 from the peer carrying no endpoint state at all in answer to a request, outside a shadow
+ *       round, while this node holds an entry of the peer without its {@code NET_VERSION}: this node's digest asked for
+ *       the peer's state, which DSE sends, while a node of this software that presumes this node to be a DSE node
+ *       withholds it ({@code DseGossipStates.receivedFrom}). This ends the case of two nodes of this software each
+ *       presuming the other (both restarted with stale releases of each other, as in an upgrade of the whole cluster at
+ *       once), where neither would otherwise send its state.</li>
+ * </ul>
+ * In practice that costs one gossip round after this node starts. No ordinary sequence makes a DSE node send such a
+ * message (a node in its shadow round asks for nothing, and a DSE node sends its own state when this node's digest asks
+ * for it); only a race could, such as the entry of the peer being created here between this node's message and the
+ * answer. The peer is then treated as not identified yet, as without the presumption, until its own state identifies
+ * it (the failure mode below).
+ * <p>
+ * The answer to a shadow round is never withheld: it goes with DSE's ordinals to a presumed peer, so that it cannot be
+ * taken for the minimal ack of a seed in its own shadow round. A node of this software reads it as a regular ack from a
+ * DSE node not identified: every endpoint state with a bare number at the ordinals 15 to 20 is left out, which is every
+ * live endpoint including this node, and only saved entries (host id, tokens) remain. Its shadow round ends with those
+ * incomplete states; they are only used for its startup checks (the endpoint collision check, which passes without a
+ * state of the node itself, and the snitch check, which reads the saved information of fewer endpoints), and by a
+ * replacement, which is not part of the upgrade (the operational guards of stage 9 refuse it).
  * <p>
  * Failure mode: a DSE peer not identified yet is treated like HCD 1.2, with this software's ordinals. That takes a DSE
  * node that reconnected with a plain first message at 11 or less, of which this node stores no {@code NET_VERSION},
@@ -79,6 +112,8 @@ public final class DsePeers
 
     /** The identified DSE peers, with the evidence that identified them first. */
     private static final ConcurrentMap<InetAddressAndPort, String> IDENTIFIED = new ConcurrentHashMap<>();
+    /** The peers presumed to be DSE nodes (see the class comment), with the reason. */
+    private static final ConcurrentMap<InetAddressAndPort, String> PRESUMED = new ConcurrentHashMap<>();
 
     private DsePeers()
     {
@@ -94,15 +129,48 @@ public final class DsePeers
             return;
         if (IDENTIFIED.putIfAbsent(peer, evidence) == null)
             logger.info("Identified {} as a DSE 6 node ({}): gossip with it uses DSE's application-state ordinals", peer, evidence);
+        PRESUMED.remove(peer);
     }
 
-    /** Clears the record of {@code peer}: gossip says it is not a DSE node. Nothing happens when it was not recorded. */
+    /**
+     * Presumes {@code peer} to be a DSE 6 node, for the reason {@code reason} gives: the gossip acks sent to it carry no
+     * endpoint state until it is identified or cleared (see the class comment). Nothing happens outside DSE 6
+     * compatibility mode or when the peer is identified already.
+     */
+    public static void presume(InetAddressAndPort peer, String reason)
+    {
+        if (!DseCompat.enabled() || IDENTIFIED.containsKey(peer))
+            return;
+        if (PRESUMED.putIfAbsent(peer, reason) == null)
+            logger.debug("Presuming {} to be a DSE 6 node ({}) until its gossip state says: the gossip acks sent to it carry no endpoint state",
+                         peer, reason);
+    }
+
+    /**
+     * Clears the presumption that {@code peer} is a DSE 6 node, for the reason {@code evidence} gives (see the class
+     * comment); a record is left alone, and nothing happens outside DSE 6 compatibility mode.
+     */
+    public static void refutePresumption(InetAddressAndPort peer, String evidence)
+    {
+        if (!DseCompat.enabled())
+            return;
+        String presumed = PRESUMED.remove(peer);
+        if (presumed != null)
+            logger.info("{} is not a DSE 6 node ({}; it was presumed one: {}): gossip with it uses this software's application-state ordinals",
+                        peer, evidence, presumed);
+    }
+
+    /** Clears the record or the presumption of {@code peer}: gossip says it is not a DSE node. Nothing happens otherwise. */
     private static void notDse(InetAddressAndPort peer, String evidence)
     {
         String previous = IDENTIFIED.remove(peer);
         if (previous != null)
             logger.info("{} is not a DSE 6 node ({}; it was identified by {}): gossip with it uses this software's application-state ordinals",
                         peer, evidence, previous);
+        String presumed = PRESUMED.remove(peer);
+        if (presumed != null)
+            logger.info("{} is not a DSE 6 node ({}; it was presumed one: {}): gossip with it uses this software's application-state ordinals",
+                        peer, evidence, presumed);
     }
 
     /** Forgets {@code peer}: the gossiper removed or evicted it. */
@@ -112,12 +180,22 @@ public final class DsePeers
             return;
         if (IDENTIFIED.remove(peer) != null)
             logger.debug("Forgot the DSE 6 identification of {}", peer);
+        PRESUMED.remove(peer);
     }
 
     /** True when {@code peer} was identified as a DSE 6 node, in DSE 6 compatibility mode. */
     public static boolean isDse(InetAddressAndPort peer)
     {
         return DseCompat.enabled() && IDENTIFIED.containsKey(peer);
+    }
+
+    /**
+     * True when {@code peer} is presumed to be a DSE 6 node and not identified as one, in DSE 6 compatibility mode: the
+     * gossip acks sent to it carry no endpoint state.
+     */
+    public static boolean isPresumed(InetAddressAndPort peer)
+    {
+        return DseCompat.enabled() && PRESUMED.containsKey(peer) && !IDENTIFIED.containsKey(peer);
     }
 
     /**
@@ -220,5 +298,6 @@ public final class DsePeers
     public static void reset()
     {
         IDENTIFIED.clear();
+        PRESUMED.clear();
     }
 }

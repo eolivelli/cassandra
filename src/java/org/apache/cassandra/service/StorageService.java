@@ -179,6 +179,7 @@ import org.apache.cassandra.metrics.SamplingManager;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.AsyncOneResponse;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseDialectVersions;
 import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -3045,17 +3046,28 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                 logger.debug("Peer {} gossips the DSE messaging version {}; recording the DSE 6 dialect {} for it", endpoint, version, dialect);
                 version = dialect;
             }
-            // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake
-            // with it negotiated, which schema pulls, read digests and hints rely on.
-            if (version == DseCompat.NET_VERSION_PUBLISHED && MessagingService.instance().versions.knows(endpoint))
+            boolean wasPre40;
+            // under the lock of the inbound handshakes' recording (DseDialectVersions.recordHandshakeVersion), which reads
+            // the gossip state this version was stored in
+            synchronized (MessagingService.instance().versions)
             {
-                int negotiated = MessagingService.instance().versions.getRaw(endpoint);
-                if (negotiated > version)
+                // A peer of this software in DSE_6 mode gossips 12 for DSE's sake: it must not lower the version a handshake
+                // with it negotiated, which schema pulls, read digests and hints rely on.
+                if (version == DseCompat.NET_VERSION_PUBLISHED && MessagingService.instance().versions.knows(endpoint))
                 {
-                    logger.debug("Peer {} gossips NET_VERSION {}; keeping the messaging version {} negotiated with it", endpoint, version, negotiated);
-                    return;
+                    int negotiated = MessagingService.instance().versions.getRaw(endpoint);
+                    if (negotiated > version)
+                    {
+                        logger.debug("Peer {} gossips NET_VERSION {}; keeping the messaging version {} negotiated with it", endpoint, version, negotiated);
+                        return;
+                    }
                 }
+                wasPre40 = DseDialectVersions.isPre40(MessagingService.instance().versions, endpoint);
+                MessagingService.instance().versions.set(endpoint, version);
             }
+            // a peer taken for a pre-4.0 node (a stale stored release, or it was upgraded meanwhile): reconnect to it
+            DseDialectVersions.versionRaised(endpoint, wasPre40, version);
+            return;
         }
         MessagingService.instance().versions.set(endpoint, version);
     }
@@ -3940,6 +3952,15 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         // Then, the node may have been upgraded and changed its messaging protocol version. If so, we
         // want to update that before we mark the node live again to avoid problems like CASSANDRA-11128.
         VersionedValue netVersion = state.getApplicationState(ApplicationState.NET_VERSION);
+        // DSE 6 compatibility mode: the state given is the one from before the restart, and a DSE node upgraded to this
+        // software (or one of its nodes rolled back to DSE) changed its NET_VERSION with it; the gossiper has stored the
+        // new state already, so its NET_VERSION is the one to record
+        if (DseCompat.enabled())
+        {
+            EndpointState current = Gossiper.instance.getEndpointStateForEndpoint(endpoint);
+            if (current != null && current != state)
+                netVersion = current.getApplicationState(ApplicationState.NET_VERSION);
+        }
         if (netVersion != null)
             updateNetVersion(endpoint, netVersion);
     }

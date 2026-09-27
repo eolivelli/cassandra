@@ -18,6 +18,7 @@
 package org.apache.cassandra.gms;
 
 import java.io.*;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -78,10 +79,16 @@ public class GossipDigestAck2
         return recipient != null && recipient.dseOrdinals(version);
     }
 
+    /** The endpoint states written at {@code version}: none at a pre-4.0 version to a peer only presumed to be a DSE 6 node, else all. */
+    Map<InetAddressAndPort, EndpointState> statesToWrite(int version)
+    {
+        return recipient != null && recipient.withholdsStates(version) ? Collections.emptyMap() : epStateMap;
+    }
+
     /** The endpoint states of this ack received from {@code sender}, with this software's ordinals. */
     Map<InetAddressAndPort, EndpointState> getEndpointStateMap(InetAddressAndPort sender)
     {
-        return readInDialect ? DseGossipStates.receivedFrom(sender, epStateMap) : epStateMap;
+        return readInDialect ? DseGossipStates.receivedFrom(sender, epStateMap, true) : epStateMap;
     }
 }
 
@@ -89,8 +96,9 @@ class GossipDigestAck2Serializer implements IVersionedSerializer<GossipDigestAck
 {
     public void serialize(GossipDigestAck2 ack2, DataOutputPlus out, int version) throws IOException
     {
-        out.writeInt(ack2.epStateMap.size());
-        for (Map.Entry<InetAddressAndPort, EndpointState> entry : ack2.epStateMap.entrySet())
+        Map<InetAddressAndPort, EndpointState> states = ack2.statesToWrite(version);
+        out.writeInt(states.size());
+        for (Map.Entry<InetAddressAndPort, EndpointState> entry : states.entrySet())
         {
             InetAddressAndPort ep = entry.getKey();
             inetAddressAndPortSerializer.serialize(ep, out, version);
@@ -114,8 +122,9 @@ class GossipDigestAck2Serializer implements IVersionedSerializer<GossipDigestAck
 
     public long serializedSize(GossipDigestAck2 ack2, int version)
     {
-        long size = TypeSizes.sizeof(ack2.epStateMap.size());
-        for (Map.Entry<InetAddressAndPort, EndpointState> entry : ack2.epStateMap.entrySet())
+        Map<InetAddressAndPort, EndpointState> states = ack2.statesToWrite(version);
+        long size = TypeSizes.sizeof(states.size());
+        for (Map.Entry<InetAddressAndPort, EndpointState> entry : states.entrySet())
             size += inetAddressAndPortSerializer.serializedSize(entry.getKey(), version)
                     + EndpointStateSerializer.instance.serializedSize(entry.getValue(), version, ack2.writesDseOrdinals(version));
         return size;

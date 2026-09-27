@@ -576,7 +576,11 @@ public class InboundConnectionInitiator
         {
             handshakeTimeout.cancel(true);
             // record the "true" endpoint, i.e. the one the peer is identified with, as opposed to the socket it connected over
-            instance().versions.set(from, maxMessagingVersion);
+            if (DseCompat.enabled())
+                // not lowered to the dialect for a peer gossiping 12..255, unless only DSE sends its first message
+                DseDialectVersions.recordHandshakeVersion(from, maxMessagingVersion, initiate.requestMessagingVersion);
+            else
+                instance().versions.set(from, maxMessagingVersion);
 
             BufferPools.forNetworking().setRecycleWhenFreeForCurrentThread(false);
             BufferPoolAllocator allocator = GlobalBufferPoolAllocator.instance;
