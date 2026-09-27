@@ -107,16 +107,10 @@ public class CompatStatus extends NodeTool.NodeToolCmd
     @VisibleForTesting
     static void printDseCompatRefusals(NodeProbe probe, PrintStream out)
     {
-        Map<String, Long> refusals;
-        try
+        // the server never returns null: null is a server without the attribute
+        Map<String, Long> refusals = ifReported(probe::getDseCompatRefusals);
+        if (refusals == null)
         {
-            refusals = probe.getDseCompatRefusals();
-        }
-        catch (UndeclaredThrowableException e)
-        {
-            // a server of an earlier build of the DSE 6 compatibility work does not have this attribute
-            if (!(e.getCause() instanceof AttributeNotFoundException))
-                throw e;
             out.printf("Requests refused (upgrade)   : %s%n", NOT_REPORTED);
             return;
         }

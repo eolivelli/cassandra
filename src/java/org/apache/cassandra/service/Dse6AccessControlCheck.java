@@ -17,7 +17,6 @@
 package org.apache.cassandra.service;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -128,6 +127,8 @@ public final class Dse6AccessControlCheck
          * ({@link CassandraAuthorizer#readDseLoneWriteGrant}): dropped with a warning; empty with another authorizer.
          */
         public final List<String> loneWriteGrants = new ArrayList<>();
+        /** Those of {@link #loneWriteGrants} this scan listed first, which the periodic check logs. */
+        public final List<String> newLoneWriteGrants = new ArrayList<>();
 
         public boolean wouldGrantAccessIfDropped()
         {
@@ -151,7 +152,8 @@ public final class Dse6AccessControlCheck
         if (!DseCompat.enabled())
             return;
         warnAboutExtensions();
-        // the delegations and the lone write grants are logged by the cluster-wide pass, which sees them all: once per start
+        // the delegations and the lone write grants are logged by the second pass (cluster-wide, or this node's replica
+        // with dse_restrictions_local_check_only): once per start
         verify(scanLocally(), LOCAL_SOURCE, false, false);
     }
 
@@ -207,7 +209,7 @@ public final class Dse6AccessControlCheck
                 record(new Findings(), "nothing: the cluster-wide read failed and " +
                                        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true");
                 // what the first pass found, which it did not log
-                logLoneWriteGrants(CassandraAuthorizer.loneDseWriteGrants(), "found by " + LOCAL_SOURCE + " at startup", false);
+                logLoneWriteGrants(CassandraAuthorizer.loneDseWriteGrants(), LOCAL_SOURCE + " at startup", false);
                 return;
             }
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
@@ -230,10 +232,6 @@ public final class Dse6AccessControlCheck
     {
         if (!DseCompat.enabled())
             return List.of();
-        // the lone grants listed before the scan, which lists them: those it adds are logged
-        Set<String> listedBefore = DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer
-                                   ? new HashSet<>(CassandraAuthorizer.loneDseWriteGrants())
-                                   : Set.of();
         Findings findings;
         String source;
         boolean complete = false;
@@ -264,8 +262,7 @@ public final class Dse6AccessControlCheck
         List<String> found = record(findings, source);
         loneWriteGrantsScanned(findings, "the periodic check (" + source + ')', complete);
         // those listed already were logged, by a startup pass, an earlier periodic check or the read of their row
-        List<String> newLoneGrants = new ArrayList<>(findings.loneWriteGrants);
-        newLoneGrants.removeAll(listedBefore);
+        List<String> newLoneGrants = findings.newLoneWriteGrants;
         if (!newLoneGrants.isEmpty())
             logger.warn("The periodic check ({}) found {} new grant(s) of UPDATE or TRUNCATE alone in {}.{}, written by DataStax Enterprise: this " +
                         "software has MODIFY only, which grants both, so they are dropped and these roles lose the access they gave: {}{}. " +
@@ -368,7 +365,7 @@ public final class Dse6AccessControlCheck
         if (logDropped)
         {
             logDelegations(findings);
-            logLoneWriteGrants(findings.loneWriteGrants, "found by " + source, complete);
+            logLoneWriteGrants(findings.loneWriteGrants, source, complete);
         }
         if (!findings.wouldGrantAccessIfDropped())
             return;
@@ -424,6 +421,27 @@ public final class Dse6AccessControlCheck
         UntypedResultSet rows = consistency == null ? QueryProcessor.executeInternalWithPaging(query, PageSize.inRows(PAGE_SIZE))
                                                     : QueryProcessor.process(query, consistency);
         boolean loneWriteGrants = DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer;
+        try
+        {
+            readRows(rows, findings, hasRestricted, hasGrantables, loneWriteGrants);
+        }
+        catch (RuntimeException e)
+        {
+            // a read that fails part-way (the next page of this node's replica) logs nothing: what it listed first is
+            // forgotten, so that the next read lists and logs it
+            CassandraAuthorizer.forgetDseLoneWriteGrants(findings.newLoneWriteGrants);
+            throw e;
+        }
+        findings.restrictions.sort(null);
+        findings.rowLevelGrants.sort(null);
+        findings.delegations.sort(null);
+        findings.loneWriteGrants.sort(null);
+        findings.newLoneWriteGrants.sort(null);
+        return findings;
+    }
+
+    private static void readRows(UntypedResultSet rows, Findings findings, boolean hasRestricted, boolean hasGrantables, boolean loneWriteGrants)
+    {
         for (UntypedResultSet.Row row : rows)
         {
             String role = row.getString("role");
@@ -432,7 +450,7 @@ public final class Dse6AccessControlCheck
             {
                 // a row left with no permissions is read too, so that a lone grant a DSE node revoked is forgotten
                 Set<String> permissions = row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of();
-                String lone = CassandraAuthorizer.readDseLoneWriteGrant(role, resource, permissions);
+                String lone = CassandraAuthorizer.readDseLoneWriteGrant(role, resource, permissions, findings.newLoneWriteGrants);
                 if (lone != null)
                     findings.loneWriteGrants.add(lone);
             }
@@ -443,11 +461,6 @@ public final class Dse6AccessControlCheck
             if (hasGrantables && row.has(GRANTABLES_COLUMN) && !row.getSet(GRANTABLES_COLUMN, UTF8Type.instance).isEmpty())
                 findings.delegations.add(entry(role, resource, row.getSet(GRANTABLES_COLUMN, UTF8Type.instance)));
         }
-        findings.restrictions.sort(null);
-        findings.rowLevelGrants.sort(null);
-        findings.delegations.sort(null);
-        findings.loneWriteGrants.sort(null);
-        return findings;
     }
 
     /** The user tables whose {@code extensions} map is not empty, as {@code ks.table: [keys]}, sorted. */

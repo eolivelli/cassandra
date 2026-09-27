@@ -184,11 +184,12 @@ public class CassandraAuthorizer implements IAuthorizer
      * permissions granted to the creator of a keyspace or table (with {@code allow_ddl}), grant the others, and the
      * client gets a warning naming those not granted, also logged at INFO (they are returned as granted, so that
      * {@code GRANT} does not report them as already granted: the other callers ignore the result); a {@code GRANT}
-     * naming them is refused.
+     * naming them is refused, unless it names every permission of the resource, which is {@code GRANT ALL}.
      * Without the mode only this software's names are written, as before.
      *
      * @throws InvalidRequestException in the DSE 6 compatibility mode, for a {@code GRANT} naming a permission DSE 6
-     *                                 does not have on a data resource, other than {@code GRANT ALL}
+     *                                 does not have on a data resource, other than {@code GRANT ALL} (or a
+     *                                 {@code GRANT} naming every permission of the resource, the same set)
      */
     public Set<Permission> grant(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource grantee)
     throws RequestValidationException, RequestExecutionException
@@ -627,21 +628,45 @@ public class CassandraAuthorizer implements IAuthorizer
 
     /**
      * Reads the permission names of a {@code role_permissions} row as the authorizer does (see {@link #permissions}),
-     * without the warning of each lone grant, for the scans of {@code Dse6AccessControlCheck}, which log them all in
-     * one warning: the lone {@code UPDATE} or {@code TRUNCATE} the row grants on a data resource is listed, or
-     * forgotten when the row no longer holds one alone. A row with no permissions is passed as an empty set.
+     * without the warning of each lone grant, for the scans of {@code Dse6AccessControlCheck}, which log them in one
+     * warning per pass (the periodic check: those it lists first): the lone {@code UPDATE} or {@code TRUNCATE} the
+     * row grants on a data resource is listed, or forgotten when the row no longer holds one alone. A row with no
+     * permissions is passed as an empty set.
      *
+     * @param newlyListed where the lone grant is added when this read lists it, or lists another name for the row: as
+     *                    the authorizer's own read, the scan then logs it (a read of the row by the authorizer between
+     *                    the two reads of the list here can make both log it)
      * @return the lone grant as listed, {@code role '<role>' on <resource>: <name>}, or null when the row holds none,
      *         or names a resource this software cannot parse
      */
-    public static String readDseLoneWriteGrant(String role, String resourceName, Set<String> permissionNames)
+    public static String readDseLoneWriteGrant(String role, String resourceName, Set<String> permissionNames, Collection<String> newlyListed)
     {
         if (knownResource(role, resourceName) == null)
             return null;
         Pair<String, String> key = Pair.create(role, resourceName);
+        String listed = dseLoneWriteGrants.get(key);
         permissions(role, resourceName, permissionNames, false);
         String name = dseLoneWriteGrants.get(key);
-        return name == null ? null : loneDseWriteGrant(key, name);
+        if (name == null)
+            return null;
+        String entry = loneDseWriteGrant(key, name);
+        if (!name.equals(listed))
+            newlyListed.add(entry);
+        return entry;
+    }
+
+    /**
+     * Forgets the lone grants listed by a scan that failed before it could log them, so that the next read of their
+     * rows, by the authorizer or a scan, lists and logs them.
+     *
+     * @param entries the lone grants, as {@link #readDseLoneWriteGrant} returns them
+     */
+    public static void forgetDseLoneWriteGrants(Collection<String> entries)
+    {
+        if (entries.isEmpty())
+            return;
+        Set<String> forgotten = new HashSet<>(entries);
+        dseLoneWriteGrants.entrySet().removeIf(e -> forgotten.contains(loneDseWriteGrant(e.getKey(), e.getValue())));
     }
 
     /**
@@ -649,7 +674,9 @@ public class CassandraAuthorizer implements IAuthorizer
      * compatstatus}. A complete scan, a read of the whole table at the authorizer's consistency level, also forgets
      * the entries of the rows it did not find granting one alone (a row that a DSE node deleted, for instance, which
      * no read would otherwise remove); an entry added meanwhile for a row the scan read before a grant is forgotten
-     * too, until the row is read again.
+     * too, until the row is read again. A lone grant held only in a partition this node keeps but no longer owns
+     * (until {@code nodetool cleanup}) is forgotten by each complete scan and listed, and logged, again by the next
+     * scan of this node's replica.
      *
      * @param how how the scan was made, as shown by compatstatus
      * @param found the lone grants the scan found, see {@link #readDseLoneWriteGrant}
@@ -848,7 +875,7 @@ public class CassandraAuthorizer implements IAuthorizer
      * {@code system_auth} after the upgrade is complete; a row without DSE's names is read as before.
      *
      * @param logLone whether a lone {@code UPDATE} or {@code TRUNCATE} not listed yet is logged (the scans of
-     *                {@code Dse6AccessControlCheck} log them all in one warning instead)
+     *                {@code Dse6AccessControlCheck} log them in one warning per pass instead)
      */
     private static Set<Permission> permissions(String role, String resource, Set<String> permissionNames, boolean logLone)
     {

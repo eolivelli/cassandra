@@ -588,6 +588,42 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
     }
 
     /**
+     * The read of a row for the scans of the access-control check: the lone grant it lists first is reported as new,
+     * then not; a lone grant a scan forgets (it failed before logging) is new again for the next read.
+     */
+    @Test
+    public void scanReadsReportTheLoneGrantsTheyListFirst() throws Throwable
+    {
+        String resource = "data/ks_scan/t";
+        List<String> newlyListed = new ArrayList<>();
+        String entry = "role 'dse_scan_role' on " + resource + ": UPDATE";
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("SELECT", "UPDATE"), newlyListed)).isEqualTo(entry);
+        assertThat(newlyListed).containsExactly(entry);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(entry);
+
+        newlyListed.clear();
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("SELECT", "UPDATE"), newlyListed)).isEqualTo(entry);
+        assertThat(newlyListed).isEmpty();
+        // another name alone on the same row is new
+        String truncate = "role 'dse_scan_role' on " + resource + ": TRUNCATE";
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("TRUNCATE"), newlyListed)).isEqualTo(truncate);
+        assertThat(newlyListed).containsExactly(truncate);
+
+        CassandraAuthorizer.forgetDseLoneWriteGrants(List.of(truncate));
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
+        newlyListed.clear();
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("TRUNCATE"), newlyListed)).isEqualTo(truncate);
+        assertThat(newlyListed).containsExactly(truncate);
+
+        // the pair, or no permissions at all: nothing listed, the entry forgotten
+        newlyListed.clear();
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("UPDATE", "TRUNCATE"), newlyListed)).isNull();
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of(), newlyListed)).isNull();
+        assertThat(newlyListed).isEmpty();
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
+    }
+
+    /**
      * setup() reads nothing, in the mode or not: in the mode the lone grants are listed by the scans of the
      * access-control check ({@code Dse6AccessControlCheckTest}).
      */

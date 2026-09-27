@@ -62,7 +62,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * grants that need a complete cluster-wide read give this node a token, which makes it the replica of every partition.
  * <p>
  * The lone DSE write grants ({@code UPDATE} or {@code TRUNCATE} alone, which {@code CassandraAuthorizer} drops) are
- * listed by every pass and logged in one warning by the cluster-wide pass.
+ * listed by every pass, logged in one warning by the second startup pass, and those the periodic check lists first by
+ * it.
  */
 public class Dse6AccessControlCheckTest extends CQLTester
 {
@@ -213,10 +214,12 @@ public class Dse6AccessControlCheckTest extends CQLTester
         execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
         assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
 
-        // nothing is read with NONE
+        // nothing is read, or logged, with NONE
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
-        assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('auditor', 'data/ks1', {'TRUNCATE'})");
+        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
     }
 
     @Test
@@ -333,7 +336,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
     /** The warning of a startup pass that found the two lone grants of {@link #insertLoneWriteGrants}. */
     private static String bothFound(String source)
     {
-        return "Found 2 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (found by " + source + ')' + DROPPED +
+        return "Found 2 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (" + source + ')' + DROPPED +
                '[' + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' + LONE_GRANTS_REMEDY;
     }
 
@@ -429,6 +432,12 @@ public class Dse6AccessControlCheckTest extends CQLTester
         assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(DELEGATE_TRUNCATE, "role 'delegate' on data/ks3: UPDATE");
         assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the periodic check (a LOCAL_QUORUM read), then the rows read since");
+
+        // a new one found by a complete read is logged too, with its source
+        execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('auditor', 'data/ks4', {'TRUNCATE'})");
+        assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
+        .containsExactly("The periodic check (a LOCAL_QUORUM read) found 1 new grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions" +
+                         DROPPED + "[role 'auditor' on data/ks4: TRUNCATE]" + LONE_GRANTS_REMEDY);
     }
 
     /**
@@ -446,7 +455,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
         }
         joinTheRing();
         assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin))
-        .containsOnlyOnce("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (found by a LOCAL_QUORUM read)");
+        .containsOnlyOnce("No grant of UPDATE or TRUNCATE alone found in system_auth.role_permissions (a LOCAL_QUORUM read)");
 
         List<String> lone = new ArrayList<>();
         for (int i = 0; i < Dse6AccessControlCheck.LONE_GRANTS_LOGGED + 1; i++)
@@ -457,7 +466,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             lone.add("role '" + role + "' on data/ks1: TRUNCATE");
         }
         assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin))
-        .containsExactly("Found 21 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (found by a LOCAL_QUORUM read)" +
+        .containsExactly("Found 21 grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions (a LOCAL_QUORUM read)" +
                          DROPPED + lone.subList(0, 20) + " and 1 more" + LONE_GRANTS_REMEDY);
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEqualTo(lone);
     }
@@ -476,7 +485,7 @@ public class Dse6AccessControlCheckTest extends CQLTester
             assertThat(Dse6AccessControlCheck.scan(null).loneWriteGrants).isEmpty();
             assertThat(messages(Dse6AccessControlCheck.class, Level.INFO, Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
             assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
-            assertThat(Dse6AccessControlCheck.recheck()).isEmpty();
+            assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty())).isEmpty();
         }
         finally
         {

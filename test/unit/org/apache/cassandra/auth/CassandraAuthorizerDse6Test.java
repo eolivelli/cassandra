@@ -208,16 +208,24 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             assertThat(permissions(role, "data")).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
             executeNet(format("REVOKE ALL ON KEYSPACE %s FROM %s", KEYSPACE, role));
             executeNet(format("REVOKE ALL ON ALL KEYSPACES FROM %s", role));
+            assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
+            assertThat(permissions(role, "data")).isEmpty();
 
-            // the permissions granted to the creator of a table, when DDL is allowed in the mode
+            // the permissions granted to the creator of a keyspace and of a table, when DDL is allowed in the mode
             try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
             {
-                String created = "data/" + KEYSPACE + "/created_in_dse6";
-                assertThat(executeNet(format("CREATE TABLE %s.created_in_dse6 (k int PRIMARY KEY)", KEYSPACE)).getExecutionInfo().getWarnings())
-                .contains(notGranted("cassandra", created));
-                assertThat(permissions("cassandra", created)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
-                executeNet(format("DROP TABLE %s.created_in_dse6", KEYSPACE));
-                assertThat(permissions("cassandra", created)).isEmpty();
+                String createdKeyspace = "data/created_ks_in_dse6";
+                assertThat(executeNet("CREATE KEYSPACE created_ks_in_dse6 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+                           .getExecutionInfo().getWarnings())
+                .containsExactly(notGranted("cassandra", createdKeyspace));
+                assertThat(permissions("cassandra", createdKeyspace)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+                String createdTable = "data/created_ks_in_dse6/created_in_dse6";
+                assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)").getExecutionInfo().getWarnings())
+                .containsExactly(notGranted("cassandra", createdTable));
+                assertThat(permissions("cassandra", createdTable)).containsExactlyInAnyOrder("ALTER", "DROP", "SELECT", "UPDATE", "TRUNCATE", "AUTHORIZE");
+                executeNet("DROP KEYSPACE created_ks_in_dse6");
+                assertThat(permissions("cassandra", createdTable)).isEmpty();
+                assertThat(permissions("cassandra", createdKeyspace)).isEmpty();
             }
 
             // on other resources nothing changes: none of their permissions is missing on DSE
