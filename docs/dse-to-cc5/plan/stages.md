@@ -609,4 +609,26 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `pre-cc5-<timestamp>` snapshot DSE takes at the upgrade (current files moved aside). Stage 10 and the runbook
   follow: rollback = restore those two keyspaces from the upgrade snapshot; LWTs in flight and batchlog entries
   of the run are lost (drain first).
+* **Lab M1, no more handshake errors on DSE (2026-09-27, umbrella `0c2d0a3c2a`).** Stage 8 (`3fb7bba917`) connects at
+  11 straight away to saved peers whose release is `4.0.0.<build>` (wp2 design §3 path 0). Stage 9 (`6fd1e16fa9`)
+  makes the access-control check retry every 5 s for up to
+  `-Dcassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds` (default 120) before it refuses
+  the start. Lab: node 3 rolled back (restore from snapshot, clean DSE start, `verify.yml` green), upgraded again,
+  then restarted. At the first start and at the restart the node logs the seeding line for both DSE peers, the
+  DSE nodes log no handshake ERROR (there was one per probe before), the access-control check passes at the
+  first attempt, `verify.yml` is green and `compatstatus` shows both peers at 11. DSE still logs one WARN per
+  reconnection, `Seed gossip version is 11; will not connect with that version`: DSE tries 12 first because
+  we gossip `NET_VERSION` 12 (wp2 §4), gets 11 back and reconnects at 11. It is expected and harmless; the runbook
+  says so. Lab gotcha found on the way: every build of the branch is `5.0.7.0-SNAPSHOT`, so the lab's install
+  kept the first extracted build; lab `f88cbd1` re-extracts when the tarball checksum changes.
+  **Runbook text (startup wait):** *A node in `DSE_6` mode reads DSE's access controls (`RESTRICT`, row-level
+  permissions) from `system_auth` at LOCAL_QUORUM while it starts. If those replicas are not reachable, it
+  retries for up to `dse_restrictions_check_wait_seconds` (120 s by default) and then refuses to start. In a
+  rolling upgrade the other nodes are up and the check passes within seconds. In a whole-cluster restart, start
+  the nodes together, not one after the other. A node that must start alone while the other replicas stay down
+  can be started once with `-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true`,
+  which checks the local replica only: remove the property at the next restart.*
+  **Runbook text (DSE log):** *after a node is upgraded, each DSE node logs `Seed gossip version is 11; will not
+  connect with that version` when it reconnects to that node; this is expected. An `Unexpected error while
+  negotiating internode protocol handshake` ERROR on a DSE node is not expected: report it.*
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
