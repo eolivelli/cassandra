@@ -49,6 +49,9 @@ import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence.ImportState;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
@@ -144,6 +147,31 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(info.getBroadcastAddressAndPort()).isEqualTo(address("192.168.57.11", 7000));
         assertThat(info.getListenAddressAndPort()).isEqualTo(address("192.168.57.11", 7000));
         assertThat(info.getNativeTransportAddressAndPort()).isEqualTo(address("192.168.57.11", 9042));
+    }
+
+    /**
+     * The peers imported from DSE's {@code nodes/peers} carry DSE's release ({@code 4.0.0.<build>}): all of them are
+     * first connected to in the pre-4.0 dialect ({@code DseDialectVersions}), so that no DSE node gets the 4.0-style
+     * probe from an upgraded node.
+     */
+    @Test
+    public void importedDsePeersAreSeededAtTheDialect() throws Exception
+    {
+        for (DseVersion version : DseVersion.values())
+        {
+            DseFixtures.installNodesDirectory(tempDir, version, false);
+            List<PeerInfo> peers = CC4NodesFileReader.tryReadPeers().collect(Collectors.toList());
+            assertThat(peers).as(version.name()).isNotEmpty();
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            assertThat(DseDialectVersions.seed(peers.stream(), versions))
+            .as(version.name())
+            .containsExactlyInAnyOrderElementsOf(peers.stream().map(PeerInfo::getPeerAddressAndPort).collect(Collectors.toList()));
+            for (PeerInfo peer : peers)
+            {
+                assertThat(peer.getReleaseVersion()).isEqualTo(new CassandraVersion(version.releaseVersion));
+                assertThat(versions.getRaw(peer.getPeerAddressAndPort())).isEqualTo(DseCompat.DSE_DIALECT);
+            }
+        }
     }
 
     @Test

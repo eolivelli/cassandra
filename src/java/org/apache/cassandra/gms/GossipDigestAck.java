@@ -18,6 +18,7 @@
 package org.apache.cassandra.gms;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,12 @@ public class GossipDigestAck
         this(gDigestList, epStateMap, DseGossipStates.recipient(to), false);
     }
 
+    /** The answer to the shadow round of {@code to}: no digest, {@code epStateMap}, whose states are never left out. */
+    static GossipDigestAck shadowRoundAnswer(Map<InetAddressAndPort, EndpointState> epStateMap, InetAddressAndPort to)
+    {
+        return new GossipDigestAck(Collections.emptyList(), epStateMap, DseGossipStates.shadowRoundRecipient(to), false);
+    }
+
     private GossipDigestAck(List<GossipDigest> gDigestList, Map<InetAddressAndPort, EndpointState> epStateMap,
                             @Nullable DseGossipStates.Recipient recipient, boolean readInDialect)
     {
@@ -82,6 +89,15 @@ public class GossipDigestAck
         return recipient != null && recipient.dseOrdinals(version);
     }
 
+    /**
+     * The endpoint states written at {@code version}: none at a pre-4.0 version to a peer only presumed to be a DSE 6 node
+     * (except in the answer to a shadow round), else all.
+     */
+    Map<InetAddressAndPort, EndpointState> statesToWrite(int version)
+    {
+        return recipient != null && recipient.withholdsStates(version) ? Collections.emptyMap() : epStateMap;
+    }
+
     List<GossipDigest> getGossipDigestList()
     {
         return gDigestList;
@@ -90,7 +106,7 @@ public class GossipDigestAck
     /** The endpoint states of this ack received from {@code sender}, with this software's ordinals. */
     Map<InetAddressAndPort, EndpointState> getEndpointStateMap(InetAddressAndPort sender)
     {
-        return readInDialect ? DseGossipStates.receivedFrom(sender, epStateMap) : epStateMap;
+        return readInDialect ? DseGossipStates.receivedFrom(sender, epStateMap, !gDigestList.isEmpty()) : epStateMap;
     }
 }
 
@@ -99,8 +115,9 @@ class GossipDigestAckSerializer implements IVersionedSerializer<GossipDigestAck>
     public void serialize(GossipDigestAck gDigestAckMessage, DataOutputPlus out, int version) throws IOException
     {
         GossipDigestSerializationHelper.serialize(gDigestAckMessage.gDigestList, out, version);
-        out.writeInt(gDigestAckMessage.epStateMap.size());
-        for (Map.Entry<InetAddressAndPort, EndpointState> entry : gDigestAckMessage.epStateMap.entrySet())
+        Map<InetAddressAndPort, EndpointState> states = gDigestAckMessage.statesToWrite(version);
+        out.writeInt(states.size());
+        for (Map.Entry<InetAddressAndPort, EndpointState> entry : states.entrySet())
         {
             InetAddressAndPort ep = entry.getKey();
             inetAddressAndPortSerializer.serialize(ep, out, version);
@@ -126,8 +143,9 @@ class GossipDigestAckSerializer implements IVersionedSerializer<GossipDigestAck>
     public long serializedSize(GossipDigestAck ack, int version)
     {
         int size = GossipDigestSerializationHelper.serializedSize(ack.gDigestList, version);
-        size += TypeSizes.sizeof(ack.epStateMap.size());
-        for (Map.Entry<InetAddressAndPort, EndpointState> entry : ack.epStateMap.entrySet())
+        Map<InetAddressAndPort, EndpointState> states = ack.statesToWrite(version);
+        size += TypeSizes.sizeof(states.size());
+        for (Map.Entry<InetAddressAndPort, EndpointState> entry : states.entrySet())
             size += inetAddressAndPortSerializer.serializedSize(entry.getKey(), version)
                     + EndpointStateSerializer.instance.serializedSize(entry.getValue(), version, ack.writesDseOrdinals(version));
         return size;
