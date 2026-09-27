@@ -442,6 +442,31 @@ public class Dse6AccessControlCheckTest extends CQLTester
                          DROPPED + "[role 'auditor' on data/ks4: TRUNCATE]" + LONE_GRANTS_REMEDY);
     }
 
+    /**
+     * The rows of {@code rows}, then {@code fail} run by {@code hasNext()} (it throws), as a paged read whose next page
+     * cannot be read fails.
+     */
+    private static Iterable<UntypedResultSet.Row> failingAfter(UntypedResultSet rows, Runnable fail)
+    {
+        return () -> new Iterator<>()
+        {
+            private final Iterator<UntypedResultSet.Row> iterator = rows.iterator();
+
+            public boolean hasNext()
+            {
+                if (iterator.hasNext())
+                    return true;
+                fail.run();
+                return false;
+            }
+
+            public UntypedResultSet.Row next()
+            {
+                return iterator.next();
+            }
+        };
+    }
+
     /** A scan that fails part-way forgets the lone grants it listed first: the next periodic check logs them. */
     @Test
     public void aScanThatFailsPartWayForgetsWhatItListed() throws Throwable
@@ -449,32 +474,25 @@ public class Dse6AccessControlCheckTest extends CQLTester
         dse6();
         insertLoneWriteGrants();
         UntypedResultSet analyst = execute("SELECT role, resource, permissions FROM system_auth.role_permissions WHERE role = 'analyst'");
-        Iterable<UntypedResultSet.Row> failing = () -> new Iterator<>()
-        {
-            private final Iterator<UntypedResultSet.Row> rows = analyst.iterator();
-
-            public boolean hasNext()
-            {
-                return true;
-            }
-
-            public UntypedResultSet.Row next()
-            {
-                if (rows.hasNext())
-                    return rows.next();
-                throw new IllegalStateException("the next page cannot be read");
-            }
-        };
         Dse6AccessControlCheck.Findings findings = new Dse6AccessControlCheck.Findings();
-        assertThatThrownBy(() -> Dse6AccessControlCheck.readRows(failing, findings, false, false, true))
-        .isInstanceOf(IllegalStateException.class);
+        IllegalStateException failure = new IllegalStateException("the next page cannot be read");
+        assertThatThrownBy(() -> Dse6AccessControlCheck.readRows(failingAfter(analyst, () -> { throw failure; }), findings, false, false, true)).isSameAs(failure);
         assertThat(findings.newLoneWriteGrants).containsExactly(ANALYST_UPDATE);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
+
+        // an Error too
+        Dse6AccessControlCheck.Findings again = new Dse6AccessControlCheck.Findings();
+        AssertionError error = new AssertionError("broken read");
+        assertThatThrownBy(() -> Dse6AccessControlCheck.readRows(failingAfter(analyst, () -> { throw error; }), again, false, false, true)).isSameAs(error);
+        assertThat(again.newLoneWriteGrants).containsExactly(ANALYST_UPDATE);
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
 
         // the next check lists them first again, and logs them
         assertThat(warnings(() -> assertThat(Dse6AccessControlCheck.recheck()).isEmpty()))
-        .contains("The periodic check (" + LOCAL_ONLY + ") found 2 new grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions" +
-                  DROPPED + '[' + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' + LONE_GRANTS_REMEDY);
+        .containsExactly("The periodic check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM (" +
+                         LOCAL_QUORUM_FAILED + "); only this node's replica was checked",
+                         "The periodic check (" + LOCAL_ONLY + ") found 2 new grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions" +
+                         DROPPED + '[' + ANALYST_UPDATE + ", " + AUDITOR_TRUNCATE + ']' + LONE_GRANTS_REMEDY);
     }
 
     /**

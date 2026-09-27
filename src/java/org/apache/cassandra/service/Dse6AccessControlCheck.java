@@ -60,8 +60,9 @@ import org.apache.cassandra.schema.TableMetadata;
  * which {@code CassandraAuthorizer} drops (DSE stores {@code GRANT MODIFY} as the two together, read as
  * {@code MODIFY}), is also dropped with a warning: with {@code CassandraAuthorizer} configured, the rows are read
  * through its parsing, the lone grants are listed by {@code nodetool compatstatus}, the second startup pass
- * (cluster-wide, or this node's replica with {@code dse_restrictions_local_check_only}) logs them all in one warning,
- * and the periodic check logs those it lists first in one warning. The RLAC settings
+ * (cluster-wide, or this node's replica with {@code dse_restrictions_local_check_only}, or, when the cluster-wide read
+ * fails and {@code ignore_dse_restrictions} is set, the lone grants listed at that point) logs them all in one
+ * warning, and the periodic check logs those it lists first in one warning. The RLAC settings
  * DSE may keep in a table's {@code extensions} map are not matched, because the collection answers name the map (A05)
  * but not its keys: every user table with a non-empty {@code extensions} map is listed in a warning instead, with its
  * keys, so that nothing is silent.
@@ -154,7 +155,8 @@ public final class Dse6AccessControlCheck
             return;
         warnAboutExtensions();
         // the delegations and the lone write grants are logged by the second pass (cluster-wide, or this node's replica
-        // with dse_restrictions_local_check_only, or, with ignore_dse_restrictions, from the list this pass makes): once per start
+        // with dse_restrictions_local_check_only, or, when the cluster-wide read fails and ignore_dse_restrictions is set, the
+        // lone grants listed at that point, this pass's list): once per start
         verify(scanLocally(), LOCAL_SOURCE, false, false);
     }
 
@@ -227,8 +229,8 @@ public final class Dse6AccessControlCheck
      * access is logged at ERROR and shown by {@code nodetool compatstatus}; the node keeps running (refusing to serve
      * would not remove the control). The cluster-wide read is tried first, this node's replica when it cannot be made.
      * The lone DSE write grants it lists first are logged in one warning. The first periodic check can overlap a slow
-     * second startup pass (the status task starts before it): the scans are not serialized, which at worst logs a
-     * lone grant twice.
+     * second startup pass (the periodic recheck task is scheduled before it): the scans are not serialized, which at
+     * worst logs a lone grant twice, or leaves it out of compatstatus until its row is read again.
      *
      * @return what would grant access if dropped, as {@code RESTRICT [...]; row-level grants [...]}, or an empty list
      */
@@ -447,7 +449,14 @@ public final class Dse6AccessControlCheck
         }
         catch (RuntimeException | Error e)
         {
-            CassandraAuthorizer.forgetDseLoneWriteGrants(findings.newLoneWriteGrants);
+            try
+            {
+                CassandraAuthorizer.forgetDseLoneWriteGrants(findings.newLoneWriteGrants);
+            }
+            catch (Throwable forgetting)
+            {
+                e.addSuppressed(forgetting);
+            }
             throw e;
         }
     }

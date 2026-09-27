@@ -621,7 +621,11 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", resource, Set.of("TRUNCATE"), newlyListed)).isEqualTo(truncate);
         assertThat(newlyListed).containsExactly(truncate);
 
-        // a resource of a type this software does not have: nothing listed (a type of its own: each is logged once per JVM)
+        // a data resource name that cannot be parsed: nothing listed (a name of its own: each is logged once per JVM)
+        assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", "data/ks_scan/t/extra", Set.of("UPDATE"), newlyListed)).isNull();
+        assertThat(newlyListed).containsExactly(truncate);
+        assertThat(CassandraAuthorizer.loneDseWriteGrants()).containsExactly(truncate);
+        // a resource of a type this software does not have, and so not a data resource either (a type of its own)
         assertThat(CassandraAuthorizer.readDseLoneWriteGrant("dse_scan_role", "dse_scan_type/t", Set.of("UPDATE"), newlyListed)).isNull();
         assertThat(newlyListed).containsExactly(truncate);
 
