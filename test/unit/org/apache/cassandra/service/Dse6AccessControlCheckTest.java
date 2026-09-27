@@ -19,9 +19,14 @@ package org.apache.cassandra.service;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
 
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -36,19 +41,26 @@ import org.apache.cassandra.auth.AllowAllAuthorizer;
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.auth.IAuthorizer;
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.exceptions.TombstoneAbortException;
 import org.apache.cassandra.exceptions.UnavailableException;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.Dse6AccessControlCheck.Findings;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +78,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The lone DSE write grants ({@code UPDATE} or {@code TRUNCATE} alone, which {@code CassandraAuthorizer} drops) are
  * listed by every pass, logged in one warning by the second startup pass, and those the periodic check lists first by
  * it.
+ * <p>
+ * The cluster-wide pass retries a read failing on the request for a while; the tests of what it does when the read
+ * cannot be made run it with a single attempt, and its retries are tested with a cluster-wide read, a clock and a pause
+ * of their own.
  */
 public class Dse6AccessControlCheckTest extends CQLTester
 {
@@ -86,10 +102,21 @@ public class Dse6AccessControlCheckTest extends CQLTester
     private boolean ownsAToken;
     private final List<String> rolesToDelete = new ArrayList<>(List.of("analyst", "auditor", "delegate"));
 
+    /** A single attempt of the cluster-wide read, for the tests where it cannot be made: restored after the class. */
+    private static WithProperties singleAttempt;
+
     @BeforeClass
     public static void setUpAuth()
     {
+        singleAttempt = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 0);
         requireAuthentication();
+    }
+
+    @AfterClass
+    public static void restoreWait()
+    {
+        if (singleAttempt != null)
+            singleAttempt.close();
     }
 
     @Before
@@ -329,7 +356,11 @@ public class Dse6AccessControlCheckTest extends CQLTester
         Dse6AccessControlCheck.resetLastCheck();
         execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
         Dse6AccessControlCheck.verifyAtStartup();
-        Dse6AccessControlCheck.verifyAfterJoin();
+        // the wait property of the DSE_6 mode is not even read: a wrong value says nothing
+        try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, "two minutes"))
+        {
+            assertThat(warnings(Dse6AccessControlCheck::verifyAfterJoin)).isEmpty();
+        }
         // no check was made: nothing to report
         assertThat(Dse6AccessControlCheck.lastCheck()).isNull();
         assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("the rows read since startup; no startup check with internode_compatibility_mode NONE");
@@ -548,5 +579,233 @@ public class Dse6AccessControlCheckTest extends CQLTester
         }
         assertThat(CassandraAuthorizer.loneDseWriteGrants()).isEmpty();
         assertThat(CassandraAuthorizer.loneDseWriteGrantsSource()).isEqualTo("startup check not run yet; only the rows read so far");
+    }
+
+    // ---- the retries of the cluster-wide read ----
+
+    private static final long PAUSE = SECONDS.toNanos(Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS);
+    private static final String TIMED_OUT = "Operation timed out - received only 0 responses.";
+
+    /** A clock the pauses and the reads move forward, recording the pauses. */
+    private static final class FakeTime implements LongConsumer
+    {
+        final AtomicLong now = new AtomicLong();
+        final List<Long> pauses = new ArrayList<>();
+
+        @Override
+        public void accept(long nanos)
+        {
+            pauses.add(nanos);
+            now.addAndGet(nanos);
+        }
+    }
+
+    /**
+     * A cluster-wide read that takes {@code readNanos} of {@code time}, throws the given failures in turn, then returns
+     * {@code findings}, or times out for ever when there are none; counts its attempts.
+     */
+    private static final class ScriptedRead implements Function<ConsistencyLevel, Findings>
+    {
+        final Iterator<RuntimeException> failures;
+        final Findings findings;
+        final FakeTime time;
+        final long readNanos;
+        int attempts;
+
+        ScriptedRead(List<RuntimeException> failures, Findings findings, FakeTime time, long readNanos)
+        {
+            this.failures = failures.iterator();
+            this.findings = findings;
+            this.time = time;
+            this.readNanos = readNanos;
+        }
+
+        ScriptedRead(List<RuntimeException> failures, Findings findings, FakeTime time)
+        {
+            this(failures, findings, time, 0);
+        }
+
+        @Override
+        public Findings apply(ConsistencyLevel consistency)
+        {
+            attempts++;
+            time.now.addAndGet(readNanos);
+            assertThat(consistency).isEqualTo(ConsistencyLevel.LOCAL_QUORUM);
+            if (failures.hasNext())
+                throw failures.next();
+            if (findings == null)
+                throw new ReadTimeoutException(ConsistencyLevel.LOCAL_QUORUM, 0, 2, false);
+            return findings;
+        }
+    }
+
+    private static String retryWarning(int attempt, String failure, long waitSeconds)
+    {
+        return "The startup check of the DSE access controls could not read system_auth.role_permissions at LOCAL_QUORUM (attempt " + attempt +
+               ": " + failure + "); retrying in " + Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS + " s, for up to " + waitSeconds + " s " +
+               "(cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds): the replicas of system_auth may not be reachable yet";
+    }
+
+    private static String unableToRead(String failure, String tried)
+    {
+        return "unable to read system_auth.role_permissions at LOCAL_QUORUM (" + failure + ')' + tried + ", so the DSE access controls this " +
+               "software does not enforce cannot be checked across the cluster";
+    }
+
+    private static String refusal(String failure, String tried)
+    {
+        return "internode_compatibility_mode DSE_6 refused: " + unableToRead(failure, tried) + "; make the replicas of system_auth reachable, " +
+               "or start with -Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true to rely on the check of this node's " +
+               "replica alone";
+    }
+
+    /** Replicas not reachable yet, then a timeout, then the read succeeds: the pass waits for it and checks as usual. */
+    @Test
+    public void aClusterWideReadFailingOnTheRequestIsRetriedUntilTheReplicasAnswer() throws Throwable
+    {
+        dse6();
+        FakeTime time = new FakeTime();
+        ScriptedRead read = new ScriptedRead(List.of(UnavailableException.create(ConsistencyLevel.LOCAL_QUORUM, 2, 1),
+                                                     new ReadTimeoutException(ConsistencyLevel.LOCAL_QUORUM, 0, 2, false)),
+                                             new Findings(), time);
+        List<String> infos = new ArrayList<>();
+        List<String> warnings = warnings(() -> infos.addAll(messages(Dse6AccessControlCheck.class, Level.INFO,
+                                                                     () -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time,
+                                                                                                                  SECONDS.toNanos(120), PAUSE))));
+        assertThat(read.attempts).isEqualTo(3);
+        assertThat(time.pauses).containsExactly(PAUSE, PAUSE);
+        assertThat(warnings).containsExactly(retryWarning(1, LOCAL_QUORUM_FAILED, 120), retryWarning(2, TIMED_OUT, 120));
+        assertThat(infos).contains("The startup check of the DSE access controls read system_auth.role_permissions at LOCAL_QUORUM on attempt 3");
+        assertThat(Dse6AccessControlCheck.lastCheck().source).isEqualTo("a LOCAL_QUORUM read");
+    }
+
+    /** What the read finds once it succeeds after retries is refused as always. */
+    @Test
+    public void aClusterWideReadThatSucceedsAfterRetriesStillRefusesWhatItFinds()
+    {
+        dse6();
+        Findings findings = new Findings();
+        findings.rowLevelGrants.add("role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]");
+        FakeTime time = new FakeTime();
+        ScriptedRead read = new ScriptedRead(List.of(new ReadTimeoutException(ConsistencyLevel.LOCAL_QUORUM, 1, 2, false)), findings, time);
+        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
+        .isInstanceOf(StartupException.class)
+        .hasMessage("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access " +
+                    "if ignored (found by a LOCAL_QUORUM read): row-level grants [role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]]. " +
+                    REMEDY);
+        assertThat(read.attempts).isEqualTo(2);
+    }
+
+    /**
+     * A read still failing when the next attempt would start after the wait refuses the start as before, naming the
+     * attempts; an attempt that would start exactly at the end of the wait is still made.
+     */
+    @Test
+    public void aClusterWideReadStillFailingAfterTheWaitRefusesTheStart() throws Throwable
+    {
+        dse6();
+        // attempts at 0, 5 and 10 s: the one at 10 s starts exactly at the end of the wait, one at 15 s would start after it
+        FakeTime time = new FakeTime();
+        ScriptedRead read = new ScriptedRead(List.of(), null, time);
+        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(10), PAUSE))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(refusal(TIMED_OUT, " after 3 attempts in 10 s"))
+        .hasCauseInstanceOf(ReadTimeoutException.class);
+        assertThat(read.attempts).isEqualTo(3);
+        assertThat(time.pauses).containsExactly(PAUSE, PAUSE);
+    }
+
+    /** A wait of 0 makes a single attempt, whatever the pause and the clock. */
+    @Test
+    public void aWaitOfZeroMakesASingleAttempt()
+    {
+        dse6();
+        FakeTime time = new FakeTime();
+        ScriptedRead read = new ScriptedRead(List.of(), null, time);
+        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, 0, 0))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(refusal(TIMED_OUT, ""));
+        assertThat(read.attempts).isEqualTo(1);
+        assertThat(time.pauses).isEmpty();
+    }
+
+    /** The time the reads themselves take counts: with 5 s timeouts, attempts start at 0, 10 and 20 s within a 22 s wait. */
+    @Test
+    public void theTimeOfTheReadsCountsInTheWait()
+    {
+        dse6();
+        FakeTime time = new FakeTime();
+        ScriptedRead read = new ScriptedRead(List.of(), null, time, SECONDS.toNanos(5));
+        assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(22), PAUSE))
+        .isInstanceOf(StartupException.class)
+        .hasMessage(refusal(TIMED_OUT, " after 3 attempts in 25 s"));
+        assertThat(read.attempts).isEqualTo(3);
+        assertThat(time.pauses).containsExactly(PAUSE, PAUSE);
+    }
+
+    /** A read failing otherwise than on the request, or aborted by the guardrails, is a real failure: refused at once, never retried. */
+    @Test
+    public void aClusterWideReadFailingOtherwiseIsNotRetried()
+    {
+        dse6();
+        RuntimeException aborted = new TombstoneAbortException("too many tombstones", 1, 100_001, false, ConsistencyLevel.LOCAL_QUORUM, 0, 2, Map.of());
+        for (RuntimeException failure : List.of(new IllegalStateException("unreadable row"), aborted))
+        {
+            FakeTime time = new FakeTime();
+            ScriptedRead read = new ScriptedRead(List.of(failure), new Findings(), time);
+            assertThatThrownBy(() -> Dse6AccessControlCheck.verifyAfterJoin(read, time.now::get, time, SECONDS.toNanos(120), PAUSE))
+            .isInstanceOf(StartupException.class)
+            .hasMessage(refusal(failure.getMessage(), ""))
+            .hasCause(failure);
+            assertThat(read.attempts).isEqualTo(1);
+            assertThat(time.pauses).isEmpty();
+        }
+    }
+
+    /**
+     * The real pass, with the wait property: retried (one pause of 5 s within a 7 s wait) then refused on this node,
+     * which never joined a ring; not retried at all when the local-only or ignore property says what to do; an invalid
+     * value refuses the start with the property named. The declared default is 120 seconds.
+     */
+    @Test
+    public void theWaitPropertyOfTheRealPass() throws Throwable
+    {
+        dse6();
+        assertThat(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getDefaultValue()).isEqualTo("120");
+        try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, 7))
+        {
+            assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin)
+            .isInstanceOf(StartupException.class)
+            .hasMessageStartingWith("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM (" +
+                                    LOCAL_QUORUM_FAILED + ") after 2 attempts in ");
+            for (CassandraRelevantProperties property : new CassandraRelevantProperties[]{ INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
+                                                                                            INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
+            {
+                try (WithProperties fallback = new WithProperties().set(property, true))
+                {
+                    List<String> warnings = warnings(Dse6AccessControlCheck::verifyAfterJoin);
+                    assertThat(warnings).as(property.getKey()).noneMatch(line -> line.contains("retrying in"));
+                    assertThat(warnings).as(property.getKey()).anyMatch(line -> line.startsWith(unableToRead(LOCAL_QUORUM_FAILED, "")));
+                }
+            }
+        }
+        // a value that is not a decimal number of seconds, whether or not a fallback property makes the wait unused
+        for (String invalid : new String[]{ "two minutes", "0x78" })
+        {
+            try (WithProperties wait = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, invalid))
+            {
+                String refused = "internode_compatibility_mode DSE_6 refused: invalid value '" + invalid + "' for " +
+                                 "cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds: a number of seconds is expected";
+                assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin).isInstanceOf(StartupException.class).hasMessage(refused);
+                for (CassandraRelevantProperties fallback : new CassandraRelevantProperties[]{ INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY,
+                                                                                                INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS })
+                {
+                    try (WithProperties set = new WithProperties().set(fallback, true))
+                    {
+                        assertThatThrownBy(Dse6AccessControlCheck::verifyAfterJoin).as(fallback.getKey()).isInstanceOf(StartupException.class).hasMessage(refused);
+                    }
+                }
+            }
+        }
     }
 }

@@ -20,8 +20,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,12 +39,18 @@ import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.exceptions.ReadAbortException;
+import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.Clock;
+
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 
 /**
  * The fail-fast check on DataStax Enterprise access controls this software does not enforce
@@ -75,7 +85,11 @@ import org.apache.cassandra.schema.TableMetadata;
  * <li>{@link #verifyAfterJoin()} reads the table at the authorizer's read consistency once the node has joined, before the client
  *     transports start: {@code system_auth} is usually replicated to fewer nodes than the cluster has, so a node
  *     that is not a replica of a restricted role's partition holds nothing locally and would otherwise coordinate
- *     for that role without the restriction. A read that cannot reach a quorum refuses the start too (fail closed).</li>
+ *     for that role without the restriction. A read that fails on the request (replicas not alive yet, a timeout, a
+ *     read failure: the connections to the other replicas, DSE ones included, may still be coming up) is retried, with
+ *     a pause of {@value #RETRY_INTERVAL_SECONDS} seconds after each failed attempt, for up to
+ *     {@code cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds} (120 by default); one that still
+ *     fails then, or fails otherwise, refuses the start too (fail closed).</li>
  * </ol>
  * With {@code NONE} nothing is read.
  */
@@ -93,6 +107,10 @@ public final class Dse6AccessControlCheck
     static final int LONE_GRANTS_LOGGED = 20;
     private static final String LONE_GRANTS_REMEDY = "GRANT MODIFY where the role should also have the other, or accept the loss " +
                                                      "(nodetool compatstatus lists them)";
+
+    /** The pause between two attempts of the cluster-wide read of the second startup pass. */
+    @VisibleForTesting
+    static final long RETRY_INTERVAL_SECONDS = 5;
 
     /** The source of a check that could read nothing: compatstatus shows it as unknown, never as an all-clear. */
     public static final String NOT_CHECKED = "not checked";
@@ -178,24 +196,115 @@ public final class Dse6AccessControlCheck
     /**
      * The second pass, once the node has joined the ring: the same refusal on a read of the whole table at the
      * consistency level of the authorizer's own reads ({@code auth_read_consistency_level}, {@code LOCAL_QUORUM} by
-     * default), which also covers the partitions this node does not replicate. A read that fails (not enough replicas,
-     * a timeout, a DSE replica this node cannot read from yet) refuses the start as well: the check fails closed.
+     * default), which also covers the partitions this node does not replicate. A read that fails on the request (not
+     * enough replicas alive, a timeout, a read failure: right after the start the connections to the other replicas,
+     * DSE ones included, may not be up yet) is retried, with a pause of {@value #RETRY_INTERVAL_SECONDS} seconds after
+     * each failed attempt, for up to {@code cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds};
+     * every failure but the last is logged at WARN. A read that still fails then, or fails otherwise (including a read
+     * aborted by the guardrails, which a retry would not change), refuses the start as well: the check fails closed.
      * {@code cassandra.internode_compatibility_mode.dse_restrictions_local_check_only} accepts the first pass alone in
-     * that case, with a warning; the restrictions found by the first pass are still refused.
+     * that case, with a warning, and {@code cassandra.internode_compatibility_mode.ignore_dse_restrictions} accepts no
+     * check at all; with either of them set the read is not retried, since the operator already chose what happens when
+     * it fails. The restrictions found by the first pass are still refused.
+     *
+     * @throws StartupException also when {@code dse_restrictions_check_wait_seconds} is not a number of seconds
      */
     public static void verifyAfterJoin() throws StartupException
     {
         if (!DseCompat.enabled())
             return;
-        ConsistencyLevel consistency = DatabaseDescriptor.getAuthReadConsistencyLevel();
-        Findings findings;
+        long waitSeconds = waitSeconds();
+        boolean fallbackChosen = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean() ||
+                                 CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean();
+        long waitNanos = fallbackChosen ? 0 : SECONDS.toNanos(waitSeconds);
+        verifyAfterJoin(Dse6AccessControlCheck::scan, Clock.Global::nanoTime, nanos -> Uninterruptibles.sleepUninterruptibly(nanos, NANOSECONDS),
+                        waitNanos, SECONDS.toNanos(RETRY_INTERVAL_SECONDS));
+    }
+
+    /**
+     * The value of {@code dse_restrictions_check_wait_seconds}, a decimal number of seconds (parsed strictly: not an octal
+     * or hexadecimal literal, which the generic converter would accept); a start refused, with the property named, when
+     * it is anything else. Read whether or not a fallback property makes the wait unused, so that a wrong value is never
+     * silent.
+     */
+    private static long waitSeconds() throws StartupException
+    {
         try
         {
-            findings = scan(consistency);
+            // surrounding spaces are tolerated; the refusal below quotes the value exactly as it was set
+            return Long.parseLong(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getString().trim());
         }
-        catch (RuntimeException e) // a RequestExecutionException (unavailable, timeout) or anything else the read throws: fail closed
+        catch (NumberFormatException e)
         {
-            String problem = "unable to read system_auth.role_permissions at " + consistency + " (" + message(e) + "), so the DSE access " +
+            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                       "internode_compatibility_mode DSE_6 refused: invalid value '" +
+                                       CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getString() + "' for " +
+                                       CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getKey() +
+                                       ": a number of seconds is expected", e);
+        }
+    }
+
+    /**
+     * {@link #verifyAfterJoin()} with its cluster-wide read, clock and pause given; the wait is taken as given, whatever
+     * the fallback properties (the public method passes 0 when one of them is set).
+     *
+     * @param waitNanos how long a read failing on the request is retried, from the first attempt: an attempt that would
+     *                  start after that time (the time of the failed attempt plus the pause) is not made; 0 or less makes
+     *                  a single attempt
+     * @param retryNanos the pause after each failed attempt
+     */
+    @VisibleForTesting
+    static void verifyAfterJoin(Function<ConsistencyLevel, Findings> clusterScan, LongSupplier clock, LongConsumer pause,
+                                long waitNanos, long retryNanos) throws StartupException
+    {
+        ConsistencyLevel consistency = DatabaseDescriptor.getAuthReadConsistencyLevel();
+        Findings findings;
+        RuntimeException failure;
+        long start = clock.getAsLong();
+        int attempts = 0;
+        for (;;)
+        {
+            attempts++;
+            try
+            {
+                findings = clusterScan.apply(consistency);
+                failure = null;
+                break;
+            }
+            catch (ReadAbortException e) // aborted by the guardrails (tombstones, size): a retry would not change it, fail closed
+            {
+                findings = null;
+                failure = e;
+                break;
+            }
+            catch (RequestExecutionException e) // unavailable replicas, a timeout, a read failure: the replicas may not be reachable yet
+            {
+                if (waitNanos <= 0 || clock.getAsLong() - start + retryNanos > waitNanos)
+                {
+                    findings = null;
+                    failure = e;
+                    break;
+                }
+                logger.warn("The startup check of the DSE access controls could not read {}.{} at {} (attempt {}: {}); retrying in {} s, " +
+                            "for up to {} s ({}): the replicas of {} may not be reachable yet",
+                            SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, consistency, attempts, message(e),
+                            NANOSECONDS.toSeconds(retryNanos), NANOSECONDS.toSeconds(waitNanos),
+                            CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS.getKey(),
+                            SchemaConstants.AUTH_KEYSPACE_NAME);
+                pause.accept(retryNanos);
+            }
+            catch (RuntimeException e) // anything else the read throws is not retried: fail closed
+            {
+                findings = null;
+                failure = e;
+                break;
+            }
+        }
+        if (failure != null)
+        {
+            RuntimeException e = failure;
+            String tried = attempts == 1 ? "" : " after " + attempts + " attempts in " + NANOSECONDS.toSeconds(clock.getAsLong() - start) + " s";
+            String problem = "unable to read system_auth.role_permissions at " + consistency + " (" + message(e) + ')' + tried + ", so the DSE access " +
                              "controls this software does not enforce cannot be checked across the cluster";
             if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getBoolean())
             {
@@ -220,6 +329,9 @@ public final class Dse6AccessControlCheck
                                        "or start with -D" + CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey() +
                                        "=true to rely on the check of this node's replica alone", e);
         }
+        if (attempts > 1)
+            logger.info("The startup check of the DSE access controls read {}.{} at {} on attempt {}",
+                        SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS, consistency, attempts);
         verify(findings, "a " + consistency + " read", true, true);
     }
 
@@ -422,8 +534,9 @@ public final class Dse6AccessControlCheck
         boolean hasGrantables = hasColumn(table, GRANTABLES_COLUMN);
         String query = "SELECT role, resource, permissions" + (hasRestricted ? ", " + RESTRICTED_COLUMN : "") + (hasGrantables ? ", " + GRANTABLES_COLUMN : "") +
                        " FROM " + SchemaConstants.AUTH_KEYSPACE_NAME + '.' + AuthKeyspace.ROLE_PERMISSIONS;
-        // the local read is paged; the cluster-wide one is not (the permissions table is small, and a read that times out
-        // fails the check closed, with the local-only property as the way out)
+        // the local read is paged; the cluster-wide one is not (the permissions table is small, and a read that times out is
+        // retried for up to dse_restrictions_check_wait_seconds, then fails the check closed, with the local-only property
+        // as the way out)
         UntypedResultSet rows = consistency == null ? QueryProcessor.executeInternalWithPaging(query, PageSize.inRows(PAGE_SIZE))
                                                     : QueryProcessor.process(query, consistency);
         readRows(rows, findings, hasRestricted, hasGrantables, DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer);

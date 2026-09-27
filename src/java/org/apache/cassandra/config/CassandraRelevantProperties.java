@@ -568,6 +568,16 @@ public enum CassandraRelevantProperties
      */
     INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.internode_compatibility_mode.allow_ddl", "false"),
     /**
+     * How long, in seconds, a node in {@code internode_compatibility_mode: DSE_6} retries the cluster-wide read of
+     * {@code system_auth.role_permissions} of its second startup check while it fails on the request (replicas not
+     * alive yet, a timeout, a read failure): the connections to the other replicas may still be coming up. When the read
+     * still fails after that time the start is refused. With {@code dse_restrictions_local_check_only} or
+     * {@code ignore_dse_restrictions} set, the read is made once and not retried, and those properties decide what
+     * happens when it fails. The value is a decimal number of seconds; any other value refuses the start, whatever the
+     * fallback properties say. 0 or less makes a single attempt.
+     */
+    INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS("cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds", "120"),
+    /**
      * Lets a node in {@code internode_compatibility_mode: DSE_6} start when the cluster-wide read of
      * {@code system_auth.role_permissions} cannot be made (replicas unreachable): the check of the node's own replica
      * is then the only one, and still refuses the DSE access controls it finds. Logged at WARN.
