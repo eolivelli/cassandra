@@ -192,6 +192,13 @@ public interface MessagingServiceMBean
     public String getDseSaiVersionPin();
 
     /**
+     * In {@code DSE_6} mode, what the startup check of the DSE features this software does not support found: no trace
+     * ({@code none}), and the entries of DSE's {@code nodes/peers} it ignored ({@code Dse6NonCoreTraces}); null outside
+     * {@code DSE_6} and before the check.
+     */
+    public String getDseNonCoreTraces();
+
+    /**
      * The grants of DataStax Enterprise's {@code UPDATE} or {@code TRUNCATE} alone on data resources in
      * {@code system_auth.role_permissions}, which {@code CassandraAuthorizer} drops (the two together are read as
      * {@code MODIFY}), in every mode, as last read on this node: {@code role '<role>' on <resource>: <name>}, sorted.

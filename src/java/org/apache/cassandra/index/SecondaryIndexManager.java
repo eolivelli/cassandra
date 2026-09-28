@@ -126,6 +126,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.pager.SinglePartitionPager;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.ProtocolVersion;
@@ -1000,7 +1001,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 {
                     // ConfigurationException can only be thrown from FBUtilities.classForName(…)
                     //  anything from the index constructor will get wrapped in an InvocationTargetException
-                    if (INDEX_UNKNOWN_IGNORE.getBoolean())
+                    if (DatabaseDescriptor.isDse6CompatibilityMode() && Dse6NonCoreTraces.isSearchIndexClass(className))
+                    {
+                        // DSE Search is not supported, whatever the properties: the startup check refuses such a schema first
+                        throw new ConfigurationException(Dse6NonCoreTraces.searchIndexRefusal(baseCfs.getKeyspaceName(), baseCfs.getTableName(), indexDef.name, className), e);
+                    }
+                    else if (INDEX_UNKNOWN_IGNORE.getBoolean())
                     {
                         logger.error("Cannot find index type {}, but '{}' is true so creating noop index {}",
                                      className, INDEX_UNKNOWN_IGNORE.getKey(), indexDef.name);
@@ -1009,7 +1015,8 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                     }
                     else if (DatabaseDescriptor.isDse6CompatibilityMode())
                     {
-                        // a DataStax Enterprise index type (Solr, …) left in the schema by the product being upgraded from
+                        // an index type this software does not have, in a schema from the product being upgraded from (DSE
+                        // Search indexes are refused above)
                         logger.warn("Cannot find index type {} of index {}; running in internode_compatibility_mode DSE_6, " +
                                     "so it is loaded as a no-op index (drop it before switching internode_compatibility_mode back to NONE; " +
                                     "a node in NONE mode refuses to load it)", className, indexDef.name);
