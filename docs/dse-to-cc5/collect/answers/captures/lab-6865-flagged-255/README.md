@@ -50,3 +50,19 @@ DSE node 2:
 
 In the successful restarts (Gossiper TRACE on, 2026-09-28 00:02 and 00:04), node 3 logs `Sending ECHO_REQ` at the
 change to NORMAL and `is now UP` about 3 ms later. The failure was seen in two of about six DSE restarts.
+
+## 4. With the ECHO retry (umbrella `3addb91870`, stage 8 `e5a6bae330`)
+
+Node 3 redeployed, Gossiper TRACE on, six DSE restarts (nodes 1 and 2 alternately, 04:09 to 04:19). Node 3 marked
+the restarted node `UN` every time. The first ECHO was answered in restarts 1, 2, 3 and 6; in restarts 4 and 5 DSE
+refused it with a failure response, and the retry marked the node up:
+
+* 04:15:12,478 DEBUG `DSE 6 compatibility mode: DSE node /192.168.57.11:7000 refused (UNKNOWN) the echo request sent 1503 ms ago; sending it again (attempt 2), since it stays down ...`
+* 04:15:12,479 INFO `DSE 6 compatibility mode: DSE node /192.168.57.11:7000 answered the echo request sent again (attempt 2); marking it up`
+* 04:16:49,942 / 04:16:49,943 the same for /192.168.57.12:7000 (sent 1429 ms before).
+
+So the cause is DSE refusing ECHO while it starts (as A04 Q04.04/Q04.10 read), not a loss on the wire. After the
+restarts: `m1-logs.yml` `handshake_errors=0` on every node and no ERROR line on node 3; `m1-views-check.yml` 0
+failures; `verify.yml` at ALL green. The DSE nodes logged NodeSync `to legacy node` errors only in the 20 to 30 s
+after each of their starts, before NodeSync was disabled again (DSE re-enables it at every start).
+

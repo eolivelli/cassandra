@@ -636,3 +636,13 @@ close cancels the timeout (`609884ac9d`, umbrella `2e44f72aea`); on the lab a DS
 The same restarts reproduced the lost-ECHO problem (a restarted DSE node stays down on the upgraded node); a stage 8
 follow-up retries the ECHO to DSE peers.
 
+## 2026-09-28 — A restarted DSE node no longer stays down on the upgraded node
+
+**What happened.** The lost-ECHO problem was a DSE refusal: while it starts, DSE answers the upgraded node's ECHO
+with a failure response, and upstream never sends the ECHO again, so the DSE node stayed down on the upgraded node
+until its next restart. Stage 8 now resends a refused or unanswered ECHO to DSE nodes in `DSE_6` mode
+(`e5a6bae330`, umbrella `3addb91870`). On the lab, six DSE restarts all ended with the node up on the upgraded node;
+twice the retry was needed, 1.5 s after the refusal. Log, view and count checks passed afterwards. The worker also
+found that stage 4 broke a unit test that mocks the schema (fix in progress). DSE re-enabling NodeSync at every start
+produces connection errors until it is disabled again; the collector is asked for a persistent switch (Q34.10).
+
