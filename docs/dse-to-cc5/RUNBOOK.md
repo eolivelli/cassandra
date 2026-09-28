@@ -1,0 +1,128 @@
+# Runbook (draft): in-place upgrade from DSE 6.8/6.9 to HCD 2.0
+
+Status: **draft**, started 2026-09-28. Stage 12 of `plan/stages.md` turns it into the full runbook. Every
+procedure here is written for an operator working by hand on production nodes; the lab playbooks
+(`lab/ansible/playbooks/`) only automate the same steps for tests. Each section says what to do, how to
+check it worked, and what goes wrong otherwise. Read `SECURITY.md` first: it is the first section of the
+final runbook.
+
+Words used below: *DSE node* = a node still running DSE 6.8/6.9; *upgraded node* = a node running HCD 2.0
+(`main-5.0`) with `internode_compatibility_mode: DSE_6`; *mixed phase* = from the first node upgraded until
+the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop*).
+
+## 0. Known limitations
+
+* **Encrypted (TDE) tables are not supported yet.** The `main-5.0` code line (HCD 2.0) has known open TDE bugs, so
+  the upgrade of a cluster with TDE tables cannot be tested until they are fixed. Until then this procedure applies
+  only to clusters without TDE tables; check on a DSE node that no table uses the `Encryptor` compression class
+  (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`).
+
+## 1. Before the first node
+
+1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. An upgraded node refuses
+   to start otherwise.
+2. **Materialized views**: run `SELECT * FROM system_schema.hidden_columns;` on a DSE node. Views whose hidden
+   columns are only the `.v` kind (regular, required for liveness) are handled. Drop any view with another hidden
+   kind before the upgrade and recreate it after the flag drop.
+3. **NodeSync off on every DSE node**: `nodetool nodesyncservice disable`, then `nodetool nodesyncservice status`
+   must say it is not running. DSE turns NodeSync back on at every start: after **any** DSE restart during the mixed
+   phase, disable it again at once. While it runs, DSE closes its own connections to upgraded nodes (`Cannot write
+   message READS.NODESYNC ... to legacy node`). A persistent switch is being confirmed with the DSE source (Q34.10).
+4. **Pin the SAI on-disk version**: decide the value now (section 2). It goes into the configuration of every node
+   before its first start on HCD 2.0.
+5. **No topology or schema changes** for the whole mixed phase: no node added, replaced, decommissioned, removed or
+   moved, no repair, no `upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these; DDL run on a DSE node
+   never reaches upgraded nodes.
+
+## 2. Pin the SAI on-disk version (every upgraded node, whole mixed phase)
+
+**Why.** An SAI index is stored in files next to each sstable, in a versioned on-disk format. HCD 2.0 writes a
+newer format (`ec`) than DSE reads. If an upgraded node flushes or compacts an SAI-indexed table with its default
+format and is then rolled back, DSE does not read those index files: at startup it rebuilds the index of every
+sstable the upgraded node wrote, and the files in the newer format stay behind. On a real data set that rebuild can
+take long, with IO and CPU load on the node that was just rolled back. With the version pinned, DSE reads the
+files as they are and no rebuild happens. The pin is therefore mandatory while a rollback is possible.
+
+**Which value.** The format the DSE release writes:
+
+| DSE release (`dse -v`) | SAI version to pin | index file names DSE writes |
+|---|---|---|
+| 6.8.x | `aa` | `<sstable>-SAI_<index>_<component>.db`, `<sstable>-SAI_<component>.db` |
+| 6.9.x | `ca` | `<sstable>-SAI+ca+<index>+<component>.db` |
+
+Check it on one DSE node before the upgrade: `ls <data_dir>/<keyspace>/<table>-*/ | grep SAI` on an SAI-indexed
+table shows one of the two name patterns. Every node of the cluster runs the same DSE release before the first
+upgrade.
+
+**How.** On each node, while installing HCD 2.0 and before its first start:
+
+1. Add this line to `conf/jvm-server.options` of the HCD 2.0 installation (the property name says "latest" but it
+   sets the version written for new index files):
+   ```
+   -Dcassandra.sai.latest.version=aa
+   ```
+   (`ca` for DSE 6.9). If the installation passes JVM flags through `JVM_EXTRA_OPTS` instead, add it there.
+2. After the start, check the JVM runs with it: `ps -ef | grep -o 'cassandra.sai.latest.version=[a-z]*'` prints
+   the pinned value.
+3. After the first flush of an SAI-indexed table on that node (`nodetool flush <keyspace> <table>` is fine), the new
+   sstable's index files have the DSE name pattern of the table above, not `SAI+ec+`.
+
+**How long.** Keep the pin on every upgraded node until the flag drop: after that no node goes back to DSE. Remove
+the line during the flag-drop rolling restart (or later, with any rolling restart). Index files written with the pin
+stay readable; new files are written in the default format from then on. No index rebuild is needed.
+
+**If a node ran without the pin.** Do not delete index files by hand: DSE lists the leftover `SAI+ec+` files in the
+sstable's `TOC.txt`. Before a rollback, expect DSE to rebuild those indexes at startup (the log shows `Submitting
+N parallel initial index builds`); SAI queries on that node are incomplete until the build finishes. If the node
+stays on HCD 2.0, add the pin and restart it; files already written in `ec` remain readable by HCD 2.0.
+
+**Lab evidence (DSE 6.8.65, 2026-09-28).** With the pin: rows written through the upgraded node and flushed there
+(index files `bb-2-bti-SAI_t_v_sai_*`, written at 05:34:07), then the node rolled back: DSE started at 05:34:43,
+left the files untouched, and index queries at CONSISTENCY ALL returned the rows. Without it (control, `ec`): DSE
+ignored the `SAI+ec+` files, logged `Submitting 1 parallel initial index builds over 1 total sstables`, wrote its
+own `aa` files next to them and kept both sets in `TOC.txt`.
+
+## 3. Per node (summary; stage 12 expands it)
+
+1. `nodetool flush`, then `nodetool snapshot -t pre-cc5-<UTC timestamp>` (the rollback restores `system` and
+   `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside.
+2. DSE's hints for other nodes delivered (no `*-v*.hints` file left in the hints directory), then `nodetool drain`
+   and stop DSE.
+3. Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
+   format with numeric sstable generations, the node's data, commit log, hints and metadata directories; add the
+   SAI pin (section 2).
+4. Start it. Expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
+   connecting to them with the pre-4.0 handshake at version 11`, then `Identified /<ip> as a DSE 6 node`. Check
+   `nodetool status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (DSE peers at 11).
+5. Expected on DSE nodes, once per reconnection: `WARN ... Seed gossip version is 11; will not connect with that
+   version`. Not expected: `ERROR ... Unexpected error while negotiating internode protocol handshake` — report it.
+6. After a DSE node restarts, an upgraded node can show it `DN` for a few seconds after it is NORMAL; `system.log`
+   then shows `answered the echo request sent again ... marking it up`. A DSE node that stays `DN` on an upgraded
+   node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not expected: collect `debug.log` of
+   both nodes. Disable NodeSync on the restarted DSE node again (section 1).
+
+**Starting an upgraded node while other replicas are down.** It reads DSE's access controls from `system_auth` at
+LOCAL_QUORUM and waits up to `dse_restrictions_check_wait_seconds` (120 s) before refusing to start. In a
+whole-cluster restart start the nodes together. A node that must start alone may be started once with
+`-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true`; remove it at the next restart.
+
+**Reads during the mixed phase.** A filtered read above CL ONE that involves a DSE replica can miss a row whose
+matching values were written to different replicas by separate partial updates, as on DSE itself.
+
+## 4. Rolling a node back to DSE (summary)
+
+Stop HCD 2.0; restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
+compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
+`*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
+`metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`,
+`dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's
+configuration and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
+as dead). SAI: nothing to do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run
+are lost: drain first.
+
+## 5. After the last node: the flag drop (summary)
+
+Rolling restart of every node with `internode_compatibility_mode: NONE` (remove the SAI pin in the same restart,
+section 2). Then: a full repair (mandatory: hints to DSE nodes were never acknowledged, and DSE held back hints for
+upgraded nodes); rebuild `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE
+restart; schema changes and topology operations are allowed again.
