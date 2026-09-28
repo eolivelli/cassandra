@@ -24,24 +24,31 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableMap;
-import org.junit.Assume;
+import com.google.common.collect.ImmutableSet;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
 import org.apache.cassandra.utils.JsonUtils;
 
+import static org.apache.cassandra.utils.FBUtilities.updateChecksumInt;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -50,6 +57,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class DseFixturesTest
 {
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
     private static final byte[] HANDSHAKE_MAGIC = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA };
 
     /** The table truncated in {@code local-after-truncate}, and its record [timestamp ms, segment id, position]. */
@@ -62,6 +72,11 @@ public class DseFixturesTest
     /** The 6.8.65 hints file name: target host id (peer 192.168.57.13) and timestamp, repeated in its header. */
     private static final UUID HINTS_HOST_ID = UUID.fromString("ed39c7b2-7f97-4a0a-91fc-71398afe1d12");
     private static final long HINTS_TIMESTAMP = 1790335633208L;
+    /** Same for 6.9.26: the host id of the lab's third node, which is not in the 6.9.26 peers file (another cluster). */
+    private static final UUID HINTS_HOST_ID_6_9_26 = UUID.fromString("ac3923c3-6b54-4752-af03-ff2831b62388");
+    private static final long HINTS_TIMESTAMP_6_9_26 = 1790587137402L;
+    /** A DSE hints file header: version, timestamp, host id, then the parameters length, a crc, "{}" and a crc. */
+    private static final int HINTS_HEADER_SIZE = 4 + 8 + 16 + 4 + 4 + 2 + 4;
 
     /** The BASE_TIMESTAMP parameter of msg3 in the captures, by "&lt;version dir&gt; &lt;connecting node&gt;". */
     private static final Map<String, Long> BASE_TIMESTAMPS = ImmutableMap.of("dse-6.8.65 192.168.57.11", 1790330248545L,
@@ -224,39 +239,30 @@ public class DseFixturesTest
     @Test
     public void commitLogSegmentOf6926HasDseVersion680() throws IOException
     {
-        Assume.assumeTrue("the 6.9.26 commit log segment has not been collected yet",
-                          Files.isDirectory(DseFixtures.commitLogDirectory(DseVersion.DSE_6_9_26)));
+        assertTrue(Files.isDirectory(DseFixtures.commitLogDirectory(DseVersion.DSE_6_9_26)));
         assertCommitLogVersion680(DseVersion.DSE_6_9_26);
     }
 
     private static void assertCommitLogVersion680(DseVersion v) throws IOException
     {
-        // the first int of the uncompressed segment, read straight from the gzip stream
-        byte[] head = new byte[4];
+        // the version and the segment id that start the uncompressed segment, read straight from the gzip stream
+        byte[] head = new byte[12];
         try (InputStream in = DseFixtures.openCommitLogSegment(v))
         {
-            assertEquals(4, in.readNBytes(head, 0, 4));
+            assertEquals(12, in.readNBytes(head, 0, 12));
         }
-        assertEquals("commit log version of " + v, 680, ByteBuffer.wrap(head).getInt());
+        ByteBuffer header = ByteBuffer.wrap(head);
+        assertEquals("commit log version of " + v, 680, header.getInt());
+        // CommitLog-680-<id>.log.gz
+        String name = DseFixtures.commitLogSegmentGz(v).getFileName().toString();
+        long id = Long.parseLong(name.substring("CommitLog-680-".length(), name.length() - ".log.gz".length()));
+        assertEquals("segment id of " + v, id, header.getLong());
     }
 
     @Test
     public void hintsFileHeaderMatchesItsName() throws IOException
     {
-        assertTrue(Files.isDirectory(DseFixtures.hintsDirectory(DseVersion.DSE_6_8_65)));
-        Path hints = DseFixtures.hintsFile(DseVersion.DSE_6_8_65);
-        assertEquals(HINTS_HOST_ID + "-" + HINTS_TIMESTAMP + "-v1.hints", hints.getFileName().toString());
-        ByteBuffer header = ByteBuffer.wrap(Files.readAllBytes(hints), 0, 40);
-        // 0xFFFFFFFF, not a Cassandra hints descriptor version
-        assertEquals(0xFFFFFFFF, header.getInt());
-        // the timestamp and the host id of the file name
-        assertEquals(HINTS_TIMESTAMP, header.getLong());
-        assertEquals(HINTS_HOST_ID, new UUID(header.getLong(), header.getLong()));
-        // the parameters: length 2, crc, "{}", crc
-        assertEquals(2, header.getInt());
-        header.getInt(); // a crc whose scheme is not identified: neither CRC32 nor CRC32C over what Cassandra's HintsDescriptor covers
-        assertEquals('{', header.get());
-        assertEquals('}', header.get());
+        assertHintsHeader(DseVersion.DSE_6_8_65, HINTS_HOST_ID, HINTS_TIMESTAMP);
 
         // the host id is the one of a peer in the 6.8.65 peers file (msgpack [int64 msb, int64 lsb])
         ByteBuffer hostId = ByteBuffer.allocate(19);
@@ -267,10 +273,103 @@ public class DseFixturesTest
     }
 
     @Test
-    public void hintsFileOf6926IsPresent() throws IOException
+    public void hintsFileHeaderOf6926MatchesItsName() throws IOException
     {
-        Assume.assumeTrue("the 6.9.26 hints file has not been collected yet",
-                          Files.isDirectory(DseFixtures.hintsDirectory(DseVersion.DSE_6_9_26)));
-        assertTrue(Files.size(DseFixtures.hintsFile(DseVersion.DSE_6_9_26)) > 0);
+        assertHintsHeader(DseVersion.DSE_6_9_26, HINTS_HOST_ID_6_9_26, HINTS_TIMESTAMP_6_9_26);
+    }
+
+    private static void assertHintsHeader(DseVersion v, UUID hostId, long timestamp) throws IOException
+    {
+        assertTrue(Files.isDirectory(DseFixtures.hintsDirectory(v)));
+        Path hints = DseFixtures.hintsFile(v);
+        assertEquals(hostId + "-" + timestamp + "-v1.hints", hints.getFileName().toString());
+        ByteBuffer header = ByteBuffer.wrap(Files.readAllBytes(hints), 0, HINTS_HEADER_SIZE);
+        // 0xFFFFFFFF, not a Cassandra hints descriptor version
+        assertEquals("hints descriptor version of " + v, 0xFFFFFFFF, header.getInt());
+        // the timestamp and the host id of the file name
+        assertEquals(timestamp, header.getLong());
+        assertEquals(hostId, new UUID(header.getLong(), header.getLong()));
+        // the parameters: length 2, crc, "{}", crc
+        assertEquals(2, header.getInt());
+        // the two crcs are those of Cassandra's HintsDescriptor: CRC32 over the fields above, each long fed as its low
+        // then its high 32 bits, then continued over the parameters
+        CRC32 crc = new CRC32();
+        updateChecksumInt(crc, 0xFFFFFFFF);
+        for (long l : new long[]{ timestamp, hostId.getMostSignificantBits(), hostId.getLeastSignificantBits() })
+        {
+            updateChecksumInt(crc, (int) l);
+            updateChecksumInt(crc, (int) (l >>> 32));
+        }
+        updateChecksumInt(crc, 2);
+        assertEquals("crc of the fixed fields of the hints header of " + v, (int) crc.getValue(), header.getInt());
+        assertEquals('{', header.get());
+        assertEquals('}', header.get());
+        crc.update(new byte[]{ '{', '}' });
+        assertEquals("crc of the hints header of " + v, (int) crc.getValue(), header.getInt());
+        assertFalse(header.hasRemaining());
+    }
+
+    /**
+     * The records of both hints files check out against their CRC32s to the last byte of the file (see
+     * {@link DseFixtures#hintsRecords}), and the hints are for the fixture table and for the permissions DSE grants on
+     * it (and, on 6.8.65, for DSE's nodesync table). How many there are is not pinned: the 6.9.26 file holds the hints
+     * of two runs of the fixture playbook.
+     */
+    @Test
+    public void hintsRecordsAreFramedWithCrc32() throws IOException
+    {
+        for (DseVersion v : DseVersion.values())
+        {
+            Map<UUID, List<byte[]>> byTable = hintsByFirstTable(v);
+            UUID fixtureTable = DseFixtures.fixtureTableId(v);
+            Set<UUID> expected = v == DseVersion.DSE_6_8_65
+                                 ? ImmutableSet.of(fixtureTable, DseFixtures.ROLE_PERMISSIONS_TABLE_ID, DseFixtures.NODESYNC_STATUS_TABLE_ID)
+                                 : ImmutableSet.of(fixtureTable, DseFixtures.ROLE_PERMISSIONS_TABLE_ID);
+            assertEquals("tables hinted in " + v, expected, byTable.keySet());
+
+            // values of partition 25 (row ck2) and of the two rows of partition 100, as the playbook wrote them
+            String fixtureHints = byTable.get(fixtureTable).stream()
+                                         .map(b -> new String(b, StandardCharsets.ISO_8859_1))
+                                         .collect(Collectors.joining());
+            for (String value : new String[]{ "Street25", "Avenue25", "tuple25", "val50", "val199", "val200" })
+                assertTrue(v + " hints lack " + value, fixtureHints.contains(value));
+        }
+    }
+
+    /** Groups the hints of a DSE hints file by the table id of their partition update. */
+    private static Map<UUID, List<byte[]>> hintsByFirstTable(DseVersion v) throws IOException
+    {
+        Map<UUID, List<byte[]>> byTable = new HashMap<>();
+        for (byte[] hint : DseFixtures.hintsRecords(v))
+            byTable.computeIfAbsent(DseFixtures.hintTableId(hint), k -> new ArrayList<>()).add(hint);
+        return byTable;
+    }
+
+    /** A hints file cut inside a record fails with the offset of that record, whether cut in its size or in its hint. */
+    @Test
+    public void aCutHintsFileFailsWithTheOffsetOfTheRecord() throws IOException
+    {
+        byte[] bytes = Files.readAllBytes(DseFixtures.hintsFile(DseVersion.DSE_6_9_26));
+        // the second record starts after the 42-byte header and the first record (size, crc, hint, crc)
+        int second = HINTS_HEADER_SIZE + 4 + 4 + DseFixtures.hintsRecords(DseVersion.DSE_6_9_26).get(0).length + 4;
+        assertCutFails(Arrays.copyOf(bytes, second + 2), "hints record at " + second + " in ", " truncated in its size");
+        assertCutFails(Arrays.copyOf(bytes, second + 8 + 10), "hints record at " + second + " in ", " truncated in its hint");
+    }
+
+    private void assertCutFails(byte[] cut, String prefix, String suffix) throws IOException
+    {
+        Path file = folder.newFile().toPath();
+        Files.write(file, cut);
+        AssertionError failure = null;
+        try
+        {
+            DseFixtures.hintsRecords(file);
+        }
+        catch (AssertionError e)
+        {
+            failure = e;
+        }
+        assertNotNull("a hints file cut at " + cut.length + " was read", failure);
+        assertTrue(failure.getMessage(), failure.getMessage().startsWith(prefix) && failure.getMessage().contains(suffix));
     }
 }
