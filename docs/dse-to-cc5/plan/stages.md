@@ -468,6 +468,19 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
+3h. (2026-09-28) The SAI on-disk version is pinned for the whole upgrade and enforced: in `DSE_6` a node refuses to
+   start unless `-Dcassandra.sai.latest.version` is the version of the cluster's DSE release (6.8 → `aa`,
+   6.9 → `ca`), derived from the `4.0.0.<build>` releases in `nodes/local` and the saved peers, or `aa`/`ca` set
+   explicitly when no release is stored (stage 9 `Dse6SaiVersionPin`; `RUNBOOK.md` §2). Details confirmed by the
+   owner the same day:
+   * stored releases of more than one DSE version refuse the start, and so does a known 6.8/6.9 release next to an
+     unrecognised DSE 6 release (for example a peer row still at 6.0.12): the upgrade requires one DSE release
+     across the cluster, and the check cannot tell which version an unrecognised release writes;
+   * three-digit builds map like four-digit ones: `4.0.0.68x` → DSE 6.8 (`aa`), `4.0.0.69x` → DSE 6.9 (`ca`),
+     following DSE's release numbering (`4.0.0.678` = 6.7.8); any other build is unrecognised.
+   Override `ignore_sai_version_pin` (warns at every start) for one start only, e.g. a stale peer row.
+3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
+   upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
