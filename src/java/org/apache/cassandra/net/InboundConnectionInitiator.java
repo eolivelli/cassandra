@@ -281,6 +281,10 @@ public class InboundConnectionInitiator
         private HandshakeProtocol.Initiate initiate;
         /** The third message of a pre-4.0 handshake (DSE 6 compatibility mode), once received. */
         private HandshakeProtocol.ConfirmOutboundPre40 confirmOutboundPre40;
+        /** True once our 4-byte answer (the dialect) to a pre-4.0 first message was queued (DSE 6 compatibility mode). */
+        private boolean pre40Answered;
+        /** True once any byte of a third pre-4.0 handshake message reached this handler, even if the socket closed since. */
+        private boolean pre40ConfirmStarted;
 
         /**
          * A future the essentially places a timeout on how long we'll wait for the peer
@@ -300,11 +304,44 @@ public class InboundConnectionInitiator
         {
             handshakeTimeout = ctx.executor().schedule(() -> {
                 InetSocketAddress remote = (InetSocketAddress) ctx.channel().remoteAddress();
+                if (isAbandonedPre40Downgrade())
+                {
+                    logger.debug("peer {} did not send the third message of the pre-4.0 handshake (requested version {}, answered {}) " +
+                                 "within {} ms of the connection (on {}): expected from a DSE 6 node, which gives up a socket answered below the version " +
+                                 "it stored for us and reconnects at {} on a new one; closing the socket if still open",
+                                 remote, initiate.requestMessagingVersion, DseCompat.DSE_DIALECT, HandshakeProtocol.TIMEOUT_MILLIS,
+                                 settings.bindAddress, DseCompat.DSE_DIALECT);
+                    failHandshake(ctx);
+                    return;
+                }
                 logger.error("Timeout handshaking with {} (on {})",
                              initiate != null && initiate.from != null ? SocketFactory.addressId(initiate.from, remote) : remote,
                              settings.bindAddress);
                 failHandshake(ctx);
             }, HandshakeProtocol.TIMEOUT_MILLIS, MILLISECONDS);
+        }
+
+        /**
+         * True when the handshake timed out on a socket a DSE 6 node abandoned on purpose (DSE 6 compatibility mode only):
+         * its plain pre-4.0 first message requested 12 (the {@code NET_VERSION} we gossip, design §4), we answered the
+         * dialect (11) and no byte reached this handler since (on a TLS connection, no decrypted byte). DSE then gives this
+         * socket up without a third message (logging "Seed gossip version is 11; will not connect with that version" as a
+         * WARN when this node is one of its seeds) and reconnects at 11 on a new socket, which succeeds (lab, DSE 6.8.65:
+         * docs/dse-to-cc5/collect/answers/captures/lab-6865-reconnect-at-12). Whether DSE also closes the socket it gave up
+         * is not established (A02 Q02.02 reads that it does); the timeout fires either way, since this handler does not
+         * cancel it when the channel closes, so both cases take this path.
+         * <p>
+         * Only a request at 12 qualifies. After DSE's own first message (requested {@link DseCompat#DSE_VERSION_BYTE}) DSE
+         * sends the third message on the same socket according to the reading of its source (A19 Q19.02), not yet confirmed
+         * by a capture; its timeout stays an error, like every other one, so that a wrong reading shows instead of hiding.
+         */
+        private boolean isAbandonedPre40Downgrade()
+        {
+            return DseCompat.enabled()
+                   && pre40Answered
+                   && confirmOutboundPre40 == null
+                   && initiate.requestMessagingVersion == DseCompat.NET_VERSION_PUBLISHED
+                   && !pre40ConfirmStarted;
         }
 
         @Override
@@ -313,7 +350,11 @@ public class InboundConnectionInitiator
             if (initiate == null)
                 initiate(ctx, in);
             else if (initiate.isPre40() && confirmOutboundPre40 == null)
+            {
+                if (in.isReadable())
+                    pre40ConfirmStarted = true;
                 confirmPre40(ctx, in);
+            }
             else
                 throw new IllegalStateException("Should no longer be on pipeline");
         }
@@ -380,7 +421,9 @@ public class InboundConnectionInitiator
         /**
          * A pre-4.0 first message, only decoded in DSE 6 compatibility mode: DSE's own first message (0xFF plus its
          * relative version) or a plain pre-4.0 one. We answer with the 3.0.14 dialect at once, whatever was
-         * requested, and wait for the third message; DSE accepts the lower version on the same socket (A19 Q19.02).
+         * requested, and wait for the third message; after its own first message DSE accepts the lower version on the same
+         * socket (A19 Q19.02, a reading of its source not yet confirmed by a capture), but it gives up the socket of a plain
+         * first message at 12 and reconnects at 11 (lab, see {@link #isAbandonedPre40Downgrade}).
          * <p>
          * Everything that can refuse the connection before the third message is checked before we answer, so a refused
          * peer gets no second message: streaming, an obsolete version (below 3.0, which DSE also closes without an
@@ -421,6 +464,7 @@ public class InboundConnectionInitiator
                 if (!future.isSuccess())
                     exceptionCaught(future.channel(), future.cause());
             });
+            pre40Answered = true;
 
             // the pipeline is set up once the third message arrives (confirmPre40)
         }
