@@ -23,8 +23,11 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
    node's files, reports the upgrade path (DSE release, SAI version to pin) and exits non-zero when a forbidden
    feature is present. Collect every node's report; do not start while any node reports a blocking finding or the
    reports disagree on the DSE release. The checks below are what it automates.
-1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. An upgraded node refuses
-   to start otherwise.
+1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. Run `UNRESTRICT` for every
+   restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants
+   before upgrading the first node; an upgraded node refuses to start otherwise. Do not run `GRANT`, `REVOKE`,
+   `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS` or `UNRESTRICT ROWS` on DSE nodes during the upgrade: upgraded nodes do
+   not receive DSE DDL.
 1b. **Only DSE core is supported: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
    Replication, now or later.** Before the upgrade, drop every search index and the `solr_admin` keyspace; migrate
    elsewhere and drop the graph keyspaces and the keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or its
