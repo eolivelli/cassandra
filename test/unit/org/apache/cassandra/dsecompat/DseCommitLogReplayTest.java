@@ -35,7 +35,6 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.junit.After;
 import org.junit.AfterClass;
-import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -75,20 +74,21 @@ import static org.assertj.core.api.Assertions.assertThat;
  * replay does not depend on {@code internode_compatibility_mode}: each case runs with the modes a former DSE
  * node uses ({@code DSE_6}, storage {@code HCD_1}) and with the defaults, and gets the same result.
  * <p>
- * The fixture segment holds the inserts and deletions of the collection table {@code test_ks_fixture.t}
- * (see {@code test/data/dse-compat/README.md}), the DSE node's own writes to system tables, and mutations
- * of DSE-only tables, which do not exist here and are skipped as unknown tables. The replay at the start keeps
+ * The fixture segments hold the inserts and deletions of the collection table {@code test_ks_fixture.t}
+ * (see {@code test/data/dse-compat/README.md}; the 6.9.26 segment holds them twice, from two runs of the fixture
+ * playbook), the DSE node's own writes to system tables, and mutations of DSE-only tables and of the lab's other
+ * keyspaces, which do not exist here and are skipped as unknown tables. The replay at the start keeps
  * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless {@code DSE_6} mode
  * moves it aside. What a real start adds (the startup checks letting version 680 through, a restart after the move)
  * is covered by the in-JVM {@code Dse6RollbackArtefactsTest}.
  */
 public class DseCommitLogReplayTest extends CQLTester
 {
-    private static final String FIXTURE_KEYSPACE = "test_ks_fixture";
-    /** The id of {@code test_ks_fixture.t} on the node that wrote the segment (README of the fixtures). */
-    private static final String TABLE_ID_6_8_65 = "269b3740-b8d4-11f1-acb3-9d12a1a4d70a";
-    /** Same for the 6.9.26 segment; recorded together with the segment (collector's answer to Q32). */
-    private static final String TABLE_ID_6_9_26 = null;
+    private static final String FIXTURE_KEYSPACE = DseFixtures.FIXTURE_KEYSPACE;
+    /** The 200 inserts and three deletions of the fixture data set, each in its own mutation. */
+    private static final int FIXTURE_MUTATIONS = DseFixtures.FIXTURE_MUTATIONS_PER_RUN;
+    /** The 6.9.26 segment holds the fixture writes of two runs of the playbook: the same values, later timestamps. */
+    private static final int FIXTURE_MUTATIONS_6_9_26 = 2 * FIXTURE_MUTATIONS;
 
     /**
      * The tables of this software the 6.8.65 segment writes to, with the number of partition updates: the
@@ -99,6 +99,13 @@ public class DseCommitLogReplayTest extends CQLTester
      * {@code role_permissions} updates) are unknown here.
      */
     private static final Map<String, Integer> KNOWN_TABLES_6_8_65 = knownTables6865();
+
+    /**
+     * Same for the 6.9.26 segment, which also holds other schema changes, batchlog updates and prepared statements.
+     * Unknown here: the DSE-only tables, DSE's own schema tables ({@code system_schema.edges},
+     * {@code vertices} and {@code hidden_columns}), {@code system_auth}, and three tables of the lab's other keyspaces.
+     */
+    private static final Map<String, Integer> KNOWN_TABLES_6_9_26 = knownTables6926();
 
     /**
      * The replayer logs every skipped mutation of an unknown table at DEBUG, some 170000 lines per replay of the
@@ -140,11 +147,47 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void theSegmentOfDse6865WritesOnlyTheseTables() throws Throwable
     {
-        createFixtureSchema(TABLE_ID_6_8_65);
-        Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
-
         Map<String, Integer> known = new TreeMap<>();
         Map<TableId, Integer> unknown = new HashMap<>();
+        readSegment(DseVersion.DSE_6_8_65, known, unknown);
+
+        assertThat(known).isEqualTo(KNOWN_TABLES_6_8_65);
+        assertThat(unknown).containsEntry(TableId.fromUUID(DseFixtures.NODESYNC_STATUS_TABLE_ID), 119452)
+                           .containsEntry(TableId.fromUUID(DseFixtures.ROLE_PERMISSIONS_TABLE_ID), 3)
+                           .containsEntry(TableId.fromUUID(DseFixtures.NODESYNC_CHECKPOINTS_TABLE_ID), 47697)
+                           .hasSize(3);
+    }
+
+    @Test
+    public void theSegmentOfDse6926WritesOnlyTheseTables() throws Throwable
+    {
+        Map<String, Integer> known = new TreeMap<>();
+        Map<TableId, Integer> unknown = new HashMap<>();
+        readSegment(DseVersion.DSE_6_9_26, known, unknown);
+
+        assertThat(known).isEqualTo(KNOWN_TABLES_6_9_26);
+        assertThat(unknown).containsEntry(TableId.fromUUID(DseFixtures.NODESYNC_STATUS_TABLE_ID), 350)
+                           .containsEntry(TableId.fromUUID(DseFixtures.ROLE_PERMISSIONS_TABLE_ID), 3)
+                           .containsEntry(TableId.fromUUID(DseFixtures.NODESYNC_CHECKPOINTS_TABLE_ID), 175)
+                           .containsEntry(TableId.fromString("0fb31699-813e-336f-be0a-81c75670cbcc"), 2)   // system_schema.edges
+                           .containsEntry(TableId.fromString("17d1d931-9590-371b-ae20-ff78d3c9ca0c"), 2)   // system_schema.vertices
+                           .containsEntry(TableId.fromString("2461e8b2-8f6a-31a1-ac72-30b9cd9c6ca5"), 2)   // system_schema.hidden_columns
+                           // three tables of the lab's other keyspaces, created before the fixture keyspace
+                           .containsEntry(TableId.fromString("1dcbe004-bb0f-11f1-91d0-b3b5fc586fca"), 1)
+                           .containsEntry(TableId.fromString("1e795e11-bb0f-11f1-91d0-b3b5fc586fca"), 8)
+                           .containsEntry(TableId.fromString("246701b0-bb0f-11f1-91d0-b3b5fc586fca"), 12)
+                           .hasSize(9);
+    }
+
+    /**
+     * Reads the segment of a version with the fixture table created, counting the partition updates by table:
+     * those of tables known here by name, those of unknown tables by id.
+     */
+    private void readSegment(DseVersion version, Map<String, Integer> known, Map<TableId, Integer> unknown) throws Throwable
+    {
+        createFixtureSchema(version);
+        Path segment = DseFixtures.unpackCommitLogSegment(version, folder.newFolder().toPath());
+
         new CommitLogReader().readCommitLogSegment(new CommitLogReadHandler()
         {
             public boolean shouldSkipSegmentOnError(CommitLogReadException exception) throws IOException
@@ -168,43 +211,62 @@ public class DseCommitLogReplayTest extends CQLTester
                 unknown.merge(id, 1, Integer::sum);
             }
         }, new File(segment), false);
-
-        assertThat(known).isEqualTo(KNOWN_TABLES_6_8_65);
-        assertThat(unknown).containsEntry(TableId.fromString("c0e1b5f4-c731-3317-a5a2-2587bbef62f8"), 119452) // system_distributed.nodesync_status
-                           .containsEntry(TableId.fromString("3afbe79f-2194-31a7-add7-f5ab90d8ec9c"), 3)      // system_auth.role_permissions
-                           .containsEntry(TableId.fromString("2459e663-3235-3e9d-b072-add3d46ca545"), 47697)  // system.nodesync_checkpoints
-                           .hasSize(3);
     }
 
     @Test
     public void replaysTheSegmentOfDse6865InDse6Mode() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> replayAndVerify(DseVersion.DSE_6_8_65, TABLE_ID_6_8_65));
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> replayAndVerify(DseVersion.DSE_6_8_65));
     }
 
     @Test
     public void replaysTheSegmentOfDse6865WithTheDefaultModes() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_8_65, TABLE_ID_6_8_65));
+        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_8_65));
     }
 
     @Test
     public void replaysTheSegmentOfDse6926InDse6Mode() throws Throwable
     {
-        Assume.assumeTrue("no DSE 6.9.26 commit log fixture yet",
-                          Files.isDirectory(DseFixtures.ROOT.resolve("commitlog").resolve(DseVersion.DSE_6_9_26.dir)));
-        Assume.assumeTrue("the table id of test_ks_fixture.t on the 6.9.26 node is not recorded yet", TABLE_ID_6_9_26 != null);
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> replayAndVerify(DseVersion.DSE_6_9_26, TABLE_ID_6_9_26));
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> replayAndVerify(DseVersion.DSE_6_9_26));
     }
 
     @Test
-    public void dse6ModeMovesTheReplayedDseSegmentAside() throws Throwable
+    public void replaysTheSegmentOfDse6926WithTheDefaultModes() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
-            Path segment = replayAsAtStartup();
-            assertThat(Files.exists(segment)).isFalse();
-            assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isTrue();
-        });
+        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> replayAndVerify(DseVersion.DSE_6_9_26));
+    }
+
+    @Test
+    public void dse6ModeMovesTheReplayedDse6865SegmentAside() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> assertMovedAside(replayAsAtStartup()));
+    }
+
+    @Test
+    public void dse6ModeMovesTheReplayedDse6926SegmentAside() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
+                  () -> assertMovedAside(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
+    }
+
+    @Test
+    public void noneModeKeepsThe6926SegmentWithUnknownTableMutations() throws Throwable
+    {
+        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE,
+                  () -> assertKept(replay(DseVersion.DSE_6_9_26, ColumnFamilyStore.FlushReason.STARTUP)));
+    }
+
+    private static void assertMovedAside(Path segment)
+    {
+        assertThat(Files.exists(segment)).isFalse();
+        assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isTrue();
+    }
+
+    private static void assertKept(Path segment)
+    {
+        assertThat(Files.exists(segment)).isTrue();
+        assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isFalse();
     }
 
     /**
@@ -215,13 +277,13 @@ public class DseCommitLogReplayTest extends CQLTester
     public void dse6ModeMovesAsideEveryDseSegmentOfTheStartupReplay() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
-            createFixtureSchema(TABLE_ID_6_8_65);
+            createFixtureSchema(DseVersion.DSE_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
             Path next = emptyDseSegment(segment.getParent(), CommitLogDescriptor.fromFileName(segment.getFileName().toString()).id + 1);
 
             Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
                                                                                                 new File[]{ new File(segment), new File(next) });
-            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
+            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
             try (Stream<Path> files = Files.list(segment.getParent()))
             {
                 assertThat(files.map(p -> p.getFileName().toString()))
@@ -239,12 +301,12 @@ public class DseCommitLogReplayTest extends CQLTester
     public void dse6ModeKeepsTheFlaggedSegmentWhenTheRenameFails() throws Throwable
     {
         withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
-            createFixtureSchema(TABLE_ID_6_8_65);
+            createFixtureSchema(DseVersion.DSE_6_8_65);
             Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
             long size = Files.size(segment);
             blockRename(segment);
 
-            List<String> warnings = replayAtStartupCollectingWarnings(segment, 203);
+            List<String> warnings = replayAtStartupCollectingWarnings(segment, FIXTURE_MUTATIONS);
 
             assertThat(Files.size(segment)).isEqualTo(size);
             assertThat(warnings).anyMatch(w -> w.startsWith("Unable to move the DSE commit log segment " + segment) &&
@@ -308,21 +370,14 @@ public class DseCommitLogReplayTest extends CQLTester
     @Test
     public void dse6ModeMovesTheSegmentAsideOnlyAtTheStartupReplay() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1, () -> {
-            Path segment = replay(ColumnFamilyStore.FlushReason.REMOTE_REPLAY);
-            assertThat(Files.exists(segment)).isTrue();
-            assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isFalse();
-        });
+        withModes(InternodeCompatibilityMode.DSE_6, StorageCompatibilityMode.HCD_1,
+                  () -> assertKept(replay(DseVersion.DSE_6_8_65, ColumnFamilyStore.FlushReason.REMOTE_REPLAY)));
     }
 
     @Test
-    public void noneModeKeepsTheSegmentWithUnknownTableMutations() throws Throwable
+    public void noneModeKeepsThe6865SegmentWithUnknownTableMutations() throws Throwable
     {
-        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> {
-            Path segment = replayAsAtStartup();
-            assertThat(Files.exists(segment)).isTrue();
-            assertThat(Files.exists(segment.resolveSibling(segment.getFileName() + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX))).isFalse();
-        });
+        withModes(InternodeCompatibilityMode.NONE, StorageCompatibilityMode.NONE, () -> assertKept(replayAsAtStartup()));
     }
 
     /**
@@ -352,7 +407,7 @@ public class DseCommitLogReplayTest extends CQLTester
             // the next start: the kept segment is in the commit log directory and replayed again
             Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(ColumnFamilyStore.FlushReason.STARTUP,
                                                                                                 new File[]{ new File(segment) });
-            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
+            assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(FIXTURE_MUTATIONS);
             assertRows(execute("SELECT count(*) FROM " + t), row((long) DseFixtures.COLLECTION_TABLE_COUNT_STAR));
             assertRows(execute("SELECT id, ck, v FROM " + t + " WHERE id = 25"), row(25, "ck1", "val49"), row(25, "ck2", "val50"));
         });
@@ -398,17 +453,30 @@ public class DseCommitLogReplayTest extends CQLTester
     /** Replays the 6.8.65 segment through the start-up path, which also disposes of the replayed segment. */
     private Path replayAsAtStartup() throws Throwable
     {
-        return replay(ColumnFamilyStore.FlushReason.STARTUP);
+        return replay(DseVersion.DSE_6_8_65, ColumnFamilyStore.FlushReason.STARTUP);
     }
 
-    /** Replays the 6.8.65 segment through the path of a start ({@code STARTUP}) or of a remote replay. */
-    private Path replay(ColumnFamilyStore.FlushReason flushReason) throws Throwable
+    /** Replays the segment of a version through the path of a start ({@code STARTUP}) or of a remote replay. */
+    private Path replay(DseVersion version, ColumnFamilyStore.FlushReason flushReason) throws Throwable
     {
-        createFixtureSchema(TABLE_ID_6_8_65);
-        Path segment = DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, folder.newFolder().toPath());
+        createFixtureSchema(version);
+        Path segment = DseFixtures.unpackCommitLogSegment(version, folder.newFolder().toPath());
         Map<Keyspace, Integer> replayed = CommitLog.instance.recoverSegmentsOnDiskNoArchive(flushReason, new File[]{ new File(segment) });
-        assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
+        assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(fixtureMutations(version));
         return segment;
+    }
+
+    private static int fixtureMutations(DseVersion version)
+    {
+        switch (version)
+        {
+            case DSE_6_8_65:
+                return FIXTURE_MUTATIONS;
+            case DSE_6_9_26:
+                return FIXTURE_MUTATIONS_6_9_26;
+            default:
+                throw new AssertionError("no commit log segment of " + version);
+        }
     }
 
     private interface Body
@@ -433,9 +501,9 @@ public class DseCommitLogReplayTest extends CQLTester
         }
     }
 
-    private void replayAndVerify(DseVersion version, String tableId) throws Throwable
+    private void replayAndVerify(DseVersion version) throws Throwable
     {
-        createFixtureSchema(tableId);
+        createFixtureSchema(version);
 
         Path segment = DseFixtures.unpackCommitLogSegment(version, folder.newFolder().toPath());
         assertThat(CommitLogDescriptor.fromFileName(segment.getFileName().toString()).getMessagingVersion())
@@ -445,8 +513,12 @@ public class DseCommitLogReplayTest extends CQLTester
 
         assertThat(replayed.keySet().stream().map(Keyspace::getName))
         .containsExactlyInAnyOrder("system", "system_schema", FIXTURE_KEYSPACE);
-        // 200 inserted rows plus the three deletions, each in its own mutation
-        assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(203);
+        // 200 inserted rows plus the three deletions, each in its own mutation (twice in the 6.9.26 segment)
+        assertThat(replayed.get(Keyspace.open(FIXTURE_KEYSPACE))).isEqualTo(fixtureMutations(version));
+        // after the replay of the 6.9.26 segment, with its six batchlog updates (theSegmentOfDse6926WritesOnlyTheseTables),
+        // no batch is left in system.batches for the batchlog to replay; the 6.8.65 segment has none
+        if (version == DseVersion.DSE_6_9_26)
+            assertRows(execute("SELECT count(*) FROM system.batches"), row(0L));
 
         // the data set of the fixtures README: 100 partitions of two rows, partition 1 deleted, cell v of (2, ck1)
         // deleted, the clustering range ck1..ck2 of partition 3 deleted (its static row survives): count(*) counts the
@@ -474,18 +546,41 @@ public class DseCommitLogReplayTest extends CQLTester
                    row(100, "ck2", "val200", 20000L, 1000));
     }
 
-    private void createFixtureSchema(String tableId) throws Throwable
+    private void createFixtureSchema(DseVersion version) throws Throwable
     {
-        execute("CREATE KEYSPACE " + FIXTURE_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
-        execute("CREATE TYPE " + FIXTURE_KEYSPACE + ".addr (street text, zip int)");
-        execute("CREATE TABLE " + FIXTURE_KEYSPACE + ".t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, n bigint, " +
-                "s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " + tableId);
+        for (String statement : DseFixtures.fixtureSchema(version))
+            execute(statement);
+    }
+
+    private static Map<String, Integer> knownTables6926()
+    {
+        Map<String, Integer> tables = new TreeMap<>();
+        tables.put(FIXTURE_KEYSPACE + ".t", FIXTURE_MUTATIONS_6_9_26);
+        // the schema rows DSE wrote while the segment was active, those of the fixture keyspace among them
+        tables.put("system_schema.aggregates", 2);
+        tables.put("system_schema.columns", 5);
+        tables.put("system_schema.dropped_columns", 3);
+        tables.put("system_schema.functions", 2);
+        tables.put("system_schema.indexes", 3);
+        tables.put("system_schema.keyspaces", 8);
+        tables.put("system_schema.tables", 6);
+        tables.put("system_schema.triggers", 2);
+        tables.put("system_schema.types", 3);
+        tables.put("system_schema.views", 2);
+        // node-local tables: statistics, the index build record, batchlog entries and prepared statements
+        tables.put("system.\"IndexInfo\"", 1);
+        tables.put("system.batches", 6);
+        tables.put("system.compaction_history", 12);
+        tables.put("system.prepared_statements", 9);
+        tables.put("system.size_estimates", 965);
+        tables.put("system.sstable_activity", 516);
+        return tables;
     }
 
     private static Map<String, Integer> knownTables6865()
     {
         Map<String, Integer> tables = new TreeMap<>();
-        tables.put(FIXTURE_KEYSPACE + ".t", 203);
+        tables.put(FIXTURE_KEYSPACE + ".t", FIXTURE_MUTATIONS);
         // the schema rows of the fixture keyspace, type, table and SAI index, as DSE wrote them
         tables.put("system_schema.keyspaces", 4);
         tables.put("system_schema.tables", 2);

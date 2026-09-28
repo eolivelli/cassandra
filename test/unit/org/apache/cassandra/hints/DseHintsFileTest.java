@@ -28,7 +28,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.google.common.collect.ImmutableMap;
-import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -73,13 +72,25 @@ public class DseHintsFileTest
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedWithNone() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.NONE);
+        assertDseFileUntouched(InternodeCompatibilityMode.NONE, DseVersion.DSE_6_8_65);
     }
 
     @Test
     public void dseHintsFileIsNeitherLoadedNorTouchedInDse6Mode() throws IOException
     {
-        assertDseFileUntouched(InternodeCompatibilityMode.DSE_6);
+        assertDseFileUntouched(InternodeCompatibilityMode.DSE_6, DseVersion.DSE_6_8_65);
+    }
+
+    @Test
+    public void dse6926HintsFileIsNeitherLoadedNorTouchedWithNone() throws IOException
+    {
+        assertDseFileUntouched(InternodeCompatibilityMode.NONE, DseVersion.DSE_6_9_26);
+    }
+
+    @Test
+    public void dse6926HintsFileIsNeitherLoadedNorTouchedInDse6Mode() throws IOException
+    {
+        assertDseFileUntouched(InternodeCompatibilityMode.DSE_6, DseVersion.DSE_6_9_26);
     }
 
     @Test
@@ -91,8 +102,6 @@ public class DseHintsFileTest
     @Test
     public void dseHintsDescriptorOf6926IsDsesOwn() throws IOException
     {
-        Assume.assumeTrue("no DSE 6.9.26 hints fixture yet",
-                          Files.isDirectory(DseFixtures.ROOT.resolve("hints").resolve(DseVersion.DSE_6_9_26.dir)));
         assertDescriptorIsDsesOwn(DseVersion.DSE_6_9_26);
     }
 
@@ -101,7 +110,7 @@ public class DseHintsFileTest
     {
         File directory = new File(folder.newFolder());
         Path dseFile = install(directory, DseVersion.DSE_6_8_65);
-        Path second = Files.copy(dseFile, directory.toPath().resolve(UUID.randomUUID() + "-1790335633209-v1.hints"));
+        Path second = install(directory, DseVersion.DSE_6_9_26);
 
         List<String> warnings = loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 0);
         assertThat(warnings).hasSize(1);
@@ -181,6 +190,7 @@ public class DseHintsFileTest
     {
         File directory = new File(folder.newFolder());
         install(directory, DseVersion.DSE_6_8_65);
+        install(directory, DseVersion.DSE_6_9_26);
 
         assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.NONE, 0)).isEmpty();
     }
@@ -200,10 +210,10 @@ public class DseHintsFileTest
         assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 1)).isEmpty();
     }
 
-    private void assertDseFileUntouched(InternodeCompatibilityMode mode) throws IOException
+    private void assertDseFileUntouched(InternodeCompatibilityMode mode, DseVersion version) throws IOException
     {
         File directory = new File(folder.newFolder());
-        Path dseFile = install(directory, DseVersion.DSE_6_8_65);
+        Path dseFile = install(directory, version);
         byte[] before = Files.readAllBytes(dseFile);
 
         assertThat(HintsDescriptor.isHintFileName(dseFile)).isFalse();
