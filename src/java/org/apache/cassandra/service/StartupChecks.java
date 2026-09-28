@@ -170,6 +170,7 @@ public class StartupChecks
                                                                       checkDse6Artefacts,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
+                                                                      checkDse6SaiVersionPin,
                                                                       checkDatacenter,
                                                                       checkRack,
                                                                       checkLegacyAuthTables,
@@ -941,6 +942,21 @@ public class StartupChecks
                                                      "or start with -D%s=true",
                                                      found, remedy,
                                                      CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+        }
+    };
+
+    /**
+     * In {@code DSE_6} mode, refuses to start unless the SAI on-disk version is pinned to the one the cluster's DSE
+     * release writes ({@link Dse6SaiVersionPin}). It reads the node metadata, so it runs after
+     * {@link #checkSystemKeyspaceState}, which initialises it. Not configurable from the yaml, like the other checks of
+     * the mode; its own override property is logged at WARN on every start.
+     */
+    public static final StartupCheck checkDse6SaiVersionPin = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            Dse6SaiVersionPin.verifyAtStartup();
         }
     };
 

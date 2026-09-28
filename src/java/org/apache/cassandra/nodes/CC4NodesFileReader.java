@@ -161,6 +161,33 @@ final class CC4NodesFileReader
     }
 
     /**
+     * Reads only the release version of {@code nodes/local}, without the transaction recovery of
+     * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and their release
+     * names the DSE version this node ran.
+     *
+     * @return the release version, or null if the nodes directory, the local file or its release version is absent
+     * @throws RuntimeException if the local file exists but cannot be read or parsed
+     */
+    static CassandraVersion readLocalReleaseVersion()
+    {
+        Path nodesDir = getCC4NodesDirectory();
+        if (nodesDir == null)
+            return null;
+        Path localPath = nodesDir.resolve("local");
+        if (!Files.exists(localPath))
+            return null;
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
+        {
+            CC4LocalInfo cc4Local = createCC4ObjectMapper().readerFor(CC4LocalInfo.class).readValue(in);
+            return cc4Local.releaseVersion;
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Failed to read the release version from CC4 local metadata " + localPath, e);
+        }
+    }
+
+    /**
      * Try to read peer info from CC4's file-based store.
      *
      * @return a stream of CC5 {@link PeerInfo} objects, or an empty stream if the CC4 nodes directory or peers file doesn't exist

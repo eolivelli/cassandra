@@ -45,6 +45,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
@@ -177,7 +178,13 @@ public class Dse6GossipTest extends DseDialectTestBase
                 cluster.get(3).runOnInstance(() -> Nodes.peers().update(address(peer), p -> p.setReleaseVersion(new CassandraVersion(staleRelease)), true));
             long mark = cluster.get(3).logs().mark();
             cluster.get(3).shutdown().get();
-            cluster.get(3).startup();
+            // the saved peers now name DSE 6.9: the SAI on-disk version must be pinned to what 6.9 writes for the start
+            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "ca"))
+            {
+                cluster.get(3).startup();
+            }
+            assertThat(cluster.get(3).logs().grep(mark, "SAI on-disk version pinned to ca \\(cassandra.sai.latest.version\\), derived from DSE 6.9").getResult())
+            .hasSize(1);
             awaitNewGeneration(cluster, 3);
             List<String> seeded = cluster.get(3).logs().grep(mark, "stored with a DSE 6 release \\(4\\.0\\.0\\.<build>\\); connecting to them with the pre-4.0 handshake at version 11").getResult();
             assertThat(seeded).as("the stale rows took both peers for DSE nodes").hasSize(1);
@@ -277,6 +284,10 @@ public class Dse6GossipTest extends DseDialectTestBase
                 List<String> seeded = cluster.get(node).logs().grep(marks[node - 1], "stored with a DSE 6 release").getResult();
                 assertThat(seeded).as("node " + node + " seeded the other").hasSize(1);
                 assertThat(seeded.get(0)).contains('/' + addresses[2 - node]);
+                // the stale 6.8 release also determines the SAI on-disk version to pin: aa, the pin of the harness
+                assertThat(cluster.get(node).logs().grep(marks[node - 1], "SAI on-disk version pinned to aa \\(cassandra.sai.latest.version\\), " +
+                                                                          "derived from DSE 6.8").getResult())
+                .as("node " + node + " derived the pin").hasSize(1);
             }
             for (int node = 1; node <= 2; node++)
             {

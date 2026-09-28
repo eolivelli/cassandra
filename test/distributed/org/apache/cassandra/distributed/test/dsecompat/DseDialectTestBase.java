@@ -30,6 +30,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
+import org.junit.AfterClass;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 
@@ -126,12 +127,35 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         return name -> !ISOLATED_CLASSES.contains(name) && defaults.test(name);
     }
 
+    /** The SAI on-disk version pin of the class, see {@link #pinSaiVersion()}. */
+    private static WithProperties saiVersionPin;
+
     /** Skips the tests of a class when the HCD 1.2 dtest jar has not been built (test-jvm-dtest-some, IDE runs). */
     @BeforeClass
     public static void assumeHcd12DtestJar()
     {
         Path jar = Paths.get(DTEST_JAR_DIRECTORY, "dtest-" + HCD12_DTEST_JAR_VERSION + ".jar");
         Assume.assumeTrue(jar + " is missing: build it with test/bin/build-hcd12-dtest-jar.sh", Files.isRegularFile(jar));
+    }
+
+    /**
+     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned (stage 9). The HCD 1.2
+     * stand-ins store no DSE release, so the release is undeterminable and the pin is taken as set: {@code aa}, what
+     * DSE 6.8 writes, for the whole class (the instances share the system properties of the test JVM; HCD 1.2 reads the
+     * same property and writes {@code aa} too). A test that stores a DSE 6.9 release sets {@code ca} around it.
+     */
+    @BeforeClass
+    public static void pinSaiVersion()
+    {
+        saiVersionPin = new WithProperties().set(CassandraRelevantProperties.SAI_CURRENT_VERSION, "aa");
+    }
+
+    @AfterClass
+    public static void unpinSaiVersion()
+    {
+        if (saiVersionPin != null)
+            saiVersionPin.close();
+        saiVersionPin = null;
     }
 
     /**

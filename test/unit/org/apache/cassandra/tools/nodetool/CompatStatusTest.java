@@ -36,7 +36,9 @@ import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -48,13 +50,17 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.Dse6SaiVersionPin;
 import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.service.StartupChecks;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.NodeProbe;
 import org.apache.cassandra.tools.Output;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -105,6 +111,7 @@ public class CompatStatusTest extends CQLTester
             // NONE: the DSE peers, their record and the access-control check are not kept, and nothing was refused
             assertThat(out).contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)\n");
             assertThat(out).contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("SAI version pinned           : not checked (internode_compatibility_mode NONE)\n");
             assertThat(out).contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)\n");
             assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
@@ -135,12 +142,14 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
-            // the peer versions, the DSE peers, the record of DSE peers, the access controls, the lone DSE write grants, then the refusals
+            // the peer versions, the DSE peers, the record of DSE peers, the SAI pin, the access controls, the lone DSE write
+            // grants, then the refusals
             String out = tool.getStdout();
             assertThat(out.indexOf("Peers with a known version")).isNotNegative()
                                                                   .isLessThan(out.indexOf("DSE peers                    :"));
             assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE 6 peers on record        :"));
-            assertThat(out.indexOf("DSE 6 peers on record        :")).isLessThan(out.indexOf("DSE access controls ignored  :"));
+            assertThat(out.indexOf("DSE 6 peers on record        :")).isLessThan(out.indexOf("SAI version pinned           :"));
+            assertThat(out.indexOf("SAI version pinned           :")).isLessThan(out.indexOf("DSE access controls ignored  :"));
             assertThat(out.indexOf("DSE access controls ignored  :")).isLessThan(out.indexOf("DSE UPDATE/TRUNCATE alone    :"));
             assertThat(out.indexOf("DSE UPDATE/TRUNCATE alone    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
@@ -162,7 +171,19 @@ public class CompatStatusTest extends CQLTester
         {
             // before any check of the DSE access controls: unknown, not 0
             Dse6AccessControlCheck.resetLastCheck();
-            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("DSE access controls ignored  : unknown (not checked yet)\n");
+            Dse6SaiVersionPin.resetStatus();
+            String beforeChecks = ToolRunner.invokeNodetool("compatstatus").getStdout();
+            assertThat(beforeChecks).contains("DSE access controls ignored  : unknown (not checked yet)\n");
+            assertThat(beforeChecks).contains("SAI version pinned           : unknown (not checked yet)\n");
+
+            // the startup check of the SAI pin: no DSE release is stored in this JVM, the pin is taken as set
+            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "aa").clear(INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN))
+            {
+                StartupChecks.checkDse6SaiVersionPin.execute(new StartupChecksOptions());
+            }
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+            .contains("SAI version pinned           : aa (set explicitly; the DSE release the cluster ran cannot be determined: " +
+                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers)\n");
 
             // in DSE_6 mode a DSE peer is stored at the dialect, by the handshake and by gossip alike
             MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
@@ -202,6 +223,7 @@ public class CompatStatusTest extends CQLTester
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             DsePeersRecord.clear();
             Dse6AccessControlCheck.resetLastCheck();
+            Dse6SaiVersionPin.resetStatus();
         }
     }
 
@@ -264,6 +286,7 @@ public class CompatStatusTest extends CQLTester
         Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
         Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
         Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
+        Mockito.when(probe.getDseSaiVersionPin()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseSaiVersionPin")));
         Mockito.when(probe.getDseAccessControlCheck()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseAccessControlCheck")));
         Mockito.when(probe.getDseLoneWriteGrantsSource()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseLoneWriteGrantsSource")));
         Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
@@ -279,6 +302,7 @@ public class CompatStatusTest extends CQLTester
                          "DSE peers                    : 1",
                          String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
                          "DSE 6 peers on record        : unknown (this node does not report them)",
+                         "SAI version pinned           : unknown (this node does not report it)",
                          "DSE access controls ignored  : unknown (this node does not report them)",
                          "DSE UPDATE/TRUNCATE alone    : unknown (this node does not report them)",
                          "Requests refused (upgrade)   : unknown (this node does not report them)");

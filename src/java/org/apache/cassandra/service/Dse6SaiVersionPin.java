@@ -1,0 +1,322 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.service;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.IPeerInfo;
+import org.apache.cassandra.nodes.Nodes;
+import org.apache.cassandra.utils.CassandraVersion;
+
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
+
+/**
+ * In {@code internode_compatibility_mode: DSE_6}, refuses to start unless the SAI on-disk version this node writes
+ * ({@code cassandra.sai.latest.version}) is pinned to the one the cluster's DSE release writes: {@code aa} for DSE 6.8,
+ * {@code ca} for DSE 6.9 (A26). By default this software writes a newer version, whose files DSE ignores: a node
+ * rolled back to DSE would rebuild the index of every sstable this node flushed or compacted (lab, DSE 6.8.65,
+ * 2026-09-28). The pin is required until the flag drop, after which no node goes back to DSE.
+ * <p>
+ * The DSE release is the {@code 4.0.0.<build>} release ({@link DseDialectVersions#isDse6ReleaseVersion}) stored for
+ * this node, in the {@code nodes/local} file DSE wrote (it stays in place in this mode) or in {@code system.local}
+ * (until the first start writes this software's release there), and for the saved peers in {@code system.peers}. A
+ * build of three or four digits starting with {@code 68} is DSE 6.8 ({@code 4.0.0.6865} is 6.8.65, {@code 4.0.0.685}
+ * would be 6.8.5, as {@code 4.0.0.678} is 6.7.8), one starting with {@code 69} is DSE 6.9; any other DSE 6 release is
+ * of no known SAI version. The rules:
+ * <ul>
+ *     <li>releases of more than one DSE version (6.8 and 6.9, or either and another DSE 6 release): refused, the
+ *     upgrade requires one DSE release across the cluster;</li>
+ *     <li>one DSE version: the property must be present (its default value does not count) and equal to the version
+ *     of that release;</li>
+ *     <li>no release of a known DSE version (no DSE release stored, as in the in-JVM tests whose old nodes are HCD 1.2,
+ *     or only releases of other DSE 6 versions): the property must be present and be {@code aa} or {@code ca}.</li>
+ * </ul>
+ * {@code cassandra.internode_compatibility_mode.ignore_sai_version_pin=true} skips the check, with a warning on every
+ * start. With {@code NONE} nothing is checked.
+ * <p>
+ * The check runs among the startup checks, after {@code checkSystemKeyspaceState}, which initialises {@link Nodes}
+ * (and imports DSE's node metadata on the first start).
+ */
+public final class Dse6SaiVersionPin
+{
+    private static final Logger logger = LoggerFactory.getLogger(Dse6SaiVersionPin.class);
+
+    static final String REFUSED = "internode_compatibility_mode DSE_6 refused: ";
+    private static final String WHERE = "conf/jvm-server.options (or JVM_EXTRA_OPTS)";
+    private static final String WHY = "a node rolled back to DSE must read the SAI index files this node writes, and DSE ignores " +
+                                      "the index files of a version it does not know and rebuilds those indexes at startup " +
+                                      "(see the DSE 6 upgrade runbook)";
+
+    /** The DSE versions that write SAI index files, with the SAI on-disk version each writes (A26). */
+    enum DseVersion
+    {
+        DSE_6_8("DSE 6.8", "68", "aa"),
+        DSE_6_9("DSE 6.9", "69", "ca");
+
+        final String displayName;
+        final String buildPrefix;
+        final String saiVersion;
+
+        DseVersion(String displayName, String buildPrefix, String saiVersion)
+        {
+            this.displayName = displayName;
+            this.buildPrefix = buildPrefix;
+            this.saiVersion = saiVersion;
+        }
+    }
+
+    /** A DSE 6 release stored for this node or for a saved peer. */
+    static final class StoredRelease
+    {
+        final String holder;
+        final CassandraVersion release;
+
+        StoredRelease(String holder, CassandraVersion release)
+        {
+            this.holder = holder;
+            this.release = release;
+        }
+
+        @Override
+        public String toString()
+        {
+            return holder + ' ' + release;
+        }
+    }
+
+    /** What the last check in this process found, for {@code nodetool compatstatus}; null before it or with {@code NONE}. */
+    private static volatile String status;
+
+    private Dse6SaiVersionPin()
+    {
+    }
+
+    /**
+     * The pinned SAI on-disk version and what it was derived from, as the last check found it, or why it was not
+     * checked; null before the check and with {@code NONE}.
+     */
+    public static String status()
+    {
+        return status;
+    }
+
+    @VisibleForTesting
+    public static void resetStatus()
+    {
+        status = null;
+    }
+
+    /**
+     * The DSE version of a DSE 6 release, from its build number, or null when it is none of the versions that write SAI
+     * index files. Only called with a release {@link DseDialectVersions#isDse6ReleaseVersion} accepts.
+     */
+    @VisibleForTesting
+    static DseVersion dseVersion(CassandraVersion release)
+    {
+        String build = Integer.toString(release.hotfix);
+        if (build.length() != 3 && build.length() != 4)
+            return null;
+        for (DseVersion version : DseVersion.values())
+        {
+            if (build.startsWith(version.buildPrefix))
+                return version;
+        }
+        return null;
+    }
+
+    /** Runs the check in {@code DSE_6}; does nothing with {@code NONE}. */
+    public static void verifyAtStartup() throws StartupException
+    {
+        if (!DatabaseDescriptor.isDse6CompatibilityMode())
+            return;
+        List<StoredRelease> releases;
+        try
+        {
+            releases = storedReleases(CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory(),
+                                      Nodes.local().get().getReleaseVersion(),
+                                      Nodes.peers().get().collect(Collectors.toList()));
+        }
+        catch (RuntimeException e)
+        {
+            String problem = "the DSE release stored for this node or its saved peers, from which the SAI on-disk version to pin " +
+                             "is chosen, cannot be read (" + e + ')';
+            if (ignored(problem))
+                return;
+            throw new StartupException(StartupException.ERR_WRONG_DISK_STATE, REFUSED + problem + overrideHint(), e);
+        }
+        verify(releases);
+    }
+
+    /**
+     * The DSE 6 releases among the release of {@code nodes/local}, the one of {@code system.local} (when it differs)
+     * and those of the saved peers, in that order; any of them may be null.
+     */
+    @VisibleForTesting
+    static List<StoredRelease> storedReleases(CassandraVersion nodesLocal, CassandraVersion systemLocal, List<? extends IPeerInfo> peers)
+    {
+        List<StoredRelease> releases = new ArrayList<>();
+        addIfDse6(releases, "this node (nodes/local)", nodesLocal);
+        if (!Objects.equals(systemLocal, nodesLocal))
+            addIfDse6(releases, "this node (system.local)", systemLocal);
+        for (IPeerInfo peer : peers)
+        {
+            InetAddressAndPort address = peer.getPeerAddressAndPort();
+            addIfDse6(releases, "peer " + (address == null ? "(no address)" : address.getHostAddressAndPort()), peer.getReleaseVersion());
+        }
+        return releases;
+    }
+
+    private static void addIfDse6(List<StoredRelease> releases, String holder, CassandraVersion release)
+    {
+        if (DseDialectVersions.isDse6ReleaseVersion(release))
+            releases.add(new StoredRelease(holder, release));
+    }
+
+    /**
+     * Checks the SAI version property against {@code releases}, the DSE 6 releases stored for this node and its saved
+     * peers: logs and records the pinned version, or throws the refusal, or logs a warning when the override is set.
+     */
+    @VisibleForTesting
+    static void verify(List<StoredRelease> releases) throws StartupException
+    {
+        Map<DseVersion, List<StoredRelease>> byVersion = new EnumMap<>(DseVersion.class);
+        List<StoredRelease> otherDse6 = new ArrayList<>();
+        for (StoredRelease stored : releases)
+        {
+            DseVersion version = dseVersion(stored.release);
+            if (version == null)
+                otherDse6.add(stored);
+            else
+                byVersion.computeIfAbsent(version, v -> new ArrayList<>()).add(stored);
+        }
+
+        String key = SAI_CURRENT_VERSION.getKey();
+        String pinned = SAI_CURRENT_VERSION.isPresent() ? SAI_CURRENT_VERSION.getString() : null;
+        String unpinnedDefault = SAI_CURRENT_VERSION.getDefaultValue();
+
+        if (byVersion.size() + (otherDse6.isEmpty() ? 0 : 1) > 1)
+        {
+            List<String> groups = new ArrayList<>();
+            for (Map.Entry<DseVersion, List<StoredRelease>> e : byVersion.entrySet())
+                groups.add(e.getKey().displayName + ": " + join(e.getValue()));
+            if (!otherDse6.isEmpty())
+                groups.add("other DSE 6 releases: " + join(otherDse6));
+            String problem = "the DSE releases stored for this node and its saved peers are not all of one DSE version (" +
+                             String.join("; ", groups) + "), so the SAI on-disk version to pin cannot be chosen";
+            if (ignored(problem))
+                return;
+            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                       REFUSED + problem + ". The upgrade requires one DSE release across the cluster: complete " +
+                                       "the DSE upgrade (or its rollback) on every node first, then set -D" + key + " to the " +
+                                       "version of that release (aa for DSE 6.8, ca for DSE 6.9) in " + WHERE + "; " + WHY +
+                                       overrideHint());
+        }
+
+        if (byVersion.size() == 1)
+        {
+            Map.Entry<DseVersion, List<StoredRelease>> only = byVersion.entrySet().iterator().next();
+            DseVersion version = only.getKey();
+            String derivation = version.displayName + " (release stored for " + join(only.getValue()) + ')';
+            String expected = version.saiVersion;
+            if (expected.equals(pinned))
+            {
+                pass(expected, "derived from " + derivation);
+                return;
+            }
+            String problem = pinned == null
+                             ? "the SAI on-disk version is not pinned (" + key + " is not set, so this node writes version " +
+                               unpinnedDefault + ") but the cluster ran " + derivation + ", which writes SAI version " + expected
+                             : key + " is " + pinned + " but the cluster ran " + derivation + ", which writes SAI version " + expected;
+            if (ignored(problem))
+                return;
+            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                       REFUSED + problem + ". " + (pinned == null ? "Add" : "Set") + " -D" + key + '=' + expected +
+                                       (pinned == null ? " to " : " in ") + WHERE + " and restart; " + WHY + overrideHint());
+        }
+
+        String undetermined = otherDse6.isEmpty()
+                              ? "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers"
+                              : "the DSE 6 releases stored, " + join(otherDse6) + ", are not of DSE 6.8 or 6.9";
+        if (DseVersion.DSE_6_8.saiVersion.equals(pinned) || DseVersion.DSE_6_9.saiVersion.equals(pinned))
+        {
+            pass(pinned, "set explicitly; the DSE release the cluster ran cannot be determined: " + undetermined);
+            return;
+        }
+        String problem = (pinned == null
+                          ? "the SAI on-disk version is not pinned (" + key + " is not set, so this node writes version " + unpinnedDefault + ')'
+                          : key + " is " + pinned + " but only aa (DSE 6.8) or ca (DSE 6.9) can be pinned") +
+                         " and the DSE release the cluster ran cannot be determined (" + undetermined + ')';
+        if (ignored(problem))
+            return;
+        throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                   REFUSED + problem + ". " + (pinned == null ? "Add" : "Set") + " -D" + key + "=aa for DSE 6.8 or -D" +
+                                   key + "=ca for DSE 6.9" + (pinned == null ? " to " : " in ") + WHERE + ", matching the DSE " +
+                                   "release of the cluster, and restart; " + WHY + overrideHint());
+    }
+
+    private static void pass(String pinned, String source)
+    {
+        logger.info("DSE 6 compatibility mode: SAI on-disk version pinned to {} ({}), {}", pinned, SAI_CURRENT_VERSION.getKey(), source);
+        status = pinned + " (" + source + ')';
+        // the override is reported on every start, also when it changes nothing
+        if (INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getBoolean())
+            logger.warn("{}=true is set: a missing or wrong SAI on-disk version pin would not refuse the start of this node",
+                        INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey());
+    }
+
+    /**
+     * True, after a warning, when the override is set: the start goes on although {@code problem} would refuse it.
+     */
+    private static boolean ignored(String problem)
+    {
+        if (!INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getBoolean())
+            return false;
+        String written = SAI_CURRENT_VERSION.getString();
+        logger.warn("The SAI on-disk version pin is not enforced ({}=true): {}; this node writes SAI version {}, and a node rolled " +
+                    "back to DSE ignores the index files of a version it does not know and rebuilds those indexes at startup",
+                    INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey(), problem, written);
+        status = "not enforced (" + INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey() + "=true), this node writes SAI version " +
+                 written + ": " + problem;
+        return true;
+    }
+
+    private static String overrideHint()
+    {
+        return "; -D" + INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey() + "=true starts the node without this check, " +
+               "for a node that will not be rolled back to DSE";
+    }
+
+    private static String join(List<StoredRelease> releases)
+    {
+        return releases.stream().map(StoredRelease::toString).collect(Collectors.joining(", "));
+    }
+}
