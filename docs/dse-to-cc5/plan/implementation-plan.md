@@ -385,7 +385,9 @@ CONFIRMED or PLAUSIBLE there are used; each carries its answer id. Open points a
   must already know the peer is DSE. Source of that knowledge: gossip `NET_VERSION ≥ 256` mapped to 11
   in `updateNetVersion` (compat mode), or the inbound handshake. HCD 1.2's `≥ 256` reply branch is kept
   only if `Q19.01` shows a case where DSE does reply with its own version.
-* WP2 inbound: try "answer 11 at once" instead of HCD 1.2's 10-then-11 dance (`Q19.02`).
+* WP2 inbound: try "answer 11 at once" instead of HCD 1.2's 10-then-11 dance (`Q19.02`). *Lab, 2026-09-28:*
+  DSE gives up the socket after our 11 and reconnects at 11 on a new one; no msg3 on the first socket
+  (`collect/answers/captures/lab-6865-flagged-255/`).
 * WP2: legacy LZ4 frame decoder for pre-4.0 peers exists on HCD 1.2 (`FrameDecoderLegacyLZ4`); port it.
 * WP5: value of `NET_VERSION` we publish is the last open gossip decision (`compat-mode-design.md` §7).
 * WP6: DSE's repeated "incompatible peer" schema logging during the whole mixed period must be

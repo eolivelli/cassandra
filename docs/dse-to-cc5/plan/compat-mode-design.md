@@ -140,6 +140,9 @@ current messaging layer; the removal ticket is filed at M8 with the list of guar
 * **Inbound reply to the DSE-flagged first message.** HCD 1.2 answers 10 and relies on a doomed
   connection plus two reconnects. Target for CC5: answer 11 directly and set up the pipeline at 11
   after msg3, if `Q19.02` confirms DSE sends msg3 at 11 on the same socket. Otherwise replicate HCD 1.2.
+  *Lab, 2026-09-28:* DSE 6.8.65 does not send msg3 on that socket; it closes it and reconnects at 11 about
+  120 ms later (`collect/answers/captures/lab-6865-flagged-255/`). Answering 11 stays right (the reconnection
+  at 11 succeeds); the abandoned socket is closed quietly in `DSE_6` (stage 6, `609884ac9d`).
 * **`RELEASE_VERSION`** published to pre-4.0 peers stays `5.0.7.0` (sha suffix stripped, HCD-241).
 * **Port states**: DSE never uses gossip port states to choose our port (A12 Q12.06); HCD-241's
   translation still writes numeric ports at 15/17 to keep DSE's parser happy (A14 Q14.02).

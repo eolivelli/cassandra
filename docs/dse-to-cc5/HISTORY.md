@@ -629,3 +629,10 @@ are in `collect/answers/captures/lab-6865-reconnect-at-12/`. The 2026-09-27 lab 
 M1 checks: after DSE's flagged `0xFF` first message DSE also reconnects, and that timeout is still an ERROR
 (follow-up). Open in stage 8: evidence that a peer is DSE based on a request at 12 is unreachable per the lab.
 
+**Second follow-up, same day.** DSE's own flagged first message (version 255) is treated the same way by DSE: it
+closes the socket after our 11 and reconnects at 11 (A19 Q19.02 was wrong). The upstream handler never cancels its
+handshake timeout on close, so the upgraded node still logged a late ERROR. In `DSE_6` both cases are now quiet and a
+close cancels the timeout (`609884ac9d`, umbrella `2e44f72aea`); on the lab a DSE restart leaves no ERROR on any node.
+The same restarts reproduced the lost-ECHO problem (a restarted DSE node stays down on the upgraded node); a stage 8
+follow-up retries the ECHO to DSE peers.
+
