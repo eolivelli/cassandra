@@ -418,6 +418,24 @@ Content:
   the per-node reports and checks cluster-wide consistency (one DSE release, one schema version, every node
   reported, no blocking finding anywhere). The runbook's preflight section explains how to run it on every node and
   collect the reports with the operator's own tooling; the lab has a playbook that fans it out for tests.
+* **Detection rules (collector, A36, reviewed in `collect/REVIEW-ROUND3.md`):**
+
+  | Feature | Where the tool looks | Result |
+  |---|---|---|
+  | Workloads | `nodes/local` `workloads`/`graph`/`workload`; every peer in `nodes/peers` | Search, Analytics or Graph on any node blocks |
+  | DSE Search | `system_schema.indexes` class `com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex`; keyspace `solr_admin`; `solr.data/` | blocks |
+  | DSE Graph | `system_schema.keyspaces.graph_engine` not null (`Core`, `Classic`) | blocks |
+  | Analytics, DSEFS | keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive` | data in them blocks; empty ones warn (drop before the upgrade) |
+  | Advanced Replication | keyspace `dse_advrep` with rows in `advrep_*_config`; `advanced_replication_options.enabled` | blocks |
+  | Tiered storage, other DSE classes | any compaction/compression/index class in `system_schema` that HCD 2.0 cannot load (e.g. `org.apache.cassandra.db.compaction.TieredCompactionStrategy`); `tiered_storage_options` | blocks |
+  | Authentication | `com.datastax.bdp.*` in `authenticator`/`authorizer`/`role_manager` with `ldap` or `kerberos` schemes or `role_management_options.mode: ldap` in `dse.yaml` | blocks; internal scheme only = configuration change, warns |
+  | Access controls | `role_permissions` `restricted`, `rows/…` resources, table extension `DSE_RLACA`, `allow_row_level_security` | blocks (`SECURITY.md` §1) |
+  | JavaScript UDFs | `system_schema.functions.language` = `JavaScript` (case-insensitive) | blocks |
+  | TDE | `compression` class `Encryptor` | blocks (decision 3i) |
+  | Release, identity | `nodes/local` `dse_version`, `release_version`; `<dse home>/ds_version.txt`; `cluster_name`, `cassandra-rackdc.properties` | reported; not 6.8/6.9 blocks |
+  | NodeSync | `cassandra.yaml` `nodesync.enabled` | warns unless `false` |
+  | Continuous paging | no trace on disk | runbook item (driver settings) |
+
 * Tests: unit tests on the DSE fixtures (stage 0, `sstables/dse-6.8.65-mv`, the 6.9.26 files), a fixture per blocking
   finding, lab run on the 6.8.65 cluster (then 6.9.26 by the collector) with a deliberately forbidden feature added
   and removed.

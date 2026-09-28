@@ -51,3 +51,19 @@ when the unit file lives in `/etc/systemd/system`), removed only by the rollback
 | Q35.02 DSE 6.9 schedules a schema pull per gossip event for a peer with another schema version (`PullRequestScheduler`, no de-duplication, 60 s delay, `-Dcassandra.migration_delay_in_ms`), DEBUG only; 6.8 kept one pending pull per peer | ACCEPTED | Harmless per pull (answered empty), but the volume grows with (DSE nodes × upgraded nodes): runbook line; stage 11 measures it on the lab and the preflight/runbook sizing notes it. Publishing DSE's schema version from upgraded nodes would stop the pulls but also open DSE's hint delivery and schema agreement to us: not pursued without a separate decision. |
 | Q35.03 HINT is an `AckedRequest` in DSE at every dialect: DSE answers a HINT from an OSS peer with `REQUEST_RESPONSE` (verb 4, empty payload) and waits for an ack when it sends one | **ACCEPTED, A03 WRONG** | Stage 7 follow-up: hints this software sends to a DSE node must wait for DSE's acknowledgement (a hint DSE drops is not acknowledged and must stay in the hints file), instead of counting as delivered when sent; check first whether the schema-version gate lets them flow at all, then verify in the lab. |
 
+## A36 — on-disk detection for the preflight tool (received 2026-09-28)
+
+**Verdict: ACCEPTED as the detection spec of stage 12b**, with one contradiction to settle.
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q36.01 workloads in `nodes/local` (`workloads` set, `graph`, legacy `workload`) and per peer in `nodes/peers`; startup flags leave no other file trace | ACCEPTED | One node's `nodes/peers` gives every node's workload: the aggregate can cross-check. |
+| Q36.02 Search: `system_schema.indexes` custom index `com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex` (every node), `solr_admin` keyspace, `solr.data/` directories (Search nodes only) | ACCEPTED | |
+| Q36.03 Graph: non-null `system_schema.keyspaces.graph_engine` (`Core`, `Classic`); no graph system keyspace | ACCEPTED | |
+| Q36.04 Analytics/DSEFS keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`; `dse.yaml` `dsefs_options`, `spark_*` | ACCEPTED, WITH A NUANCE | `dse_analytics` can exist without real use: the tool blocks on non-empty data in these keyspaces and warns on empty ones (they must be dropped before the upgrade, the runbook says how). |
+| Q36.05 Advanced Replication: `dse_advrep` keyspace, rows in its `advrep_*_config` tables, `advanced_replication_options.enabled`; tiered storage: `compaction['class'] = org.apache.cassandra.db.compaction.TieredCompactionStrategy`, `tiered_storage_options` | ACCEPTED | Generalised in the tool: any compaction, compression or index class in `system_schema` that HCD 2.0 cannot load blocks. |
+| Q36.06 `cassandra.yaml` `authenticator`/`authorizer`/`role_manager` with `com.datastax.bdp.*`; `dse.yaml` schemes `ldap`/`kerberos`, `role_management_options.mode: ldap`, `allow_row_level_security` | ACCEPTED | `DseAuthenticator` with only the internal scheme maps to `PasswordAuthenticator` (a configuration change, not a blocker). |
+| Q36.06 proxy grants stored "as a bit mask" in `role_permissions.permissions` | **CONTRADICTS A21** (DSE stores permission names as text, e.g. `PROXY.LOGIN`, which stage 4 already parses) | Our stage 4 code and the lab rows are text; to confirm in the next round. The tool reads the names. |
+| Q36.07 JavaScript UDFs: `system_schema.functions.language = 'JavaScript'`; continuous paging leaves no trace on disk; `insights_options`; no other `com.datastax.bdp.*` class in `system_schema` | ACCEPTED | Compare `language` case-insensitively; continuous paging stays a runbook item (driver settings), not a tool check. |
+| Q36.08 release in `nodes/local` (`dse_version`, `release_version`) and `<dse home>/ds_version.txt`; identity from `cassandra.yaml` `cluster_name` + `cassandra-rackdc.properties`, or `nodes/local` | ACCEPTED | |
+

@@ -689,3 +689,8 @@ on the upgraded node. The collector corrected an early answer: DSE acknowledges 
 sends to DSE nodes must wait for that acknowledgement (stage 7 follow-up). DSE 6.9 asks upgraded nodes for their
 schema at every gossip event, which the runbook now sizes.
 
+**A36, same evening.** The collector described how each forbidden DSE feature shows on disk (workloads in
+`nodes/local` and `nodes/peers`, the Search index class, `graph_engine`, the Analytics/DSEFS/Advanced Replication
+keyspaces, DSE auth settings, JavaScript UDFs, the release files). It is now the detection table of the preflight
+tool (stage 12b). One contradiction with an earlier answer (how proxy grants are stored) is left to confirm.
+
