@@ -67,6 +67,11 @@ Startup checks (WP8):
    `-Dcassandra.internode_compatibility_mode.ignore_dse_peers=true` for the case where dead DSE
    peers were never removed.
 4. `DSE_6` set and no DSE peer known → start normally, `WARN` "no DSE peers found, mode can be dropped".
+5. `DSE_6` set and the SAI on-disk version not pinned to the cluster's DSE release (`-Dcassandra.sai.latest.version`,
+   `aa` for 6.8, `ca` for 6.9, derived from the `4.0.0.<build>` releases in `nodes/local` and the saved peers;
+   `aa` or `ca` required when no release is stored), a custom `cassandra.sai.version.selector.class`, or stored
+   releases of more than one DSE version → refuse (owner decision 2026-09-28, stage 9 `Dse6SaiVersionPin`).
+   Override: `-Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true`, `WARN` on every start.
 
 Runtime: `nodetool compatstatus` prints the mode, storage mode, per-peer messaging version and
 product guess (DSE/CC5/unknown), the schema version we publish and the one we compute natively,

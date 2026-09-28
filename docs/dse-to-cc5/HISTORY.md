@@ -656,3 +656,14 @@ node's DSE release. `RUNBOOK.md` was started as the draft of the stage 12 runboo
 and the runbook items found so far. Q34 gained the SAI checks for 6.9.26 (`ca`), and a briefing for the collector
 (`collect/round2/BRIEFING-2026-09-28.md`) summarises the project and orders the pending work: Q34, Q34.10, Q33, Q32.
 
+## 2026-09-28 — The SAI version pin is enforced at startup
+
+**What happened.** Owner decision: fail fast. In `DSE_6` a node now refuses to start unless the SAI on-disk version is
+pinned to the version of the cluster's DSE release (6.8 → `aa`, 6.9 → `ca`), derived from the releases stored in
+`nodes/local` and the saved peers; with no release stored, `aa` or `ca` must be set explicitly. A custom SAI version
+selector and mixed DSE versions are refused; an override warns on every start; `compatstatus` shows the pin (stage 9,
+`1503763276`..`b8fc83ec78`, umbrella `2d6a26e3f4`). On the lab (6.8.65) the node started with the pin and logged
+where `aa` came from; without the pin the start was refused with the line to add. The status summary for management
+was written the same day (demo today on one node, a whole-cluster demo in about two weeks, four to six weeks to done);
+TDE tables are out of scope until the known TDE bugs of `main-5.0` are fixed.
+

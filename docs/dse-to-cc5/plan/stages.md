@@ -117,7 +117,8 @@ Content (`service/StartupChecks.java`, new `StartupCheckType` entries):
   which runs only after `compatstatus` reports no peer at version 11 on any node. The message
   names the marker and the flag; override property
   `cassandra.internode_compatibility_mode.ignore_dse_peers` for a lost marker. No release-version
-  heuristics (decision 2026-09-25).
+  heuristics (decision 2026-09-25). *Scoped exception (2026-09-28):* the SAI version pin check (stage 9) reads the
+  stored `4.0.0.<build>` releases only to choose which SAI version must be pinned, never to decide the mode.
 * With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped".
 
 Tests: unit tests per check with temporary directories and a stubbed `Nodes`/peers table.
@@ -496,8 +497,14 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   (`RUNBOOK.md` §2): every upgraded node runs with `-Dcassandra.sai.latest.version=aa` (DSE 6.8) or `ca` (DSE 6.9)
   until the flag drop. Lab 6.8.65 2026-09-28: with the pin DSE reads the index files an upgraded node wrote, after a
   rollback, without rebuilding; without it DSE ignores the `SAI+ec+` files and rebuilds the index of each such
-  sstable at startup. Lab `upgrade-node.yml` pins it from the node's `dse -v`. Open: whether `DSE_6` should refuse
-  to start without the pin (fail fast), and `ca` on 6.9.26 (Q34).
+  sstable at startup. Lab `upgrade-node.yml` pins it from the node's `dse -v`. **Enforced (owner decision
+  2026-09-28, fail fast):** stage 9 `1503763276`..`b8fc83ec78` (`service/Dse6SaiVersionPin`, umbrella `2d6a26e3f4`):
+  in `DSE_6` the node refuses to start unless the pin matches the DSE release stored in `nodes/local` and the saved
+  peers (builds 68x/68xx → `aa`, 69x/69xx → `ca`), or, with no release stored, is `aa` or `ca`; a custom SAI version
+  selector and stored releases of more than one DSE version (a known one next to an unknown DSE 6 release included)
+  are refused; override `ignore_sai_version_pin` warns on every start; `compatstatus` line `SAI version pinned`.
+  Lab 6.8.65: with the pin, INFO `SAI on-disk version pinned to aa ... derived from DSE 6.8 (...)`; without it the
+  start is refused with the message naming `-Dcassandra.sai.latest.version=aa`. Open: `ca` on 6.9.26 (Q34).
 * **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
   `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
   records; DSE must deliver its hints before a node is switched (preflight gate, stage 11).

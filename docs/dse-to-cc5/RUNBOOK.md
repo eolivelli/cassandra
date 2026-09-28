@@ -67,6 +67,21 @@ upgrade.
 3. After the first flush of an SAI-indexed table on that node (`nodetool flush <keyspace> <table>` is fine), the new
    sstable's index files have the DSE name pattern of the table above, not `SAI+ec+`.
 
+**Enforced.** In `internode_compatibility_mode: DSE_6` the node refuses to start when the pin is missing, differs
+from the version of the DSE release stored in its `nodes/local` and saved peers, or (no release stored) is anything
+other than `aa` or `ca`. It also refuses when `cassandra.sai.version.selector.class` is set, or when the stored
+releases belong to more than one DSE version. Every refusal starts with `internode_compatibility_mode DSE_6 refused:`
+and names the line to add, for example:
+```
+internode_compatibility_mode DSE_6 refused: the SAI on-disk version is not pinned (cassandra.sai.latest.version is not set, so this node writes version ec) but the cluster ran DSE 6.8 (4.0.0.6865 of this node in nodes/local, ...), which writes SAI version aa. Add -Dcassandra.sai.latest.version=aa to conf/jvm-server.options (or JVM_EXTRA_OPTS) and restart; ...
+```
+When the check passes, `system.log` shows `DSE 6 compatibility mode: SAI on-disk version pinned to aa
+(cassandra.sai.latest.version), derived from DSE 6.8 (...)` and `nodetool compatstatus` shows the line
+`SAI version pinned : aa, derived from DSE 6.8 (...)`. `-Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true`
+lets a node start despite the check, with a warning at every start; use it for one start only (for example a peer
+row that still holds the release of a node since upgraded and down since, after checking the pin by hand) and remove
+it afterwards.
+
 **How long.** Keep the pin on every upgraded node until the flag drop: after that no node goes back to DSE. Remove
 the line during the flag-drop rolling restart (or later, with any rolling restart). Index files written with the pin
 stay readable; new files are written in the default format from then on. No index rebuild is needed.
