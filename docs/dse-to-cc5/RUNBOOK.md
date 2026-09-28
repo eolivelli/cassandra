@@ -108,9 +108,16 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside.
 2. DSE's hints for other nodes delivered (no `*-v*.hints` file left in the hints directory), then `nodetool drain`
    and stop DSE.
-3. Disable and mask the DSE service on this node (`systemctl disable dse && systemctl mask dse`): DSE must never
-   start on a node that runs HCD 2.0 (it refuses HCD 2.0's commit log, `Unsupported commit log version 7`, and two
-   processes would share the data directories). Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
+3. Make sure DSE cannot start on this node again: `systemctl disable dse`, then create
+   `/etc/systemd/system/dse.service.d/hcd-upgraded.conf` containing
+   ```
+   [Unit]
+   RefuseManualStart=yes
+   ```
+   and run `systemctl daemon-reload`; `systemctl start dse` must now answer `Operation refused`. DSE must never
+   start on a node that runs HCD 2.0: it refuses HCD 2.0's commit log (`Unsupported commit log version 7`) and the
+   two processes would share the data directories. (`systemctl mask dse` fails when the unit file lives in
+   `/etc/systemd/system`, as with tarball installs; the drop-in works for any install.) Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
    format with numeric sstable generations, the node's data, commit log, hints and metadata directories; add the
    SAI pin (section 2).
 4. Start it. Expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
@@ -146,7 +153,8 @@ compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log
 `*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
 `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`,
 `dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's
-configuration unmask and enable the DSE service (`systemctl unmask dse && systemctl enable dse`) and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
+configuration remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse`
+and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
 as dead). SAI: nothing to do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run
 are lost: drain first.
 

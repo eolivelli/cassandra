@@ -729,8 +729,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   Follow-ups: stage 9 refuses on the RLAC key `DSE_RLACA` only (A33 Q33.02, decision 3d); the 6.9.26 commit log and
   hints fixtures go into the stage 0/10 tests (A32); A33 Q33.03 contradicts A03 on HINT acknowledgements (Q35.03, then
   lab, then stage 7 if needed); DSE 6.9.26 completes its flagged handshake on the same socket (stage 8's
-  identification path is used with 6.9); runbook: `nodesync: enabled: false` in DSE's `cassandra.yaml` (Q34.10), mask
-  the DSE service after the upgrade (DSE refuses HCD 2.0's commit log), expected schema-pull volume from DSE 6.9.
+  identification path is used with 6.9); runbook: `nodesync: enabled: false` in DSE's `cassandra.yaml` (Q34.10), refuse
+  manual DSE starts after the upgrade with a systemd drop-in (DSE refuses HCD 2.0's commit log; lab `5791e16`), expected schema-pull volume from DSE 6.9.
 * **Owner requirements to close the initiative (2026-09-28):** the runbook (stage 12, detailed manual procedures,
   draft in `RUNBOOK.md`) and the preflight inspection tool for every DSE node (stage 12b), which fails when a
   forbidden feature is present on disk.
