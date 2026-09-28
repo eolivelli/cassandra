@@ -33,7 +33,7 @@ and refuses to start otherwise.
 | Schema | 5.0 digest, push/pull to same-version peers | DSE-compatible digest published; pulls answered with filtered mutations; no pushes to DSE peers; DDL refused locally (WP6) |
 | Storage | `storage_compatibility_mode` as configured | must be `HCD_1`; bti `cc` (or `bb`, see WP7); no `upgradesstables` |
 | Operations | all | bootstrap/replace/decommission/removenode/rebuild/repair/import refused with `DSE_6` in the message |
-| Unknown custom index classes | startup failure unless property set | DSE index classes → no-op index automatically, logged |
+| Unknown custom index classes | startup failure unless property set | DSE index classes → no-op index automatically, logged; DSE Search classes (`com.datastax.bdp.search.solr.*`) refuse the start (decision 3j) |
 | Native protocol | v3–v5 | unchanged; DSE_V1/V2 still rejected (drivers must pin v4) |
 | Logging | – | one `WARN` at startup and every 10 minutes: "running in DSE_6 compatibility mode, N DSE peers: …" |
 
