@@ -105,7 +105,7 @@ public class Dse6SaiVersionPinTest
 
     private static StoredRelease release(String holder, String release)
     {
-        return new StoredRelease(holder, new CassandraVersion(release));
+        return new StoredRelease(holder, new CassandraVersion(release), holder.equals(NODES_LOCAL));
     }
 
     private static List<StoredRelease> releases(StoredRelease... releases)
@@ -135,6 +135,9 @@ public class Dse6SaiVersionPinTest
         Logger logger = (Logger) LoggerFactory.getLogger(Dse6SaiVersionPin.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
+        // whatever the test logging configuration lets through, every level is captured here
+        Level levelBefore = logger.getLevel();
+        logger.setLevel(Level.TRACE);
         logger.addAppender(appender);
         try
         {
@@ -143,6 +146,7 @@ public class Dse6SaiVersionPinTest
         finally
         {
             logger.detachAppender(appender);
+            logger.setLevel(levelBefore);
         }
         return appender.list.stream()
                             .filter(e -> e.getLevel().isGreaterOrEqual(level))
@@ -190,8 +194,8 @@ public class Dse6SaiVersionPinTest
         assertThat(logged).containsExactly("DSE 6 compatibility mode: SAI on-disk version pinned to aa (cassandra.sai.latest.version), " +
                                            "derived from DSE 6.8 (" + DSE_68 + " of this node in nodes/local, " + DSE_68 +
                                            " of peer 127.0.0.2:7000)");
-        assertThat(Dse6SaiVersionPin.status()).isEqualTo("aa (derived from DSE 6.8 (" + DSE_68 + " of this node in nodes/local, " +
-                                                         DSE_68 + " of peer 127.0.0.2:7000))");
+        assertThat(Dse6SaiVersionPin.status()).isEqualTo("aa, derived from DSE 6.8 (" + DSE_68 + " of this node in nodes/local, " +
+                                                         DSE_68 + " of peer 127.0.0.2:7000)");
     }
 
     @Test
@@ -199,7 +203,7 @@ public class Dse6SaiVersionPinTest
     {
         List<String> logged = logsOf(Level.INFO, () -> Dse6SaiVersionPin.verify(releases(release("peer 127.0.0.2:7000", DSE_69)), pinned("ca")));
         assertThat(logged).singleElement().asString().startsWith("DSE 6 compatibility mode: SAI on-disk version pinned to ca");
-        assertThat(Dse6SaiVersionPin.status()).isEqualTo("ca (derived from DSE 6.9 (" + DSE_69 + " of peer 127.0.0.2:7000))");
+        assertThat(Dse6SaiVersionPin.status()).isEqualTo("ca, derived from DSE 6.9 (" + DSE_69 + " of peer 127.0.0.2:7000)");
     }
 
     @Test
@@ -275,6 +279,21 @@ public class Dse6SaiVersionPinTest
     }
 
     @Test
+    public void customVersionSelectorIsRefusedFirst()
+    {
+        // the selector is refused before any rule on the releases or on the pin could be
+        Settings selector = new Settings(null, DEFAULT, "com.example.Selector", false);
+        for (List<StoredRelease> releases : List.of(releases(release(NODES_LOCAL, DSE_68), release("peer 127.0.0.2:7000", DSE_69)),
+                                                    releases(release(NODES_LOCAL, DSE_68)),
+                                                    releases()))
+        {
+            assertThatThrownBy(() -> Dse6SaiVersionPin.verify(releases, selector))
+            .isInstanceOf(StartupException.class)
+            .hasMessageStartingWith(Dse6SaiVersionPin.REFUSED + SAI_VERSION_SELECTOR_CLASS.getKey() + " is com.example.Selector: ");
+        }
+    }
+
+    @Test
     public void disagreeingDseVersionsAreRefused()
     {
         assertThatThrownBy(() -> Dse6SaiVersionPin.verify(releases(release(NODES_LOCAL, DSE_68), release("peer 127.0.0.2:7000", DSE_69)),
@@ -284,7 +303,10 @@ public class Dse6SaiVersionPinTest
                                 "of one DSE version (DSE 6.8: " + DSE_68 + " of this node in nodes/local; DSE 6.9: " + DSE_69 +
                                 " of peer 127.0.0.2:7000), so the SAI on-disk version to pin cannot be chosen. The upgrade requires " +
                                 "one DSE release across the cluster")
-        .hasMessageContaining("A peer row that still holds the release of a node since upgraded, and down since, can cause this");
+        .hasMessageEndingWith("A peer row that still holds the release of a node since upgraded, and down since, can cause this: once " +
+                              "the release of the cluster is checked, set the pin to it, start once with -D" + OVERRIDE_KEY + "=true " +
+                              "(the pin still sets the version written, it is only not checked) and remove that option once the peer " +
+                              "is back and its row is refreshed, so that later starts are checked again");
         // a DSE 6 release of no known SAI version next to a known one is a disagreement too
         assertThatThrownBy(() -> Dse6SaiVersionPin.verify(releases(release(NODES_LOCAL, DSE_68), release("peer 127.0.0.3:7000", "4.0.0.6012")),
                                                           pinned("aa")))
@@ -312,8 +334,8 @@ public class Dse6SaiVersionPinTest
             List<String> logged = logsOf(Level.INFO, () -> Dse6SaiVersionPin.verify(releases(), pinned(value)));
             assertThat(logged).containsExactly("DSE 6 compatibility mode: SAI on-disk version pinned to " + value + " (cassandra.sai.latest.version), " +
                                                "set explicitly; the DSE release the cluster ran cannot be determined: " + NOTHING_STORED);
-            assertThat(Dse6SaiVersionPin.status()).isEqualTo(value + " (set explicitly; the DSE release the cluster ran cannot be determined: " +
-                                                             NOTHING_STORED + ')');
+            assertThat(Dse6SaiVersionPin.status()).isEqualTo(value + ", set explicitly; the DSE release the cluster ran cannot be determined: " +
+                                                             NOTHING_STORED);
         }
         // releases of DSE 6 versions without SAI determine nothing either
         List<String> logged = logsOf(Level.INFO, () -> Dse6SaiVersionPin.verify(releases(release("peer 127.0.0.3:7000", "4.0.0.678")), pinned("aa")));
@@ -360,7 +382,7 @@ public class Dse6SaiVersionPinTest
         warnings = logsOf(Level.WARN, () -> Dse6SaiVersionPin.verify(releases(release(NODES_LOCAL, DSE_68)), overridden("aa")));
         assertThat(warnings).containsExactly(OVERRIDE_KEY + "=true is set: a missing or wrong SAI on-disk version pin would not refuse " +
                                              "the start of this node");
-        assertThat(Dse6SaiVersionPin.status()).isEqualTo("aa (derived from DSE 6.8 (" + DSE_68 + " of this node in nodes/local)); " +
+        assertThat(Dse6SaiVersionPin.status()).isEqualTo("aa, derived from DSE 6.8 (" + DSE_68 + " of this node in nodes/local); " +
                                                          OVERRIDE_KEY + "=true is set");
     }
 
@@ -400,6 +422,25 @@ public class Dse6SaiVersionPinTest
                                                    "stored for this node or its saved peers, from which the SAI on-disk version to pin is " +
                                                    "chosen, cannot be read (");
             assertThat(Dse6SaiVersionPin.status()).startsWith("not enforced (" + OVERRIDE_KEY + "=true), this node writes SAI version aa: ");
+            // the warning carries the failure, with the parse error as its cause
+            Logger logger = (Logger) LoggerFactory.getLogger(Dse6SaiVersionPin.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            try
+            {
+                StartupChecks.checkDse6SaiVersionPin.execute(OPTIONS);
+            }
+            finally
+            {
+                logger.detachAppender(appender);
+            }
+            assertThat(appender.list).singleElement().satisfies(event -> {
+                assertThat(event.getLevel()).isEqualTo(Level.WARN);
+                assertThat(event.getThrowableProxy()).isNotNull();
+                assertThat(event.getThrowableProxy().getMessage()).startsWith("Failed to read the release version from CC4 local metadata ");
+                assertThat(event.getThrowableProxy().getCause()).isNotNull();
+            });
         }
     }
 
@@ -465,7 +506,7 @@ public class Dse6SaiVersionPinTest
         try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "ca").clear(INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN))
         {
             StartupChecks.checkDse6SaiVersionPin.execute(OPTIONS);
-            assertThat(Dse6SaiVersionPin.status()).isEqualTo("ca (derived from DSE 6.9 (" + DSE_69 + " of this node in nodes/local))");
+            assertThat(Dse6SaiVersionPin.status()).isEqualTo("ca, derived from DSE 6.9 (" + DSE_69 + " of this node in nodes/local)");
             assertThat(MessagingService.instance().getDseSaiVersionPin()).isEqualTo(Dse6SaiVersionPin.status());
             // outside DSE_6 the attribute is null, whatever an earlier check recorded
             DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);

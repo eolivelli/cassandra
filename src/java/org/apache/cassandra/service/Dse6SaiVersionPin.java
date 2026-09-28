@@ -43,11 +43,12 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSIO
 /**
  * In {@code internode_compatibility_mode: DSE_6}, refuses to start unless the SAI on-disk version this node writes
  * ({@code cassandra.sai.latest.version}) is pinned to the one the cluster's DSE release writes: {@code aa} for DSE 6.8,
- * {@code ca} for DSE 6.9 (A26). By default this software writes a newer version, whose files DSE ignores: a node
- * rolled back to DSE rebuilds the index of every sstable this node flushed or compacted, whereas with the pin at
- * {@code aa} DSE 6.8.65 read the index files unchanged (lab, 2026-09-28). The DSE 6.9 value comes from DSE's source
- * (A26); a rollback of DSE 6.9.26 with the pin at {@code ca} is still to be run in the lab. The pin is required until
- * the flag drop, after which no node goes back to DSE.
+ * {@code ca} for DSE 6.9 (A26; DSE 6.9.26 writes {@code bb-1-bti-SAI+ca+*.db}, see the captures under
+ * {@code docs/dse-to-cc5/collect/answers/captures/dse-6.9.26-0c77b67/test-sstable}). By default this software writes a
+ * newer version, whose files DSE ignores: a node rolled back to DSE rebuilds the index of every sstable this node
+ * flushed or compacted, whereas with the pin at {@code aa} DSE 6.8.65 read the index files unchanged (lab run of
+ * 2026-09-28). A rollback to DSE 6.9.26 with the pin at {@code ca} is still to be run in the lab. The pin is required
+ * until the flag drop, after which no node goes back to DSE.
  * <p>
  * The DSE release is the {@code 4.0.0.<build>} release ({@link DseDialectVersions#isDse6ReleaseVersion}) stored for
  * this node, in the {@code nodes/local} file DSE wrote (it stays in place in this mode) or in {@code system.local}
@@ -109,16 +110,14 @@ public final class Dse6SaiVersionPin
     {
         final String holder;
         final CassandraVersion release;
+        /** stored for this node itself, not for a peer */
+        final boolean thisNode;
 
-        StoredRelease(String holder, CassandraVersion release)
+        StoredRelease(String holder, CassandraVersion release, boolean thisNode)
         {
             this.holder = holder;
             this.release = release;
-        }
-
-        boolean isThisNode()
-        {
-            return holder.equals(THIS_NODE_IN_NODES_LOCAL) || holder.equals(THIS_NODE_IN_SYSTEM_LOCAL);
+            this.thisNode = thisNode;
         }
 
         @Override
@@ -138,6 +137,7 @@ public final class Dse6SaiVersionPin
         final String unpinnedDefault;
         /** {@code cassandra.sai.version.selector.class}, empty when not set */
         final String selectorClass;
+        /** {@code cassandra.internode_compatibility_mode.ignore_sai_version_pin} */
         final boolean override;
 
         Settings(String pinned, String unpinnedDefault, String selectorClass, boolean override)
@@ -222,7 +222,7 @@ public final class Dse6SaiVersionPin
         {
             String problem = "the DSE release stored for this node or its saved peers, from which the SAI on-disk version to pin " +
                              "is chosen, cannot be read (" + e + ')';
-            if (ignored(problem, settings))
+            if (ignored(problem, settings, e))
                 return;
             throw new StartupException(StartupException.ERR_WRONG_DISK_STATE, REFUSED + problem + overrideHint(), e);
         }
@@ -237,21 +237,21 @@ public final class Dse6SaiVersionPin
     static List<StoredRelease> storedReleases(CassandraVersion nodesLocal, CassandraVersion systemLocal, List<? extends IPeerInfo> peers)
     {
         List<StoredRelease> releases = new ArrayList<>();
-        addIfDse6(releases, THIS_NODE_IN_NODES_LOCAL, nodesLocal);
+        addIfDse6(releases, THIS_NODE_IN_NODES_LOCAL, nodesLocal, true);
         if (!Objects.equals(systemLocal, nodesLocal))
-            addIfDse6(releases, THIS_NODE_IN_SYSTEM_LOCAL, systemLocal);
+            addIfDse6(releases, THIS_NODE_IN_SYSTEM_LOCAL, systemLocal, true);
         for (IPeerInfo peer : peers)
         {
             InetAddressAndPort address = peer.getPeerAddressAndPort();
-            addIfDse6(releases, "peer " + (address == null ? "(no address)" : address.getHostAddressAndPort()), peer.getReleaseVersion());
+            addIfDse6(releases, "peer " + (address == null ? "(no address)" : address.getHostAddressAndPort()), peer.getReleaseVersion(), false);
         }
         return releases;
     }
 
-    private static void addIfDse6(List<StoredRelease> releases, String holder, CassandraVersion release)
+    private static void addIfDse6(List<StoredRelease> releases, String holder, CassandraVersion release, boolean thisNode)
     {
         if (DseDialectVersions.isDse6ReleaseVersion(release))
-            releases.add(new StoredRelease(holder, release));
+            releases.add(new StoredRelease(holder, release, thisNode));
     }
 
     /**
@@ -302,15 +302,17 @@ public final class Dse6SaiVersionPin
                                        "the DSE upgrade (or its rollback) on every node first, then set -D" + key + " to the " +
                                        "version of that release (aa for DSE 6.8, ca for DSE 6.9) in " + WHERE + "; " + WHY +
                                        ". A peer row that still holds the release of a node since upgraded, and down since, " +
-                                       "can cause this: once the release of the cluster is checked, set the pin to it and " +
-                                       "start with the override below" + overrideHint());
+                                       "can cause this: once the release of the cluster is checked, set the pin to it, start " +
+                                       "once with -D" + INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey() + "=true " +
+                                       "(the pin still sets the version written, it is only not checked) and remove that option " +
+                                       "once the peer is back and its row is refreshed, so that later starts are checked again");
         }
 
         if (byVersion.size() == 1)
         {
             Map.Entry<DseVersion, List<StoredRelease>> only = byVersion.entrySet().iterator().next();
             DseVersion version = only.getKey();
-            boolean thisNodeOnly = only.getValue().stream().allMatch(StoredRelease::isThisNode);
+            boolean thisNodeOnly = only.getValue().stream().allMatch(stored -> stored.thisNode);
             String derivation = version.displayName + " (" + join(only.getValue()) + ')';
             String expected = version.saiVersion;
             if (expected.equals(pinned))
@@ -353,7 +355,7 @@ public final class Dse6SaiVersionPin
     private static void pass(String pinned, String source, Settings settings)
     {
         logger.info("DSE 6 compatibility mode: SAI on-disk version pinned to {} ({}), {}", pinned, SAI_CURRENT_VERSION.getKey(), source);
-        String recorded = pinned + " (" + source + ')';
+        String recorded = pinned + ", " + source;
         // the override is reported on every start, also when it changes nothing
         if (settings.override)
         {
@@ -369,11 +371,17 @@ public final class Dse6SaiVersionPin
      */
     private static boolean ignored(String problem, Settings settings)
     {
+        return ignored(problem, settings, null);
+    }
+
+    /** As {@link #ignored(String, Settings)}, logging {@code cause} (when not null) with the warning. */
+    private static boolean ignored(String problem, Settings settings, Throwable cause)
+    {
         if (!settings.override)
             return false;
         logger.warn("The SAI on-disk version pin is not enforced ({}=true): {}; this node writes {}, and a node rolled " +
                     "back to DSE ignores the index files of a version it does not know and rebuilds those indexes at startup",
-                    INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey(), problem, settings.written());
+                    INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey(), problem, settings.written(), cause);
         status = "not enforced (" + INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN.getKey() + "=true), this node writes " +
                  settings.written() + ": " + problem;
         return true;

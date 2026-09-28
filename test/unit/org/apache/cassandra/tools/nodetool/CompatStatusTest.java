@@ -182,8 +182,8 @@ public class CompatStatusTest extends CQLTester
                 StartupChecks.checkDse6SaiVersionPin.execute(new StartupChecksOptions());
             }
             assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
-            .contains("SAI version pinned           : aa (set explicitly; the DSE release the cluster ran cannot be determined: " +
-                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers)\n");
+            .contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
+                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
 
             // in DSE_6 mode a DSE peer is stored at the dialect, by the handshake and by gossip alike
             MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);

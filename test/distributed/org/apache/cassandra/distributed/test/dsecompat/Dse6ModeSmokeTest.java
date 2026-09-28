@@ -101,8 +101,8 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             assertThat(out).contains("Internode compatibility mode : DSE_6");
             assertThat(out).contains("Storage compatibility mode   : HCD_1");
             assertThat(out).contains("SSTable format written       : bti-bb");
-            assertThat(out).contains("SAI version pinned           : aa (set explicitly; the DSE release the cluster ran cannot be determined: " +
-                                     "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers)\n");
+            assertThat(out).contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
+                                     "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
             assertThat(cluster.get(1).logs().grep("DSE 6 compatibility mode: SAI on-disk version pinned to aa \\(cassandra.sai.latest.version\\), " +
                                                   "set explicitly").getResult()).hasSize(1);
             // without the pin the same check refuses the start; it is run inside the instance, since a refused start of an
