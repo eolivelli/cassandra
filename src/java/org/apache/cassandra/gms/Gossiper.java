@@ -72,6 +72,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DsePeers;
@@ -173,6 +174,10 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     /* Inflight echo requests. */
     private final Map<InetAddressAndPort, EndpointState> inflightEcho = new ConcurrentHashMap<>();
 
+    /* DSE 6 compatibility mode: the echo requests of inflightEcho, so that one a DSE node leaves unanswered, or refuses, is sent again. */
+    @VisibleForTesting
+    final DseEchoRetries dseEchoRetries = new DseEchoRetries();
+
     /* unreachable member set */
     private final Map<InetAddressAndPort, Long> unreachableEndpoints = new ConcurrentHashMap<>();
 
@@ -208,6 +213,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         unreachableEndpoints.clear();
         liveEndpoints.clear();
         inflightEcho.clear();
+        dseEchoRetries.clear();
         justRemovedEndpoints.clear();
         expireTimeEndpointMap.clear();
         endpointStateMap.values().forEach(EndpointState::maybeRemoveUpdater);
@@ -779,6 +785,8 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         expireTimeEndpointMap.remove(endpoint);
         IFailureDetector.instance.remove(endpoint);
         DsePeers.forget(endpoint);
+        if (DseCompat.enabled())
+            dseEchoRetries.forget(endpoint);
         quarantineEndpoint(endpoint);
         if (logger.isDebugEnabled())
             logger.debug("evicting {} from gossip", endpoint);
@@ -805,6 +813,8 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         }
 
         inflightEcho.remove(endpoint);
+        if (DseCompat.enabled())
+            dseEchoRetries.forget(endpoint);
         if (disableEndpointRemoval)
             return;
 
@@ -1634,11 +1644,15 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
 
         EndpointState prevState = inflightEcho.put(addr, localState);
         boolean sendEcho = !localState.equals(prevState);
+        // DSE 6 compatibility mode: the echo request a DSE node left unanswered, or refused, is sent again (DseEchoRetries)
+        boolean dse = DseCompat.enabled();
+        if (!sendEcho && dse)
+            sendEcho = dseEchoRetries.isDue(addr, localState);
         if (sendEcho)
         {
             Message<NoPayload> echoMessage = Message.out(ECHO_REQ, noPayload);
             logger.trace("Sending ECHO_REQ to {}", addr);
-            RequestCallback echoHandler = msg ->
+            RequestCallback echoHandler = dse ? dseEchoHandler(addr, localState, echoMessage) : msg ->
             {
                 runInGossipStageBlocking(() -> {
                     EndpointState epState = inflightEcho.remove(addr);
@@ -1652,6 +1666,46 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
             logger.trace("Skipping ECHO_REQ to {} since it is already inflight", addr);
 
         GossiperDiagnostics.markedAlive(this, addr, localState);
+    }
+
+    /**
+     * DSE 6 compatibility mode: records the echo request {@code echoMessage} about to be sent to {@code addr} for
+     * {@code localState} and returns its callback. An answer marks the peer up, as upstream; a failure is recorded, so
+     * that the request can be sent again ({@link DseEchoRetries}). The request asks for a failure response (the
+     * failure-callback flag, as HCD 1.2's echo requests do) only when the peer is identified as a DSE node; to any other
+     * peer it is sent as upstream.
+     */
+    private RequestCallback<NoPayload> dseEchoHandler(InetAddressAndPort addr, EndpointState localState, Message<NoPayload> echoMessage)
+    {
+        int attempt = dseEchoRetries.sending(addr, localState, echoMessage.expiresAtNanos() - echoMessage.createdAtNanos());
+        boolean invokeOnFailure = DsePeers.isDse(addr);
+        return new RequestCallback<NoPayload>()
+        {
+            @Override
+            public void onResponse(Message<NoPayload> msg)
+            {
+                runInGossipStageBlocking(() -> {
+                    EndpointState epState = inflightEcho.remove(addr);
+                    if (epState != null)
+                    {
+                        dseEchoRetries.answered(addr, attempt);
+                        realMarkAlive(addr, epState);
+                    }
+                });
+            }
+
+            @Override
+            public boolean invokeOnFailure()
+            {
+                return invokeOnFailure;
+            }
+
+            @Override
+            public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+            {
+                dseEchoRetries.failed(addr, localState, attempt, failureReason);
+            }
+        };
     }
 
     @VisibleForTesting
@@ -1700,6 +1754,8 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     {
         localState.markDead();
         inflightEcho.remove(addr);
+        if (DseCompat.enabled())
+            dseEchoRetries.forget(addr);
         if (!disableEndpointRemoval)
         {
             liveEndpoints.remove(addr);
