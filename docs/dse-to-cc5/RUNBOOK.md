@@ -10,6 +10,13 @@ Words used below: *DSE node* = a node still running DSE 6.8/6.9; *upgraded node*
 (`main-5.0`) with `internode_compatibility_mode: DSE_6`; *mixed phase* = from the first node upgraded until
 the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop*).
 
+## 0. Known limitations
+
+* **Encrypted (TDE) tables are not supported yet.** The `main-5.0` code line (HCD 2.0) has known open TDE bugs, so
+  the upgrade of a cluster with TDE tables cannot be tested until they are fixed. Until then this procedure applies
+  only to clusters without TDE tables; check on a DSE node that no table uses the `Encryptor` compression class
+  (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`).
+
 ## 1. Before the first node
 
 1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. An upgraded node refuses
