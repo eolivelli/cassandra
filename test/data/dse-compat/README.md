@@ -12,10 +12,11 @@ never by hand, and are read through `org.apache.cassandra.dsecompat.DseFixtures`
 The 6.9.26 fixtures come from three clusters: `nodes/` from a two-node cluster on the loopback
 interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`; collection answer A28),
 `schema/` from a single-node cluster on the loopback interface (127.0.0.1, DC `Cassandra`;
-collection answer A27), while `handshake/` (A31) and `sstables/` (A29) were taken on the three-node
-lab cluster `dse-lab` at 192.168.57.11–13 running 6.9.26. The lab itself (Vagrant and Ansible) is a
-private submodule, `docs/dse-to-cc5/lab`, pinned at `6b2e50b8e2`; everything needed to reproduce the
-fixtures is spelled out below, so the submodule is not needed to read them.
+collection answer A27), while `handshake/` (A31), `sstables/` (A29), `commitlog/` and `hints/`
+(A32) were taken on the three-node lab cluster `dse-lab` at 192.168.57.11–13 running 6.9.26. The
+lab itself (Vagrant and Ansible) is a private submodule, `docs/dse-to-cc5/lab`, pinned at
+`6b2e50b8e2`; everything needed to reproduce the fixtures is spelled out below, so the submodule is
+not needed to read them.
 
 ## `nodes/<version>/`
 
@@ -151,22 +152,48 @@ file: a peer connecting to the restarted node, and the restarted node connecting
 
 One `CommitLog-680-<id>.log.gz`: the active commit log segment (DSE version 680) of the first node,
 gzipped, taken right after it inserted the collection table into keyspace `test_ks_fixture`
-(`SimpleStrategy`, RF 3; type `addr`; table `t` with id `269b3740-b8d4-11f1-acb3-9d12a1a4d70a` on
-6.8.65, the statements above with `test_ks_fixture` for `test_ks`, run at `CONSISTENCY ONE`) while
-the last node was down. The segment also holds earlier mutations of the lab's other keyspaces; a
-replay test creates only `test_ks_fixture.t` with that id and expects the 196 live regular rows
-(`count(*)` 197) and the three deletions. Lab playbook `dse-fetch-commitlog-hints.yml`. Only 6.8.65 so far.
+(`SimpleStrategy`, RF 3; type `addr`; table `t`, the statements above with `test_ks_fixture` for
+`test_ks`, run at `CONSISTENCY ONE`) while the last node was down. The segment also holds earlier
+mutations of the lab's other keyspaces; a replay test creates only `test_ks_fixture.t` with the id
+of the table on the DSE node and expects the 196 live regular rows (`count(*)` 197) and the three
+deletions. Lab playbook `dse-fetch-commitlog-hints.yml`.
+
+* 6.8.65: table id `269b3740-b8d4-11f1-acb3-9d12a1a4d70a`; the segment holds the 200 inserts and the
+  three deletions once.
+* 6.9.26: table id `bd1016f0-bb1d-11f1-afdb-fb0517c9d423` (collection answer A32, with the type
+  `addr (street text, zip int)`; `docs/dse-to-cc5/collect/answers/A32-commitlog-hints-fixtures.md`
+  on the documentation branch `dse-to-cc5`, where both files are also kept under
+  `collect/answers/captures/dse-6.9.26-0c77b67/commitlog-hints/`). The playbook ran twice on that cluster while the segment was
+  active (the keyspace, type and table created by the first run, `IF NOT EXISTS`), so the segment
+  holds the 203 mutations of the collection table twice, the second time with later timestamps;
+  replayed, they leave the same data set.
 
 ## `hints/<version>/`
 
 The hints file the same node wrote for the node that was down during those inserts
-(`<host id>-<timestamp>-v1.hints`, DSE's hints format, 6.8.65: 141 KB), fetched before the peer came
-back and the hints were delivered. Same playbook. Only 6.8.65 so far: the host id
-`ed39c7b2-7f97-4a0a-91fc-71398afe1d12` is the one of peer 192.168.57.13 in `nodes/dse-6.8.65/peers`.
+(`<host id>-<timestamp>-v1.hints`, DSE's hints format). Same playbook.
+
+* 6.8.65: 141 KB, fetched before the peer came back and the hints were delivered; the host id
+  `ed39c7b2-7f97-4a0a-91fc-71398afe1d12` is the one of peer 192.168.57.13 in `nodes/dse-6.8.65/peers`.
+* 6.9.26: host id `ac3923c3-6b54-4752-af03-ff2831b62388`, the lab's third node (not in
+  `nodes/dse-6.9.26/peers`, which comes from another cluster). The cluster was mixed when the
+  playbook ran, twice: nodes 1 and 2 on DSE 6.9.26, node 3 already upgraded to this software
+  (milestone M1) and drained and stopped by the playbook; node 1, which wrote both fixtures, kept
+  the hints of the first run for node 3. The file was 55 037 bytes after the first run and 109 526
+  bytes when fetched after the second: it holds the hints of both runs (twice the 203 hints of the
+  fixture table; A32 describes the growth as a re-delivery after node 3 came back, which the content
+  does not support), and the tests do not pin how many there are.
+
 The header starts with the int `0xFFFFFFFF` (not a Cassandra hints descriptor version), then the
 timestamp (8 bytes) and the host id (16 bytes) of the file name, then the parameters as
-`len = 2`, a crc, `{}`, a crc. The scheme of those crcs is not identified yet: it is neither CRC32
-nor CRC32C over what Cassandra's `HintsDescriptor` covers.
+`len = 2`, a crc, `{}`, a crc. The two crcs are those of Cassandra's `HintsDescriptor`: a CRC32
+over the version, the timestamp, the host id and the length, each long fed as its low then its high
+32 bits (not over the bytes as they lie in the file), then continued over the parameters. The
+records that follow are framed as Cassandra frames its own: the size of the hint, the CRC32 of the
+size, the hint (creation time, gc grace seconds, then the mutation), the CRC32 of the size and the
+hint. Both files hold hints of `test_ks_fixture.t` and of `system_auth.role_permissions` (the
+permissions DSE grants on the new keyspace and table); the 6.8.65 file also holds hints of DSE's
+`system_distributed.nodesync_status`.
 
 ## `gossip/<version>/gossipinfo.txt`
 
