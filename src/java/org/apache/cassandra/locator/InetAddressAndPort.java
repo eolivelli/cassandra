@@ -37,6 +37,7 @@ import com.google.common.net.HostAndPort;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -344,7 +345,15 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
 
         void serialize(byte[] address, int port, DataOutputPlus out, int version) throws IOException
         {
-            assert version >= MessagingService.VERSION_40;
+            if (version < MessagingService.VERSION_40)
+            {
+                if (!DseCompat.enabled())
+                    throw new AssertionError("pre-4.0 serialization version " + version);
+                // the pre-4.0 layout, address only: DSE 6 compatibility mode (handshake and 3.0.14-dialect messages)
+                out.writeByte(address.length);
+                out.write(address);
+                return;
+            }
             out.writeByte(address.length + 2);
             out.write(address);
             out.writeShort(port);
@@ -355,10 +364,16 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
             int size = in.readByte() & 0xFF;
             switch(size)
             {
-                //The original pre-4.0 serialiation of just an address
+                //The original pre-4.0 serialiation of just an address (DSE 6 compatibility mode)
                 case 4:
                 case 16:
-                    throw new AssertionError("pre-4.0 serialization size " + size);
+                {
+                    if (!DseCompat.enabled())
+                        throw new AssertionError("pre-4.0 serialization size " + size);
+                    byte[] bytes = new byte[size];
+                    in.readFully(bytes, 0, bytes.length);
+                    return getByAddress(bytes);
+                }
                 //Address and one port
                 case 6:
                 case 18:
@@ -381,7 +396,14 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
         public InetAddressAndPort extract(ByteBuffer buf, int position) throws IOException
         {
             int size = buf.get(position++) & 0xFF;
-            if (size == 6 || size == 18)
+            if ((size == 4 || size == 16) && DseCompat.enabled())
+            {
+                // pre-4.0 layout, address only (DSE 6 compatibility mode)
+                byte[] bytes = new byte[size];
+                ByteBufferUtil.copyBytes(buf, position, bytes, 0, size);
+                return getByAddress(bytes);
+            }
+            else if (size == 6 || size == 18)
             {
                 byte[] bytes = new byte[size - 2];
                 ByteBufferUtil.copyBytes(buf, position, bytes, 0, size - 2);
@@ -400,11 +422,13 @@ public final class InetAddressAndPort extends InetSocketAddress implements Compa
 
         public long serializedSize(InetSocketAddress from, int version)
         {
-            assert version >= MessagingService.VERSION_40;
+            if (version < MessagingService.VERSION_40 && !DseCompat.enabled())
+                throw new AssertionError("pre-4.0 serialization version " + version);
+            int portBytes = version >= MessagingService.VERSION_40 ? 2 : 0; // pre-4.0 (DSE 6 compatibility mode): address only
             if (from.getAddress() instanceof Inet4Address)
-                return 1 + 4 + 2;
+                return 1 + 4 + portBytes;
             assert from.getAddress() instanceof Inet6Address;
-            return 1 + 16 + 2;
+            return 1 + 16 + portBytes;
         }
     }
 

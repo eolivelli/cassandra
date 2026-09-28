@@ -840,6 +840,17 @@ public class Message<T>
         /**
          * Size of the next message in the stream. Returns -1 if there aren't sufficient bytes read yet to determine size.
          */
+        /**
+         * @param version the messaging version of the connection; below 4.0 the pre-4.0 header layout applies
+         *                (DSE 6 compatibility mode; the pre-4.0 codec is restored by the next stage)
+         */
+        int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit, int version) throws InvalidLegacyProtocolMagic
+        {
+            if (version >= VERSION_40)
+                return inferMessageSize(buf, readerIndex, readerLimit);
+            throw new UnsupportedOperationException("pre-4.0 message decoding (messaging version " + version + ") is not available yet");
+        }
+
         int inferMessageSize(ByteBuffer buf, int readerIndex, int readerLimit)
         {
             int index = readerIndex;
