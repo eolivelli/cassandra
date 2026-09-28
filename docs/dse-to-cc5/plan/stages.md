@@ -642,11 +642,25 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   resend the ECHO to a DSE peer that stays unanswered. Runbook text until then: *if an upgraded node shows a DSE
   node `DN` while the DSE nodes show every node `UN`, restart that DSE node (and disable NodeSync on it again).*
   **Reproduced 2026-09-28** (two of about six DSE restarts; evidence `collect/answers/captures/lab-6865-flagged-255/`
-  §3); stage 8 follow-up in progress.
+  §3). **Fixed in stage 8** (`e5a6bae330`, umbrella `3addb91870`): in `DSE_6` an ECHO to a DSE-identified peer that
+  is refused or unanswered is sent again (one gossip interval after a failure, or after the request timeout), and
+  ECHOs to DSE nodes carry the failure-callback flag as in HCD 1.2. Lab: six DSE restarts, node marked up every time;
+  twice DSE refused the first ECHO while starting and the retry marked it up 1.5 s later (evidence §4). The cause is
+  DSE refusing ECHO during its start. Stage 8 keeps the request-at-12/flagged-255 identification paths, documented
+  as not observed with 6.8.65; DSE peers are identified by gossiped `NET_VERSION`, the probe reply or the saved release.
+  **Runbook text:** *after a DSE node restarts, an upgraded node can show it `DN` for a few seconds after it is
+  NORMAL; `system.log` then shows `answered the echo request sent again ... marking it up` and `is now UP`. A DSE node
+  that stays `DN` on an upgraded node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not
+  expected: collect `debug.log` of both nodes.* **Runbook, NodeSync:** DSE re-enables NodeSync at every start;
+  after any DSE restart disable it again at once (a persistent way is asked in Q34.10).
   **Also found:** on each DSE reconnection, our side logged `ERROR ... Timeout handshaking` 30 s after DSE gave
   up a socket, both for a request at 12 and for DSE's flagged first message (255), which DSE closes at once and
   reopens at 11 (A19 Q19.02 erratum). Fixed in stage 6 (`64a5de273b`, `609884ac9d`): in `DSE_6` those sockets are
   closed quietly and a close cancels the timeout; lab after the fix: `handshake_errors=0`, no ERROR on node 3; DSE turns NodeSync back on at
   every start (runbook: disable it again after any DSE restart); lab `1b255db` adds `m1-prepare.yml`,
   `m1-views-check.yml` and `m1-logs.yml`, and the collector's M1 on 6.9.26 is written as Q34.
-* **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
+* **Found by the stage 8 worker:** `gms/PendingRangeCalculatorServiceTest` fails since stage 4 (`5aeac2757a`): it
+  mocks `Schema` and stubs only `distributedKeyspaces()`, while the service now reads `getNonLocalStrategyKeyspaces()`.
+  Product code correct; stage 4 test fix in progress.
+* **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
+  including the NodeSync question Q34.10) is ready.
