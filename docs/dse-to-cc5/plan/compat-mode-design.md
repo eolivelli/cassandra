@@ -128,6 +128,11 @@ current messaging layer; the removal ticket is filed at M8 with the list of guar
     and their 4.0-style Initiate negotiates up to 110 through min/max, so nothing special is needed on
     the CC5 side. Preferred if `Q19.02/Q19.04` confirm DSE accepts "peer answered lower than my
     target" without a reconnect storm.
+    Chosen (wp2-handshake-design.md §4). The lab (DSE 6.8.65, 2026-09-27,
+    `collect/answers/captures/lab-6865-reconnect-at-12/`) showed that DSE does not accept 11 on the same socket after a
+    request at 12: it gives that socket up and reconnects at 11 once, which succeeds. One extra
+    round trip per DSE reconnection and connection type, plus, if DSE leaves it open, one abandoned
+    socket held until our handshake timeout, is no storm, so the choice stands (wp2-handshake-design.md §2 lab finding and §4).
 * **`updateNetVersion` on CC5 in `DSE_6` mode** maps any peer value ≥ 256 (DSE marker) to 11 before
   storing, so our first outbound Initiate to a DSE node is already the pre-4.0 one at 11 (DSE closes
   a 4.0-style Initiate without answering, A12 Q12.03). `StartupClusterConnectivityChecker` keeps

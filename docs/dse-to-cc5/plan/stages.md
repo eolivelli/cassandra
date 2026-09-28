@@ -278,7 +278,8 @@ Tests:
 * **Lab, milestone M1** (my 6.8.65 cluster first, then the collector's 6.9.26 cluster): build the
   tarball from the stage branch, `upgrade-node.yml -e target=dse-node-3.lab -e lab_compat_mode=DSE_6`,
   expect `UN` on both products for one hour, `capture-handshake.yml` around the CC5 node's restart
-  and a byte comparison of msg1/msg2/msg3 with the design table; `verify.yml` green with the
+  and a byte comparison of msg1/msg2/msg3 with the design table, and the M1 checks of
+  wp2-handshake-design.md §8; `verify.yml` green with the
   mixed cluster (`lab_count_consistency=ONE` from a DSE coordinator and from the CC5 coordinator).
   The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
 Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
