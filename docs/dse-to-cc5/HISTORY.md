@@ -672,3 +672,14 @@ TDE tables are out of scope until the known TDE bugs of `main-5.0` are fixed.
 files on disk plus optional `nodetool`, failing when a forbidden feature is present, with JSON reports that can be
 aggregated across hundreds of nodes. Not started yet.
 
+## 2026-09-28 — Milestone M1 reached on DSE 6.9.26 (collector)
+
+**What happened.** The collector ran M1 on the 6.9.26 cluster with the lab playbooks: the upgraded node served data
+and the materialized view correctly through both products, wrote `SAI+ca+` index files, survived a restart and a
+145-minute soak, and was rolled back; DSE 6.9.26 read the index files it wrote without a rebuild. The soak was
+disturbed by the commit-log fixture playbook running against the same node (a test-procedure accident; a clean
+re-run is asked). The collector also answered the mixed-phase questions (RLAC key `DSE_RLACA`, DSE holds back hints
+for upgraded nodes, digest and paging formats confirmed; a contradiction on HINT acknowledgements to resolve), found
+how to keep NodeSync off across restarts (`nodesync: enabled: false`), and delivered the 6.9.26 commit log and hints
+fixtures. Review: `collect/REVIEW-ROUND3.md`; follow-ups: `collect/round2/Q35-m1-6926-followup.md`.
+

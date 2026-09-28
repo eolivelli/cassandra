@@ -1,0 +1,42 @@
+# Review of A32, A33 and A34 (received 2026-09-28)
+
+Same method and verdict scale as `REVIEW-ROUND1.md` and `REVIEW-ROUND2.md`.
+
+## A34 — M1 on DSE 6.9.26
+
+**Verdict: M1 reached on DSE 6.9.26**, with one caveat on the soak (below). Build `39e06bfe6b` (before the SAI pin
+enforcement; the lab playbook pinned `ca`).
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q34.01–03 sources, cluster, prepare | CONFIRMED | 3 nodes UN, one schema version, NodeSync off, `internode_compression: all`. |
+| Q34.04 upgrade, pin `ca` | CONFIRMED | |
+| Q34.05 data through both products | CONFIRMED | Two schema versions as designed, counts right at ALL through DSE and through the upgraded node. |
+| Q34.06 view checks | CONFIRMED | 12 PASS, 0 failures: the `.v` translation works against DSE 6.9.26 too. |
+| Q34.06b SAI files | CONFIRMED | The upgraded node wrote `SAI+ca+` files only. |
+| Q34.07 restart and logs | CONFIRMED, NEW FACT | `handshake_errors=0` on the DSE nodes, peers at 11. **DSE 6.9.26 completes its flagged handshake on the same socket**: the upgraded node identified both peers by `DSE-flagged first handshake message`, which DSE 6.8.65 never did (it closes that socket and reconnects at 11). No `Seed gossip version is 11` warning on 6.9.26. |
+| Q34.08 soak, 145 min | CONFIRMED WITH A CAVEAT | The Q32 playbook ran during the soak (09:21 and 10:01) against node 3 while it ran HCD 2.0: it drained HCD 2.0 through `nodetool` and tried to start DSE on the same host (refused: `Unsupported commit log version 7`). Node 3's log shows HCD 2.0 restarts at 09:54 and 10:16 and ERRORs (`COMMIT-LOG-ALLOCATOR` exception ×6, `JVM state determined to be unstable` ×5, `Exception encountered during startup` ×5): a test-procedure accident, not a product fault, but the clean part of the soak is 10:16–11:42 (86 min) at most. Q35.01 asks for the details and a clean re-run. The `types_all` count of 301 is the Q34.06b test row (our procedure did not delete it). |
+| Q34.09 rollback | CONFIRMED | DSE started, one schema version, no ERROR after the start, **no SAI rebuild; DSE 6.9.26 read the `ca` files the upgraded node wrote**. |
+| Q34.10 NodeSync off for good | IMPORTANT, ACCEPTED | `nodesync: enabled: false` in `cassandra.yaml` keeps the service off across restarts; `nodetool nodesyncservice disable` is in memory only. Runbook step updated (both: the yaml key for restarts, `nodetool` to avoid a restart). |
+| Requests refused (upgrade) | NEW FACT | 7103 DSE schema pulls answered empty in about 4 hours (6.8.65: 151 in six hours): DSE 6.9.26 retries its pull much more often. Harmless (no merge, no error) but worth a runbook line and a look at the log volume (Q35.02). |
+
+## A33 — mixed-phase behaviour
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q33.01 `RESTRICT`/`AUTHORIZE FOR` only in `role_permissions` (`restricted`, `grantables`); a restriction on any role or parent resource wins | CONFIRMED (matches stage 9's check) | Nothing to change. |
+| Q33.02 RLAC: `dse.yaml` `authorization_options.allow_row_level_security`; the only table extension key is `DSE_RLACA` (value = the tenant column name); search/graph write no extension keys; `rows/<target>/data/<ks>/<table>` resources | IMPORTANT, ACCEPTED | Decision 3d: the extensions check now refuses on `DSE_RLACA` and stops warning on other keys (stage 9 follow-up). The preflight tool also reads `allow_row_level_security`. |
+| Q33.03.1 DSE acks a HINT it accepts (`AckedRequest`, empty payload), no ack when it drops one | **CONTRADICTS A03** ("HINT one-way", basis of stage 7's `HintsSentWithoutAcknowledgement`) | Must be resolved for the OSS dialect specifically (Q35.03) and checked in the lab before stage 7 changes; the mandatory repair after the flag drop covers the risk meanwhile. |
+| Q33.03.2 DSE's dispatcher waits for an ack per hint | PLAUSIBLE | Moot during the mixed phase given .3. |
+| Q33.03.3 DSE dispatches hints only to peers with the same schema version | CONFIRMED (matches the lab: DSE holds back hints for upgraded nodes) | Runbook: hints to upgraded nodes accumulate on DSE nodes; the repair after the flag drop is mandatory (already there). |
+| Q33.04 responses routed by id only; unknown id dropped silently; ECHO/TRUNCATE/SCHEMA responses use verb 23 | ACCEPTED | Routing by id means our response verb id choice cannot break DSE. |
+| Q33.05.1–3, .5 digest `OSS_30`, GROUP BY ordinals, `ColumnFilter` 0x03, paging state | CONFIRMED (match stage 7 and A13) | |
+| Q33.05.4 DSE accepts map-entry range predicates (`MapSliceRestriction`) | NEW FACT, MEDIUM | Our read guard refuses them towards DSE replicas. Kept (safe) until the row-filter serialization at 11 is checked; listed as a mixed-phase limitation. |
+| Q33.06 DSE 6.9 reads `ca`, `ba`, `aa`; 6.8 only `aa` | CONFIRMED (and by A34 Q34.09 and our 6.8.65 lab run) | Matches decision 3h. |
+
+## A32 — 6.9.26 commit log and hints fixtures
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q32.01–02 `CommitLog-680-1790581074756.log.gz`, a `-v1.hints` file, table id `bd1016f0-bb1d-11f1-afdb-fb0517c9d423`, UDT `addr` | ACCEPTED | Stage 0/10 follow-up: add them to `DseFixturesTest` and the replay tests (the two tests skipped until now). The hints file grew between two runs (55 037 → 109 526 bytes): the tests must not assume a row count; the table id and UDT are enough. |
+| Play 3 failure: DSE refuses to start on a node holding HCD 2.0 commit log segments (`Unsupported commit log version 7`) | NEW FACT, IMPORTANT FOR THE RUNBOOK | Confirms that the rollback must remove `CommitLog-7-*` (stage 10 does) and that **DSE must never be started on an upgraded node**: the runbook masks the DSE service after the upgrade (`systemctl mask dse`) and unmasks it only in the rollback. |

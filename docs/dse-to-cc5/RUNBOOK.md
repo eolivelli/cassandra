@@ -28,10 +28,11 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 2. **Materialized views**: run `SELECT * FROM system_schema.hidden_columns;` on a DSE node. Views whose hidden
    columns are only the `.v` kind (regular, required for liveness) are handled. Drop any view with another hidden
    kind before the upgrade and recreate it after the flag drop.
-3. **NodeSync off on every DSE node**: `nodetool nodesyncservice disable`, then `nodetool nodesyncservice status`
-   must say it is not running. DSE turns NodeSync back on at every start: after **any** DSE restart during the mixed
-   phase, disable it again at once. While it runs, DSE closes its own connections to upgraded nodes (`Cannot write
-   message READS.NODESYNC ... to legacy node`). A persistent switch is being confirmed with the DSE source (Q34.10).
+3. **NodeSync off on every DSE node, for good**: add `enabled: false` under the `nodesync:` block of the DSE
+   `cassandra.yaml` (it keeps the service off across restarts; A34 Q34.10), and run `nodetool nodesyncservice
+   disable` so no restart is needed now; `nodetool nodesyncservice status` must say it is not running. Without the
+   yaml key DSE turns NodeSync back on at every start. While it runs, DSE closes its own connections to upgraded
+   nodes (`Cannot write message READS.NODESYNC ... to legacy node`).
 4. **Pin the SAI on-disk version**: decide the value now (section 2). It goes into the configuration of every node
    before its first start on HCD 2.0.
 5. **No topology or schema changes** for the whole mixed phase: no node added, replaced, decommissioned, removed or
@@ -107,7 +108,9 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside.
 2. DSE's hints for other nodes delivered (no `*-v*.hints` file left in the hints directory), then `nodetool drain`
    and stop DSE.
-3. Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
+3. Disable and mask the DSE service on this node (`systemctl disable dse && systemctl mask dse`): DSE must never
+   start on a node that runs HCD 2.0 (it refuses HCD 2.0's commit log, `Unsupported commit log version 7`, and two
+   processes would share the data directories). Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
    format with numeric sstable generations, the node's data, commit log, hints and metadata directories; add the
    SAI pin (section 2).
 4. Start it. Expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
@@ -125,6 +128,14 @@ LOCAL_QUORUM and waits up to `dse_restrictions_check_wait_seconds` (120 s) befor
 whole-cluster restart start the nodes together. A node that must start alone may be started once with
 `-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true`; remove it at the next restart.
 
+**Expected load during the mixed phase.** DSE nodes keep asking upgraded nodes for their schema; upgraded nodes
+answer with no schema and count it in `nodetool compatstatus` (`schema pull (answered with no schema)`). DSE 6.9
+asks far more often than 6.8 (thousands per hour in the lab); it is harmless. DSE also keeps the hints it holds
+for upgraded nodes until the flag drop (it sends hints only to peers with its own schema version).
+
+**Map-entry range predicates** (`map_col['key'] > ...`) are refused while DSE replicas remain, although DSE accepts
+them; `=` on map entries works.
+
 **Reads during the mixed phase.** A filtered read above CL ONE that involves a DSE replica can miss a row whose
 matching values were written to different replicas by separate partial updates, as on DSE itself.
 
@@ -135,7 +146,7 @@ compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log
 `*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
 `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`,
 `dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's
-configuration and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
+configuration unmask and enable the DSE service (`systemctl unmask dse && systemctl enable dse`) and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
 as dead). SAI: nothing to do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run
 are lost: drain first.
 
