@@ -18,11 +18,14 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -318,5 +321,21 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         for (Map.Entry<InetAddressAndPort, Integer> e : versions.snapshot().entrySet())
             result.put(e.getKey().getHostAddressAndPort(), e.getValue());
         return result;
+    }
+
+    @Override
+    public List<String> getDseLoneWriteGrants()
+    {
+        if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
+            return Collections.emptyList();
+        return CassandraAuthorizer.loneDseWriteGrants();
+    }
+
+    @Override
+    public String getDseLoneWriteGrantsSource()
+    {
+        if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
+            return null;
+        return CassandraAuthorizer.loneDseWriteGrantsSource();
     }
 }
