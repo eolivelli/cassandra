@@ -290,6 +290,30 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
         return CC4NodesFileReader.readLocalReleaseVersion();
     }
 
+    /**
+     * The DSE workload fields of {@code nodes/local} in the metadata directory: in {@code DSE_6} the file DSE wrote,
+     * which stays in place after the import. Read without recovering an interrupted DSE write.
+     *
+     * @return the fields, or null if there is no {@code nodes/local}
+     * @throws RuntimeException if the file exists but cannot be read or parsed
+     */
+    public static DseNodeWorkloads localWorkloadsInNodesDirectory()
+    {
+        return CC4NodesFileReader.readLocalWorkloads();
+    }
+
+    /**
+     * The DSE workload fields of every entry of {@code nodes/peers} in the metadata directory, as DSE last wrote them:
+     * this software never rewrites that file. Read without recovering an interrupted DSE write.
+     *
+     * @return the fields of every entry, empty if there is no {@code nodes/peers} or it holds no peer
+     * @throws RuntimeException if the file exists but cannot be read or parsed
+     */
+    public static List<DseNodeWorkloads> peerWorkloadsInNodesDirectory()
+    {
+        return CC4NodesFileReader.readPeerWorkloads();
+    }
+
     /** Forgets a pending completion, failed or not, without waiting for it. */
     @VisibleForTesting
     static void resetPendingCompletion()

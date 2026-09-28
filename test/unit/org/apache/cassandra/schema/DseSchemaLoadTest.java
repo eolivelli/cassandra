@@ -72,6 +72,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.reads.PercentileSpeculativeRetryPolicy;
@@ -255,6 +256,20 @@ public class DseSchemaLoadTest extends CQLTester
         dse.writeSystemSchemaRows();
         // what CassandraDaemon.setup does at startup
         Schema.instance.loadFromDisk();
+        // then, in DSE_6 mode, the check of the DSE features this software does not support: the schema of a DSE node of
+        // the Cassandra workload has no trace of them (DSE core's keyspaces, solr_admin included: DSE core creates it on
+        // every node); with NONE nothing is checked
+        assertThat(Schema.instance.getKeyspaceMetadata("solr_admin")).isNotNull();
+        Dse6NonCoreTraces.resetStatus();
+        try
+        {
+            Dse6NonCoreTraces.verifyAtStartup();
+            assertThat(Dse6NonCoreTraces.status()).isEqualTo(DatabaseDescriptor.isDse6CompatibilityMode() ? "none" : null);
+        }
+        finally
+        {
+            Dse6NonCoreTraces.resetStatus();
+        }
         // exactly DSE's tables, without those this software adds to the replicated system keyspaces
         for (String keyspace : SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES)
             assertThat(Schema.instance.getKeyspaceMetadata(keyspace).tables.stream().map(t -> t.name))
