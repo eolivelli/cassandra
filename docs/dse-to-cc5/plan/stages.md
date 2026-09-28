@@ -786,5 +786,11 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 * **Owner requirements to close the initiative (2026-09-28):** the runbook (stage 12, detailed manual procedures,
   draft in `RUNBOOK.md`) and the preflight inspection tool for every DSE node (stage 12b), which fails when a
   forbidden feature is present on disk.
+* **Queued for the next stage 9 change (owner, 2026-09-28):** the NONE-mode refusal of a leftover DSE-only index
+  becomes: `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
+  (<class>), which this software does not support. Start this node once with -Dcassandra.index.unknown_custom_class.ignore=true
+  (the index loads as a no-op index), run DROP INDEX <ks>.<index>, then remove the option; the runbook's preflight (and
+  the DSE 6 checks) should have removed it before the upgrade` (the old advice, "drop it while in DSE_6 mode", no longer
+  works since decision 3j, and a rollback is not possible after the flag drop).
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.
