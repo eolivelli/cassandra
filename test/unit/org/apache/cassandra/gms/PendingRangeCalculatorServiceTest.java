@@ -197,7 +197,7 @@ public class PendingRangeCalculatorServiceTest
         // verify that pending ranges have been calculated for all keyspaces that own token ranges,
         // and never for the LocalStrategy keyspace
         assertThat(processedKeyspaces).withFailMessage("Test is broken or outdated. Expected at least 2 keyspaces to be calculated.").hasSizeGreaterThan(1);
-        assertThat(processedKeyspaces).hasSize(100);
         assertThat(processedKeyspaces).doesNotContainKey("dse_system_local");
+        assertThat(processedKeyspaces).hasSize(100);
     }
 }
