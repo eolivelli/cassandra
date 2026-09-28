@@ -641,8 +641,12 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   11, which makes such a loss more likely than between two nodes of this software. Follow-up (stage 8): in `DSE_6`,
   resend the ECHO to a DSE peer that stays unanswered. Runbook text until then: *if an upgraded node shows a DSE
   node `DN` while the DSE nodes show every node `UN`, restart that DSE node (and disable NodeSync on it again).*
-  **Also found:** on each DSE reconnection, our side logs `ERROR ... Timeout handshaking` 30 s after DSE gives
-  up on a socket where it asked for 12 and got 11 (stage 6 follow-up in progress); DSE turns NodeSync back on at
+  **Reproduced 2026-09-28** (two of about six DSE restarts; evidence `collect/answers/captures/lab-6865-flagged-255/`
+  §3); stage 8 follow-up in progress.
+  **Also found:** on each DSE reconnection, our side logged `ERROR ... Timeout handshaking` 30 s after DSE gave
+  up a socket, both for a request at 12 and for DSE's flagged first message (255), which DSE closes at once and
+  reopens at 11 (A19 Q19.02 erratum). Fixed in stage 6 (`64a5de273b`, `609884ac9d`): in `DSE_6` those sockets are
+  closed quietly and a close cancels the timeout; lab after the fix: `handshake_errors=0`, no ERROR on node 3; DSE turns NodeSync back on at
   every start (runbook: disable it again after any DSE restart); lab `1b255db` adds `m1-prepare.yml`,
   `m1-views-check.yml` and `m1-logs.yml`, and the collector's M1 on 6.9.26 is written as Q34.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
