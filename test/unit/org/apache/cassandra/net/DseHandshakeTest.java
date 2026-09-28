@@ -443,7 +443,10 @@ public class DseHandshakeTest
         Util.spinAssertEquals("pipeline set up for the DSE peer", true, () -> MessagingService.instance().versions.knows(peer), 10, TimeUnit.SECONDS);
     }
 
-    /** A DSE node connects to us: its first message, our 4-byte answer, its third message, the connection is established at 11. */
+    /**
+     * A peer sending DSE's flagged first message connects to us: that first message, our 4-byte answer, its third message,
+     * the connection is established at 11 (DSE 6.8.65 itself reconnects at 11 instead of sending the third message).
+     */
     @Test
     public void dseNodeConnectsToUs() throws Exception
     {
@@ -465,7 +468,9 @@ public class DseHandshakeTest
                 byte[] reply = new byte[4];
                 in.readFully(reply);
                 assertThat(reply).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
-                // DSE then confirms at the version we answered (A19 Q19.02), with its address
+                // a peer that confirms at the version we answered after a flagged first message, with its address (A19
+                // Q19.02); not what DSE 6.8.65 does, which closes this socket and reconnects at 11 (see
+                // InboundConnectionInitiator.Handler.isAbandonedByDse)
                 out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, dsePeer).encode()));
                 out.flush();
                 awaitKnown(dsePeer);
@@ -1261,6 +1266,8 @@ public class DseHandshakeTest
     {
         final List<byte[]> replies = new ArrayList<>();
         final List<ILoggingEvent> log = new ArrayList<>();
+        /** The log lines before the handshake timeout was due. */
+        final List<ILoggingEvent> logBeforeTimeout = new ArrayList<>();
         final boolean peerClosed;
         boolean openBeforeTimeout;
         boolean openAfterTimeout;
@@ -1285,8 +1292,9 @@ public class DseHandshakeTest
     /**
      * Feeds the given bytes to our inbound handshake handler, closes the channel from the peer's side if asked (as the
      * transport does when the peer closes: the channel becomes inactive and the handlers are removed, the scheduled
-     * handshake timeout is kept), then lets the handshake timeout expire and runs it; returns the replies, the log lines
-     * of {@link InboundConnectionInitiator} and whether the channel was open before and after the timeout.
+     * handshake timeout is kept unless the handler cancels it), then lets the handshake timeout expire and runs it; returns
+     * the replies, the log lines of {@link InboundConnectionInitiator} before the timeout was due and in all, and whether
+     * the channel was open before and after the timeout.
      */
     private static TimedOut timeOutAfter(boolean peerCloses, byte[]... received)
     {
@@ -1310,6 +1318,7 @@ public class DseHandshakeTest
             if (peerCloses)
                 channel.unsafe().close(channel.voidPromise()); // not EmbeddedChannel.close(), which cancels scheduled tasks
             result.openBeforeTimeout = channel.isOpen();
+            result.logBeforeTimeout.addAll(appender.list);
             channel.advanceTimeBy(HandshakeProtocol.TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
             channel.runScheduledPendingTasks();
             result.openAfterTimeout = channel.isOpen();
@@ -1328,10 +1337,54 @@ public class DseHandshakeTest
     {
         assertThat(timedOut.openBeforeTimeout).isEqualTo(!timedOut.peerClosed);
         assertThat(timedOut.openAfterTimeout).isFalse();
+        assertThat(timedOut.logBeforeTimeout).extracting(ILoggingEvent::getLevel).noneMatch(Level.ERROR::equals);
         assertThat(timedOut.at(Level.ERROR)).extracting(ILoggingEvent::getFormattedMessage)
                                             .singleElement(STRING)
                                             .startsWith("Timeout handshaking with " + ABANDONING_PEER + " (on ");
         assertThat(timedOut.log).extracting(ILoggingEvent::getFormattedMessage).noneMatch(m -> m.contains("third message"));
+    }
+
+    /** What a DSE 6 node gives up, in the debug lines: a socket answered below 12, or the one of its own first message. */
+    private static String givesUp(int requested)
+    {
+        return requested == DseCompat.DSE_VERSION_BYTE
+               ? "the socket of its own flagged first message once answered with a plain pre-4.0 version"
+               : "a socket answered below the version it stored for us";
+    }
+
+    /**
+     * No error, no warning, one answer of 11 and the channel closed at the end; a socket left open is closed by the timeout
+     * with its debug line, a socket the peer closed cancels the timeout with the other debug line, logged when the socket
+     * closed, and nothing is logged when the timeout would have fired.
+     */
+    private static void assertQuietAbandonedSocket(TimedOut timedOut, int requested)
+    {
+        assertThat(timedOut.replies).hasSize(1);
+        assertThat(timedOut.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+        assertThat(timedOut.openBeforeTimeout).isEqualTo(!timedOut.peerClosed);
+        assertThat(timedOut.openAfterTimeout).isFalse();
+        assertThat(timedOut.at(Level.ERROR)).isEmpty();
+        assertThat(timedOut.at(Level.WARN)).isEmpty();
+        String expected = timedOut.peerClosed
+                          ? "the connection from peer " + ABANDONING_PEER + " (on " + inboundSettings().bindAddress + ") closed without " +
+                            "the third message of the pre-4.0 handshake (requested version " + requested + ", answered 11): expected from a " +
+                            "DSE 6 node, which gives up " + givesUp(requested) + " and reconnects at 11 on a new one; handshake timeout cancelled"
+                          : "peer " + ABANDONING_PEER + " did not send the third message of the pre-4.0 handshake " +
+                            "(requested version " + requested + ", answered 11) within " + HandshakeProtocol.TIMEOUT_MILLIS + " ms of the " +
+                            "connection (on " + inboundSettings().bindAddress + "): expected from a DSE 6 node, which gives up " +
+                            givesUp(requested) + " and reconnects at 11 on a new one; closing the socket";
+        assertThat(timedOut.at(Level.DEBUG)).extracting(ILoggingEvent::getFormattedMessage)
+                                            .filteredOn(m -> m.contains("third message"))
+                                            .singleElement(STRING)
+                                            .isEqualTo(expected);
+        // a socket the peer closed is logged when it closes and its cancelled timeout logs nothing; an open one is logged
+        // by the timeout
+        List<String> loggedByTheTimeout = timedOut.log.subList(timedOut.logBeforeTimeout.size(), timedOut.log.size())
+                                                      .stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
+        if (timedOut.peerClosed)
+            assertThat(loggedByTheTimeout).isEmpty();
+        else
+            assertThat(loggedByTheTimeout).containsExactly(expected);
     }
 
     /**
@@ -1342,92 +1395,136 @@ public class DseHandshakeTest
     public void socketAbandonedByDseAfterOurDowngradeIsClosedQuietly()
     {
         dse6();
-        assertQuietDowngradeTimeout(timeOutAfter(PLAIN_PRE40_AT_12));
+        assertQuietAbandonedSocket(timeOutAfter(PLAIN_PRE40_AT_12), DseCompat.NET_VERSION_PUBLISHED);
     }
 
-    /** The same socket closed by DSE instead of left open (A02 Q02.02 reads a disconnect): the timeout is as quiet. */
+    /**
+     * The same socket closed by DSE instead of left open (A02 Q02.02 reads a disconnect): the close cancels the timeout
+     * with a debug line, and nothing is logged when the timeout would have fired.
+     */
     @Test
     public void socketClosedByDseAfterOurDowngradeIsQuietToo()
     {
         dse6();
-        assertQuietDowngradeTimeout(timeOutAfter(true, PLAIN_PRE40_AT_12));
+        assertQuietAbandonedSocket(timeOutAfter(true, PLAIN_PRE40_AT_12), DseCompat.NET_VERSION_PUBLISHED);
     }
 
-    private static void assertQuietDowngradeTimeout(TimedOut timedOut)
+    /**
+     * DSE's own flagged first message answered with 11 and no third message: DSE gives that socket up and reconnects at 11
+     * on a new one (lab, DSE 6.8.65, 2026-09-28), so a socket left open is closed quietly by the timeout. A socket left
+     * open was not observed (the lab shows an immediate close); this covers a DSE version that keeps it open.
+     */
+    @Test
+    public void socketAbandonedByDseAfterItsFlaggedRequestIsClosedQuietly() throws Exception
     {
-        assertThat(timedOut.replies).hasSize(1);
-        assertThat(timedOut.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
-        assertThat(timedOut.openBeforeTimeout).isEqualTo(!timedOut.peerClosed);
-        assertThat(timedOut.openAfterTimeout).isFalse();
-        assertThat(timedOut.at(Level.ERROR)).isEmpty();
-        assertThat(timedOut.at(Level.WARN)).isEmpty();
-        assertThat(timedOut.at(Level.DEBUG)).extracting(ILoggingEvent::getFormattedMessage)
-                                            .filteredOn(m -> m.contains("third message"))
-                                            .singleElement(STRING)
-                                            .isEqualTo("peer " + ABANDONING_PEER + " did not send the third message of the pre-4.0 handshake " +
-                                                       "(requested version 12, answered 11) within " + HandshakeProtocol.TIMEOUT_MILLIS + " ms of the connection (on " +
-                                                       inboundSettings().bindAddress + "): expected from a DSE 6 node, " +
-                                                       "which gives up a socket answered below the version it stored for us and reconnects at 11 " +
-                                                       "on a new one; closing the socket if still open");
+        dse6();
+        for (DseVersion version : DseVersion.values())
+            assertQuietAbandonedSocket(timeOutAfter(flaggedMsg1(version)), DseCompat.DSE_VERSION_BYTE);
+    }
+
+    /**
+     * The same socket closed by DSE at once, as the lab shows (the sockets of the flagged first messages never appear in
+     * {@code ss -tn} on our node): the close cancels the timeout with a debug line and no late timeout error follows.
+     */
+    @Test
+    public void socketClosedByDseAfterItsFlaggedRequestIsQuietAndCancelsTheTimeout() throws Exception
+    {
+        dse6();
+        for (DseVersion version : DseVersion.values())
+            assertQuietAbandonedSocket(timeOutAfter(true, flaggedMsg1(version)), DseCompat.DSE_VERSION_BYTE);
+    }
+
+    /** DSE's flagged first message as captured from the given version. */
+    private static byte[] flaggedMsg1(DseVersion version) throws IOException
+    {
+        byte[] flagged = DseFixtures.handshakes(version).get(0).msg1;
+        assertThat(flagged[6]).as("DSE's marker in the version byte, " + version).isEqualTo((byte) DseCompat.DSE_VERSION_BYTE);
+        return flagged;
     }
 
     /**
      * A plain pre-4.0 first message at 10 (a 3.0 peer) or at the version we answer (11), then silence: nothing explains it,
-     * the timeout is an error.
+     * the timeout is an error, whether the peer left the socket open or closed it (the timeout is not cancelled then,
+     * as upstream).
      */
     @Test
     public void missingThirdMessageAfterARequestAt10Or11IsAnError()
     {
         dse6();
-        for (int version : new int[]{ VERSION_30, DseCompat.DSE_DIALECT })
-        {
-            TimedOut timedOut = timeOutAfter(plainPre40At(version));
-            assertThat(timedOut.replies).as("version " + version).hasSize(1);
-            assertThat(timedOut.replies.get(0)).as("version " + version).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
-            assertTimeoutError(timedOut);
-        }
-    }
-
-    /**
-     * After DSE's own first message DSE sends the third message on the same socket according to the reading of its
-     * source (A19 Q19.02), not yet confirmed by a capture: its timeout is an error.
-     */
-    @Test
-    public void missingThirdMessageAfterDseFlaggedRequestIsAnError() throws Exception
-    {
-        dse6();
-        byte[] flagged = DseFixtures.handshakes(DseVersion.DSE_6_9_26).get(0).msg1;
-        assertThat(flagged[6]).as("DSE's marker in the version byte").isEqualTo((byte) DseCompat.DSE_VERSION_BYTE);
-        TimedOut timedOut = timeOutAfter(flagged);
-        assertThat(timedOut.replies).hasSize(1);
-        assertThat(timedOut.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
-        assertTimeoutError(timedOut);
-    }
-
-    /**
-     * Part of a third message after the downgrade means the peer did not give the socket up: the timeout is an error, also
-     * when the peer closed the socket after the partial message.
-     */
-    @Test
-    public void partialThirdMessageAfterOurDowngradeIsAnError()
-    {
-        dse6();
         for (boolean peerCloses : new boolean[]{ false, true })
         {
-            TimedOut timedOut = timeOutAfter(peerCloses, PLAIN_PRE40_AT_12, new byte[]{ 0, 0 });
-            assertThat(timedOut.replies).as("peer closes: " + peerCloses).hasSize(1);
-            assertThat(timedOut.replies.get(0)).as("peer closes: " + peerCloses).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+            for (int version : new int[]{ VERSION_30, DseCompat.DSE_DIALECT })
+            {
+                TimedOut timedOut = timeOutAfter(peerCloses, plainPre40At(version));
+                String as = "version " + version + ", peer closes: " + peerCloses;
+                assertThat(timedOut.replies).as(as).hasSize(1);
+                assertThat(timedOut.replies.get(0)).as(as).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+                assertTimeoutError(timedOut);
+            }
+        }
+    }
+
+    /**
+     * Part of a third message after the downgrade, or after DSE's flagged first message, means the peer did not give the
+     * socket up: the timeout is an error, also when the peer closed the socket after the partial message.
+     */
+    @Test
+    public void partialThirdMessageAfterOurDowngradeIsAnError() throws Exception
+    {
+        dse6();
+        for (byte[] msg1 : new byte[][]{ PLAIN_PRE40_AT_12, flaggedMsg1(DseVersion.DSE_6_8_65) })
+        {
+            for (boolean peerCloses : new boolean[]{ false, true })
+            {
+                // in two reads, and in one read as TCP may deliver them
+                for (byte[][] received : new byte[][][]{ { msg1, new byte[]{ 0, 0 } }, { concat(msg1, new byte[]{ 0, 0 }) } })
+                {
+                    TimedOut timedOut = timeOutAfter(peerCloses, received);
+                    String as = "requested " + (msg1[6] & 0xFF) + ", peer closes: " + peerCloses + ", reads: " + received.length;
+                    assertThat(timedOut.replies).as(as).hasSize(1);
+                    assertThat(timedOut.replies.get(0)).as(as).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+                    assertTimeoutError(timedOut);
+                }
+            }
+        }
+    }
+
+    /**
+     * Part of DSE's flagged first message, then silence or a close: we never answered, so nothing explains it and the
+     * timeout is an error, also when the peer closed the socket.
+     */
+    @Test
+    public void partialFirstMessageIsAnError() throws Exception
+    {
+        dse6();
+        byte[] partial = Arrays.copyOf(flaggedMsg1(DseVersion.DSE_6_8_65), 4);
+        for (boolean peerCloses : new boolean[]{ false, true })
+        {
+            TimedOut timedOut = timeOutAfter(peerCloses, partial);
+            assertThat(timedOut.replies).as("peer closes: " + peerCloses).isEmpty();
             assertTimeoutError(timedOut);
         }
     }
 
-    /** With the mode off the same first message is never answered and its timeout is the error it always was. */
+    /**
+     * With the mode off the same first messages are never answered and their timeout is the error it always was, also when
+     * the peer closed the socket before it fired; nothing else is logged, before or after the timeout.
+     */
     @Test
-    public void handshakeTimeoutIsAnErrorWithTheModeOff()
+    public void handshakeTimeoutIsAnErrorWithTheModeOff() throws Exception
     {
         none();
-        TimedOut timedOut = timeOutAfter(PLAIN_PRE40_AT_12);
-        assertThat(timedOut.replies).isEmpty();
-        assertTimeoutError(timedOut);
+        for (byte[] msg1 : new byte[][]{ PLAIN_PRE40_AT_12, flaggedMsg1(DseVersion.DSE_6_8_65) })
+        {
+            for (boolean peerCloses : new boolean[]{ false, true })
+            {
+                TimedOut timedOut = timeOutAfter(peerCloses, msg1);
+                String as = "requested " + (msg1[6] & 0xFF) + ", peer closes: " + peerCloses;
+                assertThat(timedOut.replies).as(as).isEmpty();
+                assertTimeoutError(timedOut);
+                assertThat(timedOut.logBeforeTimeout).as(as).isEmpty();
+                assertThat(timedOut.log).as(as).hasSize(1);
+            }
+        }
     }
 }
