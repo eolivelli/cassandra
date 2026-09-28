@@ -656,3 +656,47 @@ node's DSE release. `RUNBOOK.md` was started as the draft of the stage 12 runboo
 and the runbook items found so far. Q34 gained the SAI checks for 6.9.26 (`ca`), and a briefing for the collector
 (`collect/round2/BRIEFING-2026-09-28.md`) summarises the project and orders the pending work: Q34, Q34.10, Q33, Q32.
 
+## 2026-09-28 — The SAI version pin is enforced at startup
+
+**What happened.** Owner decision: fail fast. In `DSE_6` a node now refuses to start unless the SAI on-disk version is
+pinned to the version of the cluster's DSE release (6.8 → `aa`, 6.9 → `ca`), derived from the releases stored in
+`nodes/local` and the saved peers; with no release stored, `aa` or `ca` must be set explicitly. A custom SAI version
+selector and mixed DSE versions are refused; an override warns on every start; `compatstatus` shows the pin (stage 9,
+`1503763276`..`b8fc83ec78`, umbrella `2d6a26e3f4`). On the lab (6.8.65) the node started with the pin and logged
+where `aa` came from; without the pin the start was refused with the line to add. The status summary for management
+was written the same day (demo today on one node, a whole-cluster demo in about two weeks, four to six weeks to done);
+TDE tables are out of scope until the known TDE bugs of `main-5.0` are fixed.
+
+**Owner requirements, same day.** Two deliverables are required for the initiative to be done: the runbook (stage
+12) and a preflight inspection tool run on every DSE node before the upgrade (new stage 12b): read-only, from the
+files on disk plus optional `nodetool`, failing when a forbidden feature is present, with JSON reports that can be
+aggregated across hundreds of nodes. Not started yet.
+
+## 2026-09-28 — Milestone M1 reached on DSE 6.9.26 (collector)
+
+**What happened.** The collector ran M1 on the 6.9.26 cluster with the lab playbooks: the upgraded node served data
+and the materialized view correctly through both products, wrote `SAI+ca+` index files, survived a restart and a
+145-minute soak, and was rolled back; DSE 6.9.26 read the index files it wrote without a rebuild. The soak was
+disturbed by the commit-log fixture playbook running against the same node (a test-procedure accident; a clean
+re-run is asked). The collector also answered the mixed-phase questions (RLAC key `DSE_RLACA`, DSE holds back hints
+for upgraded nodes, digest and paging formats confirmed; a contradiction on HINT acknowledgements to resolve), found
+how to keep NodeSync off across restarts (`nodesync: enabled: false`), and delivered the 6.9.26 commit log and hints
+fixtures. Review: `collect/REVIEW-ROUND3.md`; follow-ups: `collect/round2/Q35-m1-6926-followup.md`.
+
+**Later the same day (A35).** The collector's clean soak on 6.9.26 passed (121 minutes, no error on any node,
+counts right, SAI pin reported `ca`), closing M1 on DSE 6.9.26. The errors of the first soak were DSE start attempts
+on the upgraded node. The collector corrected an early answer: DSE acknowledges every HINT, so hints this software
+sends to DSE nodes must wait for that acknowledgement (stage 7 follow-up). DSE 6.9 asks upgraded nodes for their
+schema at every gossip event, which the runbook now sizes.
+
+**A36, same evening.** The collector described how each forbidden DSE feature shows on disk (workloads in
+`nodes/local` and `nodes/peers`, the Search index class, `graph_engine`, the Analytics/DSEFS/Advanced Replication
+keyspaces, DSE auth settings, JavaScript UDFs, the release files). It is now the detection table of the preflight
+tool (stage 12b). One contradiction with an earlier answer (how proxy grants are stored) is left to confirm.
+
+**Owner decision 3j, same evening.** DSE Search (Solr) and DSE Graph are not supported by HCD 2.0 and never will
+be: the preflight tool fails on any trace of them and an upgraded node in `DSE_6` refuses to start (instead of
+loading a Solr index as a no-op). Queued as a stage 9 follow-up. Extended the same evening: only DSE core
+(the Cassandra workload) is in scope, so Analytics (`dse_analytics`, `HiveMetaStore`), DSEFS/CFS (`dsefs`, `cfs`,
+`cfs_archive`) and Advanced Replication (`dse_advrep`) are refused the same way, even when their keyspaces are empty.
+

@@ -117,7 +117,8 @@ Content (`service/StartupChecks.java`, new `StartupCheckType` entries):
   which runs only after `compatstatus` reports no peer at version 11 on any node. The message
   names the marker and the flag; override property
   `cassandra.internode_compatibility_mode.ignore_dse_peers` for a lost marker. No release-version
-  heuristics (decision 2026-09-25).
+  heuristics (decision 2026-09-25). *Scoped exception (2026-09-28):* the SAI version pin check (stage 9) reads the
+  stored `4.0.0.<build>` releases only to choose which SAI version must be pinned, never to decide the mode.
 * With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped".
 
 Tests: unit tests per check with temporary directories and a stubbed `Nodes`/peers table.
@@ -389,6 +390,58 @@ texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, t
 call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
 Gate: reviewed by the project owner.
 
+### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
+
+**Required for the initiative to be done.** A command-line tool the operator runs on **every DSE node** before the
+first upgrade (a real cluster can have hundreds of nodes). It inspects the node read-only and reports whether the
+node can be upgraded and how; it **fails (non-zero exit) if any forbidden feature is present on disk**.
+
+Content:
+* **Where it runs, what it reads.** On the DSE node itself, with DSE running or stopped; reads only files on disk:
+  `cassandra.yaml`, `dse.yaml`, the data directories (DSE's `bb` sstables, read with this software's readers,
+  which already load DSE's `system_schema` and `system_auth`), `nodes/local` and `nodes/peers`, the hints and commit
+  log directories. Optionally calls `nodetool` (status, describecluster, version, gossipinfo, nodesyncservice status,
+  tpstats) for the live state. Never writes to the node. Shipped with HCD 2.0 under `tools/bin/` (like
+  `sstablemetadata`), runnable from an unpacked tarball without installing HCD 2.0 on the node.
+* **Blocking findings (exit code ≠ 0):** DSE Search indexes and search resources; Graph, Analytics/DSEFS,
+  Advanced Replication keyspaces or settings; tiered storage or other DSE-only compaction classes; `RESTRICT` rules
+  and row-level access control (`SECURITY.md` §1); DSE authentication schemes this software lacks (LDAP, Kerberos,
+  proxy login in `dse.yaml`); JavaScript UDFs; materialized views with hidden columns other than `.v`; TDE tables
+  (decision 3i); legacy auth tables; compact storage tables; sstables in formats this software does not read
+  (`me` etc., `upgradesstables` on DSE first); a DSE release other than 6.8/6.9.
+* **Warnings:** lone DSE `UPDATE`/`TRUNCATE` grants (decision 3f), other DSE-only permissions and resources
+  (`SECURITY.md` §2), NodeSync enabled, undelivered DSE hints, pending compactions, low disk space for the snapshot,
+  RLAC-like table extensions until Q33.02 is answered.
+* **Upgrade path summary:** DSE release and build, the SAI version to pin (decision 3h), the settings to carry into
+  the HCD 2.0 configuration, the runbook steps that apply to this node.
+* **Output for hundreds of nodes:** a human summary plus a JSON report per node, and an aggregate mode that reads
+  the per-node reports and checks cluster-wide consistency (one DSE release, one schema version, every node
+  reported, no blocking finding anywhere). The runbook's preflight section explains how to run it on every node and
+  collect the reports with the operator's own tooling; the lab has a playbook that fans it out for tests.
+* **Detection rules (collector, A36, reviewed in `collect/REVIEW-ROUND3.md`):**
+
+  | Feature | Where the tool looks | Result |
+  |---|---|---|
+  | Workloads | `nodes/local` `workloads`/`graph`/`workload`; every peer in `nodes/peers` | anything but Cassandra on any node blocks (decision 3j) |
+  | DSE Search | `system_schema.indexes` class `com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex`; keyspace `solr_admin`; `solr.data/` | blocks (never supported, decision 3j; the node also refuses to start) |
+  | DSE Graph | `system_schema.keyspaces.graph_engine` not null (`Core`, `Classic`) | blocks (never supported, decision 3j; the node also refuses to start) |
+  | Analytics, DSEFS | keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive` | blocks even when empty (decision 3j; the node also refuses to start) |
+  | Advanced Replication | keyspace `dse_advrep`; `advanced_replication_options.enabled` | blocks even when empty (decision 3j; the node also refuses to start) |
+  | Tiered storage, other DSE classes | any compaction/compression/index class in `system_schema` that HCD 2.0 cannot load (e.g. `org.apache.cassandra.db.compaction.TieredCompactionStrategy`); `tiered_storage_options` | blocks |
+  | Authentication | `com.datastax.bdp.*` in `authenticator`/`authorizer`/`role_manager` with `ldap` or `kerberos` schemes or `role_management_options.mode: ldap` in `dse.yaml` | blocks; internal scheme only = configuration change, warns |
+  | Access controls | `role_permissions` `restricted`, `rows/…` resources, table extension `DSE_RLACA`, `allow_row_level_security` | blocks (`SECURITY.md` §1) |
+  | JavaScript UDFs | `system_schema.functions.language` = `JavaScript` (case-insensitive) | blocks |
+  | TDE | `compression` class `Encryptor` | blocks (decision 3i) |
+  | Release, identity | `nodes/local` `dse_version`, `release_version`; `<dse home>/ds_version.txt`; `cluster_name`, `cassandra-rackdc.properties` | reported; not 6.8/6.9 blocks |
+  | NodeSync | `cassandra.yaml` `nodesync.enabled` | warns unless `false` |
+  | Continuous paging | no trace on disk | runbook item (driver settings) |
+
+* Tests: unit tests on the DSE fixtures (stage 0, `sstables/dse-6.8.65-mv`, the 6.9.26 files), a fixture per blocking
+  finding, lab run on the 6.8.65 cluster (then 6.9.26 by the collector) with a deliberately forbidden feature added
+  and removed.
+Gate: the tool blocks on every forbidden feature of the list above on fixtures and in the lab, and the runbook's
+preflight uses it.
+
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 
 The project owner's private machine holds Docker images of both HCD (Cassandra) and DSE. Once
@@ -467,6 +520,36 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 3b. (2026-09-25, after the stage 4 review) DSE access controls that would grant access if ignored
    (`RESTRICT`, row-level access control) make the node refuse to start in `DSE_6` mode (stage 9);
    documented in `SECURITY.md` and in the first section of the runbook (stage 12).
+3h. (2026-09-28) The SAI on-disk version is pinned for the whole upgrade and enforced: in `DSE_6` a node refuses to
+   start unless `-Dcassandra.sai.latest.version` is the version of the cluster's DSE release (6.8 → `aa`,
+   6.9 → `ca`), derived from the `4.0.0.<build>` releases in `nodes/local` and the saved peers, or `aa`/`ca` set
+   explicitly when no release is stored (stage 9 `Dse6SaiVersionPin`; `RUNBOOK.md` §2). Details confirmed by the
+   owner the same day:
+   * stored releases of more than one DSE version refuse the start, and so does a known 6.8/6.9 release next to an
+     unrecognised DSE 6 release (for example a peer row still at 6.0.12): the upgrade requires one DSE release
+     across the cluster, and the check cannot tell which version an unrecognised release writes;
+   * three-digit builds map like four-digit ones: `4.0.0.68x` → DSE 6.8 (`aa`), `4.0.0.69x` → DSE 6.9 (`ca`),
+     following DSE's release numbering (`4.0.0.678` = 6.7.8); any other build is unrecognised.
+   Override `ignore_sai_version_pin` (warns at every start) for one start only, e.g. a stale peer row.
+3j. (2026-09-28) **Only DSE core (the Cassandra workload) is in scope.** DSE Search (Solr), DSE Graph, DSE Analytics
+   (Spark, Hive), DSEFS and CFS, and Advanced Replication are not supported by HCD 2.0 and never will be. Any trace of
+   them blocks the upgrade twice: the preflight tool fails on it (stage 12b), and a node in `DSE_6` mode refuses to
+   start when it finds one (stage 9 follow-up), instead of today's behaviour of loading a Solr index as a no-op index
+   with a warning. Traces (A36), even when empty:
+   * workloads: anything but `Cassandra` in the `workloads` of `nodes/local` or any `nodes/peers` entry, or
+     `graph = true`;
+   * Search: a `system_schema.indexes` class `com.datastax.bdp.search.solr.*`, the `solr_admin` keyspace, `solr.data/`;
+   * Graph: a keyspace with a non-null `graph_engine`;
+   * Analytics and DSEFS: the keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or the name in
+     `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`;
+   * Advanced Replication: the `dse_advrep` keyspace.
+   DSE core's own keyspaces are not traces and load as today: `dse_system`, `dse_system_local`, `dse_security`,
+   `dse_perf`, `dse_leases`, `dse_insights`, `dse_insights_local`, `dse_audit` (whether `dse_leases` exists without
+   Analytics is to confirm with the collector). The refusal names each trace and what to do on DSE first (drop the
+   search indexes and `solr_admin`, migrate and drop the graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces,
+   restart the Search, Analytics and Graph nodes as plain Cassandra nodes).
+3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
+   upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -496,8 +579,14 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   (`RUNBOOK.md` §2): every upgraded node runs with `-Dcassandra.sai.latest.version=aa` (DSE 6.8) or `ca` (DSE 6.9)
   until the flag drop. Lab 6.8.65 2026-09-28: with the pin DSE reads the index files an upgraded node wrote, after a
   rollback, without rebuilding; without it DSE ignores the `SAI+ec+` files and rebuilds the index of each such
-  sstable at startup. Lab `upgrade-node.yml` pins it from the node's `dse -v`. Open: whether `DSE_6` should refuse
-  to start without the pin (fail fast), and `ca` on 6.9.26 (Q34).
+  sstable at startup. Lab `upgrade-node.yml` pins it from the node's `dse -v`. **Enforced (owner decision
+  2026-09-28, fail fast):** stage 9 `1503763276`..`b8fc83ec78` (`service/Dse6SaiVersionPin`, umbrella `2d6a26e3f4`):
+  in `DSE_6` the node refuses to start unless the pin matches the DSE release stored in `nodes/local` and the saved
+  peers (builds 68x/68xx → `aa`, 69x/69xx → `ca`), or, with no release stored, is `aa` or `ca`; a custom SAI version
+  selector and stored releases of more than one DSE version (a known one next to an unknown DSE 6 release included)
+  are refused; override `ignore_sai_version_pin` warns on every start; `compatstatus` line `SAI version pinned`.
+  Lab 6.8.65: with the pin, INFO `SAI on-disk version pinned to aa ... derived from DSE 6.8 (...)`; without it the
+  start is refused with the message naming `-Dcassandra.sai.latest.version=aa`. Open: `ca` on 6.9.26 (Q34).
 * **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
   `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
   records; DSE must deliver its hints before a node is switched (preflight gate, stage 11).
@@ -669,5 +758,20 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   LocalStrategy keyspace is left out), merged forward through stages 5 to 10; umbrella `39e06bfe6b`.
 * **TDE (owner, 2026-09-28): out of scope until the known TDE bugs of `main-5.0` are fixed**; it cannot be tested
   before. Recorded as a limitation in `RUNBOOK.md` §0; the upgrade applies to clusters without TDE tables.
+* **Collector round 3 (2026-09-28), reviewed in `collect/REVIEW-ROUND3.md`: M1 reached on DSE 6.9.26** (A34: upgrade,
+  data and views through both products, `SAI+ca+` files, restart, 145-minute soak, rollback without SAI rebuild).
+  Soak caveat: the Q32 playbook drained and restarted services on node 3 during it (clean re-run asked, Q35.01).
+  Follow-ups: stage 9 refuses on the RLAC key `DSE_RLACA` only (A33 Q33.02, decision 3d); the 6.9.26 commit log and
+  hints fixtures go into the stage 0/10 tests (A32); A33 Q33.03 contradicts A03 on HINT acknowledgements (Q35.03, then
+  lab, then stage 7 if needed); DSE 6.9.26 completes its flagged handshake on the same socket (stage 8's
+  identification path is used with 6.9); runbook: `nodesync: enabled: false` in DSE's `cassandra.yaml` (Q34.10), refuse
+  manual DSE starts after the upgrade with a systemd drop-in (DSE refuses HCD 2.0's commit log; lab `5791e16`), expected schema-pull volume from DSE 6.9.
+* **A35 (2026-09-28): M1 on DSE 6.9.26 fully reached** with a clean 121-minute soak on build `2d6a26e3f4` (the
+  earlier ERRORs were DSE start attempts on the upgraded node). HINT is acknowledged by DSE at every dialect (A03
+  wrong): stage 7 follow-up queued (wait for DSE's ack on hints sent to it). DSE 6.9's schema pulls scale with
+  DSE × upgraded nodes (runbook note; measured in stage 11).
+* **Owner requirements to close the initiative (2026-09-28):** the runbook (stage 12, detailed manual procedures,
+  draft in `RUNBOOK.md`) and the preflight inspection tool for every DSE node (stage 12b), which fails when a
+  forbidden feature is present on disk.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.

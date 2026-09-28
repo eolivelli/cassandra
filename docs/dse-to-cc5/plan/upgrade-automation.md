@@ -31,7 +31,9 @@ log lines, the canary), never on assumptions about timing.
    driver protocol versions (from `system_views`/connection logs if available), disk space for
    snapshots, Java 17 available on hosts, ports.
 3. **Prepare**: snapshot every node, back up config files, generate the CC5 `cassandra.yaml` and JVM
-   options from `cassandra.yaml` + `dse.yaml` (rules from Q09, versioned with the tool), disable
+   options from `cassandra.yaml` + `dse.yaml` (rules from Q09, versioned with the tool; the JVM options always
+   carry the SAI pin `-Dcassandra.sai.latest.version=aa` for DSE 6.8 or `ca` for 6.9, without which the node
+   refuses to start in `DSE_6`, `RUNBOOK.md` §2), disable
    NodeSync and scheduled repairs, freeze DDL (documented; CC5 nodes enforce it), start the **canary**.
 4. **Canary**: a separate long-running client (own process) that continuously reads and writes a
    dedicated keyspace at the consistency levels of interest (ONE, LOCAL_QUORUM, QUORUM, SERIAL for LWT,
