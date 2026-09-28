@@ -18,6 +18,7 @@ package org.apache.cassandra.dsecompat;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -27,11 +28,15 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
 import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.vint.VIntCoding;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -227,7 +232,7 @@ public final class DseFixtures
         return result;
     }
 
-    /** The directory holding the commit log segment of a version (it may not exist for every version). */
+    /** The directory holding the commit log segment of a version. */
     public static Path commitLogDirectory(DseVersion version)
     {
         return ROOT.resolve("commitlog").resolve(version.dir);
@@ -266,7 +271,7 @@ public final class DseFixtures
         return target;
     }
 
-    /** The directory holding the hints file of a version (it may not exist for every version). */
+    /** The directory holding the hints file of a version. */
     public static Path hintsDirectory(DseVersion version)
     {
         return ROOT.resolve("hints").resolve(version.dir);
@@ -276,6 +281,99 @@ public final class DseFixtures
     public static Path hintsFile(DseVersion version) throws IOException
     {
         return single(hintsDirectory(version), "", ".hints");
+    }
+
+    /**
+     * The hints of {@link #hintsFile(DseVersion)}, each checked against the two CRC32s of its record. Past DSE's
+     * header (version, timestamp, host id, parameters length, crc, parameters, crc), the records are framed as this
+     * software frames its own: the size of the hint, the CRC32 of the size, the hint, the CRC32 of the size and the hint.
+     */
+    public static List<byte[]> hintsRecords(DseVersion version) throws IOException
+    {
+        return hintsRecords(hintsFile(version));
+    }
+
+    /** The hints of a DSE hints file, as {@link #hintsRecords(DseVersion)}; a cut or corrupt record fails with its offset. */
+    public static List<byte[]> hintsRecords(Path hintsFile) throws IOException
+    {
+        byte[] bytes = Files.readAllBytes(hintsFile);
+        ByteBuffer file = ByteBuffer.wrap(bytes);
+        file.position(4 + 8 + 16);
+        int parametersLength = file.getInt();
+        file.position(file.position() + 4 + parametersLength + 4);
+        List<byte[]> records = new ArrayList<>();
+        while (file.hasRemaining())
+        {
+            int start = file.position();
+            String record = "hints record at " + start + " in " + hintsFile.getFileName();
+            assertTrue(record + " truncated in its size", file.remaining() >= 8);
+            int size = file.getInt();
+            CRC32 crc = new CRC32();
+            crc.update(bytes, start, Integer.BYTES);
+            assertEquals("size crc of the " + record, (int) crc.getValue(), file.getInt());
+            assertTrue(record + " truncated in its hint (size " + size + ')', size >= 0 && size <= file.remaining() - 4);
+            byte[] hint = new byte[size];
+            file.get(hint);
+            crc.update(hint);
+            assertEquals("crc of the " + record, (int) crc.getValue(), file.getInt());
+            records.add(hint);
+        }
+        return records;
+    }
+
+    /**
+     * The table id of the one partition update of a DSE hint, read ahead of the mutation: a hint is its creation time
+     * (8 bytes), its gc grace seconds (unsigned vint), then the mutation, the number of partition updates (unsigned
+     * vint, always 1 in the fixtures) followed by the id of the first update's table.
+     */
+    public static UUID hintTableId(byte[] hint)
+    {
+        ByteBuffer body = ByteBuffer.wrap(hint);
+        body.position(8 + VIntCoding.computeUnsignedVIntSize(VIntCoding.getUnsignedVInt(body, 8)));
+        assertEquals("partition updates in a hint", 1, body.get());
+        return new UUID(body.getLong(), body.getLong());
+    }
+
+    /** The keyspace of the collection table in the commit log segments and the hints files. */
+    public static final String FIXTURE_KEYSPACE = "test_ks_fixture";
+
+    /** The mutations of one run of the fixture playbook on the collection table: 200 inserts and three deletions. */
+    public static final int FIXTURE_MUTATIONS_PER_RUN = 203;
+
+    /** {@code system_auth.role_permissions}: DSE hints the permissions it grants on the fixture keyspace and table. */
+    public static final UUID ROLE_PERMISSIONS_TABLE_ID = UUID.fromString("3afbe79f-2194-31a7-add7-f5ab90d8ec9c");
+
+    /** DSE's {@code system_distributed.nodesync_status}, a table this software does not have. */
+    public static final UUID NODESYNC_STATUS_TABLE_ID = UUID.fromString("c0e1b5f4-c731-3317-a5a2-2587bbef62f8");
+
+    /** DSE's {@code system.nodesync_checkpoints}, a table this software does not have. */
+    public static final UUID NODESYNC_CHECKPOINTS_TABLE_ID = UUID.fromString("2459e663-3235-3e9d-b072-add3d46ca545");
+
+    /** The id of {@code test_ks_fixture.t} on the DSE node that wrote the commit log segment and the hints file. */
+    public static UUID fixtureTableId(DseVersion version)
+    {
+        switch (version)
+        {
+            case DSE_6_8_65:
+                return UUID.fromString("269b3740-b8d4-11f1-acb3-9d12a1a4d70a");
+            case DSE_6_9_26:
+                return UUID.fromString("bd1016f0-bb1d-11f1-afdb-fb0517c9d423");
+            default:
+                throw new AssertionError("no fixture table id recorded for " + version);
+        }
+    }
+
+    /**
+     * The CQL creating {@code test_ks_fixture.t} as on the DSE node of a version, with its id there (replication
+     * factor 1 for a single test node, no SAI index): a replay or a decoding of its mutations needs that id.
+     */
+    public static List<String> fixtureSchema(DseVersion version)
+    {
+        return Arrays.asList("CREATE KEYSPACE " + FIXTURE_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}",
+                             "CREATE TYPE " + FIXTURE_KEYSPACE + ".addr (street text, zip int)",
+                             "CREATE TABLE " + FIXTURE_KEYSPACE + ".t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
+                             "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
+                             fixtureTableId(version));
     }
 
     private static Path single(Path dir, String prefix, String suffix) throws IOException
