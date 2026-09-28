@@ -617,3 +617,15 @@ install role kept the first extracted build (every build has the same version); 
 tarball changes (lab `f88cbd1`). Two errata on the collector's answers were recorded: A01 (`release_version` has
 a fourth component) and A12 Q12.05 (DSE's LZ4 blocks carry a checksum). Runbook text for a whole-cluster restart
 and for DSE's expected `Seed gossip version is 11` warning is in `plan/stages.md`.
+
+## 2026-09-28 — Stage 6: DSE's abandoned handshake socket no longer logs an ERROR
+
+**What happened.** The lab showed that a DSE node which stored version 12 for an upgraded node sends a plain pre-4.0
+first message at 12, gives up the socket after our answer of 11, and reconnects at 11. The upgraded node logged one
+`Timeout handshaking` ERROR per reconnection. In `DSE_6` mode that timeout (request at 12, answered 11, no byte of a
+third message) now logs at DEBUG and closes the socket if still open. Every other timeout, and `NONE`, are
+unchanged (PR #19, `64a5de273b`, merged forward into stages 7 to 10; umbrella `2ba4f8d375`). The lab log excerpts
+are in `collect/answers/captures/lab-6865-reconnect-at-12/`. The 2026-09-27 lab logs already answer one of the new
+M1 checks: after DSE's flagged `0xFF` first message DSE also reconnects, and that timeout is still an ERROR
+(follow-up). Open in stage 8: evidence that a peer is DSE based on a request at 12 is unreachable per the lab.
+

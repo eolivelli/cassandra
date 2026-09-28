@@ -21,7 +21,7 @@ min = bits 16–23, max = bits 24–31, framing bits 2 and 4, streaming bit 3.
 | Case | Condition | Our reply (msg2) | Then |
 |---|---|---|---|
 | DSE-flagged | requested == 255, min == 0, 1 ≤ max ≤ 255 | 4-byte int **11** (`Accept.respondPre40(11)`) | wait for msg3 (`ConfirmOutboundPre40`): 4-byte version (must be 11) + address (1-byte length + IP, no port). Set `versions.set(from, 11)`, install the pre-4.0 pipeline at 11 (legacy frame decoder, or `FrameDecoderLegacyLZ4` if the CMP bit was set). |
-| pre-4.0 style, 10 ≤ requested ≤ 12, min == max == 0 | DSE reconnecting with its stored OSS target (or a real 3.x/HCD peer) | 4-byte int **11** | same msg3 handling; DSE with target 12 accepts the lower 11 on the same socket (A19 Q19.02). |
+| pre-4.0 style, 10 ≤ requested ≤ 12, min == max == 0 | DSE reconnecting with its stored OSS target (or a real 3.x/HCD peer) | 4-byte int **11** | same msg3 handling; A19 Q19.02 expected DSE with target 12 to accept the lower 11 on the same socket, but the lab shows it reconnects at 11 on a new socket (lab finding below). |
 | pre-4.0 style, requested < 10 | | 4-byte int 11, then close ("obsolete message version") | |
 | 4.0-style, requested ≥ 12 with min/max set | CC5/HCD peer | unchanged 4.0 negotiation | |
 | streaming bit set with requested < 12 or DSE-flagged | DSE streaming attempt | close, WARN "streaming from DSE peers is not supported in DSE_6 mode" | never expected (A07.01) |
@@ -33,6 +33,25 @@ reproduce it.
 
 Timeouts: keep the existing handshake timeout for msg3. DSE waits `request_timeout` for msg3 on its
 inbound side (A12 Q12.08).
+
+Lab finding (DSE 6.8.65, 2026-09-27, log excerpts in `collect/answers/captures/lab-6865-reconnect-at-12/`), which
+corrects row 2 for DSE and supersedes, for a DSE msg1 asking for more than our msg2, rows 10 and 11
+of the A12 Q12.02 table (msg3 on the same socket) and its note that DSE "never reconnects on its own
+after sending msg1": a DSE node that stored 12 for us sends the plain
+pre-4.0 msg1 at 12 on every reconnection, receives our 11, gives that socket up without msg3
+(logging `WARN OutboundHandshakeHandler - Seed gossip version is 11; will not connect with that
+version` when our node is one of its seeds, as in the lab), then reconnects at 11 on a new socket,
+which succeeds. Whether DSE also closes the socket it gave up is not established: the lab report says
+it stays open, our logs cannot tell (our handshake timeout is not cancelled when the peer closes, so
+it fires either way) and A02 Q02.02 reads a disconnect. Either way the abandoned socket reaches our
+handshake timeout. In `DSE_6` mode that timeout is expected when the plain msg1 requested 12, we
+answered 11 and no byte arrived after msg1: we log a DEBUG line (`peer … did not send the third
+message of the pre-4.0 handshake (requested version 12, answered 11) within … ms of the connection
+(on …): expected from a DSE 6 node, …; closing the socket if still open`) and close it if still open.
+Every other timeout, including one after DSE's own flagged msg1 or after a partial msg3 (even if the
+peer closed the socket since), keeps the upstream `ERROR Timeout handshaking with …`. That DSE sends msg3 on the same socket after
+its flagged msg1 (row 1) rests on the same kind of source reading (A19 Q19.02) the lab contradicted
+for row 2; it is checked at M1 (§8), and if it fails the quiet path is extended to that case.
 
 ## 3. Outbound (we connect to a DSE node)
 
@@ -64,7 +83,11 @@ existing decoder's 4-byte peek before reading the full `Accept` stays as in HCD 
 ## 4. Gossip `NET_VERSION` (WP5 item, decided here)
 
 * We **publish `12`** in `DSE_6` mode. DSE parses it as `OSS_40` and uses version byte 12 for its
-  first outbound attempt; we answer 11 (§2 row 2) and DSE settles on 11 on the same socket.
+  first outbound attempt; we answer 11 (§2 row 2) and DSE settles on 11 on a new socket (§2, lab finding).
+  Reassessed after the lab finding (2026-09-27, `collect/answers/captures/lab-6865-reconnect-at-12/`), the decision stands: the cost is one extra round
+  trip per DSE reconnection and connection type, plus, if DSE leaves it open, one abandoned socket
+  held until our handshake timeout (closed with a DEBUG line), while publishing 11 would make CC5 nodes open pre-4.0
+  connections to each other.
   CC5 peers store 12 for us and send a 4.0-style Initiate (12 ≥ `VERSION_40`), which negotiates up to
   110 through min/max; nothing else changes for CC5 ↔ CC5. Publishing `11` was rejected because
   CC5 peers would open pre-4.0 connections to each other; publishing `110` makes DSE throw
@@ -102,6 +125,20 @@ address (A12 Q12.07). Peers behind NAT are out of scope (same as DSE ↔ DSE).
 * `Q13`/lab: first real message after the handshake (gossip SYN) must decode on both sides.
 * Whether DSE reuses the doomed 4.0-style socket's msg3 wait to log an ERROR once per connection
   type; acceptable, but the runbook should list the message text (A12 Q12.10).
+* M1 check, DSE's flagged msg1 (§2 row 1): on the first contact from a DSE node that knows nothing of
+  us, our log shows `messaging connection established, version = 11` for the socket that received
+  the `0xFF` msg1 and DSE logs `Agreed on version 11`; no `Timeout handshaking` ERROR for it. If DSE
+  reconnects instead, extend the quiet timeout of §2 to that case.
+* M1 check, the abandoned socket at 12 (§2 lab finding): observe whether DSE closes it (a FIN in a
+  capture, or `ss -tn` on the CC5 node during the 30 s of the handshake timeout). If it stays open,
+  when our timeout closes it DSE's `system.log` shows no new line about that peer (no exception, no
+  ERROR) beyond the WARN of the attempt, and the connection at 11 stays up either way. Capture the
+  packets of the abandoned socket and of the reconnection for
+  `collect/answers/captures/lab-6865-reconnect-at-12/`.
+* Runbook: in `DSE_6` mode every DSE node that has a CC5 node among its seeds logs
+  `WARN OutboundHandshakeHandler - Seed gossip version is 11; will not connect with that version`
+  once per reconnection and connection type to that CC5 node (after each restart of either node or
+  loss of the connection), for the whole mixed period; the runbook lists it as expected.
 
 ## Confirmed by capture (2026-09-25, A31 and `captures/hs-6926/`, `captures/hs-6865-lab/`)
 
