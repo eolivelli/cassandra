@@ -193,7 +193,10 @@ records that follow are framed as Cassandra frames its own: the size of the hint
 size, the hint (creation time, gc grace seconds, then the mutation), the CRC32 of the size and the
 hint. Both files hold hints of `test_ks_fixture.t` and of `system_auth.role_permissions` (the
 permissions DSE grants on the new keyspace and table); the 6.8.65 file also holds hints of DSE's
-`system_distributed.nodesync_status`.
+`system_distributed.nodesync_status`. This software never opens a DSE hints file (`DseHintsFileTest`),
+but `DseHintsContentTest` shows what one holds: every hint of a table this software knows decodes
+with the mutation layout of the DSE 6.8 messaging version (and not with its own), and those of the
+fixture table, applied, give back the data set.
 
 ## `gossip/<version>/gossipinfo.txt`
 
