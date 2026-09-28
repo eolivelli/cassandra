@@ -59,6 +59,7 @@ import org.apache.cassandra.tools.Output;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -204,12 +205,27 @@ public class CompatStatusTest extends CQLTester
 
             // a check that found a DSE control: the count, how it was found, one line per control
             execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
+            // and a table DSE restricts to rows (RESTRICT ROWS ... USING tenant); the schema is frozen in DSE_6 mode
+            String table;
+            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                table = createTable("CREATE TABLE %s (tenant text PRIMARY KEY, v int) WITH extensions = {'DSE_RLACA': 0x74656e616e74}");
+            }
             try
             {
                 Dse6AccessControlCheck.recheck();
                 String found = ToolRunner.invokeNodetool("compatstatus").getStdout();
-                assertThat(found).contains("DSE access controls ignored  : 1 (found by ");
-                assertThat(found).contains("\n  row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]\n");
+                assertThat(found).contains("DSE access controls ignored  : 2 (found by ");
+                assertThat(found).contains("\n  row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]\n" +
+                                           "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
+
+                // a check that could read no permissions: unknown, with the tables of the schema listed all the same
+                RuntimeException broken = new IllegalStateException("broken read");
+                assertThatThrownBy(() -> Dse6AccessControlCheck.recheck(consistency -> { throw broken; })).isSameAs(broken);
+                assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+                .contains("DSE access controls ignored  : unknown (not checked: the cluster-wide read failed (broken read) and so did the read " +
+                          "of this node's replica (broken read))\n" +
+                          "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
             }
             finally
             {

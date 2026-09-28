@@ -16,7 +16,10 @@
 
 package org.apache.cassandra.service;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -47,6 +50,7 @@ import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Clock;
 
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
@@ -65,17 +69,27 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * <li>a resource starting with {@code rows/}: a DSE row-level access control grant
  *     ({@code rows/<target>/data/<ks>/<table>}, A21).</li>
  * </ul>
+ * What is matched in the schema: a user table whose {@code extensions} map has the key {@value #RLAC_EXTENSION_KEY}, the
+ * one DSE writes with {@code RESTRICT ROWS ON <ks>.<table> USING <column>} (and removes with {@code UNRESTRICT ROWS}),
+ * whose value is the name of the tenant column (A33, Q33.02). The key is refused whether or not
+ * {@code authorization_options.allow_row_level_security} is on in the DSE nodes' {@code dse.yaml}, which this software
+ * cannot read: the check fails closed (decision 3d of the project owner). The tables are those of this node's schema,
+ * which DSE DDL does not reach in {@code DSE_6} mode (A15): a {@code RESTRICT ROWS} run on a DSE node after this node
+ * started is not seen by any check, hence the instruction of the periodic check not to run it during the upgrade. The
+ * other keys of that map are not DSE access controls (DSE writes no other table extension key, Q33.02): the first
+ * startup pass lists them in one INFO line, no warning.
+ * <p>
  * A non-empty {@code grantables} set (a DSE {@code AUTHORIZE FOR} delegation) only removes access when dropped and
  * is reported with one warning per entry. A DSE {@code UPDATE} or {@code TRUNCATE} granted alone on a data resource,
  * which {@code CassandraAuthorizer} drops (DSE stores {@code GRANT MODIFY} as the two together, read as
  * {@code MODIFY}), is also dropped with a warning: with {@code CassandraAuthorizer} configured, the rows are read
  * through its parsing, the lone grants are listed by {@code nodetool compatstatus}, the second startup pass
  * (cluster-wide, or this node's replica with {@code dse_restrictions_local_check_only}, or, when the cluster-wide read
- * fails and {@code ignore_dse_restrictions} is set, the lone grants listed at that point) logs them all in one
- * warning, and the periodic check logs those it lists first in one warning. The RLAC settings
- * DSE may keep in a table's {@code extensions} map are not matched, because the collection answers name the map (A05)
- * but not its keys: every user table with a non-empty {@code extensions} map is listed in a warning instead, with its
- * keys, so that nothing is silent.
+ * fails and {@code ignore_dse_restrictions} is set, this node's replica read again) logs them all in one warning, and
+ * the periodic check logs those it lists first in one warning. The delegations follow the same path; when that
+ * second read of the replica fails too, the lone grants listed at that point are logged and what the first pass
+ * recorded stays listed for compatstatus, but the delegations are not logged (they are kept nowhere), which the
+ * warning on that failure says.
  * <p>
  * Two passes, both from {@code CassandraDaemon.setup}:
  * <ol>
@@ -100,7 +114,26 @@ public final class Dse6AccessControlCheck
     static final String RESTRICTED_COLUMN = "restricted";
     static final String GRANTABLES_COLUMN = "grantables";
     static final String ROWS_RESOURCE_PREFIX = "rows/";
+    /** The table extension key of DSE's row-level access control; its value is the name of the tenant column. */
+    static final String RLAC_EXTENSION_KEY = "DSE_RLACA";
+    /**
+     * How many characters of a tenant column name or of an extension key, or bytes of a value that is not text, are
+     * shown in logs and refusals.
+     */
+    @VisibleForTesting
+    static final int TENANT_COLUMN_SHOWN = 64;
+    /**
+     * How many tables restricted to rows a refusal or the periodic ERROR names an {@code UNRESTRICT ROWS} statement for;
+     * both list them all.
+     */
+    @VisibleForTesting
+    static final int UNRESTRICT_ROWS_NAMED = 20;
+    /** How many tables with other schema extensions the INFO line of the first startup pass names. */
+    @VisibleForTesting
+    static final int OTHER_EXTENSIONS_LOGGED = 20;
     static final String LOCAL_SOURCE = "this node's replica";
+    /** The start of the compatstatus entry of a table restricted to rows. */
+    private static final String RESTRICTED_TABLE_ENTRY = "row-level restricted table in the schema ";
     private static final int PAGE_SIZE = 1000;
     /** The lone DSE write grants named in a warning; compatstatus lists them all. */
     @VisibleForTesting
@@ -118,12 +151,19 @@ public final class Dse6AccessControlCheck
     /** The result of the last check (a startup pass or the periodic one), for compatstatus; null before the first one. */
     private static volatile LastCheck lastCheck;
 
+    /**
+     * The entries of what the first pass found in {@code system_auth.role_permissions}, kept for the second pass when
+     * neither of its reads can be made with {@code ignore_dse_restrictions}: a periodic check may replace
+     * {@link #lastCheck} in between.
+     */
+    private static volatile List<String> firstPassPermissionEntries = List.of();
+
     /** What a check found that would grant access, and how it was made; one immutable snapshot. */
     public static final class LastCheck
     {
         /** How the check was made ({@code a LOCAL_QUORUM read}, ...), or {@link #NOT_CHECKED} followed by the reason. */
         public final String source;
-        /** {@code RESTRICT ...} and {@code row-level grant ...} entries. */
+        /** {@code RESTRICT ...}, {@code row-level grant ...} and {@code row-level restricted table ...} entries. */
         public final List<String> findings;
 
         LastCheck(String source, List<String> findings)
@@ -133,7 +173,10 @@ public final class Dse6AccessControlCheck
         }
     }
 
-    /** What the scan of {@code system_auth.role_permissions} found, as {@code role 'x' on <resource>: <set>} lines. */
+    /**
+     * What the scan of {@code system_auth.role_permissions} found, as {@code role 'x' on <resource>: <set>} lines, and
+     * the tables of the schema DSE restricts to rows.
+     */
     public static final class Findings
     {
         /** DSE {@code RESTRICT} entries: refused. */
@@ -149,8 +192,19 @@ public final class Dse6AccessControlCheck
         public final List<String> loneWriteGrants = new ArrayList<>();
         /** Those of {@link #loneWriteGrants} this scan listed first, which the periodic check logs. */
         public final List<String> newLoneWriteGrants = new ArrayList<>();
+        /**
+         * The tables of the schema with DSE's {@value #RLAC_EXTENSION_KEY} extension, sorted by their CQL name: refused.
+         * Filled by the passes, through {@code withSchema}, not by {@link #scan}.
+         */
+        final List<TableMetadata> rowLevelRestrictedTables = new ArrayList<>();
 
         public boolean wouldGrantAccessIfDropped()
+        {
+            return permissionsWouldGrantAccessIfDropped() || !rowLevelRestrictedTables.isEmpty();
+        }
+
+        /** Whether the rows of {@code system_auth.role_permissions} hold anything that would grant access if dropped. */
+        boolean permissionsWouldGrantAccessIfDropped()
         {
             return !restrictions.isEmpty() || !rowLevelGrants.isEmpty();
         }
@@ -162,8 +216,8 @@ public final class Dse6AccessControlCheck
 
     /**
      * The first pass: refuses the start in {@code DSE_6} mode while this node's replica of the permissions holds a
-     * DSE restriction or row-level grant, unless {@code cassandra.internode_compatibility_mode.ignore_dse_restrictions}
-     * is set; a no-op with {@code NONE}.
+     * DSE restriction or row-level grant, or the schema holds a table DSE restricts to rows, unless
+     * {@code cassandra.internode_compatibility_mode.ignore_dse_restrictions} is set; a no-op with {@code NONE}.
      *
      * @throws StartupException with the roles and resources found, and what to do
      */
@@ -171,19 +225,23 @@ public final class Dse6AccessControlCheck
     {
         if (!DseCompat.enabled())
             return;
-        warnAboutExtensions();
+        firstPassPermissionEntries = List.of();
+        logOtherExtensions();
         // the delegations and the lone write grants are logged by the second pass (cluster-wide, or this node's replica
-        // with dse_restrictions_local_check_only, or, when the cluster-wide read fails and ignore_dse_restrictions is set, the
-        // lone grants listed at that point, this pass's list): once per start
-        verify(scanLocally(), LOCAL_SOURCE, false, false);
+        // with dse_restrictions_local_check_only, or, when the cluster-wide read fails and ignore_dse_restrictions is set,
+        // this node's replica read again; if that read fails too, the lone grants listed at that point, this pass's list):
+        // once per start
+        Findings findings = scanLocally(Dse6AccessControlCheck::scan);
+        firstPassPermissionEntries = List.copyOf(permissionEntries(findings));
+        verify(findings, LOCAL_SOURCE, false, false);
     }
 
-    /** The read of this node's replica at startup; a failure refuses the start with the check named. */
-    private static Findings scanLocally() throws StartupException
+    /** The read of this node's replica at startup, with {@code scan} as {@link #scan}; a failure refuses the start with the check named. */
+    private static Findings scanLocally(Function<ConsistencyLevel, Findings> scan) throws StartupException
     {
         try
         {
-            return scan(null);
+            return scan.apply(null);
         }
         catch (RuntimeException e)
         {
@@ -204,8 +262,9 @@ public final class Dse6AccessControlCheck
      * aborted by the guardrails, which a retry would not change), refuses the start as well: the check fails closed.
      * {@code cassandra.internode_compatibility_mode.dse_restrictions_local_check_only} accepts the first pass alone in
      * that case, with a warning, and {@code cassandra.internode_compatibility_mode.ignore_dse_restrictions} accepts no
-     * check at all; with either of them set the read is not retried, since the operator already chose what happens when
-     * it fails. The restrictions found by the first pass are still refused.
+     * cluster-wide check at all: what this node's replica and the schema hold is then listed and dropped knowingly,
+     * under a {@code not checked: ...} source; with either of them set the read is not retried, since the operator
+     * already chose what happens when it fails. The restrictions found by the first pass are still refused.
      *
      * @throws StartupException also when {@code dse_restrictions_check_wait_seconds} is not a number of seconds
      */
@@ -248,6 +307,10 @@ public final class Dse6AccessControlCheck
      * {@link #verifyAfterJoin()} with its cluster-wide read, clock and pause given; the wait is taken as given, whatever
      * the fallback properties (the public method passes 0 when one of them is set).
      *
+     * @param clusterScan the scan of {@code system_auth.role_permissions}, as {@link #scan}: null for a read of this
+     *                    node's replica (made by the fallbacks of {@code dse_restrictions_local_check_only} and
+     *                    {@code ignore_dse_restrictions} when the cluster-wide read fails), otherwise the consistency
+     *                    level of the cluster-wide read
      * @param waitNanos how long a read failing on the request is retried, from the first attempt: an attempt that would
      *                  start after that time (the time of the failed attempt plus the pause) is not made; 0 or less makes
      *                  a single attempt
@@ -311,17 +374,43 @@ public final class Dse6AccessControlCheck
                 logger.warn("{}; only this node's replica was checked ({}=true)", problem,
                             CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY.getKey());
                 // the local findings are still refused, with the same text as the first pass
-                verify(scanLocally(), LOCAL_SOURCE + " only: the cluster-wide read failed (" + message(e) + ')', true, false);
+                verify(scanLocally(clusterScan), LOCAL_SOURCE + " only: the cluster-wide read failed (" + message(e) + ')', true, false);
                 return;
             }
             if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
             {
                 logger.warn("{}; not checked ({}=true: DSE access controls are dropped knowingly)", problem,
                             CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey());
-                record(new Findings(), "nothing: the cluster-wide read failed and " +
-                                       CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true");
-                // what the first pass found, which it did not log
-                logLoneWriteGrants(CassandraAuthorizer.loneDseWriteGrants(), LOCAL_SOURCE + " at startup", false);
+                // the cluster is not checked (compatstatus says so, never an all-clear); what this node's replica and the
+                // schema hold is handled as the local-only fallback does (listed, dropped knowingly, the dropped grants logged)
+                String notChecked = NOT_CHECKED + ": the cluster-wide read failed and " +
+                                    CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true; ";
+                Findings known;
+                try
+                {
+                    known = clusterScan.apply(null);
+                }
+                catch (RuntimeException local)
+                {
+                    logger.warn("The startup check of the DSE access controls could not read {} again; the schema and what the first pass " +
+                                "found in the replica are listed, the DSE AUTHORIZE FOR delegations the replica holds, dropped, are not",
+                                LOCAL_SOURCE, local);
+                    Findings schemaOnly = withSchema(new Findings());
+                    String source = notChecked + "what the schema holds and what the first pass found in " + LOCAL_SOURCE + " are listed (the " +
+                                    "read of " + LOCAL_SOURCE + " failed again: " + message(local) + ')';
+                    // the RESTRICT entries and row-level grants the first pass dropped knowingly stay listed: one snapshot
+                    List<String> found = new ArrayList<>(firstPassPermissionEntries);
+                    found.addAll(entries(schemaOnly));
+                    lastCheck = new LastCheck(source, found);
+                    if (schemaOnly.wouldGrantAccessIfDropped())
+                        logIgnored(source, describe(schemaOnly));
+                    // the lone grants listed so far (by the first pass, or by a periodic check that overlapped this pass:
+                    // logged twice at worst)
+                    logLoneWriteGrants(CassandraAuthorizer.loneDseWriteGrants(), LOCAL_SOURCE + " at startup, and the rows read since", false);
+                    return;
+                }
+                // never refuses: the override is set
+                verify(known, notChecked + "what " + LOCAL_SOURCE + " and the schema hold is listed", true, false);
                 return;
             }
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
@@ -343,10 +432,29 @@ public final class Dse6AccessControlCheck
      * The lone DSE write grants it lists first are logged in one warning. The first periodic check can overlap a slow
      * second startup pass (the periodic recheck task is scheduled before it): the scans are not serialized, which at
      * worst logs a lone grant twice, or leaves it out of compatstatus until its row is read again.
+     * <p>
+     * The tables restricted to rows are those of this node's schema, which DSE DDL does not reach in {@code DSE_6} mode
+     * (A15): a {@code RESTRICT ROWS} run on a DSE node after this node started is not detected, only the rows DSE adds to
+     * {@code system_auth.role_permissions} are.
      *
-     * @return what would grant access if dropped, as {@code RESTRICT [...]; row-level grants [...]}, or an empty list
+     * @return what would grant access if dropped, as {@code RESTRICT ...}, {@code row-level grant ...} and
+     *         {@code row-level restricted table ...} entries, or an empty list
+     * @throws RuntimeException the failure of the read of this node's replica, when the cluster-wide read failed too,
+     *         with the failure of the cluster-wide read added as suppressed unless both reads threw the same exception;
+     *         thrown after the tables of the schema restricted to rows are recorded, under a {@code not checked: ...}
+     *         source, and logged at ERROR unless {@code ignore_dse_restrictions} is set
      */
     public static List<String> recheck()
+    {
+        return recheck(Dse6AccessControlCheck::scan);
+    }
+
+    /**
+     * {@link #recheck()} with its scan of {@code system_auth.role_permissions} given, as {@link #scan}: null for a read
+     * of this node's replica, otherwise the consistency level of the cluster-wide read.
+     */
+    @VisibleForTesting
+    public static List<String> recheck(Function<ConsistencyLevel, Findings> scan)
     {
         if (!DseCompat.enabled())
             return List.of();
@@ -356,27 +464,35 @@ public final class Dse6AccessControlCheck
         ConsistencyLevel consistency = DatabaseDescriptor.getAuthReadConsistencyLevel();
         try
         {
-            findings = scan(consistency);
+            findings = scan.apply(consistency);
             source = "a " + consistency + " read";
             complete = true;
         }
         catch (RuntimeException e)
         {
             // not an all-clear: what this node's replica holds, and the source says the cluster was not checked
-            logger.warn("The periodic check of the DSE access controls could not read system_auth.role_permissions at {} ({}); only this " +
-                        "node's replica was checked", consistency, message(e));
             source = LOCAL_SOURCE + " only: the cluster-wide read failed (" + message(e) + ')';
             try
             {
-                findings = scan(null);
+                findings = scan.apply(null);
             }
             catch (RuntimeException local)
             {
-                record(new Findings(), NOT_CHECKED + ": the cluster-wide read failed (" + message(e) + ") and so did the read of this " +
-                                       "node's replica (" + message(local) + ')');
+                // the permissions are unknown; the tables of the schema restricted to rows are listed, and logged, all the same;
+                // the caller logs the failure, with the one of the cluster-wide read
+                Findings schemaOnly = withSchema(new Findings());
+                String notChecked = NOT_CHECKED + ": the cluster-wide read failed (" + message(e) + ") and so did the read of this " +
+                                    "node's replica (" + message(local) + ')';
+                record(schemaOnly, notChecked);
+                logUnenforced(schemaOnly, notChecked);
+                if (local != e)
+                    local.addSuppressed(e);
                 throw local;
             }
+            logger.warn("The periodic check of the DSE access controls could not read system_auth.role_permissions at {} ({}); only this " +
+                        "node's replica was checked", consistency, message(e));
         }
+        withSchema(findings);
         List<String> found = record(findings, source);
         loneWriteGrantsScanned(findings, "the periodic check (" + source + ')', complete);
         // those listed already were logged, by a startup pass, an earlier periodic check or the read of their row
@@ -387,10 +503,33 @@ public final class Dse6AccessControlCheck
                         LONE_GRANTS_REMEDY,
                         source, newLoneGrants.size(), SchemaConstants.AUTH_KEYSPACE_NAME, AuthKeyspace.ROLE_PERMISSIONS,
                         firstLoneGrants(newLoneGrants), moreLoneGrants(newLoneGrants));
-        if (!found.isEmpty() && !CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
-            logger.error("The periodic check ({}) found DSE access controls this node does not enforce: {}; remove them on DSE, and do not " +
-                         "run GRANT, REVOKE, RESTRICT or UNRESTRICT on DSE nodes during the upgrade", source, describe(findings));
+        logUnenforced(findings, source);
         return found;
+    }
+
+    /**
+     * The ERROR of the periodic check on what it found that would grant access, unless the override drops it knowingly.
+     * The tables restricted to rows are in this node's schema, which DSE DDL does not reach: an {@code UNRESTRICT ROWS} on
+     * DSE does not remove them here, so the ERROR gives the remedy of the refusal for them.
+     */
+    private static void logUnenforced(Findings findings, String source)
+    {
+        if (!findings.wouldGrantAccessIfDropped() || CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
+            return;
+        String tables = findings.rowLevelRestrictedTables.isEmpty()
+                        ? ""
+                        : "; the tables restricted to rows are in this node's schema, which DSE DDL does not reach, and refuse its next " +
+                          "start: roll it back to DSE (the rollback procedure of the runbook), run " + unrestrictRows(findings.rowLevelRestrictedTables) +
+                          " there and upgrade it again";
+        // DSE removes what role_permissions holds; the tables only as their remedy says
+        String removeOnDse = !findings.permissionsWouldGrantAccessIfDropped() ? ""
+                             : findings.rowLevelRestrictedTables.isEmpty() ? "remove them on DSE, and "
+                             : "remove the " + (findings.rowLevelGrants.isEmpty() ? "restrictions"
+                                                : findings.restrictions.isEmpty() ? "row-level grants"
+                                                : "restrictions and row-level grants") + " on DSE, and ";
+        logger.error("The periodic check ({}) found DSE access controls this node does not enforce: {}; {}do not " +
+                     "run GRANT, REVOKE, RESTRICT, UNRESTRICT, RESTRICT ROWS or UNRESTRICT ROWS on DSE nodes during the upgrade{}",
+                     source, describe(findings), removeOnDse, tables);
     }
 
     /** The message of a failure, or its string form when it has none. */
@@ -402,14 +541,32 @@ public final class Dse6AccessControlCheck
     /** Records what a pass found that would grant access, and how it was found, for compatstatus. */
     private static List<String> record(Findings findings, String source)
     {
-        List<String> found = new ArrayList<>(findings.restrictions.size() + findings.rowLevelGrants.size());
+        LastCheck check = new LastCheck(source, entries(findings));
+        lastCheck = check;
+        return check.findings;
+    }
+
+    /** What a scan found that would grant access, as the entries of compatstatus. */
+    private static List<String> entries(Findings findings)
+    {
+        List<String> found = permissionEntries(findings);
+        for (TableMetadata table : findings.rowLevelRestrictedTables)
+            found.add(RESTRICTED_TABLE_ENTRY + describe(table));
+        return found;
+    }
+
+    /**
+     * The entries of what {@code system_auth.role_permissions} holds that would grant access; the capacity also covers
+     * the entries of the tables, which {@link #entries} appends.
+     */
+    private static List<String> permissionEntries(Findings findings)
+    {
+        List<String> found = new ArrayList<>(findings.restrictions.size() + findings.rowLevelGrants.size() + findings.rowLevelRestrictedTables.size());
         for (String restriction : findings.restrictions)
             found.add("RESTRICT " + restriction);
         for (String grant : findings.rowLevelGrants)
             found.add("row-level grant " + grant);
-        LastCheck check = new LastCheck(source, found);
-        lastCheck = check;
-        return check.findings;
+        return found;
     }
 
     /** The result of the last check, one snapshot; null before the first check. */
@@ -418,10 +575,12 @@ public final class Dse6AccessControlCheck
         return lastCheck;
     }
 
+    /** Forgets the last check and what the first pass found in {@code system_auth.role_permissions} (tests only). */
     @VisibleForTesting
     public static void resetLastCheck()
     {
         lastCheck = null;
+        firstPassPermissionEntries = List.of();
     }
 
     private static void logDelegations(Findings findings)
@@ -478,6 +637,7 @@ public final class Dse6AccessControlCheck
      */
     private static void verify(Findings findings, String source, boolean logDropped, boolean complete) throws StartupException
     {
+        withSchema(findings);
         record(findings, source);
         loneWriteGrantsScanned(findings, "the startup check (" + source + ')', complete);
         if (logDropped)
@@ -490,22 +650,57 @@ public final class Dse6AccessControlCheck
         String what = describe(findings);
         if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getBoolean())
         {
-            logger.warn("DSE access controls that this software does not enforce are ignored ({}=true) and access opens up accordingly ({}): {}",
-                        CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), source, what);
+            logIgnored(source, what);
             return;
         }
-        throw new StartupException(StartupException.ERR_WRONG_CONFIG, refusalMessage(what, source));
+        throw new StartupException(StartupException.ERR_WRONG_CONFIG, refusalMessage(findings, what, source));
     }
 
-    static String refusalMessage(String what, String source)
+    private static void logIgnored(String source, String what)
     {
+        logger.warn("DSE access controls that this software does not enforce are ignored ({}=true) and access opens up accordingly ({}): {}",
+                    CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey(), source, what);
+    }
+
+    /** The refusal of a startup pass, with the stale-replica advice when it read rows of this node's replica, and what to run on DSE. */
+    private static String refusalMessage(Findings findings, String what, String source)
+    {
+        // the stale-replica advice is about the rows of system_auth.role_permissions, not about the schema
+        boolean staleRowsPossible = source.startsWith(LOCAL_SOURCE) && findings.permissionsWouldGrantAccessIfDropped();
         return "internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant " +
                "access if ignored (found by " + source + "): " + what + ". " +
-               (source.startsWith(LOCAL_SOURCE) ? "The replica may also hold partitions this node no longer owns: if the list is stale, run " +
-                                              "nodetool cleanup system_auth on DSE. " : "") +
-               "Roll this node back to DSE (the rollback procedure of the runbook), " +
-               "remove them there (UNRESTRICT the roles, REVOKE the row-level grants) and upgrade it again; or start with -D" +
+               (staleRowsPossible ? "The replica may also hold partitions this node no longer owns: if the rows listed from system_auth.role_permissions are stale, run " +
+                                    "nodetool cleanup system_auth on DSE. " : "") +
+               "Roll this node back to DSE (the rollback procedure of the runbook), remove them there (" + remedies(findings) +
+               ") and upgrade it again; or start with -D" +
                CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS.getKey() + "=true to drop them knowingly";
+    }
+
+    /**
+     * What removes each kind of control found, on DSE: the statements themselves for the first
+     * {@value #UNRESTRICT_ROWS_NAMED} tables restricted to rows, then how many more there are.
+     */
+    private static String remedies(Findings findings)
+    {
+        List<String> remedies = new ArrayList<>();
+        if (!findings.restrictions.isEmpty())
+            remedies.add("UNRESTRICT the roles");
+        if (!findings.rowLevelGrants.isEmpty())
+            remedies.add("REVOKE the row-level grants");
+        if (!findings.rowLevelRestrictedTables.isEmpty())
+            remedies.add(unrestrictRows(findings.rowLevelRestrictedTables));
+        return String.join(", ", remedies);
+    }
+
+    /** The {@code UNRESTRICT ROWS} statements of the first {@value #UNRESTRICT_ROWS_NAMED} tables, then how many more. */
+    private static String unrestrictRows(List<TableMetadata> tables)
+    {
+        List<String> statements = new ArrayList<>();
+        for (TableMetadata table : tables.subList(0, Math.min(tables.size(), UNRESTRICT_ROWS_NAMED)))
+            statements.add("UNRESTRICT ROWS ON " + table);
+        if (tables.size() > UNRESTRICT_ROWS_NAMED)
+            statements.add("the same on the other " + (tables.size() - UNRESTRICT_ROWS_NAMED) + " listed");
+        return String.join(", ", statements);
     }
 
     private static String describe(Findings findings)
@@ -515,11 +710,31 @@ public final class Dse6AccessControlCheck
             what.append("RESTRICT ").append(findings.restrictions);
         if (!findings.rowLevelGrants.isEmpty())
             what.append(what.length() > 0 ? "; " : "").append("row-level grants ").append(findings.rowLevelGrants);
+        if (!findings.rowLevelRestrictedTables.isEmpty())
+        {
+            List<String> tables = new ArrayList<>(findings.rowLevelRestrictedTables.size());
+            for (TableMetadata table : findings.rowLevelRestrictedTables)
+                tables.add(describe(table));
+            what.append(what.length() > 0 ? "; " : "").append("row-level restricted tables in the schema ").append(tables);
+        }
         return what.toString();
     }
 
     /**
-     * Scans {@code system_auth.role_permissions}; an absent table (a node that never ran auth) yields no findings.
+     * Sets the tables of the schema restricted to rows in what a scan of {@code system_auth.role_permissions} found: the
+     * schema is read apart from that table, so that a failure of its read is never blamed on the schema.
+     */
+    private static Findings withSchema(Findings findings)
+    {
+        List<TableMetadata> tables = restrictedTables();
+        findings.rowLevelRestrictedTables.clear();
+        findings.rowLevelRestrictedTables.addAll(tables);
+        return findings;
+    }
+
+    /**
+     * Scans {@code system_auth.role_permissions}; an absent table (a node that never ran auth) yields no findings. The
+     * tables of the schema restricted to rows are added by the passes.
      *
      * @param consistency null for a read of this node's replica, otherwise the consistency level of a cluster-wide read
      */
@@ -594,30 +809,140 @@ public final class Dse6AccessControlCheck
             findings.delegations.add(entry(role, resource, row.getSet(GRANTABLES_COLUMN, UTF8Type.instance)));
     }
 
-    /** The user tables whose {@code extensions} map is not empty, as {@code ks.table: [keys]}, sorted. */
+    /**
+     * The user tables DSE restricts to rows: those whose {@code extensions} map has the key {@value #RLAC_EXTENSION_KEY},
+     * as {@code ks.table (tenant column c)}, sorted, with the names quoted where CQL needs it.
+     */
     @VisibleForTesting
-    public static List<String> tablesWithExtensions()
+    static List<String> rowLevelRestrictedTables()
     {
         List<String> tables = new ArrayList<>();
-        for (String keyspaceName : Schema.instance.getUserKeyspaces())
-        {
-            KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(keyspaceName);
-            if (keyspace == null)
-                continue;
-            for (TableMetadata table : keyspace.tables)
-                if (!table.params.extensions.isEmpty())
-                    tables.add(table.keyspace + '.' + table.name + ": " + new TreeSet<>(table.params.extensions.keySet()));
-        }
-        tables.sort(null);
+        for (TableMetadata table : restrictedTables())
+            tables.add(describe(table));
         return tables;
     }
 
-    private static void warnAboutExtensions()
+    /** The user tables with the key {@value #RLAC_EXTENSION_KEY}, sorted by their CQL name. */
+    private static List<TableMetadata> restrictedTables()
     {
-        List<String> tables = tablesWithExtensions();
+        List<TableMetadata> tables = new ArrayList<>();
+        for (TableMetadata table : userTables())
+            if (table.params.extensions.containsKey(RLAC_EXTENSION_KEY))
+                tables.add(table);
+        tables.sort(Comparator.comparing(TableMetadata::toString));
+        return tables;
+    }
+
+    /** A table restricted to rows, as {@code ks.table (tenant column c)}. */
+    private static String describe(TableMetadata table)
+    {
+        return table + " (tenant column " + tenantColumn(table.params.extensions.get(RLAC_EXTENSION_KEY)) + ')';
+    }
+
+    /**
+     * The tenant column named by a value of {@value #RLAC_EXTENSION_KEY}. DSE writes the name in the platform charset
+     * (UTF-8 in practice, and a column name is ASCII in most schemas); a value that is not UTF-8 text, or holds a
+     * character that could break or disguise a log line (control, format such as the bidirectional overrides, line or
+     * paragraph separator), is shown in hexadecimal instead, and either form is cut at {@value #TENANT_COLUMN_SHOWN}
+     * characters or bytes, since the value goes into logs and the refusal.
+     */
+    @VisibleForTesting
+    static String tenantColumn(ByteBuffer value)
+    {
+        String name;
+        try
+        {
+            name = ByteBufferUtil.string(value);
+        }
+        catch (CharacterCodingException e)
+        {
+            name = null;
+        }
+        if (name != null && name.codePoints().noneMatch(Dse6AccessControlCheck::unsafeInALogLine))
+            return name.codePointCount(0, name.length()) <= TENANT_COLUMN_SHOWN
+                   ? ColumnIdentifier.maybeQuote(name)
+                   : ColumnIdentifier.maybeQuote(name.substring(0, name.offsetByCodePoints(0, TENANT_COLUMN_SHOWN))) + "... (cut)";
+        return hexadecimal(value) + " (not a column name)";
+    }
+
+    /** The first {@value #TENANT_COLUMN_SHOWN} bytes of a value in hexadecimal, and whether it was cut. */
+    private static String hexadecimal(ByteBuffer value)
+    {
+        ByteBuffer shown = value.duplicate();
+        if (shown.remaining() > TENANT_COLUMN_SHOWN)
+            shown.limit(shown.position() + TENANT_COLUMN_SHOWN);
+        return "0x" + ByteBufferUtil.bytesToHex(shown) + (value.remaining() > TENANT_COLUMN_SHOWN ? "... (cut)" : "");
+    }
+
+    private static boolean unsafeInALogLine(int codePoint)
+    {
+        int type = Character.getType(codePoint);
+        return Character.isISOControl(codePoint) || type == Character.FORMAT || type == Character.LINE_SEPARATOR ||
+               type == Character.PARAGRAPH_SEPARATOR;
+    }
+
+    /**
+     * The user tables whose {@code extensions} map has keys other than {@value #RLAC_EXTENSION_KEY}, as
+     * {@code ks.table: [keys]}, sorted by the CQL name of the table; a key that could break or disguise a log line is
+     * shown in hexadecimal, and a long one is cut, as the tenant column is.
+     */
+    @VisibleForTesting
+    static List<String> tablesWithOtherExtensions()
+    {
+        List<TableMetadata> sorted = userTables();
+        sorted.sort(Comparator.comparing(TableMetadata::toString));
+        List<String> tables = new ArrayList<>();
+        for (TableMetadata table : sorted)
+        {
+            Set<String> keys = new TreeSet<>(table.params.extensions.keySet());
+            keys.remove(RLAC_EXTENSION_KEY);
+            if (keys.isEmpty())
+                continue;
+            List<String> shown = new ArrayList<>(keys.size());
+            for (String key : keys)
+                shown.add(shownInALog(key));
+            tables.add(table + ": " + shown);
+        }
+        return tables;
+    }
+
+    /**
+     * An extension key as a log line may show it: quoted as a CQL string, so that a comma or a bracket in it does not
+     * blur the list, cut when long, or its UTF-8 bytes in hexadecimal when it could break or disguise the line.
+     */
+    private static String shownInALog(String key)
+    {
+        if (key.codePoints().anyMatch(Dse6AccessControlCheck::unsafeInALogLine))
+            return hexadecimal(ByteBufferUtil.bytes(key)) + " (bytes, not text)";
+        boolean cut = key.codePointCount(0, key.length()) > TENANT_COLUMN_SHOWN;
+        String shown = cut ? key.substring(0, key.offsetByCodePoints(0, TENANT_COLUMN_SHOWN)) : key;
+        return '\'' + shown.replace("'", "''") + '\'' + (cut ? "... (cut)" : "");
+    }
+
+    private static List<TableMetadata> userTables()
+    {
+        List<TableMetadata> tables = new ArrayList<>();
+        for (String keyspaceName : Schema.instance.getUserKeyspaces())
+        {
+            KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(keyspaceName);
+            if (keyspace != null)
+                keyspace.tables.forEach(tables::add);
+        }
+        return tables;
+    }
+
+    /**
+     * The other table extensions, in one INFO line: DSE writes no table extension key but {@value #RLAC_EXTENSION_KEY}
+     * (Q33.02), so they restrict nothing on DSE and give no reason to warn; the line keeps them visible in the default
+     * log all the same, should another source (A06 mentions graph settings) prove to write some.
+     */
+    private static void logOtherExtensions()
+    {
+        List<String> tables = tablesWithOtherExtensions();
         if (!tables.isEmpty())
-            logger.warn("Tables with schema extensions this software does not interpret (DSE keeps row-level access control, search and " +
-                        "graph settings there; the keys are not enforced here): {}", tables);
+            logger.info("Tables with schema extensions other than {}, kept and not interpreted by this software (not DSE access controls): {}{}",
+                        RLAC_EXTENSION_KEY, tables.size() <= OTHER_EXTENSIONS_LOGGED ? tables : tables.subList(0, OTHER_EXTENSIONS_LOGGED),
+                        tables.size() <= OTHER_EXTENSIONS_LOGGED ? "" : " and " + (tables.size() - OTHER_EXTENSIONS_LOGGED) + " more");
     }
 
     private static boolean hasColumn(TableMetadata table, String name)

@@ -63,7 +63,7 @@ public class Dse6AccessControlMixedTest extends DseDialectTestBase
             assertThat(refusal).isEqualTo("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not " +
                                           "enforce would grant access if ignored (found by a LOCAL_QUORUM read): row-level grants [role '" +
                                           role + "' on rows/top_secret/data/ks1/table1: [SELECT]]. Roll this node back to DSE (the rollback " +
-                                          "procedure of the runbook), remove them there (UNRESTRICT the roles, REVOKE the row-level grants) " +
+                                          "procedure of the runbook), remove them there (REVOKE the row-level grants) " +
                                           "and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true " +
                                           "to drop them knowingly");
 

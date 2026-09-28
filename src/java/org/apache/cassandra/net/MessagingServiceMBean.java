@@ -179,8 +179,8 @@ public interface MessagingServiceMBean
     public List<String> getDsePeersOnRecord();
 
     /**
-     * The last check of the DSE access controls (RESTRICT, row-level grants) this node does not enforce, in
-     * {@code DSE_6} mode: one entry, from how the check was made ({@code a LOCAL_QUORUM read}, ..., or
+     * The last check of the DSE access controls (RESTRICT, row-level grants, tables restricted to rows) this node does
+     * not enforce, in {@code DSE_6} mode: one entry, from how the check was made ({@code a LOCAL_QUORUM read}, ..., or
      * {@code not checked: <reason>}) to what it found; empty before the first check and outside {@code DSE_6}.
      */
     public Map<String, List<String>> getDseAccessControlCheck();
