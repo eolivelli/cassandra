@@ -508,9 +508,11 @@ public class DseHandshakeTest
 
     /**
      * The first message tells a DSE node from HCD 1.2 at the dialect, for the ordinals of gossip: DSE's flagged one and a
-     * pre-4.0 one requesting 12 (DSE once it knows our NET_VERSION) identify the peer, a plain one at 11 does not. A DSE
-     * node identified once stays identified when it reconnects with a plain message at 11, which it sends once it has
-     * stored 11 for us.
+     * pre-4.0 one requesting 12 (DSE once it knows our NET_VERSION) identify the peer when a third message follows on the
+     * same socket, a plain one at 11 does not. A DSE node identified once stays identified when it reconnects with a plain
+     * message at 11, which it sends once it has stored 11 for us. DSE 6.8.65 never sends that third message after a
+     * request at 12 or 255 (it closes the socket and reconnects at 11, {@link #dseNodeReconnectingAt11IsIdentifiedByGossip}):
+     * this covers a DSE version that would.
      */
     @Test
     public void inboundFirstMessageIdentifiesDseNodes() throws Exception
@@ -533,6 +535,43 @@ public class DseHandshakeTest
             // the DSE node reconnects with a plain first message at 11
             pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), flagged);
             assertThat(DsePeers.isDse(flagged)).isTrue();
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * What DSE 6.8.65 does in the lab: its flagged first message, our answer 11, and the socket closed without a third
+     * message; then a new socket with a plain first message at 11, which completes. The handshakes identify nothing (the
+     * second looks exactly like HCD 1.2's); the DSE version the node gossips as its NET_VERSION identifies it, and the
+     * identification survives its next reconnection at 11.
+     */
+    @Test
+    public void dseNodeReconnectingAt11IsIdentifiedByGossip() throws Exception
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort dseNode = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.84").getAddress());
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+            {
+                socket.setSoTimeout(10_000);
+                socket.getOutputStream().write(flaggedMsg1(DseVersion.DSE_6_8_65));
+                socket.getOutputStream().flush();
+                assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
+            }
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
+            assertThat(DsePeers.snapshot()).as("identified by the handshakes").isEmpty();
+
+            DsePeers.fromGossipedNetVersion(dseNode, String.valueOf(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8));
+            assertThat(DsePeers.isDse(dseNode)).as("identified by its gossiped NET_VERSION").isTrue();
+
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
+            assertThat(DsePeers.isDse(dseNode)).as("still identified after reconnecting at 11").isTrue();
         }
         finally
         {

@@ -192,7 +192,11 @@ public final class DseDialectVersions
      * handshake always has, except for a pre-4.0 handshake from a peer whose gossip state shows it is a node of this
      * software: it only connected at the dialect because it had a stale version of this node, and recording the dialect
      * here would make this node's own connections to it fall back too. A first message only DSE sends (DSE-flagged, or
-     * pre-4.0-shaped requesting 12) is recorded at the dialect whatever gossip says: the peer was rolled back to DSE.
+     * pre-4.0-shaped requesting 12) is recorded at the dialect whatever gossip says: the peer was rolled back to DSE. That
+     * case is not observed: DSE 6.8.65 sends no third message after such a first message, it closes the socket and
+     * reconnects with a plain first message at 11 (lab, wp2-handshake-design.md §2). For a node rolled back to DSE whose
+     * stale gossip state still shows 12 or more, the plain reconnect at 11 leaves this node's version of it unchanged,
+     * until the node's new gossip state, with its DSE version, records the dialect ({@code StorageService.updateNetVersion}).
      * Then calls {@link #versionRaised} as needed. The check of the gossip state and the update are made under the lock
      * the gossip stage takes to record a gossiped version ({@code StorageService.updateNetVersion}): the state is stored
      * before it is recorded, so either this check sees it or the gossip stage finds the dialect and raises it.
@@ -255,8 +259,8 @@ public final class DseDialectVersions
      * <ul>
      *   <li>the copy has the dialect while the node's versions ({@code nodeVersions}) know the peer at 4.0 or later: the
      *       peer was upgraded, or taken for a DSE node by mistake. A DSE peer is at the dialect in the node's versions once
-     *       it answered in it ({@link #answeredInTheDialect}), gossiped its version or connected with a first message only
-     *       DSE sends, so that this correction cannot repeat for it;</li>
+     *       it answered in it ({@link #answeredInTheDialect}) or gossiped its version (or, not observed with DSE 6.8.65,
+     *       completed a handshake after a first message only DSE sends), so that this correction cannot repeat for it;</li>
      *   <li>the copy does not have the dialect (it has 4.0 or later, or knows nothing, which reads as the current
      *       version) while the node's versions have the dialect for a peer identified as a DSE node ({@link DsePeers}):
      *       another connection type of the same peer made the 4.0-style handshake and DSE answered it; the other
