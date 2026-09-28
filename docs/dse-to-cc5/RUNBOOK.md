@@ -25,11 +25,14 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
    reports disagree on the DSE release. The checks below are what it automates.
 1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. An upgraded node refuses
    to start otherwise.
-1b. **DSE Search (Solr) and DSE Graph: not supported by HCD 2.0, now or later.** Before the upgrade, drop every
-   search index and the `solr_admin` keyspace, migrate the graph keyspaces elsewhere and drop them, and restart the
-   Search and Graph nodes as plain Cassandra nodes. An upgraded node refuses to start while any trace of them remains
-   (index class `com.datastax.bdp.search.solr.*`, keyspace `solr_admin`, a keyspace with `graph_engine` set, a node whose
-   recorded workloads include Search or Graph); the preflight tool reports them first.
+1b. **Only DSE core is supported: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
+   Replication, now or later.** Before the upgrade, drop every search index and the `solr_admin` keyspace; migrate
+   elsewhere and drop the graph keyspaces and the keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or its
+   configured name), `cfs`, `cfs_archive` and `dse_advrep`, empty or not; restart every Search, Analytics and Graph
+   node as a plain Cassandra node. An upgraded node refuses to start while any trace remains (these keyspaces, an index
+   class `com.datastax.bdp.search.solr.*`, a keyspace with `graph_engine` set, a node whose recorded workloads are not
+   only Cassandra); the preflight tool reports them first. DSE core's own keyspaces (`dse_system`, `dse_security`,
+   `dse_perf`, `dse_leases`, `dse_insights`, `dse_audit` and their `_local` variants) stay.
 2. **Materialized views**: run `SELECT * FROM system_schema.hidden_columns;` on a DSE node. Views whose hidden
    columns are only the `.v` kind (regular, required for liveness) are handled. Drop any view with another hidden
    kind before the upgrade and recreate it after the flag drop.

@@ -696,5 +696,7 @@ tool (stage 12b). One contradiction with an earlier answer (how proxy grants are
 
 **Owner decision 3j, same evening.** DSE Search (Solr) and DSE Graph are not supported by HCD 2.0 and never will
 be: the preflight tool fails on any trace of them and an upgraded node in `DSE_6` refuses to start (instead of
-loading a Solr index as a no-op). Queued as a stage 9 follow-up.
+loading a Solr index as a no-op). Queued as a stage 9 follow-up. Extended the same evening: only DSE core
+(the Cassandra workload) is in scope, so Analytics (`dse_analytics`, `HiveMetaStore`), DSEFS/CFS (`dsefs`, `cfs`,
+`cfs_archive`) and Advanced Replication (`dse_advrep`) are refused the same way, even when their keyspaces are empty.
 

@@ -422,11 +422,11 @@ Content:
 
   | Feature | Where the tool looks | Result |
   |---|---|---|
-  | Workloads | `nodes/local` `workloads`/`graph`/`workload`; every peer in `nodes/peers` | Search, Analytics or Graph on any node blocks |
+  | Workloads | `nodes/local` `workloads`/`graph`/`workload`; every peer in `nodes/peers` | anything but Cassandra on any node blocks (decision 3j) |
   | DSE Search | `system_schema.indexes` class `com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex`; keyspace `solr_admin`; `solr.data/` | blocks (never supported, decision 3j; the node also refuses to start) |
   | DSE Graph | `system_schema.keyspaces.graph_engine` not null (`Core`, `Classic`) | blocks (never supported, decision 3j; the node also refuses to start) |
-  | Analytics, DSEFS | keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive` | data in them blocks; empty ones warn (drop before the upgrade) |
-  | Advanced Replication | keyspace `dse_advrep` with rows in `advrep_*_config`; `advanced_replication_options.enabled` | blocks |
+  | Analytics, DSEFS | keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive` | blocks even when empty (decision 3j; the node also refuses to start) |
+  | Advanced Replication | keyspace `dse_advrep`; `advanced_replication_options.enabled` | blocks even when empty (decision 3j; the node also refuses to start) |
   | Tiered storage, other DSE classes | any compaction/compression/index class in `system_schema` that HCD 2.0 cannot load (e.g. `org.apache.cassandra.db.compaction.TieredCompactionStrategy`); `tiered_storage_options` | blocks |
   | Authentication | `com.datastax.bdp.*` in `authenticator`/`authorizer`/`role_manager` with `ldap` or `kerberos` schemes or `role_management_options.mode: ldap` in `dse.yaml` | blocks; internal scheme only = configuration change, warns |
   | Access controls | `role_permissions` `restricted`, `rows/…` resources, table extension `DSE_RLACA`, `allow_row_level_security` | blocks (`SECURITY.md` §1) |
@@ -531,14 +531,23 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    * three-digit builds map like four-digit ones: `4.0.0.68x` → DSE 6.8 (`aa`), `4.0.0.69x` → DSE 6.9 (`ca`),
      following DSE's release numbering (`4.0.0.678` = 6.7.8); any other build is unrecognised.
    Override `ignore_sai_version_pin` (warns at every start) for one start only, e.g. a stale peer row.
-3j. (2026-09-28) DSE Search (Solr) and DSE Graph are not supported by HCD 2.0 and never will be. Any trace of them
-   blocks the upgrade twice: the preflight tool fails on it (stage 12b), and a node in `DSE_6` mode refuses to start
-   when it finds one (stage 9 follow-up), instead of today's behaviour of loading a Solr index as a no-op index with a
-   warning. Traces (A36): a `system_schema.indexes` class `com.datastax.bdp.search.solr.*`, the `solr_admin` keyspace,
-   `solr.data/` directories, a keyspace with a non-null `graph_engine`, and `Search` or `Graph` in the `workloads` of
-   `nodes/local` or any `nodes/peers` entry (or `graph = true`). The refusal names each trace and what to remove on
-   DSE first (drop the search indexes and `solr_admin`, migrate and drop the graph keyspaces, restart the Search and
-   Graph nodes as plain Cassandra nodes).
+3j. (2026-09-28) **Only DSE core (the Cassandra workload) is in scope.** DSE Search (Solr), DSE Graph, DSE Analytics
+   (Spark, Hive), DSEFS and CFS, and Advanced Replication are not supported by HCD 2.0 and never will be. Any trace of
+   them blocks the upgrade twice: the preflight tool fails on it (stage 12b), and a node in `DSE_6` mode refuses to
+   start when it finds one (stage 9 follow-up), instead of today's behaviour of loading a Solr index as a no-op index
+   with a warning. Traces (A36), even when empty:
+   * workloads: anything but `Cassandra` in the `workloads` of `nodes/local` or any `nodes/peers` entry, or
+     `graph = true`;
+   * Search: a `system_schema.indexes` class `com.datastax.bdp.search.solr.*`, the `solr_admin` keyspace, `solr.data/`;
+   * Graph: a keyspace with a non-null `graph_engine`;
+   * Analytics and DSEFS: the keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or the name in
+     `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`;
+   * Advanced Replication: the `dse_advrep` keyspace.
+   DSE core's own keyspaces are not traces and load as today: `dse_system`, `dse_system_local`, `dse_security`,
+   `dse_perf`, `dse_leases`, `dse_insights`, `dse_insights_local`, `dse_audit` (whether `dse_leases` exists without
+   Analytics is to confirm with the collector). The refusal names each trace and what to do on DSE first (drop the
+   search indexes and `solr_admin`, migrate and drop the graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces,
+   restart the Search, Analytics and Graph nodes as plain Cassandra nodes).
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
