@@ -156,6 +156,7 @@ public class PendingRangeCalculatorServiceTest
         for (int i = 0; i < 100; i++)
             keyspaces.add(KeyspaceMetadata.create("ks" + i, KeyspaceParams.simple(1)));
         when(schema.distributedKeyspaces()).thenReturn(keyspaces.build());
+        when(schema.getNonLocalStrategyKeyspaces()).thenReturn(keyspaces.build());
 
         // a set of keyspaces for which pending ranges have been calculated - once the calculation is requested, we put a keyspace name into this set
         Map<String, Boolean> processedKeyspaces = new ConcurrentHashMap<>();
