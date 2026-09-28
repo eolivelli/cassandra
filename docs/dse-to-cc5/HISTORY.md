@@ -667,3 +667,8 @@ where `aa` came from; without the pin the start was refused with the line to add
 was written the same day (demo today on one node, a whole-cluster demo in about two weeks, four to six weeks to done);
 TDE tables are out of scope until the known TDE bugs of `main-5.0` are fixed.
 
+**Owner requirements, same day.** Two deliverables are required for the initiative to be done: the runbook (stage
+12) and a preflight inspection tool run on every DSE node before the upgrade (new stage 12b): read-only, from the
+files on disk plus optional `nodetool`, failing when a forbidden feature is present, with JSON reports that can be
+aggregated across hundreds of nodes. Not started yet.
+

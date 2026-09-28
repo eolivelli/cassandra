@@ -19,6 +19,10 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 
 ## 1. Before the first node
 
+0. **Run the preflight inspection tool on every DSE node** (to be delivered, stage 12b of the plan): it reads the
+   node's files, reports the upgrade path (DSE release, SAI version to pin) and exits non-zero when a forbidden
+   feature is present. Collect every node's report; do not start while any node reports a blocking finding or the
+   reports disagree on the DSE release. The checks below are what it automates.
 1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. An upgraded node refuses
    to start otherwise.
 2. **Materialized views**: run `SELECT * FROM system_schema.hidden_columns;` on a DSE node. Views whose hidden

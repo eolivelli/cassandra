@@ -390,6 +390,40 @@ texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, t
 call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
 Gate: reviewed by the project owner.
 
+### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
+
+**Required for the initiative to be done.** A command-line tool the operator runs on **every DSE node** before the
+first upgrade (a real cluster can have hundreds of nodes). It inspects the node read-only and reports whether the
+node can be upgraded and how; it **fails (non-zero exit) if any forbidden feature is present on disk**.
+
+Content:
+* **Where it runs, what it reads.** On the DSE node itself, with DSE running or stopped; reads only files on disk:
+  `cassandra.yaml`, `dse.yaml`, the data directories (DSE's `bb` sstables, read with this software's readers,
+  which already load DSE's `system_schema` and `system_auth`), `nodes/local` and `nodes/peers`, the hints and commit
+  log directories. Optionally calls `nodetool` (status, describecluster, version, gossipinfo, nodesyncservice status,
+  tpstats) for the live state. Never writes to the node. Shipped with HCD 2.0 under `tools/bin/` (like
+  `sstablemetadata`), runnable from an unpacked tarball without installing HCD 2.0 on the node.
+* **Blocking findings (exit code ≠ 0):** DSE Search indexes and search resources; Graph, Analytics/DSEFS,
+  Advanced Replication keyspaces or settings; tiered storage or other DSE-only compaction classes; `RESTRICT` rules
+  and row-level access control (`SECURITY.md` §1); DSE authentication schemes this software lacks (LDAP, Kerberos,
+  proxy login in `dse.yaml`); JavaScript UDFs; materialized views with hidden columns other than `.v`; TDE tables
+  (decision 3i); legacy auth tables; compact storage tables; sstables in formats this software does not read
+  (`me` etc., `upgradesstables` on DSE first); a DSE release other than 6.8/6.9.
+* **Warnings:** lone DSE `UPDATE`/`TRUNCATE` grants (decision 3f), other DSE-only permissions and resources
+  (`SECURITY.md` §2), NodeSync enabled, undelivered DSE hints, pending compactions, low disk space for the snapshot,
+  RLAC-like table extensions until Q33.02 is answered.
+* **Upgrade path summary:** DSE release and build, the SAI version to pin (decision 3h), the settings to carry into
+  the HCD 2.0 configuration, the runbook steps that apply to this node.
+* **Output for hundreds of nodes:** a human summary plus a JSON report per node, and an aggregate mode that reads
+  the per-node reports and checks cluster-wide consistency (one DSE release, one schema version, every node
+  reported, no blocking finding anywhere). The runbook's preflight section explains how to run it on every node and
+  collect the reports with the operator's own tooling; the lab has a playbook that fans it out for tests.
+* Tests: unit tests on the DSE fixtures (stage 0, `sstables/dse-6.8.65-mv`, the 6.9.26 files), a fixture per blocking
+  finding, lab run on the 6.8.65 cluster (then 6.9.26 by the collector) with a deliberately forbidden feature added
+  and removed.
+Gate: the tool blocks on every forbidden feature of the list above on fixtures and in the lab, and the runbook's
+preflight uses it.
+
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 
 The project owner's private machine holds Docker images of both HCD (Cassandra) and DSE. Once
@@ -689,5 +723,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   LocalStrategy keyspace is left out), merged forward through stages 5 to 10; umbrella `39e06bfe6b`.
 * **TDE (owner, 2026-09-28): out of scope until the known TDE bugs of `main-5.0` are fixed**; it cannot be tested
   before. Recorded as a limitation in `RUNBOOK.md` §0; the upgrade applies to clusters without TDE tables.
+* **Owner requirements to close the initiative (2026-09-28):** the runbook (stage 12, detailed manual procedures,
+  draft in `RUNBOOK.md`) and the preflight inspection tool for every DSE node (stage 12b), which fails when a
+  forbidden feature is present on disk.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.
