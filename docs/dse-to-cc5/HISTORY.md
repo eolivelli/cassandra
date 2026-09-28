@@ -708,6 +708,6 @@ the upgrade cannot be seen by upgraded nodes, so the runbook forbids access-cont
 **Decision 3j delivered (same evening).** In `DSE_6` a node refuses to start on any trace of DSE Search, Graph,
 Analytics, DSEFS/CFS or Advanced Replication, listing every trace and the fix on DSE (stage 9 `28cd0363b4`, umbrella
 `f586fb156f`); Solr indexes are no longer loaded as no-op indexes. `solr_admin` and DSE's placeholder workload
-`Unknown` are not traces, and the only override covers stale `nodes/peers` entries (pending owner confirmation). The
+`Unknown` are not traces, and the only override covers stale `nodes/peers` entries (confirmed by the owner). The
 lab node started with `Non-core DSE traces: none`.
 

@@ -559,7 +559,8 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    schema load; a Solr index class is also refused by the index manager in `DSE_6` (no more no-op loading); override
    `-Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true` covers stale `nodes/peers` entries (or an
    unreadable file) only, warns at every start; `compatstatus` line `Non-core DSE traces`. Lab 6.8.65: `none`, node
-   started.
+   started. *Confirmed by the owner (2026-09-28):* `solr_admin` and DSE's placeholder workload `Unknown`
+   are not traces, and the only override covers stale `nodes/peers` entries.
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
