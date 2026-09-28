@@ -13,50 +13,28 @@ reads). The operator removes or replaces them on DSE before upgrading the first 
 
 | DSE control | Where DSE stores it | What would happen if ignored | Status |
 |---|---|---|---|
-| `RESTRICT` (per-role deny list, e.g. `RESTRICT SELECT ON ks.t TO analyst`) | `system_auth.role_permissions.restricted` | The role regains every permission the restriction removed, typically through a grant inherited from another role. Nothing is logged. | Found in the stage 4 review from the 6.9.26 schema capture. Fail-fast check planned in stage 9. |
-| Row-level access control (RLAC: `GRANT SELECT ON 'filter' ROWS IN ks.t TO role`) | `rows/…` resources in `system_auth.role_permissions`, RLAC settings in the table `extensions` and in `dse.yaml` (`authorization_options.row_level_access_controls`) | A role limited to some rows of a table reads every row of it. | Inferred from A09/A21/A05; how DSE enforces RLAC is to be confirmed by the collector. Fail-fast check planned in stage 9. |
+| `RESTRICT` (per-role deny list, e.g. `RESTRICT SELECT ON ks.t TO analyst`) | `system_auth.role_permissions.restricted` (A33 Q33.01: the only store; a restriction on any role or parent resource wins) | The role regains every permission the restriction removed, typically through a grant inherited from another role. Nothing is logged. | Stage 9 refuses the start. Remedy on DSE before the upgrade: `UNRESTRICT`. Override: `-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true`. |
+| Row-level access control (RLAC: `RESTRICT ROWS ON <ks>.<table> USING <column>`, then `GRANT … ON ROWS` to targets) | `DSE_RLACA` key in the table `extensions` (value: the tenant column name), `rows/<target>/data/<ks>/<table>` resources in `system_auth.role_permissions`; enabled by `authorization_options.allow_row_level_security` in `dse.yaml` | A role limited to some rows of a table reads every row of it. | Q33.02 (A33). Stage 9 refuses both the `rows/` grants and any table with `DSE_RLACA`, whether or not RLAC is enabled in `dse.yaml` (fail closed). Remedy on DSE before the upgrade: `UNRESTRICT ROWS ON <ks>.<table>` and `REVOKE` the row grants. Override: `-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true`. |
 
-Before stage 9 lands, the stage 4 code skips these rows with a warning, and **does not yet enforce
-or refuse them**. No build from stages 4 to 8 may be used on a cluster that has either control.
-
-**Decision (2026-09-26):** until the collector names the exact `extensions` keys DSE writes for RLAC (Q33.02),
-the check on table `extensions` only **warns** (DSE also keeps search and graph settings there); once the keys
-are known it refuses on those keys only. RLAC *grants* (`rows/…` resources) and `RESTRICT` refuse from stage 9 on.
-
-The stage 9 check reads `system_auth.role_permissions` at startup in `DSE_6` mode and refuses when
-any row has a non-empty `restricted` set or a `rows/…` resource, or when a table carries RLAC
-settings in its `extensions`. The refusal lists the roles and resources. An explicit override
-property exists for an operator who has reviewed the list and accepts the consequence; it is logged
-at `WARN` on every start.
-
-## 2. Controls that are dropped and remove access (fail closed)
-
-These do not open access, but users can lose access they had. The node starts and logs one warning
-per name.
-
-| DSE control | Effect after the upgrade | What to do |
-|---|---|---|
-| `AUTHORIZE FOR` delegations (`system_auth.role_permissions.grantables`) | The delegate can no longer grant the permission. | Re-grant `AUTHORIZE` where needed. |
-| `GRANT MODIFY` as DSE stores it: the pair `UPDATE` + `TRUNCATE` on one **data** resource (table, keyspace, all keyspaces; seen in the M1 lab cluster) | Read as this software's `MODIFY`, which covers exactly inserts, updates, deletes and truncate: no access change. In `DSE_6`, `GRANT MODIFY` through an upgraded node writes DSE's form (the pair, no literal `MODIFY`) so DSE nodes and a rolled-back node honour it, and `REVOKE MODIFY` removes the pair, so a revoke on either product revokes everywhere. On non-data resources (e.g. MBeans) the two names stay unknown. | Nothing. |
-| `UPDATE` alone, or `TRUNCATE` alone, on a data resource | Dropped: mapping either to `MODIFY` would also grant the other and widen access. The role loses what it gave (writes, or truncate). One warning per role and resource; in `DSE_6` the access-control check lists them (one warning from its second startup pass, new ones from the periodic check); `nodetool compatstatus` shows them in the line `DSE UPDATE/TRUNCATE alone`, right after `DSE access controls ignored`, in every mode. | Before upgrading, run the runbook preflight on DSE (query `role_permissions` for rows with exactly one of the two names on a data resource) and `GRANT MODIFY` on DSE where both are wanted, or accept the loss. |
-| `GRANT ALL` on a keyspace or table in `DSE_6` mode (and the creator grant with `allow_ddl`) | `UNMASK` and `SELECT_MASKED` are not written, because DSE, which reads the same table, does not have them; the client is warned. An explicit `GRANT UNMASK`/`SELECT_MASKED` is refused ("UNMASK cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise, which reads the same system_auth.role_permissions, does not have it. Grant it once the upgrade is complete (internode_compatibility_mode NONE on every node)"). | Grant them once every node runs `internode_compatibility_mode: NONE`. |
-| Other DSE-only permissions: `BACKUP`, `READ`, `WRITE`, `PROXY.LOGIN`, `PROXY.EXECUTE`, `SEARCH.*` | The role loses what they gave. | Grant the nearest equivalent. |
-| DSE-only resources: `authentication_schemes/…`, `search/…`, `rpc/…`, workpool resources | Ignored. | Remove on DSE before the upgrade. |
-| DSE authentication (`DseAuthenticator`, LDAP/Kerberos schemes, proxy login) | Not available in this software. | Plan the authenticator change before the upgrade. |
-
-Decision of the project owner (2026-09-26): the `UPDATE` + `TRUNCATE` pair becomes `MODIFY`; a single one is never
-widened to `MODIFY` (security first: no access is granted that DSE did not grant).
-
-## 3. During the mixed phase
-
-While DSE and upgraded nodes coexist, each node enforces its own rules: the same request can be
-allowed by one coordinator and refused by another. The fail-fast check above removes the dangerous
-case (a DSE restriction ignored by an upgraded coordinator); the fail-closed cases in section 2 can
-still make requests coordinated by upgraded nodes fail where DSE nodes accept them.
+**Decision (2026-09-26), applied after Q33.02 (2026-09-28):** the stage 9 check refuses on the table extension key
+`DSE_RLACA`, the only one DSE writes (by `RESTRICT ROWS`, removed by `UNRESTRICT ROWS`). Other extension keys are not
+DSE access controls; the first startup pass lists them in one INFO line. The check reads `system_auth.role_permissions`
+and the schema at startup in `DSE_6` mode. It refuses when any row has a non-empty `restricted` set or a `rows/…`
+resource, or when a table carries `DSE_RLACA`. The refusal lists the roles, resources and tables (with the tenant
+column) and the statements to run on DSE, for example:
+```
+internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored (found by this node's replica): row-level restricted tables in the schema [ks.t (tenant column tenant)]. Roll this node back to DSE (the rollback procedure of the runbook), remove them there (UNRESTRICT ROWS ON ks.t) and upgrade it again; or start with -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly
+```
+The same list appears in `nodetool compatstatus` and, from the periodic check, at ERROR. The override is logged at
+`WARN` on every start. **Limitation:** the tables come from each upgraded node's own schema, which DSE DDL does not
+reach during the upgrade: a `RESTRICT ROWS` run on DSE after a node was upgraded is not detected, so `GRANT`,
+`REVOKE`, `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS` and `UNRESTRICT ROWS` must not be run on DSE nodes during the
+upgrade.
 
 ## Open items
 
-- Confirm with the collector how DSE 6.8/6.9 stores and enforces `RESTRICT` and RLAC (tables,
-  columns, `dse.yaml` keys, caching) so the stage 9 check covers every place.
+- Answered by A33 (Q33.01, Q33.02): `RESTRICT` lives only in `role_permissions.restricted`; RLAC is the `DSE_RLACA`
+  table extension plus `rows/…` grants. Still open, without effect on the refusal: how DSE treats a role with
+  table-level `SELECT` on a table restricted to rows while RLAC is on.
 - Confirmed in the lab (M1, DSE 6.8.65): DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`. To confirm with the
   collector: whether DSE 6.9 does the same, and whether `GRANT UPDATE` alone exists as a user-facing grant.

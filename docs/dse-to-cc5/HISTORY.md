@@ -700,3 +700,8 @@ loading a Solr index as a no-op). Queued as a stage 9 follow-up. Extended the sa
 (the Cassandra workload) is in scope, so Analytics (`dse_analytics`, `HiveMetaStore`), DSEFS/CFS (`dsefs`, `cfs`,
 `cfs_archive`) and Advanced Replication (`dse_advrep`) are refused the same way, even when their keyspaces are empty.
 
+**Stage 9, RLAC key (same day).** With Q33.02 answered, a table carrying DSE's only row-level access control key,
+`DSE_RLACA`, now refuses the start in `DSE_6` like `RESTRICT` and the row grants; other extension keys went from a
+warning to one INFO line (stage 9 `0d922b57c0`, PR #30, umbrella `3da5e4e61a`). A `RESTRICT ROWS` run on DSE during
+the upgrade cannot be seen by upgraded nodes, so the runbook forbids access-control changes on DSE during the upgrade.
+

@@ -405,13 +405,12 @@ Content:
   `sstablemetadata`), runnable from an unpacked tarball without installing HCD 2.0 on the node.
 * **Blocking findings (exit code ≠ 0):** DSE Search indexes and search resources; Graph, Analytics/DSEFS,
   Advanced Replication keyspaces or settings; tiered storage or other DSE-only compaction classes; `RESTRICT` rules
-  and row-level access control (`SECURITY.md` §1); DSE authentication schemes this software lacks (LDAP, Kerberos,
+  and row-level access control, including tables with the `DSE_RLACA` extension (`SECURITY.md` §1); DSE authentication schemes this software lacks (LDAP, Kerberos,
   proxy login in `dse.yaml`); JavaScript UDFs; materialized views with hidden columns other than `.v`; TDE tables
   (decision 3i); legacy auth tables; compact storage tables; sstables in formats this software does not read
   (`me` etc., `upgradesstables` on DSE first); a DSE release other than 6.8/6.9.
 * **Warnings:** lone DSE `UPDATE`/`TRUNCATE` grants (decision 3f), other DSE-only permissions and resources
-  (`SECURITY.md` §2), NodeSync enabled, undelivered DSE hints, pending compactions, low disk space for the snapshot,
-  RLAC-like table extensions until Q33.02 is answered.
+  (`SECURITY.md` §2), NodeSync enabled, undelivered DSE hints, pending compactions, low disk space for the snapshot; other table extension keys are informational.
 * **Upgrade path summary:** DSE release and build, the SAI version to pin (decision 3h), the settings to carry into
   the HCD 2.0 configuration, the runbook steps that apply to this node.
 * **Output for hundreds of nodes:** a human summary plus a JSON report per node, and an aggregate mode that reads
@@ -501,6 +500,8 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
 3c. (2026-09-26) Filtered/indexed reads above CL ONE are accepted during the mixed phase with DSE 6's own
    pre-CASSANDRA-19018 semantics (runbook note), not refused.
 3d. (2026-09-26) The RLAC table-`extensions` check warns until the RLAC keys are known (Q33.02), then refuses on them.
+   *Applied 2026-09-28:* the only key is `DSE_RLACA`; it refuses the start; other keys are listed in one INFO line
+   (stage 9 `0d922b57c0`, PR #30).
 3e. (2026-09-26) Adding or replacing a node is refused while any peer speaks the pre-4.0 dialect (runbook note).
 3g. (2026-09-27) The runbook is the product deliverable: production operators do not use the lab playbooks, which
    only automate our tests. Every operational step is written as a detailed manual procedure (exact commands,
@@ -573,9 +574,9 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 * **Stage 7, refusals:** verbs the dialect lacks are refused before queuing and counted (`DseCompatRefusals`,
   `nodetool compatstatus`).
 * **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
-* **Stage 9, RLAC extensions (owner decision 2026-09-26):** the table-`extensions` check warns until the
-  collector names DSE's RLAC keys (Q33.02); then it refuses on those keys only (search and graph keys keep
-  warning). **SAI version pin (owner decision 2026-09-28): mandatory during the upgrade, runbook step**
+* **Stage 9, RLAC extensions (owner decision 2026-09-26, applied 2026-09-28 after Q33.02):** the check refuses on
+  `DSE_RLACA`, the only table extension key DSE writes; other keys are listed in one INFO line at the first startup
+  pass (PR #30). **SAI version pin (owner decision 2026-09-28): mandatory during the upgrade, runbook step**
   (`RUNBOOK.md` §2): every upgraded node runs with `-Dcassandra.sai.latest.version=aa` (DSE 6.8) or `ca` (DSE 6.9)
   until the flag drop. Lab 6.8.65 2026-09-28: with the pin DSE reads the index files an upgraded node wrote, after a
   rollback, without rebuilding; without it DSE ignores the `SAI+ec+` files and rebuilds the index of each such
