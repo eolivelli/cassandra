@@ -186,6 +186,12 @@ public interface MessagingServiceMBean
     public Map<String, List<String>> getDseAccessControlCheck();
 
     /**
+     * In {@code DSE_6} mode, the SAI on-disk version the startup check found pinned and what it was derived from, or
+     * why it was not enforced ({@code Dse6SaiVersionPin}); null outside {@code DSE_6} and before the check.
+     */
+    public String getDseSaiVersionPin();
+
+    /**
      * The grants of DataStax Enterprise's {@code UPDATE} or {@code TRUNCATE} alone on data resources in
      * {@code system_auth.role_permissions}, which {@code CassandraAuthorizer} drops (the two together are read as
      * {@code MODIFY}), in every mode, as last read on this node: {@code role '<role>' on <resource>: <name>}, sorted.

@@ -30,6 +30,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import com.google.common.collect.ImmutableMap;
@@ -143,6 +144,30 @@ final class CC4NodesFileReader
      */
     static UUID readLocalHostId()
     {
+        return readLocalFieldWithoutRecovery("host id", cc4Local -> cc4Local.hostId);
+    }
+
+    /**
+     * Reads only the release version of {@code nodes/local}, without the transaction recovery of
+     * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and their release
+     * names the DSE version this node ran.
+     *
+     * @return the release version, or null if the nodes directory, the local file or its release version is absent
+     * @throws RuntimeException if the local file exists but cannot be read or parsed
+     */
+    static CassandraVersion readLocalReleaseVersion()
+    {
+        return readLocalFieldWithoutRecovery("release version", cc4Local -> cc4Local.releaseVersion);
+    }
+
+    /**
+     * One field of {@code nodes/local}, read without the transaction recovery of {@link #tryReadLocalInfo()}; null if
+     * the nodes directory or the local file is absent.
+     *
+     * @throws RuntimeException if the local file exists but cannot be read or parsed; the message names {@code what}
+     */
+    private static <T> T readLocalFieldWithoutRecovery(String what, Function<CC4LocalInfo, T> field)
+    {
         Path nodesDir = getCC4NodesDirectory();
         if (nodesDir == null)
             return null;
@@ -152,11 +177,11 @@ final class CC4NodesFileReader
         try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
         {
             CC4LocalInfo cc4Local = createCC4ObjectMapper().readerFor(CC4LocalInfo.class).readValue(in);
-            return cc4Local.hostId;
+            return field.apply(cc4Local);
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Failed to read the host id from CC4 local metadata " + localPath, e);
+            throw new RuntimeException("Failed to read the " + what + " from CC4 local metadata " + localPath, e);
         }
     }
 

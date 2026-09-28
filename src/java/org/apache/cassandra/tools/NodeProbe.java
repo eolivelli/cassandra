@@ -1596,6 +1596,11 @@ public class NodeProbe implements AutoCloseable
         return msProxy.getDseAccessControlCheck();
     }
 
+    public String getDseSaiVersionPin()
+    {
+        return msProxy.getDseSaiVersionPin();
+    }
+
     public List<String> getDseLoneWriteGrants()
     {
         return msProxy.getDseLoneWriteGrants();

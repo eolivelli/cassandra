@@ -43,6 +43,7 @@ import org.apache.cassandra.service.StorageService;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.TokenSupplier.evenlyDistributedTokens;
 import static org.apache.cassandra.distributed.shared.NetworkTopology.singleDcNetworkTopology;
@@ -76,15 +77,23 @@ public class Dse6GuardsTest extends TestBaseImpl
      */
     private WithProperties trieIndexFormatVersion;
 
+    /**
+     * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned; these nodes store no DSE
+     * release, so the pin is taken as set: {@code aa} for every test, restored after it.
+     */
+    private WithProperties saiVersionPin;
+
     @Before
-    public void clearTrieIndexFormatVersion()
+    public void setSystemProperties()
     {
         trieIndexFormatVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+        saiVersionPin = new WithProperties().set(SAI_CURRENT_VERSION, "aa");
     }
 
     @After
-    public void restoreTrieIndexFormatVersion()
+    public void restoreSystemProperties()
     {
+        saiVersionPin.close();
         trieIndexFormatVersion.close();
     }
 
