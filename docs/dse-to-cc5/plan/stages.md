@@ -661,6 +661,7 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `m1-views-check.yml` and `m1-logs.yml`, and the collector's M1 on 6.9.26 is written as Q34.
 * **Found by the stage 8 worker:** `gms/PendingRangeCalculatorServiceTest` fails since stage 4 (`5aeac2757a`): it
   mocks `Schema` and stubs only `distributedKeyspaces()`, while the service now reads `getNonLocalStrategyKeyspaces()`.
-  Product code correct; stage 4 test fix in progress.
+  Product code correct. Fixed in stage 4 (`586997938d`..`cfbaaa413d`: both accessors stubbed, plus a check that a
+  LocalStrategy keyspace is left out), merged forward through stages 5 to 10; umbrella `39e06bfe6b`.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.

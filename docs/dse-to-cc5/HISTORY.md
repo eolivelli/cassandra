@@ -644,5 +644,4 @@ until its next restart. Stage 8 now resends a refused or unanswered ECHO to DSE 
 (`e5a6bae330`, umbrella `3addb91870`). On the lab, six DSE restarts all ended with the node up on the upgraded node;
 twice the retry was needed, 1.5 s after the refusal. Log, view and count checks passed afterwards. The worker also
 found that stage 4 broke a unit test that mocks the schema (fix in progress). DSE re-enabling NodeSync at every start
-produces connection errors until it is disabled again; the collector is asked for a persistent switch (Q34.10).
-
+produces connection errors until it is disabled again; the collector is asked for a persistent switch (Q34.10). The stage 4 test fix landed the same day (umbrella `39e06bfe6b`, test only).
