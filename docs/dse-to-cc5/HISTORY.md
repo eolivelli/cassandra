@@ -694,3 +694,7 @@ schema at every gossip event, which the runbook now sizes.
 keyspaces, DSE auth settings, JavaScript UDFs, the release files). It is now the detection table of the preflight
 tool (stage 12b). One contradiction with an earlier answer (how proxy grants are stored) is left to confirm.
 
+**Owner decision 3j, same evening.** DSE Search (Solr) and DSE Graph are not supported by HCD 2.0 and never will
+be: the preflight tool fails on any trace of them and an upgraded node in `DSE_6` refuses to start (instead of
+loading a Solr index as a no-op). Queued as a stage 9 follow-up.
+
