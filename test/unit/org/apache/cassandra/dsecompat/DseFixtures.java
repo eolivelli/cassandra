@@ -1,0 +1,403 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.dsecompat;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+import java.util.zip.CRC32;
+import java.util.zip.GZIPInputStream;
+
+import org.apache.cassandra.utils.Hex;
+import org.apache.cassandra.utils.vint.VIntCoding;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Access to the artefacts produced by real DataStax Enterprise nodes that the DSE 6 compatibility
+ * work is tested against: node metadata files, sstables with SAI components, internode handshake
+ * bytes, a commit log segment and a hints file. The files live under {@code test/data/dse-compat}
+ * and their provenance is documented in the README of that directory.
+ */
+public final class DseFixtures
+{
+    public static final Path ROOT = Paths.get("test", "data", "dse-compat");
+
+    /** The two DSE versions the fixtures were produced with. */
+    public enum DseVersion
+    {
+        DSE_6_8_65("dse-6.8.65", "4.0.0.6865", 4),
+        DSE_6_9_26("dse-6.9.26", "4.0.0.6926", 6);
+
+        /** Directory name under the fixture root. */
+        public final String dir;
+        /** What the node gossips as RELEASE_VERSION. */
+        public final String releaseVersion;
+        /** DSE's "relative" messaging version, the byte it puts in the first handshake message. */
+        public final int relativeMessagingVersion;
+
+        DseVersion(String dir, String releaseVersion, int relativeMessagingVersion)
+        {
+            this.dir = dir;
+            this.releaseVersion = releaseVersion;
+            this.relativeMessagingVersion = relativeMessagingVersion;
+        }
+    }
+
+    private DseFixtures()
+    {
+    }
+
+    /** {@code nodes/local} of a node of the given version (a msgpack map). */
+    public static Path nodesLocal(DseVersion version)
+    {
+        return existing(ROOT.resolve("nodes").resolve(version.dir).resolve("local"));
+    }
+
+    /** {@code nodes/peers} of a node of the given version with at least one peer (a msgpack array). */
+    public static Path nodesPeers(DseVersion version)
+    {
+        return existing(ROOT.resolve("nodes").resolve(version.dir).resolve("peers"));
+    }
+
+    /**
+     * {@code nodes/peers} as DSE 6.9.26 writes it on a single node: an empty msgpack map. The file is
+     * version-independent: {@link #installNodesDirectory} uses it for either version.
+     */
+    public static Path nodesPeersEmpty()
+    {
+        return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_9_26.dir).resolve("peers-empty"));
+    }
+
+    /** {@code nodes/local} of DSE 6.9.26 after a {@code TRUNCATE}: carries one truncation record. */
+    public static Path nodesLocalAfterTruncate()
+    {
+        return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_9_26.dir).resolve("local-after-truncate"));
+    }
+
+    /**
+     * Copies the node files of a version into {@code <metadataDir>/nodes/} as a DSE node leaves them,
+     * so that a reader can be pointed at {@code metadataDir}. With {@code emptyPeers} the peers file is
+     * {@link #nodesPeersEmpty()}, the same version-independent empty map whatever the version.
+     */
+    public static Path installNodesDirectory(Path metadataDir, DseVersion version, boolean emptyPeers) throws IOException
+    {
+        Path nodes = Files.createDirectories(metadataDir.resolve("nodes"));
+        Files.copy(nodesLocal(version), nodes.resolve("local"), StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(emptyPeers ? nodesPeersEmpty() : nodesPeers(version), nodes.resolve("peers"), StandardCopyOption.REPLACE_EXISTING);
+        return nodes;
+    }
+
+    /**
+     * Directory holding one complete trie ({@code bb}) sstable of the collection table
+     * {@code t (id int, ck text, fu frozen<addr>, l list<int>, m map<text,int>, n bigint, s int static,
+     * tp frozen<tuple<int,text>>, u addr, v text, PRIMARY KEY (id, ck))} with an SAI index on {@code v}:
+     * 100 partitions of two rows (200 rows), then {@code DELETE FROM t WHERE id = 1},
+     * {@code DELETE v FROM t WHERE id = 2 AND ck = 'ck1'} and
+     * {@code DELETE FROM t WHERE id = 3 AND ck >= 'ck1' AND ck <= 'ck2'}: 196 live regular rows, plus the
+     * static row of partition 3 that survives the range deletion, so {@code SELECT count(*)} answers 197;
+     * {@code v = 'val50'} is row (25, ck2).
+     */
+    public static Path sstableDirectory(DseVersion version)
+    {
+        return existing(ROOT.resolve("sstables").resolve(version.dir + "-t"));
+    }
+
+    /** Every component file of {@link #sstableDirectory(DseVersion)}. */
+    public static List<Path> sstableComponents(DseVersion version) throws IOException
+    {
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> s = Files.list(sstableDirectory(version)))
+        {
+            s.filter(p -> p.getFileName().toString().startsWith("bb-1-bti-")).sorted().forEach(files::add);
+        }
+        assertTrue("no components under " + sstableDirectory(version), files.size() >= 8);
+        return files;
+    }
+
+    /**
+     * What {@code SELECT count(*)} answers on the collection table (see {@link #sstableDirectory(DseVersion)}):
+     * the {@link #COLLECTION_TABLE_LIVE_REGULAR_ROWS} plus one row for each of the
+     * {@link #COLLECTION_TABLE_STATIC_ONLY_PARTITIONS}.
+     */
+    public static final int COLLECTION_TABLE_COUNT_STAR = 197;
+
+    /** Live regular (clustered) rows of the collection table: 200 inserted, the two of partition 1 and the two of partition 3 deleted. */
+    public static final int COLLECTION_TABLE_LIVE_REGULAR_ROWS = 196;
+
+    /** Partitions of the collection table left with only their static row: partition 3 ({@code s = 30}). */
+    public static final int COLLECTION_TABLE_STATIC_ONLY_PARTITIONS = 1;
+
+    /**
+     * One captured storage-port handshake: the three messages and the first frame after them,
+     * as sent between two DSE nodes of the same version. Every part is present in the fixture files.
+     */
+    public static final class Handshake
+    {
+        public final String client;
+        public final String server;
+        /** Message 1, sent by the connecting node: {@code CA 55 2D FA <relative> 00 FF 00}. */
+        public final byte[] msg1;
+        /** Message 2, the 4-byte version the accepting node answers with ({@code relative << 8}). */
+        public final byte[] msg2;
+        /** Message 3, sent by the connecting node: version, address, DSE parameters. */
+        public final byte[] msg3;
+        /**
+         * The first frame the connecting node sends after the handshake (DSE's own framing, a gossip SYN):
+         * a 4-byte big-endian length and that many bytes. It is cut out of the TCP segment that follows
+         * message 3, which can carry more than one frame and was itself cut by the capture's 256-byte snaplen.
+         */
+        public final byte[] frame1;
+
+        Handshake(String client, String server, Map<String, byte[]> parts, Path file)
+        {
+            this.client = client;
+            this.server = server;
+            this.msg1 = part(parts, "msg1", file);
+            this.msg2 = part(parts, "msg2", file);
+            this.msg3 = part(parts, "msg3", file);
+            this.frame1 = part(parts, "frame1", file);
+        }
+
+        private byte[] part(Map<String, byte[]> parts, String label, Path file)
+        {
+            byte[] bytes = parts.get(label);
+            assertTrue("connection " + client + " -> " + server + " in " + file + " lacks " + label, bytes != null);
+            return bytes;
+        }
+    }
+
+    private static final List<String> HANDSHAKE_PARTS = Arrays.asList("msg1", "msg2", "msg3", "frame1");
+
+    /** The handshakes captured for a version, in capture order (two per file). */
+    public static List<Handshake> handshakes(DseVersion version) throws IOException
+    {
+        Path file = existing(ROOT.resolve("handshake").resolve(version.dir + ".txt"));
+        List<Handshake> result = new ArrayList<>();
+        String client = null;
+        String server = null;
+        Map<String, byte[]> parts = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(file))
+        {
+            line = line.trim();
+            if (line.isEmpty() || line.startsWith("#"))
+                continue;
+            String[] tokens = line.split("\\s+");
+            if (tokens[0].equals("connection"))
+            {
+                assertTrue("malformed line in " + file + ": " + line, tokens.length == 4 && tokens[2].equals("->"));
+                if (client != null)
+                    result.add(new Handshake(client, server, parts, file));
+                client = tokens[1];
+                server = tokens[3];
+                parts = new LinkedHashMap<>();
+            }
+            else
+            {
+                assertTrue("malformed line in " + file + ": " + line, tokens.length == 2);
+                assertTrue("unknown label " + tokens[0] + " in " + file, HANDSHAKE_PARTS.contains(tokens[0]));
+                assertTrue(tokens[0] + " before any connection line in " + file, client != null);
+                assertTrue("duplicate " + tokens[0] + " in " + file, parts.put(tokens[0], hex(tokens[1])) == null);
+            }
+        }
+        if (client != null)
+            result.add(new Handshake(client, server, parts, file));
+        assertTrue("no handshake in " + file, !result.isEmpty());
+        return result;
+    }
+
+    /** The directory holding the commit log segment of a version. */
+    public static Path commitLogDirectory(DseVersion version)
+    {
+        return ROOT.resolve("commitlog").resolve(version.dir);
+    }
+
+    /** The gzipped commit log segment (version 680) written by a node of the given version. */
+    public static Path commitLogSegmentGz(DseVersion version) throws IOException
+    {
+        return single(commitLogDirectory(version), "CommitLog-680-", ".log.gz");
+    }
+
+    /** Opens {@link #commitLogSegmentGz(DseVersion)} for reading the uncompressed segment. */
+    public static InputStream openCommitLogSegment(DseVersion version) throws IOException
+    {
+        InputStream raw = Files.newInputStream(commitLogSegmentGz(version));
+        try
+        {
+            return new GZIPInputStream(raw);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            raw.close();
+            throw e;
+        }
+    }
+
+    /** Unpacks {@link #commitLogSegmentGz(DseVersion)} into {@code targetDir} under its original name. */
+    public static Path unpackCommitLogSegment(DseVersion version, Path targetDir) throws IOException
+    {
+        String name = commitLogSegmentGz(version).getFileName().toString();
+        Path target = Files.createDirectories(targetDir).resolve(name.substring(0, name.length() - ".gz".length()));
+        try (InputStream in = openCommitLogSegment(version))
+        {
+            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+        return target;
+    }
+
+    /** The directory holding the hints file of a version. */
+    public static Path hintsDirectory(DseVersion version)
+    {
+        return ROOT.resolve("hints").resolve(version.dir);
+    }
+
+    /** The hints file written by a node of the given version for a peer that was down. */
+    public static Path hintsFile(DseVersion version) throws IOException
+    {
+        return single(hintsDirectory(version), "", ".hints");
+    }
+
+    /**
+     * The hints of {@link #hintsFile(DseVersion)}, each checked against the two CRC32s of its record. Past DSE's
+     * header (version, timestamp, host id, parameters length, crc, parameters, crc), the records are framed as this
+     * software frames its own: the size of the hint, the CRC32 of the size, the hint, the CRC32 of the size and the hint.
+     */
+    public static List<byte[]> hintsRecords(DseVersion version) throws IOException
+    {
+        return hintsRecords(hintsFile(version));
+    }
+
+    /** The hints of a DSE hints file, as {@link #hintsRecords(DseVersion)}; a cut or corrupt record fails with its offset. */
+    public static List<byte[]> hintsRecords(Path hintsFile) throws IOException
+    {
+        byte[] bytes = Files.readAllBytes(hintsFile);
+        ByteBuffer file = ByteBuffer.wrap(bytes);
+        file.position(4 + 8 + 16);
+        int parametersLength = file.getInt();
+        file.position(file.position() + 4 + parametersLength + 4);
+        List<byte[]> records = new ArrayList<>();
+        while (file.hasRemaining())
+        {
+            int start = file.position();
+            String record = "hints record at " + start + " in " + hintsFile.getFileName();
+            assertTrue(record + " truncated in its size", file.remaining() >= 8);
+            int size = file.getInt();
+            CRC32 crc = new CRC32();
+            crc.update(bytes, start, Integer.BYTES);
+            assertEquals("size crc of the " + record, (int) crc.getValue(), file.getInt());
+            assertTrue(record + " truncated in its hint (size " + size + ')', size >= 0 && size <= file.remaining() - 4);
+            byte[] hint = new byte[size];
+            file.get(hint);
+            crc.update(hint);
+            assertEquals("crc of the " + record, (int) crc.getValue(), file.getInt());
+            records.add(hint);
+        }
+        return records;
+    }
+
+    /**
+     * The table id of the one partition update of a DSE hint, read ahead of the mutation: a hint is its creation time
+     * (8 bytes), its gc grace seconds (unsigned vint), then the mutation, the number of partition updates (unsigned
+     * vint, always 1 in the fixtures) followed by the id of the first update's table.
+     */
+    public static UUID hintTableId(byte[] hint)
+    {
+        ByteBuffer body = ByteBuffer.wrap(hint);
+        body.position(8 + VIntCoding.computeUnsignedVIntSize(VIntCoding.getUnsignedVInt(body, 8)));
+        assertEquals("partition updates in a hint", 1, body.get());
+        return new UUID(body.getLong(), body.getLong());
+    }
+
+    /** The keyspace of the collection table in the commit log segments and the hints files. */
+    public static final String FIXTURE_KEYSPACE = "test_ks_fixture";
+
+    /** The mutations of one run of the fixture playbook on the collection table: 200 inserts and three deletions. */
+    public static final int FIXTURE_MUTATIONS_PER_RUN = 203;
+
+    /** {@code system_auth.role_permissions}: DSE hints the permissions it grants on the fixture keyspace and table. */
+    public static final UUID ROLE_PERMISSIONS_TABLE_ID = UUID.fromString("3afbe79f-2194-31a7-add7-f5ab90d8ec9c");
+
+    /** DSE's {@code system_distributed.nodesync_status}, a table this software does not have. */
+    public static final UUID NODESYNC_STATUS_TABLE_ID = UUID.fromString("c0e1b5f4-c731-3317-a5a2-2587bbef62f8");
+
+    /** DSE's {@code system.nodesync_checkpoints}, a table this software does not have. */
+    public static final UUID NODESYNC_CHECKPOINTS_TABLE_ID = UUID.fromString("2459e663-3235-3e9d-b072-add3d46ca545");
+
+    /** The id of {@code test_ks_fixture.t} on the DSE node that wrote the commit log segment and the hints file. */
+    public static UUID fixtureTableId(DseVersion version)
+    {
+        switch (version)
+        {
+            case DSE_6_8_65:
+                return UUID.fromString("269b3740-b8d4-11f1-acb3-9d12a1a4d70a");
+            case DSE_6_9_26:
+                return UUID.fromString("bd1016f0-bb1d-11f1-afdb-fb0517c9d423");
+            default:
+                throw new AssertionError("no fixture table id recorded for " + version);
+        }
+    }
+
+    /**
+     * The CQL creating {@code test_ks_fixture.t} as on the DSE node of a version, with its id there (replication
+     * factor 1 for a single test node, no SAI index): a replay or a decoding of its mutations needs that id.
+     */
+    public static List<String> fixtureSchema(DseVersion version)
+    {
+        return Arrays.asList("CREATE KEYSPACE " + FIXTURE_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}",
+                             "CREATE TYPE " + FIXTURE_KEYSPACE + ".addr (street text, zip int)",
+                             "CREATE TABLE " + FIXTURE_KEYSPACE + ".t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
+                             "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
+                             fixtureTableId(version));
+    }
+
+    private static Path single(Path dir, String prefix, String suffix) throws IOException
+    {
+        existing(dir);
+        try (Stream<Path> s = Files.list(dir))
+        {
+            List<Path> matches = new ArrayList<>();
+            s.filter(p -> p.getFileName().toString().startsWith(prefix) && p.getFileName().toString().endsWith(suffix))
+             .forEach(matches::add);
+            assertTrue("expected exactly one " + prefix + '*' + suffix + " under " + dir + ", found " + matches, matches.size() == 1);
+            return matches.get(0);
+        }
+    }
+
+    private static Path existing(Path path)
+    {
+        assertTrue("missing fixture " + path.toAbsolutePath(), Files.exists(path));
+        return path;
+    }
+
+    private static byte[] hex(String s)
+    {
+        assertTrue("not an even number of hex digits: " + s, s.matches("([0-9a-fA-F]{2})+"));
+        return Hex.hexToBytes(s);
+    }
+}
