@@ -645,3 +645,14 @@ until its next restart. Stage 8 now resends a refused or unanswered ECHO to DSE 
 twice the retry was needed, 1.5 s after the refusal. Log, view and count checks passed afterwards. The worker also
 found that stage 4 broke a unit test that mocks the schema (fix in progress). DSE re-enabling NodeSync at every start
 produces connection errors until it is disabled again; the collector is asked for a persistent switch (Q34.10). The stage 4 test fix landed the same day (umbrella `39e06bfe6b`, test only).
+
+## 2026-09-28 — SAI version pinned during the upgrade; runbook draft; collector briefing
+
+**What happened.** The owner decided that the SAI on-disk version is pinned for the whole upgrade (a runbook step).
+On the lab (DSE 6.8.65) an upgraded node running with `-Dcassandra.sai.latest.version=aa` wrote index files that
+DSE read as they were after a rollback; without the pin (the build's default `ec`) DSE ignored them and rebuilt the
+index of that sstable at startup, keeping both sets of files. The lab upgrade playbook now pins the version from the
+node's DSE release. `RUNBOOK.md` was started as the draft of the stage 12 runbook, with the pin as a full procedure
+and the runbook items found so far. Q34 gained the SAI checks for 6.9.26 (`ca`), and a briefing for the collector
+(`collect/round2/BRIEFING-2026-09-28.md`) summarises the project and orders the pending work: Q34, Q34.10, Q33, Q32.
+

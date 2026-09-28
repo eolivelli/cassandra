@@ -492,8 +492,12 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 * **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
 * **Stage 9, RLAC extensions (owner decision 2026-09-26):** the table-`extensions` check warns until the
   collector names DSE's RLAC keys (Q33.02); then it refuses on those keys only (search and graph keys keep
-  warning). **Stage 9, open:** the SAI version pin (WP8 part 2) is deferred: until it lands, an SAI-indexed table flushed or
-  compacted by an upgraded node needs an index rebuild on DSE after a rollback (Q33.06).
+  warning). **SAI version pin (owner decision 2026-09-28): mandatory during the upgrade, runbook step**
+  (`RUNBOOK.md` §2): every upgraded node runs with `-Dcassandra.sai.latest.version=aa` (DSE 6.8) or `ca` (DSE 6.9)
+  until the flag drop. Lab 6.8.65 2026-09-28: with the pin DSE reads the index files an upgraded node wrote, after a
+  rollback, without rebuilding; without it DSE ignores the `SAI+ec+` files and rebuilds the index of each such
+  sstable at startup. Lab `upgrade-node.yml` pins it from the node's `dse -v`. Open: whether `DSE_6` should refuse
+  to start without the pin (fail fast), and `ca` on 6.9.26 (Q34).
 * **Stage 10:** rollback deletes, besides `CommitLog-7-*`: `CommitLog-680-*.log.replayed`, CC5 hints (version 2),
   `saved_caches/*`, `system/_paxos_repair_state`, `nodes/.imported-by-cc5-*`, and stage 9's `dse-peers-seen`
   records; DSE must deliver its hints before a node is switched (preflight gate, stage 11).
