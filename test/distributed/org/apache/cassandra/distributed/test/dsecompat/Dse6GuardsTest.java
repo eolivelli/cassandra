@@ -42,6 +42,7 @@ import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.REPLACE_ADDRESS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -345,6 +346,60 @@ public class Dse6GuardsTest extends TestBaseImpl
             Throwable failure = catchThrowable(node::startup);
             assertThat(failure).isNotNull();
             assertThat(messages(failure)).contains("internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant access if ignored");
+            shutdownIfRunning(node);
+        }
+    }
+
+    @Test
+    public void tablesRestrictedToRowsRefuseTheStart() throws Throwable
+    {
+        try (Cluster cluster = formerDseNodes(1, builder -> {}))
+        {
+            // a table as DSE's RESTRICT ROWS ON <table> USING tenant leaves it (0x74656e616e74 is 'tenant' in UTF-8); the schema
+            // is frozen in DSE_6 mode, the property lets the test create it
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                cluster.schemaChange(withKeyspace("CREATE TABLE %s.restricted (tenant text PRIMARY KEY, v int) " +
+                                                  "WITH extensions = {'DSE_RLACA': 0x74656e616e74, 'other': 0x02}"));
+            }
+            IInvokableInstance node = cluster.get(1);
+            String table = KEYSPACE + ".restricted (tenant column tenant)";
+            Throwable local = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::localPass));
+            assertThat(local).isNotNull();
+            assertThat(messages(local)).contains("(found by this node's replica): row-level restricted tables in the schema [" + table + "]. " +
+                                                 "Roll this node back to DSE (the rollback procedure of the runbook), remove them there " +
+                                                 "(UNRESTRICT ROWS ON " + KEYSPACE + ".restricted) and upgrade it again");
+            Throwable quorum = catchThrowable(() -> node.runOnInstance(Dse6GuardsTest::quorumPass));
+            assertThat(quorum).isNotNull();
+            assertThat(messages(quorum)).contains("(found by a LOCAL_QUORUM read): row-level restricted tables in the schema [" + table + "]");
+
+            // the periodic check logs it and compatstatus lists it; the other extension key is not reported
+            node.runOnInstance(() -> Dse6AccessControlCheck.recheck());
+            assertThat(node.logs().grep("The periodic check \\(a LOCAL_QUORUM read\\) found DSE access controls this node does not enforce: " +
+                                        "row-level restricted tables in the schema \\[" + KEYSPACE + "\\.restricted \\(tenant column tenant\\)\\]")
+                           .getResult()).hasSize(1);
+            String out = node.nodetoolResult("compatstatus").getStdout();
+            assertThat(out).contains("DSE access controls ignored  : 1 (found by a LOCAL_QUORUM read)\n" +
+                                     "  row-level restricted table in the schema " + table + '\n');
+            // the first pass lists it in one INFO line
+            assertThat(node.logs().grep("INFO .*Tables with schema extensions other than DSE_RLACA, kept and not interpreted by this " +
+                                        "software \\(not DSE access controls\\): \\[" + KEYSPACE + "\\.restricted: \\['other'\\]\\]").getResult())
+            .hasSize(1);
+            assertThat(node.logs().grep("schema extensions").getResult()).noneMatch(line -> line.contains("WARN"));
+
+            // the override drops it knowingly
+            try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS, true))
+            {
+                node.runOnInstance(Dse6GuardsTest::localPass);
+            }
+            assertThat(node.logs().grep("access opens up accordingly \\(this node's replica\\): row-level restricted tables in the schema").getResult())
+            .hasSize(1);
+
+            // the node does not start again in DSE_6 mode while the table is restricted
+            node.shutdown().get();
+            Throwable failure = catchThrowable(node::startup);
+            assertThat(failure).isNotNull();
+            assertThat(messages(failure)).contains("row-level restricted tables in the schema [" + table + "]");
             shutdownIfRunning(node);
         }
     }
