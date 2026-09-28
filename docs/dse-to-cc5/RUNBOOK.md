@@ -137,7 +137,9 @@ whole-cluster restart start the nodes together. A node that must start alone may
 
 **Expected load during the mixed phase.** DSE nodes keep asking upgraded nodes for their schema; upgraded nodes
 answer with no schema and count it in `nodetool compatstatus` (`schema pull (answered with no schema)`). DSE 6.9
-asks far more often than 6.8 (thousands per hour in the lab); it is harmless. DSE also keeps the hints it holds
+asks far more often than 6.8 (thousands per hour in the lab: DSE 6.9 schedules a new pull at every gossip event
+for a peer with another schema version); each pull is cheap and logged at DEBUG only, but the total grows with the
+number of DSE nodes times the number of upgraded nodes. Upgrade large clusters without long pauses between nodes. DSE also keeps the hints it holds
 for upgraded nodes until the flag drop (it sends hints only to peers with its own schema version).
 
 **Map-entry range predicates** (`map_col['key'] > ...`) are refused while DSE replicas remain, although DSE accepts

@@ -683,3 +683,9 @@ for upgraded nodes, digest and paging formats confirmed; a contradiction on HINT
 how to keep NodeSync off across restarts (`nodesync: enabled: false`), and delivered the 6.9.26 commit log and hints
 fixtures. Review: `collect/REVIEW-ROUND3.md`; follow-ups: `collect/round2/Q35-m1-6926-followup.md`.
 
+**Later the same day (A35).** The collector's clean soak on 6.9.26 passed (121 minutes, no error on any node,
+counts right, SAI pin reported `ca`), closing M1 on DSE 6.9.26. The errors of the first soak were DSE start attempts
+on the upgraded node. The collector corrected an early answer: DSE acknowledges every HINT, so hints this software
+sends to DSE nodes must wait for that acknowledgement (stage 7 follow-up). DSE 6.9 asks upgraded nodes for their
+schema at every gossip event, which the runbook now sizes.
+
