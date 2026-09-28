@@ -141,8 +141,9 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     /**
      * A node in {@code DSE_6} mode refuses to start unless the SAI on-disk version is pinned (stage 9). The HCD 1.2
      * stand-ins store no DSE release, so the release is undeterminable and the pin is taken as set: {@code aa}, what
-     * DSE 6.8 writes, for the whole class (the instances share the system properties of the test JVM; HCD 1.2 reads the
-     * same property and writes {@code aa} too). A test that stores a DSE 6.9 release sets {@code ca} around it.
+     * DSE 6.8 writes, for the whole class. The instances share the system properties of the test JVM, and HCD 1.2 reads
+     * the same property: the pin also makes the HCD 1.2 nodes write {@code aa} instead of their default {@code dc},
+     * as DSE 6.8 nodes would. A test that stores a DSE 6.9 release sets {@code ca} for its cluster.
      */
     @BeforeClass
     public static void pinSaiVersion()

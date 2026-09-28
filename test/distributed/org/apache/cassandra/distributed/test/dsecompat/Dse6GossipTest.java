@@ -158,7 +158,10 @@ public class Dse6GossipTest extends DseDialectTestBase
     {
         // the DSE_6 mode sets the trie sstable version as a system property the in-JVM instances share: restored at the end
         // a subnet of its own: in-JVM clusters of other suites on 127.0.0.x must not reach these nodes
+        // the restart below stores DSE 6.9 releases: the SAI pin is ca, what 6.9 writes, for the whole life of the cluster
+        // (accepted at the first starts too, where no DSE release is stored)
         try (WithProperties trieVersion = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+             WithProperties saiPin = new WithProperties().set(SAI_CURRENT_VERSION, "ca");
              Cluster cluster = formerDseNodes(Cluster.build(3)
                                                      .withSubnet(13)
                                                      .withConfig(config -> formerDseNode(config.with(GOSSIP).with(NETWORK).with(NATIVE_PROTOCOL)))))
@@ -178,11 +181,8 @@ public class Dse6GossipTest extends DseDialectTestBase
                 cluster.get(3).runOnInstance(() -> Nodes.peers().update(address(peer), p -> p.setReleaseVersion(new CassandraVersion(staleRelease)), true));
             long mark = cluster.get(3).logs().mark();
             cluster.get(3).shutdown().get();
-            // the saved peers now name DSE 6.9: the SAI on-disk version must be pinned to what 6.9 writes for the start
-            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "ca"))
-            {
-                cluster.get(3).startup();
-            }
+            // the saved peers now name DSE 6.9: the SAI on-disk version is pinned to what 6.9 writes (for the whole cluster)
+            cluster.get(3).startup();
             assertThat(cluster.get(3).logs().grep(mark, "SAI on-disk version pinned to ca \\(cassandra.sai.latest.version\\), derived from DSE 6.9").getResult())
             .hasSize(1);
             awaitNewGeneration(cluster, 3);

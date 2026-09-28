@@ -37,8 +37,8 @@ import org.apache.cassandra.tools.NodeTool;
  * Shows the compatibility modes the node runs with, the sstable format it writes, what it knows about its peers'
  * messaging versions, the DSE peers it sees in gossip or has identified by a handshake, the DSE 6 peers it has on
  * record, the SAI on-disk version it pins for a rollback to DSE, the DSE access controls it does not enforce, the
- * DataStax Enterprise grants of UPDATE or TRUNCATE alone it drops and the requests it refused because of the upgrade: the operator's view during an in-place upgrade from
- * DataStax Enterprise 6.
+ * DataStax Enterprise grants of UPDATE or TRUNCATE alone it drops and the requests it refused because of the
+ * upgrade: the operator's view during an in-place upgrade from DataStax Enterprise 6.
  */
 @Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE peers seen in gossip or identified by a handshake, the DSE 6 peers on record, the SAI on-disk version pinned, the DSE access controls not enforced, the DSE grants of UPDATE or TRUNCATE alone that are dropped and the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd

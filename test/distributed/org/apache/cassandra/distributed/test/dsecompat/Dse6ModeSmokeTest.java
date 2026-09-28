@@ -68,7 +68,9 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
     @Test
     public void formerDseNodeWritesBbSstablesWithNumericGenerations() throws Throwable
     {
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+        // the SAI on-disk version must be pinned in DSE_6 mode; this node stores no DSE release, so the pin is taken as set,
+        // for the whole life of the cluster
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION).set(SAI_CURRENT_VERSION, "aa");
              Cluster cluster = Cluster.build(1)
                                       .withDynamicPortAllocation(true)
                                       .withConfig(c -> c.set("storage_compatibility_mode", "HCD_1")
@@ -83,11 +85,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             cluster.get(1).shutdown().get();
             cluster.get(1).config().set("internode_compatibility_mode", "DSE_6")
                                    .set("uuid_sstable_identifiers_enabled", true); // forced off by the mode
-            // the SAI on-disk version must be pinned in DSE_6 mode; this node stores no DSE release, so the pin is taken as set
-            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "aa"))
-            {
-                cluster.get(1).startup();
-            }
+            cluster.get(1).startup();
 
             List<String> dataFiles;
             try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
@@ -119,7 +117,7 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
                            "matching the DSE release of the cluster, and restart; a node rolled back to DSE must read the SAI index files " +
                            "this node writes, and DSE ignores the index files of a version it does not know and rebuilds those indexes " +
                            "at startup (see the DSE 6 upgrade runbook); -Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true " +
-                           "starts the node without this check, for a node that will not be rolled back to DSE");
+                           "starts the node despite this check (with a warning), for a node that will not be rolled back to DSE");
             }
 
             // announced once the written version is verified, with that version: once, at the start in the mode
