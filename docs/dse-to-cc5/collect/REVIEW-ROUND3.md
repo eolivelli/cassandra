@@ -67,3 +67,7 @@ when the unit file lives in `/etc/systemd/system`), removed only by the rollback
 | Q36.07 JavaScript UDFs: `system_schema.functions.language = 'JavaScript'`; continuous paging leaves no trace on disk; `insights_options`; no other `com.datastax.bdp.*` class in `system_schema` | ACCEPTED | Compare `language` case-insensitively; continuous paging stays a runbook item (driver settings), not a tool check. |
 | Q36.08 release in `nodes/local` (`dse_version`, `release_version`) and `<dse home>/ds_version.txt`; identity from `cassandra.yaml` `cluster_name` + `cassandra-rackdc.properties`, or `nodes/local` | ACCEPTED | |
 
+**A36 erratum (2026-09-28):** `solr_admin` exists on every DSE node whatever its workload (6.9.26 schema of A27, lab
+6.8.65 Cassandra-only cluster); its presence says nothing about Search. `dse_leases` also exists without Analytics
+(lab 6.8.65).
+

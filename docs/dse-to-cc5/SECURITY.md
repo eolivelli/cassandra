@@ -38,3 +38,7 @@ upgrade.
   table-level `SELECT` on a table restricted to rows while RLAC is on.
 - Confirmed in the lab (M1, DSE 6.8.65): DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`. To confirm with the
   collector: whether DSE 6.9 does the same, and whether `GRANT UPDATE` alone exists as a user-facing grant.
+- Override `ignore_dse_peer_workloads` (decision 3j): skips only DSE's `nodes/peers` workload records (stale entries
+  or an unreadable file); it opens no access and cannot hide a search index, a non-core keyspace, `solr.data` or this
+  node's own workload.
+

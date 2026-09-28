@@ -421,8 +421,8 @@ Content:
 
   | Feature | Where the tool looks | Result |
   |---|---|---|
-  | Workloads | `nodes/local` `workloads`/`graph`/`workload`; every peer in `nodes/peers` | anything but Cassandra on any node blocks (decision 3j) |
-  | DSE Search | `system_schema.indexes` class `com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex`; keyspace `solr_admin`; `solr.data/` | blocks (never supported, decision 3j; the node also refuses to start) |
+  | Workloads | `nodes/local` `workloads`/`graph`/`workload`; every peer in `nodes/peers` | anything but Cassandra (or DSE's placeholder `Unknown`) on any node blocks (decision 3j) |
+  | DSE Search | `system_schema.indexes` class `com.datastax.bdp.search.solr.*` (and `com.datastax.bdp.cassandra.index.solr.*`); `solr.data/` in a data directory (or `solr_data_dir` from `dse.yaml`) | blocks (never supported, decision 3j; the node also refuses to start). `solr_admin` is not a trace: DSE core creates it on every node |
   | DSE Graph | `system_schema.keyspaces.graph_engine` not null (`Core`, `Classic`) | blocks (never supported, decision 3j; the node also refuses to start) |
   | Analytics, DSEFS | keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive` | blocks even when empty (decision 3j; the node also refuses to start) |
   | Advanced Replication | keyspace `dse_advrep`; `advanced_replication_options.enabled` | blocks even when empty (decision 3j; the node also refuses to start) |
@@ -537,18 +537,29 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    them blocks the upgrade twice: the preflight tool fails on it (stage 12b), and a node in `DSE_6` mode refuses to
    start when it finds one (stage 9 follow-up), instead of today's behaviour of loading a Solr index as a no-op index
    with a warning. Traces (A36), even when empty:
-   * workloads: anything but `Cassandra` in the `workloads` of `nodes/local` or any `nodes/peers` entry, or
-     `graph = true`;
-   * Search: a `system_schema.indexes` class `com.datastax.bdp.search.solr.*`, the `solr_admin` keyspace, `solr.data/`;
+   * workloads: anything but `Cassandra` or `Unknown` in the `workloads` of `nodes/local` or any `nodes/peers` entry,
+     `graph = true`, or a legacy `workload` other than `Cassandra`/`Unknown` (`Unknown` is DSE's placeholder, which it
+     may keep for a peer already upgraded);
+   * Search: a `system_schema.indexes` class `com.datastax.bdp.search.solr.*` (and the older
+     `com.datastax.bdp.cassandra.index.solr.*`), `solr.data/` in a data directory (not `solr_admin`: DSE core creates it
+     on every node, see below);
    * Graph: a keyspace with a non-null `graph_engine`;
    * Analytics and DSEFS: the keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or the name in
      `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`;
    * Advanced Replication: the `dse_advrep` keyspace.
+   A name relocated by `dse.yaml` (`dsefs_options.keyspace_name`, `solr_data_dir`, the Advanced Replication directory)
+   is seen only by the preflight tool: the node does not read `dse.yaml`.
    DSE core's own keyspaces are not traces and load as today: `dse_system`, `dse_system_local`, `dse_security`,
-   `dse_perf`, `dse_leases`, `dse_insights`, `dse_insights_local`, `dse_audit` (whether `dse_leases` exists without
-   Analytics is to confirm with the collector). The refusal names each trace and what to do on DSE first (drop the
-   search indexes and `solr_admin`, migrate and drop the graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces,
-   restart the Search, Analytics and Graph nodes as plain Cassandra nodes).
+   `dse_perf`, `dse_leases`, `dse_insights`, `dse_insights_local`, `dse_audit`, and `solr_admin`. (Lab 6.8.65, a
+   Cassandra-only cluster that never ran Search or Analytics, has both `solr_admin` and `dse_leases`; so does the
+   6.9.26 schema of A27.) The refusal names each trace and what to do on DSE first (drop the search indexes and delete
+   the `solr.data` directories, migrate and drop the graph, Analytics, DSEFS/CFS and Advanced Replication keyspaces,
+   restart the Search, Analytics and Graph nodes as plain Cassandra nodes while the others are up).
+   *Delivered* in stage 9 `28cd0363b4` (`Dse6NonCoreTraces`, umbrella `f586fb156f`): one grouped refusal after the
+   schema load; a Solr index class is also refused by the index manager in `DSE_6` (no more no-op loading); override
+   `-Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true` covers stale `nodes/peers` entries (or an
+   unreadable file) only, warns at every start; `compatstatus` line `Non-core DSE traces`. Lab 6.8.65: `none`, node
+   started.
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
