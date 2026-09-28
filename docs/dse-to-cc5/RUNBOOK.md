@@ -29,13 +29,20 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
    `RESTRICT`, `UNRESTRICT`, `RESTRICT ROWS` or `UNRESTRICT ROWS` on DSE nodes during the upgrade: upgraded nodes do
    not receive DSE DDL.
 1b. **Only DSE core is supported: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
-   Replication, now or later.** Before the upgrade, drop every search index and the `solr_admin` keyspace; migrate
-   elsewhere and drop the graph keyspaces and the keyspaces `dse_analytics`, `HiveMetaStore`, `dsefs` (or its
-   configured name), `cfs`, `cfs_archive` and `dse_advrep`, empty or not; restart every Search, Analytics and Graph
-   node as a plain Cassandra node. An upgraded node refuses to start while any trace remains (these keyspaces, an index
-   class `com.datastax.bdp.search.solr.*`, a keyspace with `graph_engine` set, a node whose recorded workloads are not
-   only Cassandra); the preflight tool reports them first. DSE core's own keyspaces (`dse_system`, `dse_security`,
-   `dse_perf`, `dse_leases`, `dse_insights`, `dse_audit` and their `_local` variants) stay.
+   Replication, now or later.** Before the upgrade, on DSE: drop every search index (`DROP SEARCH INDEX ON
+   <ks>.<table>`) and delete the `solr.data` directories; migrate elsewhere and drop the graph keyspaces (non-null
+   `graph_engine`) and `dse_analytics`, `HiveMetaStore`, `dsefs` (or your `dsefs_options.keyspace_name`), `cfs`,
+   `cfs_archive`, `dse_advrep`, empty or not; restart every Search, Analytics and Graph node as a plain Cassandra node
+   (no `-s`/`-k`/`-g`; `SOLR_ENABLED`, `SPARK_ENABLED`, `GRAPH_ENABLED` set to 0) while every other node is up, so that
+   each node's `nodes/peers` records the new workload. Leave `solr_admin` and DSE core's own keyspaces (`dse_system`,
+   `dse_security`, `dse_perf`, `dse_leases`, `dse_insights`, `dse_audit` and their `_local` variants): DSE core creates
+   them on every node. An upgraded node refuses to start while any trace remains (message prefix
+   `internode_compatibility_mode DSE_6 refused: found traces of DSE features…`); the preflight tool reports them first.
+   If the only traces listed are `nodes/peers` entries of nodes since restarted as Cassandra-only or removed, start
+   with `-Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true` in `conf/jvm-server.options` and keep
+   it until the flag drop (this software never rewrites `nodes/peers`); it warns at every start and covers nothing
+   else. When the check passes, `system.log` shows `no trace of DSE Search, Graph, Analytics, DSEFS, CFS or Advanced
+   Replication found` and `nodetool compatstatus` shows `Non-core DSE traces : none`.
 2. **Materialized views**: run `SELECT * FROM system_schema.hidden_columns;` on a DSE node. Views whose hidden
    columns are only the `.v` kind (regular, required for liveness) are handled. Drop any view with another hidden
    kind before the upgrade and recreate it after the flag drop.

@@ -705,3 +705,9 @@ loading a Solr index as a no-op). Queued as a stage 9 follow-up. Extended the sa
 warning to one INFO line (stage 9 `0d922b57c0`, PR #30, umbrella `3da5e4e61a`). A `RESTRICT ROWS` run on DSE during
 the upgrade cannot be seen by upgraded nodes, so the runbook forbids access-control changes on DSE during the upgrade.
 
+**Decision 3j delivered (same evening).** In `DSE_6` a node refuses to start on any trace of DSE Search, Graph,
+Analytics, DSEFS/CFS or Advanced Replication, listing every trace and the fix on DSE (stage 9 `28cd0363b4`, umbrella
+`f586fb156f`); Solr indexes are no longer loaded as no-op indexes. `solr_admin` and DSE's placeholder workload
+`Unknown` are not traces, and the only override covers stale `nodes/peers` entries (confirmed by the owner). The
+lab node started with `Non-core DSE traces: none`.
+
