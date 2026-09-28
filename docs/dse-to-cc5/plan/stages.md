@@ -302,7 +302,7 @@ Tests:
   wp2-handshake-design.md §8; `verify.yml` green with the
   mixed cluster (`lab_count_consistency=ONE` from a DSE coordinator and from the CC5 coordinator).
   The capture also yields the golden v11 header bytes for stage 7's unit tests (back-filled).
-Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (A32).
+Gate: M1 reached on 6.8.65 here; on 6.9.26 by the collector (Q34, procedure written 2026-09-28).
 
 Follow-up 8b (decision 2026-09-25, after stage 8): the DSE gossip-ordinal translation applies only to
 peers identified as DSE (DSE-flagged first handshake message, or a gossiped `NET_VERSION` of 256 or
@@ -632,4 +632,17 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   **Runbook text (DSE log):** *after a node is upgraded, each DSE node logs `Seed gossip version is 11; will not
   connect with that version` when it reconnects to that node; this is expected. An `Unexpected error while
   negotiating internode protocol handshake` ERROR on a DSE node is not expected: report it.*
+* **Lab M1, open (2026-09-27): upgraded node can keep a restarted DSE node down.** After the lab's second
+  restart of DSE node 1 within three minutes, node 3 logged `state jump to NORMAL` for it but never `is now UP`; the DSE
+  nodes saw all `UN`, and node 3 showed node 1 `DN` until node 1 was restarted again (three further restarts, with
+  gossip TRACE on: echo sent at NORMAL, answered in about 3 ms, node UP). The gossiper marks a peer up only when its
+  ECHO is answered, and sends one ECHO per peer state (upstream behaviour): a lost ECHO or response is never
+  retried within that generation. Around its start DSE opens connections with its own version, then reconnects at
+  11, which makes such a loss more likely than between two nodes of this software. Follow-up (stage 8): in `DSE_6`,
+  resend the ECHO to a DSE peer that stays unanswered. Runbook text until then: *if an upgraded node shows a DSE
+  node `DN` while the DSE nodes show every node `UN`, restart that DSE node (and disable NodeSync on it again).*
+  **Also found:** on each DSE reconnection, our side logs `ERROR ... Timeout handshaking` 30 s after DSE gives
+  up on a socket where it asked for 12 and got 11 (stage 6 follow-up in progress); DSE turns NodeSync back on at
+  every start (runbook: disable it again after any DSE restart); lab `1b255db` adds `m1-prepare.yml`,
+  `m1-views-check.yml` and `m1-logs.yml`, and the collector's M1 on 6.9.26 is written as Q34.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open.
