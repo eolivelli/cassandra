@@ -93,14 +93,15 @@ public class Dse6IndexClassesTest extends CQLTester
                                                                   Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, SOLR_INDEX,
                                                                          IndexTarget.TARGET_OPTION_NAME, "c"));
 
-        // without the mode a DSE index class is refused with the runbook's text (stage 9), any other missing class as before
+        // without the mode a DSE index class is refused with the stage 9 text, any other missing class as before
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         assertThatThrownBy(() -> cfs.indexManager.addIndex(solrLike, true))
-        .hasMessageContaining("internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
-                              KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex); " +
-                              "drop it while in DSE_6 mode first (once every node runs this software, with " +
-                              "-Dcassandra.internode_compatibility_mode.allow_ddl=true), or start with " +
-                              "-Dcassandra.index.unknown_custom_class.ignore=true to load it as a no-op index");
+        .cause()
+        .hasMessage("internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
+                    KEYSPACE + '.' + currentTable() + ".dse_solr_index (com.datastax.bdp.search.solr.Cql3SolrSecondaryIndex). " +
+                    "DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster " +
+                    "using them cannot be upgraded: the index must be dropped on DSE before the upgrade (the runbook's preflight " +
+                    "and the DSE_6 startup checks refuse it)");
         IndexMetadata foreign = IndexMetadata.fromSchemaMetadata("foreign_index",
                                                                  IndexMetadata.Kind.CUSTOM,
                                                                  Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, FOREIGN_INDEX,
