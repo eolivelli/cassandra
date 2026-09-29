@@ -271,7 +271,8 @@ Tests:
   once available (until then, H-vs-M cross-serialization in the in-JVM harness is the oracle);
   `V11SerializationAuditTest`; never-send guard tests.
 * In-JVM: `MixedModeReadWriteTest`, `MixedModeBatchTest`, `MixedModePaxosV1Test`, `MixedModeHintsTest`
-  (hints from CURRENT to H at 11 and back), `MixedModeTruncateTest`, all with H(v11) ↔
+  (hints from CURRENT to H at 11, with and without H's acknowledgements; the reverse direction is `@Ignore`d: H, like
+  DSE, dispatches hints only to peers with its own schema version), `MixedModeTruncateTest`, all with H(v11) ↔
   CURRENT(DSE_6), with either side coordinating, at ONE/QUORUM/ALL, with paging, UDTs, tuples,
   collections, static columns, counters, MVs, tombstones of every kind (the lab data-set schema).
 Gate: all of the above green; `NONE` invariance including the full `net` and `db` unit packages
@@ -579,10 +580,21 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   remain, a filtered read above CL ONE that involves a DSE 6 replica can miss a row whose matching values were
   written to different replicas by separate partial updates, as on DSE 6 itself; normal behaviour returns once
   the mode is NONE everywhere.*
-* **Stage 7, hints:** DSE's HINT is one-way (A03), so hints to DSE peers count as delivered once sent
-  (`HintsSentWithoutAcknowledgement`); DSE holds back hints for upgraded nodes while two schema versions
-  coexist, and CC5 never reads DSE hints files (stage 10). **The runbook makes a full repair after the flag
-  is dropped mandatory.**
+* **Stage 7, hints (follow-up 2026-09-29, `741f28f91c`, supersedes the A03-based entry):** DSE acknowledges every
+  HINT it applies, at every dialect, with an empty `REQUEST_RESPONSE` (verb 4), and does not answer a hint it drops
+  (A33 Q33.03, A35 Q35.03; A03's "one-way" was wrong). This software has no same-schema-version gate on hint
+  dispatch (this fork removed upstream's), so its hints reach DSE nodes during the mixed phase; they now wait for
+  DSE's acknowledgement, as upstream: a timeout or a failure keeps the file, which is sent again from the failed page
+  (`HintsSentWithoutAcknowledgement` removed). A hint DSE drops holds back the later hints for that node until it
+  expires or the node is upgraded; the WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node …` is
+  logged at most every ten minutes per node. DSE holds back its hints for upgraded nodes while two schema versions
+  coexist, and CC5 never reads DSE hints files (stage 10). **The runbook keeps the full repair after the flag drop
+  mandatory.** **Lab 6.8.65 (2026-09-29, umbrella `34c99d5e9c`):** 200 writes through the upgraded node while DSE
+  node 1 was down produced a hints file; 46 s after node 1 restarted it was dispatched, acknowledged and deleted
+  (`Finished hinted handoff …`, no "partially", no WARN), and node 1's own sstables hold the keys. Open: which writes
+  of this software can produce hints for tables or columns DSE lacks (tables only CC5 replicates:
+  `system_auth.identity_to_role`, `cidr_*`, `system_distributed.partition_denylist`; whether DSE drops a hint with an
+  unknown column or fails the connection); capture a DSE acknowledgement as a fixture.
 * **Stage 7, refusals:** verbs the dialect lacks are refused before queuing and counted (`DseCompatRefusals`,
   `nodetool compatstatus`).
 * **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
@@ -607,7 +619,7 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   for every stage.
 * **Lab M1 additional checks:** DSE's third handshake message at 11; LZ4 with `internode_compression: all`;
   response verb ids in the capture; GROUP BY and FETCH_ALL_STATICS reads; digest parity (read-repair counters
-  under mixed QUORUM reads); DSE's log on our responses to its one-way HINT and SCHEMA_PUSH; paging across
+  under mixed QUORUM reads); DSE's log on our responses to its HINT (acked at every dialect, A35 Q35.03) and SCHEMA_PUSH; paging across
   coordinators of the two products.
 * **Stage 10, rollback (supersedes "`rollback-node.yml` stays as written" in the stage 10 section):** in `DSE_6`
   mode every DSE commit log segment (version 680) read at start is renamed `*.log.replayed` after its replay,
@@ -796,11 +808,13 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   (`internode_compression: all`) as a unit-test fixture for `LegacyLZ4FramingTest`; DSE reading our LZ4 stream is
   already shown by the M1 runs on 6.8.65 and 6.9.26 (counts right with compression on). Stage 6 changed HCD 1.2's
   legacy LZ4 decoder (block hand-off, release after a fatal error) rather than restoring it unchanged.
-* **Queued for the next stage 9 change (owner, 2026-09-28):** the NONE-mode refusal of a leftover DSE-only index
-  becomes: `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
-  (<class>), which this software does not support. Start this node once with -Dcassandra.index.unknown_custom_class.ignore=true
-  (the index loads as a no-op index), run DROP INDEX <ks>.<index>, then remove the option; the runbook's preflight (and
-  the DSE 6 checks) should have removed it before the upgrade` (the old advice, "drop it while in DSE_6 mode", no longer
-  works since decision 3j, and a rollback is not possible after the flag drop).
+* **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
+  DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
+  `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,
+  since clusters using Search or other non-core DSE features cannot be upgraded, decision 3j). The message becomes:
+  `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index> (<class>).
+  DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster using them
+  cannot be upgraded: the index must be dropped on DSE before the upgrade (the runbook's preflight and the DSE_6 startup
+  checks refuse it)`. In progress on stage 9.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.

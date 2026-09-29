@@ -160,6 +160,12 @@ for a peer with another schema version); each pull is cheap and logged at DEBUG 
 number of DSE nodes times the number of upgraded nodes. Upgrade large clusters without long pauses between nodes. DSE also keeps the hints it holds
 for upgraded nodes until the flag drop (it sends hints only to peers with its own schema version).
 
+**Hints to DSE nodes.** On each upgraded node, watch `system.log` for `DSE 6 compatibility mode: hints not
+acknowledged by DSE 6 node <node>: <n> in file <file>`. Once, after a DSE node restart or overload, it is harmless:
+the file is sent again. Repeating for the same file means that DSE node drops a hint in it and the hints behind it
+wait until they expire: run `nodetool truncatehints <ip>` on the upgraded node; the repair after the flag drop brings
+the writes.
+
 **Map-entry range predicates** (`map_col['key'] > ...`) are refused while DSE replicas remain, although DSE accepts
 them; `=` on map entries works.
 
@@ -181,6 +187,6 @@ are lost: drain first.
 ## 5. After the last node: the flag drop (summary)
 
 Rolling restart of every node with `internode_compatibility_mode: NONE` (remove the SAI pin in the same restart,
-section 2). Then: a full repair (mandatory: hints to DSE nodes were never acknowledged, and DSE held back hints for
-upgraded nodes); rebuild `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE
+section 2). Then: a full repair (mandatory: DSE held back its hints for upgraded nodes, and hints that DSE nodes dropped, or that
+expired or were truncated before DSE acknowledged them, never reached them); rebuild `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE
 restart; schema changes and topology operations are allowed again.
