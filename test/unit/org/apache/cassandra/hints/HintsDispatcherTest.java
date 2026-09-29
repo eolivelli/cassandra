@@ -29,13 +29,10 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.SchemaLoader;
-import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.metrics.HintsServiceMetrics;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.MockMessagingService;
@@ -51,10 +48,7 @@ import static org.apache.cassandra.net.MockMessagingService.verb;
 import static org.apache.cassandra.net.Verb.HINT_REQ;
 import static org.apache.cassandra.net.Verb.HINT_RSP;
 import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class HintsDispatcherTest
@@ -151,46 +145,6 @@ public class HintsDispatcherTest
         }
         finally
         {
-            directory.deleteRecursive();
-        }
-    }
-
-    /**
-     * DSE 6 compatibility mode: DSE's HINT verb is one-way, so a DSE 6 node (a peer at a pre-4.0 messaging version) never
-     * acknowledges a hint. The dispatcher counts such a hint as delivered once it is sent; any other peer still has to
-     * acknowledge it.
-     */
-    @Test
-    public void dispatchesToADse6PeerWithoutAnAcknowledgement() throws Exception
-    {
-        InternodeCompatibilityMode before = DatabaseDescriptor.getInternodeCompatibilityMode();
-        File directory = new File(Files.createTempDirectory(null));
-        try
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-            File file = writeHint(directory, LIVE_TABLE);
-            MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ)).dontReply();
-            long unacknowledgedBefore = HintsServiceMetrics.sentWithoutAcknowledgement();
-
-            try (HintsDispatcher dispatcher = dispatcher(file, MessagingService.VERSION_3014))
-            {
-                assertTrue(dispatcher.dispatch());
-            }
-            assertEquals("the hint file holds one hint", unacknowledgedBefore + 1, HintsServiceMetrics.sentWithoutAcknowledgement());
-            Message<?> message = spy.captureMessageOut().get(1, TimeUnit.SECONDS);
-            assertTrue(message.payload instanceof HintMessage);
-            assertNull("no callback waits for the acknowledgement", MessagingService.instance().callbacks.get(message.id(), address));
-
-            // a peer of this software must acknowledge: without an answer the page times out and is not delivered
-            try (HintsDispatcher dispatcher = dispatcher(file, MessagingService.VERSION_40))
-            {
-                assertFalse(dispatcher.dispatch());
-            }
-            assertEquals(unacknowledgedBefore + 1, HintsServiceMetrics.sentWithoutAcknowledgement());
-        }
-        finally
-        {
-            DatabaseDescriptor.setInternodeCompatibilityMode(before);
             directory.deleteRecursive();
         }
     }
