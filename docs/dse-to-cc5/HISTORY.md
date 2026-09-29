@@ -725,3 +725,8 @@ rate-limited WARN names a node that keeps not acknowledging (stage 7 `741f28f91c
 `34c99d5e9c`). On the 6.8.65 lab, hints written while a DSE node was down were delivered, acknowledged and deleted
 after it came back, and the rows are on that node. The umbrella PR #21 was retitled as the tracking PR.
 
+**Stage 9 wording (same day).** The NONE-mode refusal of a leftover DSE-only index no longer suggests a no-op-index
+workaround, which cannot work for Search indexes outside `DSE_6`; it states that the index must be dropped on DSE
+before the upgrade (owner decision; stage 9 `337a90ddaa`, umbrella `be25eaa967`). Work paused here at the owner's
+request; next is stage 11.
+
