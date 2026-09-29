@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
 import org.junit.Before;
@@ -643,6 +644,72 @@ public class V11SerializationAuditTest extends CQLTester
             assertNull(received.payload);
         }
         assertEquals(skippedBefore + 1, Message.Serializer.skippedPayloadsPre40());
+    }
+
+    /**
+     * The acknowledgement of a hint (A35 Q35.03): REQUEST_RSP, no params, an empty payload, the id of the hint. Ours has
+     * the layout DSE sends, and read header first, as the inbound handler does, it expires with the hint's callback.
+     * Read once no callback waits for it any more, it has a null payload, and the response verb handler drops it
+     * without running the callbacks that are registered: the same id from another peer, another id from the peer.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void hintAcknowledgementAtVersion11() throws Throwable
+    {
+        // expiring in five minutes, not with the hint timeout, so that the callback is still there to be compared
+        Message<?> hint = Message.out(Verb.HINT_REQ, noPayload, approxTime.now() + TimeUnit.MINUTES.toNanos(5));
+        MessagingService.instance().callbacks.addWithExpiration(message -> {}, hint, PEER);
+        RequestCallbacks.CallbackInfo callback = MessagingService.instance().callbacks.get(hint.id(), PEER);
+        assertNotNull(callback);
+        byte[] bytes;
+        try
+        {
+            Message<?> acknowledgement = hint.emptyResponse();
+            bytes = serialize(acknowledgement);
+            // DSE's REQUEST_RESPONSE is verb 4 (A35 Q35.03)
+            assertArrayEquals(expectedMessage(bytes, acknowledgement.from(), (int) hint.id(), 4, 0, out -> {}, new byte[0]), bytes);
+
+            Message<?> received = roundTrip(acknowledgement, 4);
+            assertSame(Verb.REQUEST_RSP, received.verb());
+            assertEquals(hint.id(), received.id());
+            assertNull(received.payload);
+            long callbackDeadline = callback.expiresAtNanos;
+            Message.Header header = Message.serializer.extractHeader(ByteBuffer.wrap(bytes), PEER, approxTime.now(), VERSION_3014);
+            assertEquals(callbackDeadline, header.expiresAtNanos);
+        }
+        finally
+        {
+            MessagingService.instance().callbacks.remove(hint.id(), PEER);
+        }
+
+        Message<?> late;
+        try (DataInputBuffer in = new DataInputBuffer(bytes))
+        {
+            late = Message.serializer.deserialize(in, PEER, VERSION_3014);
+            assertEquals(0, in.available());
+        }
+        assertSame(Verb.REQUEST_RSP, late.verb());
+        assertNull(late.payload);
+
+        InetAddressAndPort otherPeer = peer("127.0.0.43");
+        Message<?> sameIdOtherPeer = Message.builder(Verb.HINT_REQ, noPayload).withId(hint.id()).build();
+        Message<?> otherId = Message.out(Verb.HINT_REQ, noPayload);
+        AtomicInteger callbackRuns = new AtomicInteger();
+        MessagingService.instance().callbacks.addWithExpiration(message -> callbackRuns.incrementAndGet(), sameIdOtherPeer, otherPeer);
+        MessagingService.instance().callbacks.addWithExpiration(message -> callbackRuns.incrementAndGet(), otherId, PEER);
+        try
+        {
+            // the handler itself, so that an exception reaches the test
+            Verb.REQUEST_RSP.<Object>handler().doVerb((Message<Object>) late);
+            assertEquals("no callback ran", 0, callbackRuns.get());
+            assertNotNull(MessagingService.instance().callbacks.get(hint.id(), otherPeer));
+            assertNotNull(MessagingService.instance().callbacks.get(otherId.id(), PEER));
+        }
+        finally
+        {
+            MessagingService.instance().callbacks.remove(hint.id(), otherPeer);
+            MessagingService.instance().callbacks.remove(otherId.id(), PEER);
+        }
     }
 
     @Test
