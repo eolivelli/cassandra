@@ -808,11 +808,13 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   (`internode_compression: all`) as a unit-test fixture for `LegacyLZ4FramingTest`; DSE reading our LZ4 stream is
   already shown by the M1 runs on 6.8.65 and 6.9.26 (counts right with compression on). Stage 6 changed HCD 1.2's
   legacy LZ4 decoder (block hand-off, release after a fatal error) rather than restoring it unchanged.
-* **Queued for the next stage 9 change (owner, 2026-09-28):** the NONE-mode refusal of a leftover DSE-only index
-  becomes: `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
-  (<class>), which this software does not support. Start this node once with -Dcassandra.index.unknown_custom_class.ignore=true
-  (the index loads as a no-op index), run DROP INDEX <ks>.<index>, then remove the option; the runbook's preflight (and
-  the DSE 6 checks) should have removed it before the upgrade` (the old advice, "drop it while in DSE_6 mode", no longer
-  works since decision 3j, and a rollback is not possible after the flag drop).
+* **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
+  DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
+  `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,
+  since clusters using Search or other non-core DSE features cannot be upgraded, decision 3j). The message becomes:
+  `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index> (<class>).
+  DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster using them
+  cannot be upgraded: the index must be dropped on DSE before the upgrade (the runbook's preflight and the DSE_6 startup
+  checks refuse it)`. In progress on stage 9.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.
