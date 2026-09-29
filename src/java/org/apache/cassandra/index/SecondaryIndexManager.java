@@ -65,7 +65,6 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.concurrent.FutureTask;
 import org.apache.cassandra.concurrent.ImmediateExecutor;
-import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.PageSize;
@@ -969,14 +968,14 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return indexes.get(indexName);
     }
 
-    /** The text of the refusal to load a DSE-only index outside the DSE 6 compatibility mode (the runbook quotes it). */
+    /** The text of the refusal to load a DSE-only index outside the DSE 6 compatibility mode (the runbook's preflight is meant to cover it). */
     @VisibleForTesting
     static String dseOnlyIndexRefusal(ColumnFamilyStore baseCfs, IndexMetadata indexDef, String className)
     {
         return "internode_compatibility_mode NONE refused: the schema still contains the DSE-only index " +
-               baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "); drop it while in DSE_6 mode " +
-               "first (once every node runs this software, with -D" + CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL.getKey() +
-               "=true), or start with -D" + INDEX_UNKNOWN_IGNORE.getKey() + "=true to load it as a no-op index";
+               baseCfs.getKeyspaceName() + '.' + baseCfs.getTableName() + '.' + indexDef.name + " (" + className + "). DSE Search and the " +
+               "other DSE features outside DSE core are not supported by this software, and a cluster using them cannot be upgraded: the " +
+               "index must be dropped on DSE before the upgrade (the runbook's preflight and the DSE_6 startup checks refuse it)";
     }
 
     @Nullable
