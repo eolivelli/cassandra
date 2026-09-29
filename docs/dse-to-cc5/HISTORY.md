@@ -715,3 +715,13 @@ lab node started with `Non-core DSE traces: none`.
 stage 10 tests: the segment replays like the 6.8.65 one, the hints file is left unread, and both DSE hints files
 decode at DSE's messaging version (umbrella `0934a56a5c`). Q32 is closed.
 
+## 2026-09-29 — Hints to DSE nodes wait for DSE's acknowledgement
+
+**What happened.** Stage 7 counted hints sent to DSE nodes as delivered once sent, on the strength of an early answer
+that DSE's HINT is one-way; the collector corrected it (DSE acknowledges every hint it applies). This fork has no
+same-schema-version gate on hint dispatch, so those hints do flow during the mixed phase, and a hint DSE dropped was
+lost. Hints to DSE nodes now wait for the acknowledgement; a missing one keeps the file, which is sent again, and a
+rate-limited WARN names a node that keeps not acknowledging (stage 7 `741f28f91c`, merged forward; umbrella
+`34c99d5e9c`). On the 6.8.65 lab, hints written while a DSE node was down were delivered, acknowledged and deleted
+after it came back, and the rows are on that node. The umbrella PR #21 was retitled as the tracking PR.
+

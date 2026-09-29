@@ -271,7 +271,8 @@ Tests:
   once available (until then, H-vs-M cross-serialization in the in-JVM harness is the oracle);
   `V11SerializationAuditTest`; never-send guard tests.
 * In-JVM: `MixedModeReadWriteTest`, `MixedModeBatchTest`, `MixedModePaxosV1Test`, `MixedModeHintsTest`
-  (hints from CURRENT to H at 11 and back), `MixedModeTruncateTest`, all with H(v11) ↔
+  (hints from CURRENT to H at 11, with and without H's acknowledgements; the reverse direction is `@Ignore`d: H, like
+  DSE, dispatches hints only to peers with its own schema version), `MixedModeTruncateTest`, all with H(v11) ↔
   CURRENT(DSE_6), with either side coordinating, at ONE/QUORUM/ALL, with paging, UDTs, tuples,
   collections, static columns, counters, MVs, tombstones of every kind (the lab data-set schema).
 Gate: all of the above green; `NONE` invariance including the full `net` and `db` unit packages
@@ -579,10 +580,21 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   remain, a filtered read above CL ONE that involves a DSE 6 replica can miss a row whose matching values were
   written to different replicas by separate partial updates, as on DSE 6 itself; normal behaviour returns once
   the mode is NONE everywhere.*
-* **Stage 7, hints:** DSE's HINT is one-way (A03), so hints to DSE peers count as delivered once sent
-  (`HintsSentWithoutAcknowledgement`); DSE holds back hints for upgraded nodes while two schema versions
-  coexist, and CC5 never reads DSE hints files (stage 10). **The runbook makes a full repair after the flag
-  is dropped mandatory.**
+* **Stage 7, hints (follow-up 2026-09-29, `741f28f91c`, supersedes the A03-based entry):** DSE acknowledges every
+  HINT it applies, at every dialect, with an empty `REQUEST_RESPONSE` (verb 4), and does not answer a hint it drops
+  (A33 Q33.03, A35 Q35.03; A03's "one-way" was wrong). This software has no same-schema-version gate on hint
+  dispatch (this fork removed upstream's), so its hints reach DSE nodes during the mixed phase; they now wait for
+  DSE's acknowledgement, as upstream: a timeout or a failure keeps the file, which is sent again from the failed page
+  (`HintsSentWithoutAcknowledgement` removed). A hint DSE drops holds back the later hints for that node until it
+  expires or the node is upgraded; the WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node …` is
+  logged at most every ten minutes per node. DSE holds back its hints for upgraded nodes while two schema versions
+  coexist, and CC5 never reads DSE hints files (stage 10). **The runbook keeps the full repair after the flag drop
+  mandatory.** **Lab 6.8.65 (2026-09-29, umbrella `34c99d5e9c`):** 200 writes through the upgraded node while DSE
+  node 1 was down produced a hints file; 46 s after node 1 restarted it was dispatched, acknowledged and deleted
+  (`Finished hinted handoff …`, no "partially", no WARN), and node 1's own sstables hold the keys. Open: which writes
+  of this software can produce hints for tables or columns DSE lacks (tables only CC5 replicates:
+  `system_auth.identity_to_role`, `cidr_*`, `system_distributed.partition_denylist`; whether DSE drops a hint with an
+  unknown column or fails the connection); capture a DSE acknowledgement as a fixture.
 * **Stage 7, refusals:** verbs the dialect lacks are refused before queuing and counted (`DseCompatRefusals`,
   `nodetool compatstatus`).
 * **Stage 8, follow-up 8b:** gossip-ordinal translation only for peers identified as DSE (see above).
@@ -607,7 +619,7 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   for every stage.
 * **Lab M1 additional checks:** DSE's third handshake message at 11; LZ4 with `internode_compression: all`;
   response verb ids in the capture; GROUP BY and FETCH_ALL_STATICS reads; digest parity (read-repair counters
-  under mixed QUORUM reads); DSE's log on our responses to its one-way HINT and SCHEMA_PUSH; paging across
+  under mixed QUORUM reads); DSE's log on our responses to its HINT (acked at every dialect, A35 Q35.03) and SCHEMA_PUSH; paging across
   coordinators of the two products.
 * **Stage 10, rollback (supersedes "`rollback-node.yml` stays as written" in the stage 10 section):** in `DSE_6`
   mode every DSE commit log segment (version 680) read at start is renamed `*.log.replayed` after its replay,

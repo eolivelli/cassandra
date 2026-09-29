@@ -279,7 +279,7 @@ DSE 6.9 has no Paxos v2-like protocol visible in the `LWTVerbs` class. The flow 
 ### Q03.10 — Hints
 
 **Answer.**
-HINTS.HINT → OSS id 1 (`HINT`). One-way verb.
+HINTS.HINT → OSS id 1 (`HINT`). One-way verb. *Erratum (2026-09-29): HINT is an acked request in DSE 6.9.26 at every dialect, see A35 Q35.03.*
 
 At `HintsVersion.OSS_30` (used for all OSS-dialect connections): payload layout identical to Apache 3.0.14 `HintMessage.serializer`.
 `HintsVersion.DSE_68` adds a different serialization used on DSE-to-DSE connections.
