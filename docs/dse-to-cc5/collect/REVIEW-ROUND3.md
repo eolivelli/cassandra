@@ -71,3 +71,8 @@ when the unit file lives in `/etc/systemd/system`), removed only by the rollback
 6.8.65 Cassandra-only cluster); its presence says nothing about Search. `dse_leases` also exists without Analytics
 (lab 6.8.65).
 
+**A32 erratum (2026-09-28, from the fixture tests):** the 6.9.26 hints file holds the hints of both playbook runs:
+node 3 was already running this software during the runs and DSE kept the first run's hints for it (it sends hints
+only to peers with its own schema version, A33 Q33.03); they were not re-delivered. The segment holds the fixture
+writes of both runs (2 × 203 mutations) and six batchlog updates.
+

@@ -711,3 +711,7 @@ Analytics, DSEFS/CFS or Advanced Replication, listing every trace and the fix on
 `Unknown` are not traces, and the only override covers stale `nodes/peers` entries (confirmed by the owner). The
 lab node started with `Non-core DSE traces: none`.
 
+**6.9.26 fixtures (same day).** The collector's 6.9.26 commit log segment and hints file are in the stage 0 and
+stage 10 tests: the segment replays like the 6.8.65 one, the hints file is left unread, and both DSE hints files
+decode at DSE's messaging version (umbrella `0934a56a5c`). Q32 is closed.
+

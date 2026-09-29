@@ -786,6 +786,16 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
 * **Owner requirements to close the initiative (2026-09-28):** the runbook (stage 12, detailed manual procedures,
   draft in `RUNBOOK.md`) and the preflight inspection tool for every DSE node (stage 12b), which fails when a
   forbidden feature is present on disk.
+* **6.9.26 fixtures in the tests (2026-09-28, A32):** stage 0 `379bfbcdc8` and stage 10 `8435c6c429`, merged forward
+  (umbrella `0934a56a5c`): the 6.9.26 segment replays in `DSE_6` and `NONE` (renamed `*.log.replayed` in `DSE_6`), the
+  6.9.26 hints file is left unread like the 6.8.65 one, the formerly skipped fixture tests run (11/11). New facts: the
+  hints header checksums are Cassandra's own `HintsDescriptor` CRC32 (each long fed low half first) and the records use
+  this software's framing; both DSE hints files decode at the DSE 6.8 messaging version and not at the current one
+  (`DseHintsContentTest`). Q32 is closed.
+* **Stage 11 lab item (from the stage 6 LZ4 fix, `b2cbcf4c74`):** capture a few LZ4-compressed blocks sent by DSE
+  (`internode_compression: all`) as a unit-test fixture for `LegacyLZ4FramingTest`; DSE reading our LZ4 stream is
+  already shown by the M1 runs on 6.8.65 and 6.9.26 (counts right with compression on). Stage 6 changed HCD 1.2's
+  legacy LZ4 decoder (block hand-off, release after a fatal error) rather than restoring it unchanged.
 * **Queued for the next stage 9 change (owner, 2026-09-28):** the NONE-mode refusal of a leftover DSE-only index
   becomes: `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
   (<class>), which this software does not support. Start this node once with -Dcassandra.index.unknown_custom_class.ignore=true
