@@ -792,6 +792,10 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   hints header checksums are Cassandra's own `HintsDescriptor` CRC32 (each long fed low half first) and the records use
   this software's framing; both DSE hints files decode at the DSE 6.8 messaging version and not at the current one
   (`DseHintsContentTest`). Q32 is closed.
+* **Stage 11 lab item (from the stage 6 LZ4 fix, `b2cbcf4c74`):** capture a few LZ4-compressed blocks sent by DSE
+  (`internode_compression: all`) as a unit-test fixture for `LegacyLZ4FramingTest`; DSE reading our LZ4 stream is
+  already shown by the M1 runs on 6.8.65 and 6.9.26 (counts right with compression on). Stage 6 changed HCD 1.2's
+  legacy LZ4 decoder (block hand-off, release after a fatal error) rather than restoring it unchanged.
 * **Queued for the next stage 9 change (owner, 2026-09-28):** the NONE-mode refusal of a leftover DSE-only index
   becomes: `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
   (<class>), which this software does not support. Start this node once with -Dcassandra.index.unknown_custom_class.ignore=true
