@@ -563,8 +563,8 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    started. *Confirmed by the owner (2026-09-28):* `solr_admin` and DSE's placeholder workload `Unknown`
    are not traces, and the only override covers stale `nodes/peers` entries.
 3k. (2026-10-03) **SAI queries coordinated by DSE must work during the mixed phase**, and **DSE 6.9 is the target
-   release** (6.8 is not of interest; the lab's 6.8.65 cluster stays a proxy until a 6.9 lab exists, the collector
-   validates on 6.9.26). Per A38, DSE falls back to the plain range read when a live node gossips no DSE version; the
+   release** (6.8 is not of interest; no DSE 6.9 tarball for our lab: our 6.8.65 cluster is the development lab, and
+   every milestone is validated on 6.9.26 by the collector on their lab with our build and playbooks). Per A38, DSE falls back to the plain range read when a live node gossips no DSE version; the
    stage 8 investigation must make DSE see upgraded nodes as non-DSE, or the runbook sets
    `-Ddse.disable_endpoint_group_range_reads=true` on DSE nodes before the first upgrade.
 3l. (2026-10-03) **HCD 2.0 replays the DSE hints files it finds when a node switches** (reverses "DSE hints files
