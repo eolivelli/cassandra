@@ -32,6 +32,7 @@ import javax.annotation.Nullable;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.type.TypeReference;
+
 import org.apache.cassandra.locator.InetAddressAndPort;
 
 /**
@@ -121,6 +122,9 @@ public final class DseNodesFiles
         String dseVersion;
         @JsonProperty("schema_version")
         UUID schemaVersion;
+        /** the tokens, only counted: decoding them needs the partitioner */
+        @JsonProperty("tokens")
+        List<Object> tokens;
         @JsonProperty("workloads")
         List<String> workloads;
         @JsonProperty("graph")
@@ -135,6 +139,7 @@ public final class DseNodesFiles
                                      isPeer ? null : broadcastAddress,
                                      isPeer ? null : listenAddress,
                                      hostId, clusterName, dataCenter, rack, releaseVersion, dseVersion, schemaVersion,
+                                     tokens == null ? null : tokens.size(),
                                      new DseNodeWorkloads(address, workloads, graph, workload));
         }
     }

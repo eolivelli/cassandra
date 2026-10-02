@@ -17,12 +17,14 @@
 package org.apache.cassandra.tools.dsepreflight;
 
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 
@@ -169,7 +171,11 @@ public final class DsePreflight
                 }
                 catch (NumberFormatException e)
                 {
-                    err.println("--nodetool-timeout must be a number of seconds: " + cmd.getOptionValue("nodetool-timeout"));
+                    timeout = 0;
+                }
+                if (timeout < 1)
+                {
+                    err.println("--nodetool-timeout must be a number of seconds, 1 or more: " + cmd.getOptionValue("nodetool-timeout"));
                     return EXIT_ERROR;
                 }
             }
@@ -179,7 +185,7 @@ public final class DsePreflight
 
         NodeReport report = new NodeInspector(layout, live).inspect(hostname());
         if (cmd.hasOption("json"))
-            Files.write(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+            writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
         printNodeReport(report, out);
         return report.blocked() ? EXIT_BLOCKED : EXIT_READY;
     }
@@ -196,7 +202,7 @@ public final class DsePreflight
         aggregate.softwareVersion = FBUtilities.getReleaseVersionString();
         aggregate.generatedAt = FBUtilities.now().toString();
         if (cmd.hasOption("json"))
-            Files.write(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(aggregate));
+            writeAtomically(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(aggregate));
         printAggregate(aggregate, out);
         return NodeReport.READY.equals(aggregate.result) ? EXIT_READY : EXIT_BLOCKED;
     }
@@ -268,15 +274,28 @@ public final class DsePreflight
         }
     }
 
+    /** Writes a report to a temporary file next to {@code target}, then renames it, so that a report is never left half written. */
+    private static void writeAtomically(Path target, byte[] content) throws IOException
+    {
+        Path absolute = target.toAbsolutePath();
+        Path temporary = absolute.resolveSibling(absolute.getFileName() + ".tmp");
+        Files.write(temporary, content);
+        Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
     private static Path path(CommandLine cmd, String option)
     {
         return cmd.hasOption(option) ? Path.of(cmd.getOptionValue(option)) : null;
     }
 
+    /** The host name, from the kernel where Linux tells it (no name lookup), else from the local address. */
     private static String hostname()
     {
         try
         {
+            Path kernel = Path.of("/proc/sys/kernel/hostname");
+            if (Files.isReadable(kernel))
+                return new String(Files.readAllBytes(kernel), StandardCharsets.UTF_8).trim();
             return InetAddress.getLocalHost().getHostName();
         }
         catch (IOException e)
@@ -318,7 +337,7 @@ public final class DsePreflight
 
     private static void printUsage(Options options, PrintStream stream)
     {
-        PrintWriter writer = new PrintWriter(new java.io.OutputStreamWriter(stream, StandardCharsets.UTF_8));
+        PrintWriter writer = new PrintWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
         new HelpFormatter().printHelp(writer, 120, USAGE,
                                       "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0; see the preflight section of the upgrade runbook.\n\n",
                                       options, 2, 2,

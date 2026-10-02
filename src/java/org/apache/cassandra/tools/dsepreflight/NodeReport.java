@@ -38,12 +38,18 @@ public final class NodeReport
     public static final String TOOL = "dsepreflight";
     public static final int FORMAT_VERSION = 1;
     public static final String READY = "READY";
+    /** The {@link #kind} of a node report; an aggregate report has {@code aggregate}. */
+    public static final String NODE = "node";
+    public static final String AGGREGATE = "aggregate";
     public static final String BLOCKED = "BLOCKED";
 
     @JsonProperty("tool")
     public String tool = TOOL;
     @JsonProperty("format_version")
     public int formatVersion = FORMAT_VERSION;
+    /** {@link #NODE}: what the aggregate mode reads; it skips the reports of kind {@link #AGGREGATE} */
+    @JsonProperty("kind")
+    public String kind = NODE;
     /** the release of the software the tool came with */
     @JsonProperty("software_version")
     public String softwareVersion;

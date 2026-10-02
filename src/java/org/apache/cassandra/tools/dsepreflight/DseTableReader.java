@@ -22,7 +22,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -38,10 +41,13 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
+import org.apache.cassandra.io.sstable.format.TOCComponent;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
@@ -74,15 +80,18 @@ final class DseTableReader
         final String table;
         final List<UntypedResultSet.Row> rows;
         final List<String> sstables;
+        /** the sstables without a {@code TOC.txt}, whose components were found from their files instead */
+        final List<String> withoutToc;
         /** whether a directory of the table exists in any data directory */
         final boolean found;
 
-        TableRows(String keyspace, String table, List<UntypedResultSet.Row> rows, List<String> sstables, boolean found)
+        TableRows(String keyspace, String table, List<UntypedResultSet.Row> rows, List<String> sstables, List<String> withoutToc, boolean found)
         {
             this.keyspace = keyspace;
             this.table = table;
             this.rows = rows;
             this.sstables = sstables;
+            this.withoutToc = withoutToc;
             this.found = found;
         }
     }
@@ -104,16 +113,31 @@ final class DseTableReader
         for (Descriptor descriptor : descriptors)
             names.add(descriptor.baseFile().toString());
         if (descriptors.isEmpty())
-            return new TableRows(keyspace, table, List.of(), names, found);
+            return new TableRows(keyspace, table, List.of(), names, List.of(), found);
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
         List<SSTableReader> readers = new ArrayList<>(descriptors.size());
         List<UnfilteredPartitionIterator> scanners = new ArrayList<>(descriptors.size());
         List<UntypedResultSet.Row> rows = new ArrayList<>();
+        List<String> withoutToc = new ArrayList<>();
         try
         {
             for (Descriptor descriptor : descriptors)
-                readers.add(SSTableReader.openNoValidation(null, descriptor, TableMetadataRef.forOfflineTools(metadata)));
+            {
+                // the components are given, so that opening the sstable never writes a TOC.txt for one that has none (as
+                // loading it without them would), and it is opened offline without validation, which rebuilds nothing
+                Set<Component> components;
+                if (descriptor.fileFor(Components.TOC).exists())
+                {
+                    components = TOCComponent.loadTOC(descriptor, false);
+                }
+                else
+                {
+                    components = descriptor.discoverComponents();
+                    withoutToc.add(descriptor.baseFile().toString());
+                }
+                readers.add(SSTableReader.open(null, descriptor, components, TableMetadataRef.forOfflineTools(metadata), false, true));
+            }
             for (SSTableReader reader : readers)
                 scanners.add(reader.getScanner());
             // from here the merge owns the scanners, and closes them
@@ -141,7 +165,7 @@ final class DseTableReader
             for (SSTableReader reader : readers)
                 reader.selfRef().release();
         }
-        return new TableRows(keyspace, table, rows, names, found);
+        return new TableRows(keyspace, table, rows, names, withoutToc, found);
     }
 
     /**
@@ -149,6 +173,7 @@ final class DseTableReader
      *
      * @throws IllegalStateException when the data directories hold no sstable of the table
      */
+    @VisibleForTesting
     static TableMetadata metadataFromSSTables(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
@@ -170,7 +195,7 @@ final class DseTableReader
             File keyspaceDirectory = new File(dataDirectory, keyspace);
             if (!keyspaceDirectory.isDirectory())
                 continue;
-            for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() && isDirectoryOf(f.name(), table)))
+            for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() && (isDirectoryOf(f.name(), table) || f.name().equals(table))))
             {
                 found = true;
                 List<File> dataFiles = LifecycleTransaction.getFiles(tableDirectory.toPath(),
@@ -183,7 +208,10 @@ final class DseTableReader
         return found;
     }
 
-    /** Whether a directory named {@code name} is one of the directories of {@code table}: {@code <table>-<table id>}. */
+    /**
+     * Whether a directory named {@code name} is one of the directories of {@code table} named with its id,
+     * {@code <table>-<table id>}; a table created before Cassandra 2.1 has a directory named {@code <table>}.
+     */
     static boolean isDirectoryOf(String name, String table)
     {
         return name.length() == table.length() + 33 && name.startsWith(table + '-') && TABLE_ID.matcher(name.substring(table.length() + 1)).matches();

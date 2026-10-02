@@ -217,17 +217,6 @@ public final class Dse6SaiVersionPin
         return version == null ? null : version.saiVersion;
     }
 
-    /**
-     * The DSE version of the DSE release {@code release} ({@code DSE 6.8} or {@code DSE 6.9}), by the rules of
-     * {@link #dseVersion}; null when {@code release} is not a DSE 6 release of either version.
-     */
-    @Nullable
-    public static String dseVersionNameOf(@Nullable CassandraVersion release)
-    {
-        DseVersion version = DseDialectVersions.isDse6ReleaseVersion(release) ? dseVersion(release) : null;
-        return version == null ? null : version.displayName;
-    }
-
     /** Runs the check in {@code DSE_6}; does nothing with {@code NONE}. */
     public static void verifyAtStartup() throws StartupException
     {

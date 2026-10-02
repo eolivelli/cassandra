@@ -53,6 +53,9 @@ public final class DseNodeRecord
     public final String dseVersion;
     @Nullable
     public final UUID schemaVersion;
+    /** How many {@code tokens} DSE recorded; null when it recorded none. */
+    @Nullable
+    public final Integer tokenCount;
     /** {@code workloads}, {@code graph} and {@code workload}. */
     public final DseNodeWorkloads workloads;
 
@@ -66,6 +69,7 @@ public final class DseNodeRecord
                          @Nullable String releaseVersion,
                          @Nullable String dseVersion,
                          @Nullable UUID schemaVersion,
+                         @Nullable Integer tokenCount,
                          DseNodeWorkloads workloads)
     {
         this.peer = peer;
@@ -78,6 +82,7 @@ public final class DseNodeRecord
         this.releaseVersion = releaseVersion;
         this.dseVersion = dseVersion;
         this.schemaVersion = schemaVersion;
+        this.tokenCount = tokenCount;
         this.workloads = workloads;
     }
 }

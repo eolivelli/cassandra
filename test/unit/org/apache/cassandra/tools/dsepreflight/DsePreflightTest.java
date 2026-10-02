@@ -26,6 +26,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -194,7 +196,12 @@ public class DsePreflightTest
         assertThat(report.upgradePath.runbookSteps).anyMatch(s -> s.contains("-Dcassandra.sai.latest.version=aa"))
                                                    .anyMatch(s -> s.startsWith("Section 1, item 2 (materialized views): 1 view(s), none to drop"));
         // DSE core's own keyspaces, solr_admin and dse_leases included, are no trace of a forbidden feature
-        assertThat(run.codes(Finding.Severity.WARNING)).containsExactlyInAnyOrder("AUTH_CONFIG_CHANGE", "PROXY_GRANT");
+        // LOW_DISK_SPACE depends on the file system of the temporary directory, so it is not asserted either way
+        assertThat(run.codes(Finding.Severity.WARNING)).contains("AUTH_CONFIG_CHANGE", "PROXY_GRANT")
+                                                       .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS", "FLUSH_FIRST",
+                                                                       "LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION", "DSE_ONLY_RESOURCE", "DELEGATION",
+                                                                       "SSTABLE_WITHOUT_TOC", "NO_ROLE_PERMISSIONS", "TRIGGER");
+        assertThat(run.messages("SSTABLES_ONLY")).contains("the commit log directory holds no segment");
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
         assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v (hidden column .v)");
         assertThat(run.messages("DSE_RELEASE")).contains("DSE 6.8 (6.8.65) is accepted");
@@ -627,6 +634,7 @@ public class DsePreflightTest
     @Test
     public void theLiveStateOfARunningNodeIsChecked() throws IOException
     {
+        Assume.assumeTrue("needs /bin/sh", Files.isExecutable(Path.of("/bin/sh")));
         DseNodeFixture node = node();
         Path arguments = node.root.resolve("nodetool-arguments");
         Path nodetool = fakeNodetool(node.root, arguments, 0,
@@ -646,6 +654,7 @@ public class DsePreflightTest
                                                        .doesNotContain("LIVE_UNAVAILABLE");
         assertThat(run.messages("LIVE_STATUS")).contains("DN 192.168.57.13");
         assertThat(run.report.live).containsOnlyKeys(LiveState.COMMANDS.toArray(new String[0]));
+        assertThat(LiveState.COMMANDS).contains("gossipinfo", "tpstats");
         assertThat(run.report.live.get("version").output).contains("ReleaseVersion: 4.0.0.6865");
         assertThat(Files.readAllLines(arguments)).contains("-h 127.0.0.1 version", "-h 127.0.0.1 nodesyncservice status");
     }
@@ -653,6 +662,7 @@ public class DsePreflightTest
     @Test
     public void aNodetoolThatFailsIsReported() throws IOException
     {
+        Assume.assumeTrue("needs /bin/sh", Files.isExecutable(Path.of("/bin/sh")));
         DseNodeFixture node = node();
         Path nodetool = fakeNodetool(node.root, node.root.resolve("arguments"), 1, "echo 'nodetool: Failed to connect to 127.0.0.1:7199'\n");
         Run run = assertReady(run(node, "--nodetool", nodetool.toString()));
@@ -668,6 +678,263 @@ public class DsePreflightTest
         Run unknown = assertReady(run(node, "--nodetool", older.toString()));
         assertThat(unknown.codes(Finding.Severity.WARNING)).doesNotContain("LIVE_UNAVAILABLE", "LIVE_STREAMS", "LIVE_HINTS");
         assertThat(unknown.messages("LIVE_COMMAND_UNKNOWN")).contains("nodetool listpendinghints");
+    }
+
+    // ---- more blocking findings, one modified copy each ----
+
+    @Test
+    public void aReplicationHcd20DoesNotHaveBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                       row("custom_replication").with("durable_writes", true).with("replication", Map.of("class", "com.example.NoSuchStrategy", "dc1", "3")));
+        Run run = assertBlocked(run(node), "UNLOADABLE_KEYSPACE");
+        assertThat(run.messages("UNLOADABLE_KEYSPACE")).contains("custom_replication: ").contains("com.example.NoSuchStrategy");
+    }
+
+    @Test
+    public void aUserTypeHcd20CannotLoadBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "types", KEYSPACES_KEY, List.of("type_name"),
+                       row("lab", "geo").with("field_names", List.of("place")).with("field_types", List.of("'com.example.marshal.NoSuchType'")));
+        Run run = assertBlocked(run(node), "UNLOADABLE_TYPE");
+        assertThat(run.messages("UNLOADABLE_TYPE")).contains("lab: ").contains("com.example.marshal.NoSuchType");
+    }
+
+    @Test
+    public void aDroppedColumnOfATypeHcd20CannotLoadBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "dropped_columns", KEYSPACES_KEY, COLUMNS_KEY,
+                       row("lab", "wide", "old").with("dropped_time", new Date(1)).with("kind", "regular")
+                                                .with("type", "'com.example.marshal.NoSuchType'"));
+        Run run = assertBlocked(run(node), "UNLOADABLE_TABLE");
+        assertThat(run.messages("UNLOADABLE_TABLE")).contains("dropped columns of a type HCD 2.0 cannot load").contains("lab.wide.old");
+    }
+
+    @Test
+    public void aFunctionInAnotherLanguageBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "functions", KEYSPACES_KEY, FUNCTIONS_KEY, function("lab", "py", "python"));
+        Run run = assertBlocked(run(node), "UDF_LANGUAGE");
+        assertThat(run.messages("UDF_LANGUAGE")).contains("lab.py(int) (language python)");
+    }
+
+    @Test
+    public void aPartitionerHcd20DoesNotHaveBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("partitioner", "com.example.NoSuchPartitioner"));
+        Run run = assertBlocked(run(node), "UNLOADABLE_CLASS");
+        assertThat(run.messages("UNLOADABLE_CLASS")).contains("the partitioner com.example.NoSuchPartitioner");
+    }
+
+    @Test
+    public void otherDseSecurityClassesBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("authorizer", "com.datastax.bdp.cassandra.auth.CustomAuthorizer"));
+        Run run = assertBlocked(run(node), "AUTH_SCHEME");
+        assertThat(run.messages("AUTH_SCHEME")).contains("authorizer com.datastax.bdp.cassandra.auth.CustomAuthorizer");
+    }
+
+    @Test
+    public void schemePermissionsBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("dse.yaml", yaml -> section(yaml, "authentication_options").put("scheme_permissions", true));
+        Run run = assertBlocked(run(node), "SCHEME_PERMISSIONS");
+        assertThat(run.findings("SCHEME_PERMISSIONS").get(0).remedy).contains("set scheme_permissions: false");
+    }
+
+    @Test
+    public void anEncryptedCommitLogBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> section(yaml, "transparent_data_encryption_options").put("enabled", true));
+        Run run = assertBlocked(run(node), "TDE_COMMITLOG");
+        assertThat(run.messages("TDE_COMMITLOG")).contains("decision 3i");
+    }
+
+    @Test
+    public void theOlderSearchIndexClassBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "indexes", KEYSPACES_KEY, INDEXES_KEY,
+                       row("lab", "wide", "old_solr").with("kind", "CUSTOM")
+                                                     .with("options", Map.of("class_name", "com.datastax.bdp.cassandra.index.solr.SolrSecondaryIndex", "target", "v")));
+        Run run = assertBlocked(run(node), "SEARCH_INDEX");
+        assertThat(run.messages("SEARCH_INDEX")).contains("lab.wide.old_solr (com.datastax.bdp.cassandra.index.solr.SolrSecondaryIndex)");
+    }
+
+    @Test
+    public void aViewOnTieredStorageBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
+                       row("lab", "wide_by_v").with("compaction", Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY)));
+        Run run = assertBlocked(run(node), "TIERED_STORAGE");
+        assertThat(run.messages("TIERED_STORAGE")).contains("materialized views using DSE tiered storage: lab.wide_by_v");
+    }
+
+    @Test
+    public void peersOfAReleaseThatIsNeitherDse6NorHcd20Block() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editPeers(peers -> {
+            peers.get(0).put("release_version", "3.11.17");
+            peers.get(1).put("release_version", "4.0.11.0");
+        });
+        Run run = assertBlocked(run(node), "PEER_RELEASE");
+        assertThat(run.messages("PEER_RELEASE")).contains("(release 3.11.17)").contains("(release 4.0.11.0)");
+        assertThat(run.report.peers).noneMatch(p -> p.upgraded);
+        assertThat(run.codes(Finding.Severity.INFO)).doesNotContain("UPGRADED_PEERS");
+    }
+
+    @Test
+    public void sstablesInATableDirectoryWithoutIdAndNewerBigVersionsBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path legacy = Files.createDirectories(node.data.resolve("lab").resolve("legacy"));
+        Files.write(legacy.resolve("mc-1-big-Data.db"), new byte[0]);
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(table.resolve("nb-2-big-Data.db"), new byte[0]);
+        Files.write(table.resolve("ad-3-bti-Data.db"), new byte[0]);
+        Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
+        assertThat(run.messages("SSTABLE_FORMAT")).contains(NodeInspector.BIG_FORMAT + ": lab.legacy: 1 (mc-1-big-Data.db)")
+                                                  .contains(NodeInspector.NEWER_BIG + ": lab.wide: 1 (nb-2-big-Data.db)");
+        assertThat(run.messages("OLDER_TRIE")).contains("lab.wide: 1 (ad-3-bti-Data.db)");
+    }
+
+    @Test
+    public void unreadableInputsBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        Files.write(node.metadata.resolve("nodes").resolve("peers"), new byte[]{ (byte) 0x92, (byte) 0xc1 });
+        Run run = assertBlocked(run(node, "--data-dir", node.data.toString(), "--data-dir", node.root.resolve("no-such-directory").toString()),
+                                "UNREADABLE_INPUT");
+        assertThat(run.messages("UNREADABLE_INPUT")).contains("cannot read nodes/peers").contains("no-such-directory does not exist");
+    }
+
+    @Test
+    public void aFileDseWroteInAFormTheToolDoesNotExpectStopsOnlyItsPart() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path nodes = node.metadata.resolve("nodes");
+        Files.setPosixFilePermissions(nodes, PosixFilePermissions.fromString("-w-------"));
+        try
+        {
+            Assume.assumeFalse("the directory is still readable (the tests run as root)", Files.isReadable(nodes));
+            Run run = assertBlocked(run(node), "INSPECTION_ERROR");
+            assertThat(run.messages("INSPECTION_ERROR")).contains("the inspection of the metadata directory failed");
+            // the other parts still ran
+            assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v");
+        }
+        finally
+        {
+            Files.setPosixFilePermissions(nodes, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    public void schemaTheToolCannotReadBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        try (Stream<Path> tables = Files.list(node.data.resolve("system_schema")))
+        {
+            for (Path directory : tables.filter(p -> p.getFileName().toString().startsWith(SchemaInspector.HIDDEN_COLUMNS + '-')).collect(Collectors.toList()))
+                deleteTree(directory);
+        }
+        Run noHiddenColumns = assertBlocked(run(node), "UNREADABLE_SCHEMA");
+        assertThat(noHiddenColumns.messages("UNREADABLE_SCHEMA")).contains("materialized views but no data directory holds DSE's system_schema.hidden_columns");
+
+        DseNodeFixture corrupt = node();
+        try (Stream<Path> files = Files.walk(corrupt.data.resolve("system_schema")))
+        {
+            for (Path data : files.filter(p -> p.toString().contains("/tables-") && p.getFileName().toString().endsWith("-Data.db")).collect(Collectors.toList()))
+                Files.write(data, new byte[]{ 0, 1, 2, 3 });
+        }
+        Run corrupted = assertBlocked(run(corrupt), "UNREADABLE_SCHEMA");
+        assertThat(corrupted.messages("UNREADABLE_SCHEMA")).contains("cannot read system_schema.tables");
+    }
+
+    @Test
+    public void anSSTableWithoutTocIsReadWithoutWritingOne() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path toc;
+        try (Stream<Path> files = Files.walk(node.data.resolve("system_schema")))
+        {
+            toc = files.filter(p -> p.toString().contains("/keyspaces-") && p.getFileName().toString().endsWith("-TOC.txt")).findFirst().orElseThrow();
+        }
+        Files.delete(toc);
+        Map<String, String> before = node.fingerprint();
+        Run run = assertReady(run(node));
+        assertThat(node.fingerprint()).as("the tool wrote to the node's files").isEqualTo(before);
+        assertThat(toc).doesNotExist();
+        assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains(toc.getFileName().toString().replace("-TOC.txt", ""));
+    }
+
+    @Test
+    public void anInterruptedRewriteOfNodesLocalBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path nodes = node.metadata.resolve("nodes");
+        Files.move(nodes.resolve("local"), nodes.resolve("local.old"));
+        Run run = assertBlocked(run(node), "NOT_A_DSE_NODE");
+        assertThat(run.messages("NOT_A_DSE_NODE")).contains("but a nodes/local.old");
+        assertThat(run.findings("NOT_A_DSE_NODE").get(0).remedy).contains("start DSE on this node once");
+    }
+
+    // ---- more warnings ----
+
+    @Test
+    public void unflushedChangesAreWarnedAbout() throws IOException
+    {
+        DseNodeFixture node = node();
+        DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, node.commitLog);
+        Run run = assertReady(run(node));
+        assertThat(run.messages("FLUSH_FIRST")).contains("holds 1 segment(s)");
+        assertThat(run.findings("FLUSH_FIRST").get(0).remedy).contains("nodetool flush system_schema system_auth");
+    }
+
+    @Test
+    public void snitchesHcd20DoesNotHaveAreMapped() throws IOException
+    {
+        DseNodeFixture absent = node();
+        absent.editYaml("cassandra.yaml", yaml -> yaml.remove("endpoint_snitch"));
+        Run noSnitch = assertReady(run(absent));
+        assertThat(noSnitch.messages("SNITCH")).contains("sets no endpoint_snitch");
+        assertThat(noSnitch.report.upgradePath.settings).containsEntry("endpoint_snitch", "GossipingPropertyFileSnitch (was not set, DseSimpleSnitch)");
+
+        DseNodeFixture delegate = node();
+        delegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+        delegate.editYaml("dse.yaml", yaml -> yaml.put("delegated_snitch", "org.apache.cassandra.locator.Ec2Snitch"));
+        Run delegated = assertReady(run(delegate));
+        assertThat(delegated.messages("SNITCH")).contains("it delegates to org.apache.cassandra.locator.Ec2Snitch");
+        assertThat(delegated.report.upgradePath.settings)
+            .containsEntry("endpoint_snitch", "org.apache.cassandra.locator.Ec2Snitch (was com.datastax.bdp.snitch.DseDelegateSnitch)");
+        // Ec2Snitch does not read cassandra-rackdc.properties' dc and rack: no comparison with nodes/local
+        assertThat(delegated.codes(Finding.Severity.WARNING)).doesNotContain("IDENTITY_MISMATCH");
+    }
+
+    @Test
+    public void tokensAreCarried() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> {
+            yaml.put("num_tokens", 16);
+            yaml.put("initial_token", "-9000,0,9000");
+        });
+        Run run = assertReady(run(node));
+        assertThat(run.messages("IDENTITY_MISMATCH")).contains("num_tokens 16 but nodes/local records 8 tokens");
+        assertThat(run.report.upgradePath.settings).containsEntry("initial_token", "-9000,0,9000");
+
+        DseNodeFixture absent = node();
+        absent.editYaml("cassandra.yaml", yaml -> yaml.remove("num_tokens"));
+        assertThat(assertReady(run(absent)).report.upgradePath.settings).containsEntry("num_tokens", "8 (DSE's cassandra.yaml sets none: the number of tokens of this node in nodes/local)");
     }
 
     // ---- command line ----
@@ -688,6 +955,15 @@ public class DsePreflightTest
     }
 
     // ---- helpers ----
+
+    private static void deleteTree(Path root) throws IOException
+    {
+        try (Stream<Path> paths = Files.walk(root))
+        {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList()))
+                Files.delete(path);
+        }
+    }
 
     private static Map<String, String> simpleStrategy()
     {

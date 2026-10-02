@@ -102,6 +102,9 @@ final class SchemaInspector
     private final List<UntypedResultSet.Row> indexes = new ArrayList<>();
     private final List<UntypedResultSet.Row> functions = new ArrayList<>();
     private final List<UntypedResultSet.Row> triggers = new ArrayList<>();
+    private final List<UntypedResultSet.Row> droppedColumns = new ArrayList<>();
+    /** the sstables read that have no {@code TOC.txt} */
+    private final List<String> withoutToc = new ArrayList<>();
     private final Map<Pair<String, String>, List<HiddenColumn>> hiddenColumns = new HashMap<>();
     private final Set<String> graphSchemaKeyspaces = new TreeSet<>();
     private final Map<String, TableMetadata> built = new HashMap<>();
@@ -137,10 +140,16 @@ final class SchemaInspector
             checkTables(typesByKeyspace);
             checkIndexes();
             checkViews(typesByKeyspace);
+            checkDroppedColumns();
             checkFunctions();
             checkTriggers();
         }
         checkAccessControls();
+        if (!withoutToc.isEmpty())
+            findings.add(warning("SSTABLE_WITHOUT_TOC",
+                                 "sstables without a TOC.txt, read from their files: " + list(withoutToc) + "; DSE and HCD 2.0 both write the missing " +
+                                 "TOC.txt when they open them",
+                                 "find out why they have none (an incomplete copy, a damaged disk) before the upgrade"));
     }
 
     /** The keyspaces of the schema, sorted. */
@@ -164,6 +173,7 @@ final class SchemaInspector
         DseTableReader.TableRows functionRows = read(SchemaKeyspaceTables.FUNCTIONS, List.of("keyspace_name"), List.of("function_name", "argument_types"), unreadable, missing, false);
         DseTableReader.TableRows triggerRows = read(SchemaKeyspaceTables.TRIGGERS, List.of("keyspace_name"), List.of("table_name", "trigger_name"), unreadable, missing, false);
         DseTableReader.TableRows hiddenRows = read(HIDDEN_COLUMNS, List.of("keyspace_name"), List.of("table_name", "column_name"), unreadable, missing, false);
+        DseTableReader.TableRows droppedRows = read(SchemaKeyspaceTables.DROPPED_COLUMNS, List.of("keyspace_name"), List.of("table_name", "column_name"), unreadable, missing, false);
         List<DseTableReader.TableRows> graphRows = new ArrayList<>();
         for (String graphTable : GRAPH_SCHEMA_TABLES)
             graphRows.add(read(graphTable, List.of("keyspace_name"), List.of(), unreadable, missing, false));
@@ -178,6 +188,14 @@ final class SchemaInspector
                                   "run the tool as the user DSE runs as (or as root); if an sstable is damaged, repair it on DSE first"));
         if (keyspaceRows == null || tableRows == null || columnRows == null)
             return false;
+        if (keyspaceRows.rows.isEmpty())
+        {
+            findings.add(blocking("UNREADABLE_SCHEMA",
+                                  "system_schema.keyspaces holds no row in " + dataDirectories + " (sstables " + keyspaceRows.sstables + "), which no DSE node has",
+                                  "point the tool at the data directories of this DSE node; if they are the right ones, the schema tables are damaged: " +
+                                  "restore them from a snapshot on DSE"));
+            return false;
+        }
 
         for (UntypedResultSet.Row row : keyspaceRows.rows)
             keyspaces.put(row.getString("keyspace_name"), row);
@@ -197,6 +215,8 @@ final class SchemaInspector
             functions.addAll(functionRows.rows);
         if (triggerRows != null)
             triggers.addAll(triggerRows.rows);
+        if (droppedRows != null)
+            droppedColumns.addAll(droppedRows.rows);
         if (hiddenRows != null)
         {
             hiddenColumnsTableFound = hiddenRows.found;
@@ -211,6 +231,11 @@ final class SchemaInspector
             if (rows != null)
                 for (UntypedResultSet.Row row : rows.rows)
                     graphSchemaKeyspaces.add(row.getString("keyspace_name"));
+        for (DseTableReader.TableRows rows : List.of(keyspaceRows, tableRows, columnRows))
+            withoutToc.addAll(rows.withoutToc);
+        for (DseTableReader.TableRows rows : new DseTableReader.TableRows[]{ viewRows, typeRows, indexRows, functionRows, triggerRows, hiddenRows, droppedRows })
+            if (rows != null)
+                withoutToc.addAll(rows.withoutToc);
         keyspaceCount = keyspaces.size();
         tableCount = tables.values().stream().mapToInt(Map::size).sum();
         viewCount = views.values().stream().mapToInt(Map::size).sum();
@@ -533,6 +558,8 @@ final class SchemaInspector
     private void checkViews(Map<String, Types> typesByKeyspace)
     {
         List<String> unloadable = new ArrayList<>();
+        List<String> viewsTiered = new ArrayList<>();
+        List<String> viewsEncrypted = new ArrayList<>();
         List<String> oldFormat = new ArrayList<>();
         for (Map.Entry<String, Map<String, UntypedResultSet.Row>> keyspace : views.entrySet())
         {
@@ -540,10 +567,7 @@ final class SchemaInspector
             {
                 String name = keyspace.getKey() + '.' + entry.getKey();
                 UntypedResultSet.Row row = entry.getValue();
-                List<String> ignored = new ArrayList<>();
-                TableParams params = checkTableParams(name, row, ignored, ignored, ignored, ignored);
-                if (!ignored.isEmpty())
-                    unloadable.addAll(ignored);
+                TableParams params = checkTableParams(name, row, viewsTiered, viewsEncrypted, unloadable, unloadable);
                 TableMetadata view = build(keyspace.getKey(), entry.getKey(), row, Set.of(), params, typesByKeyspace, true, unloadable);
                 TableMetadata base = built.get(keyspace.getKey() + '.' + row.getString("base_table_name"));
                 if (view == null)
@@ -588,10 +612,44 @@ final class SchemaInspector
                               "; their data is exchanged with DSE 6 nodes as it is"));
         if (!viewsHandled.isEmpty())
             findings.add(info("VIEWS_HANDLED", "materialized views whose data HCD 2.0 exchanges with DSE 6 nodes: " + list(viewsHandled)));
+        if (!viewsTiered.isEmpty())
+            findings.add(blocking("TIERED_STORAGE",
+                                  "materialized views using DSE tiered storage: " + list(viewsTiered) + "; HCD 2.0 does not have it",
+                                  "ALTER MATERIALIZED VIEW ... WITH compaction = {'class': 'UnifiedCompactionStrategy'} (or another strategy HCD 2.0 has) on DSE"));
+        if (!viewsEncrypted.isEmpty())
+            findings.add(blocking("TDE_TABLE",
+                                  "encrypted (TDE) materialized views: " + list(viewsEncrypted) + " (decision 3i, runbook section 0)",
+                                  "decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = {'class': 'LZ4Compressor'}, then nodetool " +
+                                  "upgradesstables -a on every node) before the upgrade"));
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "materialized views HCD 2.0 cannot load: " + list(unloadable),
                                   "drop these views on DSE before the upgrade and create them again once no node runs DSE"));
+    }
+
+    // ---- dropped columns ----
+
+    /** The types of the dropped columns, which the schema load of an upgraded node parses as well. */
+    private void checkDroppedColumns()
+    {
+        List<String> unloadable = new ArrayList<>();
+        for (UntypedResultSet.Row row : droppedColumns)
+        {
+            String keyspace = row.getString("keyspace_name");
+            String name = keyspace + '.' + row.getString("table_name") + '.' + row.getString("column_name");
+            try
+            {
+                CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type") : null);
+            }
+            catch (RuntimeException e)
+            {
+                unloadable.add(name + " (type " + (row.has("type") ? row.getString("type") : null) + ": " + e.getMessage() + ')');
+            }
+        }
+        if (!unloadable.isEmpty())
+            findings.add(blocking("UNLOADABLE_TABLE",
+                                  "dropped columns of a type HCD 2.0 cannot load (the schema load parses them too): " + list(unloadable),
+                                  "on DSE, recreate the table without the dropped column's history (copy its data to a new table), or contact support"));
     }
 
     // ---- functions and triggers ----
@@ -655,6 +713,17 @@ final class SchemaInspector
             return;
         }
         rolePermissionsRows = rows.rows.size();
+        if (!rows.found)
+            findings.add(warning("NO_ROLE_PERMISSIONS",
+                                 "no data directory holds system_auth." + AuthKeyspace.ROLE_PERMISSIONS + ", which DSE creates on every node: the DSE access " +
+                                 "controls cannot be checked on this node",
+                                 "point the tool at every data directory of this DSE node; the reports of the other nodes cover the partitions this node " +
+                                 "would hold"));
+        else if (rows.sstables.isEmpty())
+            findings.add(info("NO_ROLE_PERMISSIONS",
+                              "system_auth." + AuthKeyspace.ROLE_PERMISSIONS + " has no sstable on this node (it holds no replica of a partition, or " +
+                              "nothing was flushed yet): the reports of the other nodes cover the grants"));
+        withoutToc.addAll(rows.withoutToc);
         List<String> restrictions = new ArrayList<>();
         List<String> rowGrants = new ArrayList<>();
         List<String> proxy = new ArrayList<>();

@@ -37,9 +37,12 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  */
 final class LiveState
 {
-    /** The commands run, in this order; each is read-only. */
+    /**
+     * The commands run, in this order; each is read-only. {@code gossipinfo} and {@code tpstats} are only recorded in the
+     * report, for the operator.
+     */
     static final List<String> COMMANDS = List.of("version", "status", "describecluster", "nodesyncservice status", "compactionstats",
-                                                 "netstats", "listpendinghints");
+                                                 "netstats", "listpendinghints", "gossipinfo", "tpstats");
     /** The most output kept of one command. */
     static final int MAX_OUTPUT_BYTES = 256 * 1024;
 
@@ -80,7 +83,7 @@ final class LiveState
             Thread thread = executorFactory().startThread("dsepreflight-nodetool-output", reader);
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS))
             {
-                process.destroyForcibly();
+                destroy(process);
                 thread.join(TimeUnit.SECONDS.toMillis(5));
                 result.output = reader.output();
                 result.error = "nodetool " + command + " did not finish within " + timeoutSeconds + " s";
@@ -93,17 +96,24 @@ final class LiveState
         }
         catch (InterruptedException e)
         {
-            process.destroyForcibly();
+            destroy(process);
             Thread.currentThread().interrupt();
             result.error = "interrupted while running nodetool " + command;
             return result;
         }
         catch (IOException e)
         {
-            process.destroyForcibly();
+            destroy(process);
             result.error = "cannot run nodetool " + command + ": " + e.getMessage();
             return result;
         }
+    }
+
+    /** Kills a command and every process it started: DSE's nodetool is a script that starts a JVM. */
+    private static void destroy(Process process)
+    {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
     }
 
     /** Reads the output of a command, keeping at most {@link #MAX_OUTPUT_BYTES}. */

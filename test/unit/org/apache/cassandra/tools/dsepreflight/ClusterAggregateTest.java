@@ -35,6 +35,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -97,7 +98,11 @@ public class ClusterAggregateTest
 
     private Aggregate aggregate(Path directory) throws IOException
     {
-        Path json = temporaryFolder.newFolder().toPath().resolve("aggregate.json");
+        return aggregate(directory, temporaryFolder.newFolder().toPath().resolve("aggregate.json"));
+    }
+
+    private static Aggregate aggregate(Path directory, Path json) throws IOException
+    {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int exitCode;
         try (PrintStream stream = new PrintStream(out, true, StandardCharsets.UTF_8))
@@ -232,6 +237,23 @@ public class ClusterAggregateTest
         Aggregate empty = aggregate(temporaryFolder.newFolder().toPath());
         assertThat(empty.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(empty.codes("BLOCKING")).containsExactly("NO_REPORT");
+    }
+
+    @Test
+    public void reportsOfDifferentBuildsBlockAndAggregateReportsAreSkipped() throws IOException
+    {
+        Path reports = cluster(2);
+        rewrite(reports.resolve("node1.json"), report -> report.softwareVersion = "5.0.7.0");
+        rewrite(reports.resolve("node2.json"), report -> report.softwareVersion = "5.0.8.0");
+        // the aggregate report written into the directory of the node reports is skipped by the next run
+        Aggregate first = aggregate(reports, reports.resolve("aggregate.json"));
+        assertThat(first.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2");
+        assertThat(first.json).containsEntry("kind", NodeReport.AGGREGATE);
+        Aggregate second = aggregate(reports, reports.resolve("aggregate.json"));
+        assertThat(second.codes("BLOCKING")).containsExactly("MIXED_TOOL_BUILDS");
+        assertThat(second.messages("AGGREGATE_REPORT_SKIPPED")).contains("aggregate.json");
+        assertThat(second.json).containsEntry("reports_read", 2);
     }
 
     // ---- helpers ----

@@ -33,6 +33,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectReader;
+
 import org.apache.cassandra.utils.JsonUtils;
 
 import static org.apache.cassandra.tools.dsepreflight.Finding.blocking;
@@ -59,6 +60,8 @@ final class ClusterAggregate
         public String tool = NodeReport.TOOL;
         @JsonProperty("format_version")
         public int formatVersion = NodeReport.FORMAT_VERSION;
+        @JsonProperty("kind")
+        public String kind = NodeReport.AGGREGATE;
         @JsonProperty("software_version")
         public String softwareVersion;
         @JsonProperty("generated_at")
@@ -87,6 +90,7 @@ final class ClusterAggregate
         AggregateReport aggregate = new AggregateReport();
         Map<Path, NodeReport> reports = new TreeMap<>();
         List<String> unreadable = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*.json"))
         {
             for (Path file : files)
@@ -98,6 +102,8 @@ final class ClusterAggregate
                     NodeReport report = READER.readValue(Files.readAllBytes(file));
                     if (!NodeReport.TOOL.equals(report.tool))
                         unreadable.add(file.getFileName() + " (not a report of " + NodeReport.TOOL + ')');
+                    else if (NodeReport.AGGREGATE.equals(report.kind))
+                        skipped.add(file.getFileName().toString());
                     else if (report.node == null)
                         unreadable.add(file.getFileName() + " (no node section)");
                     else if (report.formatVersion > NodeReport.FORMAT_VERSION)
@@ -124,10 +130,13 @@ final class ClusterAggregate
                                   "run the tool again on those nodes with --json, with the same build of HCD 2.0"));
         if (reports.isEmpty())
             findings.add(blocking("NO_REPORT", "no report in " + directory, "collect the --json report of every DSE node into one directory"));
+        if (!skipped.isEmpty())
+            findings.add(info("AGGREGATE_REPORT_SKIPPED", "aggregate reports in the directory, skipped: " + list(skipped)));
 
         Map<String, List<String>> releases = new TreeMap<>();
         Map<String, List<String>> schemaVersions = new TreeMap<>();
         Map<String, List<String>> clusterNames = new TreeMap<>();
+        Map<String, List<String>> builds = new TreeMap<>();
         Map<String, List<String>> hostIds = new TreeMap<>();
         Set<String> reportedHosts = new TreeSet<>();
         Set<String> reportedAddresses = new TreeSet<>();
@@ -155,6 +164,7 @@ final class ClusterAggregate
             releases.computeIfAbsent(String.valueOf(report.node.releaseVersion), r -> new ArrayList<>()).add(node);
             schemaVersions.computeIfAbsent(String.valueOf(report.node.schemaVersion), s -> new ArrayList<>()).add(node);
             clusterNames.computeIfAbsent(String.valueOf(report.node.clusterName), c -> new ArrayList<>()).add(node);
+            builds.computeIfAbsent(String.valueOf(report.softwareVersion), b -> new ArrayList<>()).add(node);
             if (report.node.hostId != null)
             {
                 hostIds.computeIfAbsent(report.node.hostId, h -> new ArrayList<>()).add(node);
@@ -176,6 +186,9 @@ final class ClusterAggregate
         if (schemaVersions.size() > 1)
             findings.add(blocking("SCHEMA_DISAGREEMENT", "the nodes record different schema versions in nodes/local: " + groups(schemaVersions),
                                   "wait for schema agreement (nodetool describecluster shows one version), then run the tool on every node again"));
+        if (builds.size() > 1)
+            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different builds of the tool, whose rules may differ: " + groups(builds),
+                                  "run the tool of the HCD 2.0 build to be installed on every node again"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
