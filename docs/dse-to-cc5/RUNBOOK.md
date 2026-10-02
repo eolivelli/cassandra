@@ -177,6 +177,13 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    then shows `answered the echo request sent again ... marking it up`. A DSE node that stays `DN` on an upgraded
    node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not expected: collect `debug.log` of
    both nodes. Disable NodeSync on the restarted DSE node again (section 1).
+6b. On a DSE node: `nodetool gossipinfo` shows the upgraded node with `DSE_GOSSIP_STATE ... "dse_version":"6.8.1"`;
+   `system.log` shows `Endpoint grouping range read will be disabled` and one `Detected DSE version downgrade of a node
+   to DSE version 6.8.1` WARN (both expected); `SELECT peer, dse_version FROM system.peers` shows 6.8.1 for it. Drivers
+   that read `system.peers` through a DSE node see that node as DSE 6.8.1; keep them pinned to protocol V4. If 6.8.1
+   cannot be used, start the upgraded nodes with `-Dcassandra.internode_compatibility_mode.dse_version=none` and every
+   DSE node with `-Ddse.disable_endpoint_group_range_reads=true` (rolling restart), otherwise SAI queries coordinated by
+   DSE fail.
 7. Gate before the next node: P1 and P2 on every node; table counts at ALL; P7 on the new node with one line at 11
    per remaining DSE node; no `Unexpected error while negotiating internode protocol handshake` on any DSE node since
    step 0; monitoring green, with only this node briefly unavailable. Wait at least one minute before the next node.
@@ -236,4 +243,6 @@ rolled-back node: its restored `cassandra.yaml` is the backup taken before those
 - F4. For every row of `SELECT role, resource FROM system_auth.role_permissions`, run
   `INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES (...)` at QUORUM, then check that
   every pair is present.
+- Nodes already restarted in NONE show peers still in `DSE_6` with an `X_11_PADDING` JSON in `nodetool gossipinfo`
+  until those peers restart; this is harmless.
 - Schema changes and topology operations are allowed again.

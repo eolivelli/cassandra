@@ -755,3 +755,13 @@ work during the mixed phase, and DSE 6.9 is the release that matters.
 will replay them when that node switches, so those writes arrive within minutes rather than at the repair after the
 flag drop. Queued as a stage 10 follow-up.
 
+## 2026-10-02/03 — DSE-coordinated SAI queries work; DSE topology churn gone
+
+**What happened.** Both problems were on our side. DSE kept the `dse_version` node 3 had while it ran DSE and kept
+sending SAI range reads with its multi-range verb; upgraded nodes now gossip a DSE state with version 6.8.1, which
+turns that off, and SAI queries coordinated by DSE work at ALL and QUORUM on the lab. The churn came from upstream
+CASSANDRA-19983 (a node answers a digest about itself with all its states) combined with DSE running its listeners for
+every state received; DSE peers now get only the delta (stage 8 `8b35773dbc`, `7b55e5c7a7`; umbrella `0efa882080`).
+Side effects: DSE counts upgraded nodes as DSE 6.8.1 (NodeSync must stay off, a downgrade WARN); on DSE 6.9 the
+6.9-only features are off while an upgraded node is in the cluster, to be confirmed on 6.9.26 by the collector (Q39).
+
