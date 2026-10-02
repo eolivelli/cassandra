@@ -1289,6 +1289,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             appStates.put(ApplicationState.RPC_ADDRESS, valueFactory.rpcaddress(FBUtilities.getJustBroadcastNativeAddress()));
             appStates.put(ApplicationState.RELEASE_VERSION, valueFactory.releaseVersion());
             appStates.put(ApplicationState.SSTABLE_VERSIONS, valueFactory.sstableVersions(sstablesTracker.versionsInUse()));
+            addDseState(appStates, valueFactory);
 
             logger.debug("Starting up server gossip");
             Gossiper.instance.register(this);
@@ -1316,6 +1317,22 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             startSnapshotManager();
             DseUpgradeGuards.startStatusLog();
         }
+    }
+
+    /**
+     * DSE 6 compatibility mode: adds to the states this node starts gossiping with DSE's {@code DSE_GOSSIP_STATE}, at the
+     * ordinal of {@code X_11_PADDING}, which this software never uses, unless the gossiped DSE version is
+     * {@link DseCompat#NO_DSE_VERSION} (see {@link DseCompat#gossipedDseVersion}). Outside the mode nothing is added and
+     * the property is not read.
+     */
+    @VisibleForTesting
+    static void addDseState(Map<ApplicationState, VersionedValue> appStates, VersionedValue.VersionedValueFactory valueFactory)
+    {
+        if (!DseCompat.enabled())
+            return;
+        String dseVersion = DseCompat.gossipedDseVersion();
+        if (dseVersion != null)
+            appStates.put(ApplicationState.X_11_PADDING, valueFactory.dseState(dseVersion));
     }
 
     @VisibleForTesting

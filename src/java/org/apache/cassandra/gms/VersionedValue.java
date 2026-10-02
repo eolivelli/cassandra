@@ -340,6 +340,15 @@ public class VersionedValue implements Comparable<VersionedValue>
             return new VersionedValue(String.valueOf(DseCompat.enabled() ? DseCompat.NET_VERSION_PUBLISHED : MessagingService.current_version));
         }
 
+        /**
+         * DSE 6 compatibility mode: the {@code DSE_GOSSIP_STATE} this node gossips, with the DSE version
+         * {@code dseVersion}, at the ordinal of {@code X_11_PADDING} ({@link DseGossipStates#publishedDseState}).
+         */
+        public VersionedValue dseState(String dseVersion)
+        {
+            return new VersionedValue(DseGossipStates.publishedDseState(dseVersion));
+        }
+
         public VersionedValue internalIP(InetAddress private_ip)
         {
             return new VersionedValue(private_ip.getHostAddress());

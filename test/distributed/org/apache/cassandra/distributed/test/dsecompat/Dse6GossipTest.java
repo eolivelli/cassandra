@@ -55,12 +55,14 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * Gossip between nodes of this software in {@code DSE_6} mode: they publish the {@code NET_VERSION} DSE can
- * parse (12) and still negotiate their real messaging version with each other, through a restart and a
- * schema change. Gossip with a node speaking the DSE dialect is covered by {@code DseGossipTest} and the lab.
+ * parse (12) and a {@code DSE_GOSSIP_STATE} with DSE version 6.8.1, and still negotiate their real messaging version
+ * with each other, through a restart and a schema change. Gossip with a node speaking the DSE dialect is covered by
+ * {@code DseGossipTest} and the lab.
  */
 public class Dse6GossipTest extends DseDialectTestBase
 {
     private static final String PUBLISHED_NET_VERSION = "12";
+    private static final String PUBLISHED_DSE_VERSION = "6.8.1";
 
     @Test
     public void dse6NodesGossipTheDseVersionAndNegotiateTheirOwn() throws Throwable
@@ -383,6 +385,8 @@ public class Dse6GossipTest extends DseDialectTestBase
             int end = gossip.indexOf("\n/", start + 1);
             String state = gossip.substring(start, end < 0 ? gossip.length() : end);
             assertThat(state).as("NET_VERSION gossiped by " + address).containsPattern("NET_VERSION:\\d+:" + PUBLISHED_NET_VERSION + "\\b");
+            // DSE's DSE_GOSSIP_STATE, with the DSE version below the one from which DSE groups the range reads of an index query
+            assertThat(state).as("DSE_GOSSIP_STATE gossiped by " + address).containsPattern("X_11_PADDING:\\d+:\\{.*\"dse_version\":\"" + PUBLISHED_DSE_VERSION + "\"");
         }
     }
 

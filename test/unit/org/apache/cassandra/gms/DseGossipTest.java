@@ -647,6 +647,7 @@ public class DseGossipTest
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.203:7000");
         InetAddressAndPort hcdPeer = InetAddressAndPort.getByName("127.0.0.204:7000");
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.205:7000");
+        InetAddressAndPort dse6Peer = InetAddressAndPort.getByName("127.0.0.206:7000");
         InetAddressAndPort byHandshake = InetAddressAndPort.getByName("127.0.0.207:7000");
         InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.208:7000");
         InetAddressAndPort saved = InetAddressAndPort.getByName("127.0.0.209:7000");
@@ -657,6 +658,10 @@ public class DseGossipTest
             Gossiper.instance.endpointStateMap.put(dsePeer, read(dseEndpointState(capturedStates())));
             Gossiper.instance.endpointStateMap.put(hcdPeer, stateWithNetVersion("11"));
             Gossiper.instance.endpointStateMap.put(peer, stateWithNetVersion(String.valueOf(MessagingService.current_version)));
+            // a node of this software in DSE_6 mode gossips 12 and a DSE_GOSSIP_STATE with a DSE version: not a DSE node
+            EndpointState dse6State = stateWithNetVersion("12");
+            dse6State.addApplicationState(ApplicationState.X_11_PADDING, factory().dseState("6.8.1"));
+            Gossiper.instance.endpointStateMap.put(dse6Peer, dse6State);
             // seen in gossip but not identified yet: listed, with the ordinals gossip with it still uses
             assertThat(MessagingService.instance().getDsePeers())
             .containsEntry("127.0.0.203:7000", "release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26, gossip ordinals: this software's (not identified as DSE yet)")
@@ -691,6 +696,7 @@ public class DseGossipTest
             Gossiper.instance.endpointStateMap.remove(dsePeer);
             Gossiper.instance.endpointStateMap.remove(hcdPeer);
             Gossiper.instance.endpointStateMap.remove(peer);
+            Gossiper.instance.endpointStateMap.remove(dse6Peer);
             Gossiper.instance.endpointStateMap.remove(left);
             Gossiper.instance.endpointStateMap.remove(saved);
             Gossiper.instance.endpointStateMap.remove(rolledBack);

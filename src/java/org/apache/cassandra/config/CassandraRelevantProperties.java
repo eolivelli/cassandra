@@ -584,6 +584,13 @@ public enum CassandraRelevantProperties
      */
     INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY("cassandra.internode_compatibility_mode.dse_restrictions_local_check_only", "false"),
     /**
+     * The DSE version a node in {@code internode_compatibility_mode: DSE_6} gossips to DSE nodes as its
+     * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that the DSE nodes send it the range reads of index queries
+     * with a verb this software understands, or {@code none} to gossip none. Read only in that mode; any other value
+     * refuses the start (see {@code DseCompat#gossipedDseVersion}).
+     */
+    INTERNODE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.internode_compatibility_mode.dse_version", "6.8.1"),
+    /**
      * Lets a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
      * or the record of DSE 6 peers is still present in its metadata directory (for example after a lost or
      * never-cleaned marker, or a DSE 6 peer that was removed while this node was down).
