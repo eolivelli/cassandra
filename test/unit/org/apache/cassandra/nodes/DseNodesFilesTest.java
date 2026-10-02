@@ -68,6 +68,7 @@ public class DseNodesFilesTest
         assertThat(local.schemaVersion).isNotNull();
         assertThat(local.workloads.workloads).containsExactly(DseNodeWorkloads.CASSANDRA);
         assertThat(local.workloads.graph).isFalse();
+        assertThat(local.tokenCount).isEqualTo(8);
 
         List<DseNodeRecord> peers = DseNodesFiles.readPeers(nodes);
         assertThat(peers).extracting(p -> p.peer.getHostAddress()).containsExactlyInAnyOrder("192.168.57.12", "192.168.57.13");
@@ -77,6 +78,7 @@ public class DseNodesFilesTest
             assertThat(p.hostId).isNotNull();
             assertThat(p.broadcastAddress).isNull();
             assertThat(p.workloads.peer).isEqualTo(p.peer);
+            assertThat(p.tokenCount).isEqualTo(8);
         });
         assertThat(peers).anyMatch(p -> UUID.fromString("ed39c7b2-7f97-4a0a-91fc-71398afe1d12").equals(p.hostId));
     }

@@ -103,8 +103,6 @@ final class SchemaInspector
     private final List<UntypedResultSet.Row> functions = new ArrayList<>();
     private final List<UntypedResultSet.Row> triggers = new ArrayList<>();
     private final List<UntypedResultSet.Row> droppedColumns = new ArrayList<>();
-    /** the sstables read that have no {@code TOC.txt} */
-    private final List<String> withoutToc = new ArrayList<>();
     private final Map<Pair<String, String>, List<HiddenColumn>> hiddenColumns = new HashMap<>();
     private final Set<String> graphSchemaKeyspaces = new TreeSet<>();
     private final Map<String, TableMetadata> built = new HashMap<>();
@@ -121,6 +119,8 @@ final class SchemaInspector
     int viewCount;
     /** the rows of {@code system_auth.role_permissions} in this node's replica */
     int rolePermissionsRows;
+    /** whether {@code system_auth.role_permissions} could be read */
+    boolean rolePermissionsRead;
 
     SchemaInspector(List<File> dataDirectories, @Nullable String dsefsKeyspace, IPartitioner partitioner, List<Finding> findings)
     {
@@ -145,11 +145,6 @@ final class SchemaInspector
             checkTriggers();
         }
         checkAccessControls();
-        if (!withoutToc.isEmpty())
-            findings.add(warning("SSTABLE_WITHOUT_TOC",
-                                 "sstables without a TOC.txt, read from their files: " + list(withoutToc) + "; DSE and HCD 2.0 both write the missing " +
-                                 "TOC.txt when they open them",
-                                 "find out why they have none (an incomplete copy, a damaged disk) before the upgrade"));
     }
 
     /** The keyspaces of the schema, sorted. */
@@ -231,11 +226,6 @@ final class SchemaInspector
             if (rows != null)
                 for (UntypedResultSet.Row row : rows.rows)
                     graphSchemaKeyspaces.add(row.getString("keyspace_name"));
-        for (DseTableReader.TableRows rows : List.of(keyspaceRows, tableRows, columnRows))
-            withoutToc.addAll(rows.withoutToc);
-        for (DseTableReader.TableRows rows : new DseTableReader.TableRows[]{ viewRows, typeRows, indexRows, functionRows, triggerRows, hiddenRows, droppedRows })
-            if (rows != null)
-                withoutToc.addAll(rows.withoutToc);
         keyspaceCount = keyspaces.size();
         tableCount = tables.values().stream().mapToInt(Map::size).sum();
         viewCount = views.values().stream().mapToInt(Map::size).sum();
@@ -713,6 +703,7 @@ final class SchemaInspector
             return;
         }
         rolePermissionsRows = rows.rows.size();
+        rolePermissionsRead = true;
         if (!rows.found)
             findings.add(warning("NO_ROLE_PERMISSIONS",
                                  "no data directory holds system_auth." + AuthKeyspace.ROLE_PERMISSIONS + ", which DSE creates on every node: the DSE access " +
@@ -723,7 +714,6 @@ final class SchemaInspector
             findings.add(info("NO_ROLE_PERMISSIONS",
                               "system_auth." + AuthKeyspace.ROLE_PERMISSIONS + " has no sstable on this node (it holds no replica of a partition, or " +
                               "nothing was flushed yet): the reports of the other nodes cover the grants"));
-        withoutToc.addAll(rows.withoutToc);
         List<String> restrictions = new ArrayList<>();
         List<String> rowGrants = new ArrayList<>();
         List<String> proxy = new ArrayList<>();

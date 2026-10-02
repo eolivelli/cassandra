@@ -201,7 +201,9 @@ public class DsePreflightTest
                                                        .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS", "FLUSH_FIRST",
                                                                        "LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION", "DSE_ONLY_RESOURCE", "DELEGATION",
                                                                        "SSTABLE_WITHOUT_TOC", "NO_ROLE_PERMISSIONS", "TRIGGER");
-        assertThat(run.messages("SSTABLES_ONLY")).contains("the commit log directory holds no segment");
+        assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema system_auth right before the tool");
+        assertThat(report.accessControls.authorizationEnabled).isTrue();
+        assertThat(report.accessControls.rolePermissionsRows).isEqualTo(25);
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
         assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v (hidden column .v)");
         assertThat(run.messages("DSE_RELEASE")).contains("DSE 6.8 (6.8.65) is accepted");
@@ -569,7 +571,9 @@ public class DsePreflightTest
                             .contains(NodeInspector.NON_NUMERIC_ID)
                             .contains(NodeInspector.UNKNOWN_NAME + ": lab.wide: 1 (lab-wide-ka-4-Data.db)")
                             .doesNotContain("bb-5-bti");
-        assertThat(run.report.upgradePath.runbookSteps).anyMatch(s -> s.equals("Section 3a, P5 (sstable formats): run nodetool upgradesstables on DSE first"));
+        assertThat(run.report.upgradePath.runbookSteps)
+            .anyMatch(s -> s.equals("Section 3a, P5 (sstable formats): run nodetool upgradesstables on DSE first, and move the files DSE 6 did not write " +
+                                    "out of the data directories (see SSTABLE_FORMAT)"));
     }
 
     @Test
@@ -806,6 +810,16 @@ public class DsePreflightTest
         assertThat(run.messages("SSTABLE_FORMAT")).contains(NodeInspector.BIG_FORMAT + ": lab.legacy: 1 (mc-1-big-Data.db)")
                                                   .contains(NodeInspector.NEWER_BIG + ": lab.wide: 1 (nb-2-big-Data.db)");
         assertThat(run.messages("OLDER_TRIE")).contains("lab.wide: 1 (ad-3-bti-Data.db)");
+        // the empty files have no TOC.txt either
+        assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains("lab.legacy: 1 (mc-1-big-Data.db)");
+
+        DseNodeFixture foreign = node();
+        Path foreignTable = Files.createDirectories(foreign.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(foreignTable.resolve("oa-1-big-Data.db"), new byte[0]);
+        Run foreignRun = assertBlocked(run(foreign), "SSTABLE_FORMAT");
+        assertThat(foreignRun.report.upgradePath.runbookSteps)
+            .anyMatch(s -> s.equals("Section 3a, P5 (sstable formats): move the files DSE 6 did not write out of the data directories once their data is " +
+                                    "safe (see SSTABLE_FORMAT)"));
     }
 
     @Test
@@ -819,7 +833,7 @@ public class DsePreflightTest
     }
 
     @Test
-    public void aFileDseWroteInAFormTheToolDoesNotExpectStopsOnlyItsPart() throws IOException
+    public void aNodesDirectoryTheToolMayNotReadIsUnreadableNotAbsent() throws IOException
     {
         DseNodeFixture node = node();
         Path nodes = node.metadata.resolve("nodes");
@@ -829,6 +843,8 @@ public class DsePreflightTest
             Assume.assumeFalse("the directory is still readable (the tests run as root)", Files.isReadable(nodes));
             Run run = assertBlocked(run(node), "INSPECTION_ERROR");
             assertThat(run.messages("INSPECTION_ERROR")).contains("the inspection of the metadata directory failed");
+            assertThat(run.messages("UNREADABLE_INPUT")).contains("cannot read nodes/local").contains("cannot read nodes/peers");
+            assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("NOT_A_DSE_NODE");
             // the other parts still ran
             assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v");
         }
@@ -891,13 +907,113 @@ public class DsePreflightTest
     // ---- more warnings ----
 
     @Test
-    public void unflushedChangesAreWarnedAbout() throws IOException
+    public void theToolAsksForAFlushOfTheTablesItReadsWhateverTheCommitLog() throws IOException
     {
+        // a running DSE node always has a commit log segment, and so has a drained one: the segments tell nothing
         DseNodeFixture node = node();
         DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, node.commitLog);
         Run run = assertReady(run(node));
-        assertThat(run.messages("FLUSH_FIRST")).contains("holds 1 segment(s)");
-        assertThat(run.findings("FLUSH_FIRST").get(0).remedy).contains("nodetool flush system_schema system_auth");
+        assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema system_auth right before the tool");
+        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("COMMITLOG_VERSION");
+    }
+
+    @Test
+    public void aSchemaWithoutKeyspaceBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        @SuppressWarnings("unchecked")
+        List<String> keyspaces = (List<String>) ((Map<String, Object>) assertReady(run(node)).report.inputs.get("schema")).get("keyspace_names");
+        node.deletePartitions("system_schema", "keyspaces", KEYSPACES_KEY, List.of(), keyspaces.toArray());
+        Run run = assertBlocked(run(node), "UNREADABLE_SCHEMA");
+        assertThat(run.messages("UNREADABLE_SCHEMA")).contains("system_schema.keyspaces holds no row");
+    }
+
+    @Test
+    public void aMissingRolePermissionsTableWarnsAndAnEmptyOneIsANote() throws IOException
+    {
+        DseNodeFixture missing = node();
+        deleteTree(rolePermissionsDirectory(missing));
+        Run run = assertReady(run(missing));
+        assertThat(run.messages("NO_ROLE_PERMISSIONS")).contains("no data directory holds system_auth.role_permissions");
+        assertThat(run.codes(Finding.Severity.WARNING)).contains("NO_ROLE_PERMISSIONS");
+
+        DseNodeFixture empty = node();
+        Path directory = rolePermissionsDirectory(empty);
+        try (Stream<Path> files = Files.list(directory))
+        {
+            for (Path file : files.collect(Collectors.toList()))
+                Files.delete(file);
+        }
+        Run emptyRun = assertReady(run(empty));
+        assertThat(emptyRun.codes(Finding.Severity.INFO)).contains("NO_ROLE_PERMISSIONS");
+        assertThat(emptyRun.codes(Finding.Severity.WARNING)).doesNotContain("NO_ROLE_PERMISSIONS");
+        assertThat(emptyRun.report.accessControls.rolePermissionsRows).isZero();
+    }
+
+    @Test
+    public void aSchemaTableInADirectoryWithoutIdIsRead() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path keyspaces;
+        try (Stream<Path> tables = Files.list(node.data.resolve("system_schema")))
+        {
+            keyspaces = tables.filter(p -> p.getFileName().toString().startsWith("keyspaces-")).findFirst().orElseThrow();
+        }
+        Files.move(keyspaces, keyspaces.resolveSibling("keyspaces"));
+        Run run = assertReady(run(node));
+        @SuppressWarnings("unchecked")
+        List<String> names = (List<String>) ((Map<String, Object>) run.report.inputs.get("schema")).get("keyspace_names");
+        assertThat(names).contains("lab", "system_auth", "solr_admin");
+    }
+
+    @Test
+    public void aTransitionalAuthenticationModeWarns() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("dse.yaml", yaml -> section(yaml, "authentication_options").put("transitional_mode", "permissive"));
+        Run run = assertReady(run(node));
+        assertThat(run.messages("TRANSITIONAL_MODE")).contains("transitional_mode is permissive");
+    }
+
+    @Test
+    public void moreSnitchesAreMapped() throws IOException
+    {
+        DseNodeFixture noDelegate = node();
+        noDelegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+        Run unknown = assertReady(run(noDelegate));
+        assertThat(unknown.messages("SNITCH")).contains("dse.yaml names no delegated_snitch").doesNotContain("null");
+
+        DseNodeFixture gossiping = node();
+        gossiping.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+        gossiping.editYaml("dse.yaml", yaml -> yaml.put("delegated_snitch", "org.apache.cassandra.locator.GossipingPropertyFileSnitch"));
+        Files.write(gossiping.conf.resolve("cassandra-rackdc.properties"), "dc=dc1\nrack=rack9\n".getBytes(StandardCharsets.UTF_8));
+        Run delegated = assertReady(run(gossiping));
+        assertThat(delegated.messages("IDENTITY_MISMATCH")).contains("rack=rack9 but nodes/local records dc1/rack1");
+
+        DseNodeFixture custom = node();
+        custom.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.example.NoSuchSnitch"));
+        Run customRun = assertReady(run(custom));
+        assertThat(customRun.messages("SNITCH")).contains("the snitch com.example.NoSuchSnitch of DSE's cassandra.yaml is not in HCD 2.0");
+    }
+
+    @Test
+    public void aWrongNodetoolTimeoutIsRefused() throws IOException
+    {
+        DseNodeFixture node = node();
+        for (String timeout : List.of("0", "-1", "abc"))
+        {
+            Run run = run(node, "--nodetool", "/bin/false", "--nodetool-timeout", timeout);
+            assertThat(run.exitCode).as(timeout).isEqualTo(DsePreflight.EXIT_ERROR);
+            assertThat(run.err).contains("--nodetool-timeout must be a number of seconds, 1 or more: " + timeout);
+        }
+    }
+
+    private static Path rolePermissionsDirectory(DseNodeFixture node) throws IOException
+    {
+        try (Stream<Path> tables = Files.list(node.data.resolve("system_auth")))
+        {
+            return tables.filter(p -> p.getFileName().toString().startsWith("role_permissions-")).findFirst().orElseThrow();
+        }
     }
 
     @Test

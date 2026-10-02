@@ -38,10 +38,10 @@ public final class NodeReport
     public static final String TOOL = "dsepreflight";
     public static final int FORMAT_VERSION = 1;
     public static final String READY = "READY";
+    public static final String BLOCKED = "BLOCKED";
     /** The {@link #kind} of a node report; an aggregate report has {@code aggregate}. */
     public static final String NODE = "node";
     public static final String AGGREGATE = "aggregate";
-    public static final String BLOCKED = "BLOCKED";
 
     @JsonProperty("tool")
     public String tool = TOOL;
@@ -69,6 +69,9 @@ public final class NodeReport
     public List<Finding> findings = new ArrayList<>();
     @JsonProperty("upgrade_path")
     public UpgradePath upgradePath = new UpgradePath();
+    /** what the access control checks read, for the aggregate mode */
+    @JsonProperty("access_controls")
+    public AccessControls accessControls = new AccessControls();
     /** the files and directories read, by role */
     @JsonProperty("inputs")
     public Map<String, Object> inputs = new LinkedHashMap<>();
@@ -147,6 +150,19 @@ public final class NodeReport
         /** the steps of the runbook that apply to this node, with what this node needs */
         @JsonProperty("runbook_steps")
         public List<String> runbookSteps = new ArrayList<>();
+    }
+
+    /** What the access control checks of a node read. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static final class AccessControls
+    {
+        /** whether DSE checks permissions: {@code DseAuthorizer} with {@code authorization_options.enabled}, or another authorizer */
+        @JsonProperty("authorization_enabled")
+        public Boolean authorizationEnabled;
+        /** the rows of {@code system_auth.role_permissions} read from this node's replica; null when they could not be read */
+        @JsonProperty("role_permissions_rows")
+        public Integer rolePermissionsRows;
     }
 
     /** One {@code nodetool} command. */

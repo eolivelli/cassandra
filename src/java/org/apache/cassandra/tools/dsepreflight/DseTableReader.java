@@ -43,9 +43,8 @@ import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
-import org.apache.cassandra.io.sstable.format.SSTableFormat;
-import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
 import org.apache.cassandra.io.sstable.format.TOCComponent;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
@@ -80,18 +79,15 @@ final class DseTableReader
         final String table;
         final List<UntypedResultSet.Row> rows;
         final List<String> sstables;
-        /** the sstables without a {@code TOC.txt}, whose components were found from their files instead */
-        final List<String> withoutToc;
         /** whether a directory of the table exists in any data directory */
         final boolean found;
 
-        TableRows(String keyspace, String table, List<UntypedResultSet.Row> rows, List<String> sstables, List<String> withoutToc, boolean found)
+        TableRows(String keyspace, String table, List<UntypedResultSet.Row> rows, List<String> sstables, boolean found)
         {
             this.keyspace = keyspace;
             this.table = table;
             this.rows = rows;
             this.sstables = sstables;
-            this.withoutToc = withoutToc;
             this.found = found;
         }
     }
@@ -113,29 +109,21 @@ final class DseTableReader
         for (Descriptor descriptor : descriptors)
             names.add(descriptor.baseFile().toString());
         if (descriptors.isEmpty())
-            return new TableRows(keyspace, table, List.of(), names, List.of(), found);
+            return new TableRows(keyspace, table, List.of(), names, found);
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
         List<SSTableReader> readers = new ArrayList<>(descriptors.size());
         List<UnfilteredPartitionIterator> scanners = new ArrayList<>(descriptors.size());
         List<UntypedResultSet.Row> rows = new ArrayList<>();
-        List<String> withoutToc = new ArrayList<>();
         try
         {
             for (Descriptor descriptor : descriptors)
             {
                 // the components are given, so that opening the sstable never writes a TOC.txt for one that has none (as
-                // loading it without them would), and it is opened offline without validation, which rebuilds nothing
-                Set<Component> components;
-                if (descriptor.fileFor(Components.TOC).exists())
-                {
-                    components = TOCComponent.loadTOC(descriptor, false);
-                }
-                else
-                {
-                    components = descriptor.discoverComponents();
-                    withoutToc.add(descriptor.baseFile().toString());
-                }
+                // loading it without them would; the scan of the data directories reports such sstables), and it is opened
+                // offline without validation, which rebuilds nothing
+                Set<Component> components = descriptor.fileFor(Components.TOC).exists() ? TOCComponent.loadTOC(descriptor, false)
+                                                                                         : descriptor.discoverComponents();
                 readers.add(SSTableReader.open(null, descriptor, components, TableMetadataRef.forOfflineTools(metadata), false, true));
             }
             for (SSTableReader reader : readers)
@@ -165,7 +153,7 @@ final class DseTableReader
             for (SSTableReader reader : readers)
                 reader.selfRef().release();
         }
-        return new TableRows(keyspace, table, rows, names, withoutToc, found);
+        return new TableRows(keyspace, table, rows, names, found);
     }
 
     /**
@@ -199,7 +187,7 @@ final class DseTableReader
             {
                 found = true;
                 List<File> dataFiles = LifecycleTransaction.getFiles(tableDirectory.toPath(),
-                                                                     (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + SSTableFormat.Components.DATA.name),
+                                                                     (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name),
                                                                      Directories.OnTxnErr.THROW);
                 for (File dataFile : dataFiles)
                     descriptors.add(Descriptor.fromFileWithComponent(dataFile, false).left);

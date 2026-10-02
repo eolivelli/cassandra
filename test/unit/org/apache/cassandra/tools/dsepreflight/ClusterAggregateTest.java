@@ -39,6 +39,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -248,12 +249,30 @@ public class ClusterAggregateTest
         // the aggregate report written into the directory of the node reports is skipped by the next run
         Aggregate first = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(first.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
-        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2");
+        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2")
+                                                       .contains(FBUtilities.getReleaseVersionString() + " on this aggregate");
         assertThat(first.json).containsEntry("kind", NodeReport.AGGREGATE);
         Aggregate second = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(second.codes("BLOCKING")).containsExactly("MIXED_TOOL_BUILDS");
         assertThat(second.messages("AGGREGATE_REPORT_SKIPPED")).contains("aggregate.json");
         assertThat(second.json).containsEntry("reports_read", 2);
+    }
+
+    @Test
+    public void noGrantReadAnywhereWhileDseChecksPermissionsWarns() throws IOException
+    {
+        Path reports = cluster(2);
+        for (String file : List.of("node1.json", "node2.json"))
+            rewrite(reports.resolve(file), report -> {
+                report.accessControls.authorizationEnabled = true;
+                report.accessControls.rolePermissionsRows = 0;
+            });
+        Aggregate none = aggregate(reports);
+        assertThat(none.exitCode).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(none.codes("WARNING")).containsExactly("NO_GRANTS_READ");
+
+        rewrite(reports.resolve("node2.json"), report -> report.accessControls.rolePermissionsRows = 3);
+        assertThat(aggregate(reports).codes("WARNING")).isEmpty();
     }
 
     // ---- helpers ----
@@ -266,6 +285,7 @@ public class ClusterAggregateTest
         {
             NodeReport report = new NodeReport();
             report.result = NodeReport.READY;
+            report.softwareVersion = FBUtilities.getReleaseVersionString();
             report.hostname = "host" + i;
             report.node.hostId = hostId(i);
             report.node.broadcastAddress = "10.0.0." + i;

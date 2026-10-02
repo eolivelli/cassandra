@@ -53,8 +53,8 @@ import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseDialectVersions;
-import org.apache.cassandra.nodes.DseNodeRecord;
 import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence;
+import org.apache.cassandra.nodes.DseNodeRecord;
 import org.apache.cassandra.nodes.DseNodesFiles;
 import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.Dse6SaiVersionPin;
@@ -90,8 +90,8 @@ final class NodeInspector
     static final String GOSSIPING_PROPERTY_FILE_SNITCH = "GossipingPropertyFileSnitch";
     static final String DSE_SIMPLE_SNITCH = "DseSimpleSnitch";
     static final String DSE_DELEGATE_SNITCH = "DseDelegateSnitch";
-    /** The major version of the releases of this software, HCD 2.0. */
-    static final int UPGRADED_MAJOR = 5;
+    /** The major version of the release of this build: that of the nodes already upgraded. */
+    static final int UPGRADED_MAJOR = new CassandraVersion(FBUtilities.getReleaseVersionString()).major;
     /** What DSE's nodetool answers for a command it does not have (DSE 6.8 has no listpendinghints). */
     static final String UNKNOWN_COMMAND = "Found unexpected parameters";
 
@@ -109,8 +109,8 @@ final class NodeInspector
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
     private final Map<String, Integer> pendingHintsByTarget = new TreeMap<>();
     private boolean nodesyncDisabledInYaml;
-    /** the commit log segments not yet replayed in the commit log directory */
-    private int commitLogSegments;
+    /** the blocking kinds of sstable problem found in the data directories */
+    private final Set<String> formatProblems = new TreeSet<>();
     private SchemaInspector schema;
 
     NodeInspector(NodeLayout layout, @Nullable Map<String, NodeReport.LiveCommand> live)
@@ -132,7 +132,8 @@ final class NodeInspector
                 findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the data center and rack are taken from nodes/local",
                                      "pass --rackdc <file>: with GossipingPropertyFileSnitch the data center and rack of HCD 2.0 come from it"));
             else if (what.equals(NodeLayout.RACKDC))
-                findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why + " (not used by the snitch " + snitch + ')'));
+                findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why +
+                                                      (snitch == null ? " (the snitch DSE runs with does not read it)" : " (not used by the snitch " + snitch + ')')));
             else
                 findings.add(blocking("UNREADABLE_INPUT", "cannot read " + what + ": " + why + ", so the checks that depend on it cannot be made",
                                       "run the tool as the user DSE runs as (or as root), or point it at the file (--cassandra-yaml, --dse-yaml, --conf-dir, --dse-home)"));
@@ -144,6 +145,8 @@ final class NodeInspector
         guarded("cassandra.yaml and dse.yaml", this::inspectConfiguration);
         schema = new SchemaInspector(layout.dataDirectories, dsefsKeyspace(), partitioner(), findings);
         guarded("the schema and the access controls", schema::inspect);
+        report.accessControls.rolePermissionsRows = schema.rolePermissionsRead ? schema.rolePermissionsRows : null;
+        report.accessControls.authorizationEnabled = authorizationEnabled();
         if (schema.schemaRead)
         {
             Map<String, Object> summary = new LinkedHashMap<>();
@@ -158,13 +161,9 @@ final class NodeInspector
         guarded("the data directories", this::inspectDataDirectories);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
-        if (commitLogSegments > 0)
-            findings.add(warning("FLUSH_FIRST",
-                                 "system_schema and system_auth were read from their sstables, and the commit log directory holds " + commitLogSegments +
-                                 " segment(s): changes DSE has not flushed yet (a GRANT, a RESTRICT, a schema change on a running node) are not seen",
-                                 "run nodetool flush system_schema system_auth (or nodetool drain on a node about to be upgraded) right before the tool"));
-        else
-            findings.add(info("SSTABLES_ONLY", "system_schema and system_auth were read from their sstables; the commit log directory holds no segment"));
+        findings.add(info("SSTABLES_ONLY",
+                          "system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a " +
+                          "RESTRICT, a schema change) are not seen: run nodetool flush system_schema system_auth right before the tool"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
         if (live != null)
             guarded("the live state", this::inspectLive);
@@ -479,6 +478,23 @@ final class NodeInspector
         }
     }
 
+    /**
+     * Whether DSE checks permissions on this node: {@code DseAuthorizer} with {@code authorization_options.enabled}, or
+     * any authorizer but {@code AllowAllAuthorizer}; null when {@code cassandra.yaml} cannot be read.
+     */
+    @Nullable
+    private Boolean authorizationEnabled()
+    {
+        if (layout.cassandraConf.isEmpty())
+            return null;
+        String authorizer = getString(layout.cassandraConf, "authorizer");
+        if (authorizer == null || authorizer.endsWith("AllowAllAuthorizer"))
+            return false;
+        if (authorizer.endsWith(".DseAuthorizer"))
+            return isTrue(get(layout.dseConf, "authorization_options", "enabled"));
+        return true;
+    }
+
     /** The DSEFS keyspace named in {@code dse.yaml} when it is not DSE's default, else null. */
     @Nullable
     private String dsefsKeyspace()
@@ -583,7 +599,7 @@ final class NodeInspector
     {
         String snitch = getString(layout.cassandraConf, "endpoint_snitch");
         if (snitch != null && snitch.endsWith(DSE_DELEGATE_SNITCH))
-            return getString(layout.dseConf, "delegated_snitch");
+            return getString(layout.dseConf, "delegated_snitch"); // null when dse.yaml names none
         return snitch;
     }
 
@@ -613,10 +629,19 @@ final class NodeInspector
                                  "DSE's cassandra.yaml sets no endpoint_snitch, so DSE runs with its DseSimpleSnitch, which HCD 2.0 does not have (HCD 2.0 would " +
                                  "start with SimpleSnitch and its data center datacenter1)",
                                  "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, with " + dcAndRack + " in its cassandra-rackdc.properties"));
+        else if (configured.endsWith(DSE_DELEGATE_SNITCH) && snitch == null)
+            findings.add(warning("SNITCH",
+                                 "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have, and dse.yaml names no delegated_snitch, so the " +
+                                 "snitch DSE delegates to is not known",
+                                 "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, with " + dcAndRack + " in its cassandra-rackdc.properties"));
         else if (configured.endsWith(DSE_DELEGATE_SNITCH))
             findings.add(warning("SNITCH",
                                  "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have; it delegates to " + snitch + " (delegated_snitch in dse.yaml)",
                                  "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, keeping " + dcAndRack));
+        else if (target.equals(snitch) && !loadable(snitch, "org.apache.cassandra.locator."))
+            findings.add(warning("SNITCH",
+                                 "the snitch " + snitch + " of DSE's cassandra.yaml is not in HCD 2.0",
+                                 "put its jar (built against HCD 2.0) in the lib directory of HCD 2.0, or use GossipingPropertyFileSnitch with " + dcAndRack));
         else if (!target.equals(snitch))
             findings.add(warning("SNITCH",
                                  "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have",
@@ -665,7 +690,7 @@ final class NodeInspector
 
     private void inspectDataDirectories()
     {
-        Map<String, Map<String, List<String>>> formatProblems = new TreeMap<>();
+        Map<String, Map<String, List<String>>> formatProblemsFound = new TreeMap<>();
         for (File dataDirectory : layout.dataDirectories)
         {
             if (!dataDirectory.isDirectory())
@@ -686,8 +711,10 @@ final class NodeInspector
                 {
                     // every directory of a keyspace directory is a table directory, named <table>-<id>, or <table> for a table
                     // created before Cassandra 2.1; snapshots and backups live inside table directories
+                    if (keyspace.name().equals(Dse6NonCoreTraces.SOLR_DATA))
+                        continue; // reported above, and its index files are no sstables
                     for (File table : keyspace.listUnchecked(File::isDirectory))
-                        bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table, formatProblems);
+                        bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table, formatProblemsFound);
                 }
             }
             catch (RuntimeException e)
@@ -697,14 +724,24 @@ final class NodeInspector
             }
             liveBytesByDataDirectory.put(dataDirectory.toString(), bytes);
         }
-        for (Map.Entry<String, Map<String, List<String>>> problem : formatProblems.entrySet())
+        for (Map.Entry<String, Map<String, List<String>>> problem : formatProblemsFound.entrySet())
         {
             List<String> items = new ArrayList<>();
             problem.getValue().forEach((table, files) -> items.add(table + ": " + files.size() + " (" + files.get(0) + (files.size() > 1 ? ", ..." : "") + ')'));
             if (problem.getKey().equals(OLDER_TRIE))
+            {
                 findings.add(info("OLDER_TRIE", problem.getKey() + ": " + list(items)));
+            }
+            else if (problem.getKey().equals(WITHOUT_TOC))
+            {
+                findings.add(warning("SSTABLE_WITHOUT_TOC", problem.getKey() + ": " + list(items),
+                                     "find out why they have none (an incomplete copy, a damaged disk) before the upgrade"));
+            }
             else
+            {
+                formatProblems.add(problem.getKey());
                 findings.add(blocking("SSTABLE_FORMAT", problem.getKey() + ": " + list(items), formatRemedy(problem.getKey())));
+            }
         }
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
@@ -737,6 +774,8 @@ final class NodeInspector
             String problem = sstableProblem(name);
             if (problem != null)
                 problems.computeIfAbsent(problem, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
+            if (!new File(directory, name.substring(0, name.length() - "Data.db".length()) + "TOC.txt").exists())
+                problems.computeIfAbsent(WITHOUT_TOC, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
         }
         return bytes;
     }
@@ -745,6 +784,7 @@ final class NodeInspector
     static final String NEWER_BIG = "big sstables newer than me, which DSE 6 neither reads nor writes (written by another software into DSE's data directories)";
     static final String NEWER_TRIE = "trie sstables newer than bb, which DSE 6 does not write (written by another software into DSE's data directories)";
     static final String OLDER_TRIE = "trie sstables older than bb (written by DSE 6.0 to 6.7), which HCD 2.0 reads as they are";
+    static final String WITHOUT_TOC = "sstables without a TOC.txt (DSE and HCD 2.0 write the missing one when they open them)";
     /** The newest big version DSE 6 reads (A06.01; the startup checks of {@code DSE_6} use the same). */
     static final String DSE_6_MAX_BIG_VERSION = "me";
     static final String NON_NUMERIC_ID = "sstables with a non-numeric identifier, which DSE 6 does not write";
@@ -911,9 +951,9 @@ final class NodeInspector
     }
 
     /**
-     * Whether a release recorded for a peer is one of this software's line, HCD 2.0 ({@code 5.0.x}): a node already
-     * upgraded. Any other release that is not a DSE 6 one (DSE 5.1's {@code 3.11.x}, HCD 1.2's {@code 4.0.11.x}, ...)
-     * is a node that cannot be in the cluster at the upgrade.
+     * Whether a release recorded for a peer has the major version of this build (5 for HCD 2.0's {@code 5.0.x}): a node
+     * already upgraded. Any other release that is not a DSE 6 one (DSE 5.1's {@code 3.11.x}, HCD 1.2's {@code 4.0.11.x},
+     * ...) is a node that cannot be in the cluster at the upgrade.
      */
     static boolean isUpgradedRelease(CassandraVersion release)
     {
@@ -958,7 +998,6 @@ final class NodeInspector
             return;
         }
         report.inputs.put("commitlog_segments_by_version", versions);
-        commitLogSegments = versions.values().stream().mapToInt(Integer::intValue).sum();
         Map<Integer, Integer> others = new TreeMap<>(versions);
         others.remove(DSE_COMMITLOG_VERSION);
         if (!others.isEmpty())
@@ -1157,7 +1196,16 @@ final class NodeInspector
         steps.add("Section 1, item 4 and section 2 (SAI version pin): " + (path.saiVersion == null ? "no SAI version can be chosen for this release"
                                                                                                     : "add -Dcassandra.sai.latest.version=" + path.saiVersion + " to conf/jvm-server.options of HCD 2.0 before its first start"));
         steps.add("Section 1, item 5: no topology or schema change, no repair and no upgradesstables during the mixed phase");
-        steps.add("Section 3a, P5 (sstable formats): " + (has("SSTABLE_FORMAT") ? "run nodetool upgradesstables on DSE first" : "every sstable is in DSE 6's trie format"));
+        String p5;
+        if (formatProblems.isEmpty())
+            p5 = "every sstable is in DSE 6's trie format";
+        else if (formatProblems.equals(Set.of(BIG_FORMAT)))
+            p5 = "run nodetool upgradesstables on DSE first";
+        else if (formatProblems.contains(BIG_FORMAT))
+            p5 = "run nodetool upgradesstables on DSE first, and move the files DSE 6 did not write out of the data directories (see SSTABLE_FORMAT)";
+        else
+            p5 = "move the files DSE 6 did not write out of the data directories once their data is safe (see SSTABLE_FORMAT)";
+        steps.add("Section 3a, P5 (sstable formats): " + p5);
         steps.add("Section 3a, P8: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings " +
                   "(continuous paging is not available once a coordinator runs HCD 2.0)");
         steps.add("Section 3b, step 0 (hints): " + (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));

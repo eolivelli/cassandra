@@ -34,6 +34,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectReader;
 
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
 import static org.apache.cassandra.tools.dsepreflight.Finding.blocking;
@@ -87,6 +88,14 @@ final class ClusterAggregate
 
     static AggregateReport aggregate(Path directory) throws IOException
     {
+        return aggregate(directory, FBUtilities.getReleaseVersionString());
+    }
+
+    /**
+     * @param build the release of the build that aggregates, which the builds of the reports must match
+     */
+    static AggregateReport aggregate(Path directory, String build) throws IOException
+    {
         AggregateReport aggregate = new AggregateReport();
         Map<Path, NodeReport> reports = new TreeMap<>();
         List<String> unreadable = new ArrayList<>();
@@ -137,6 +146,8 @@ final class ClusterAggregate
         Map<String, List<String>> schemaVersions = new TreeMap<>();
         Map<String, List<String>> clusterNames = new TreeMap<>();
         Map<String, List<String>> builds = new TreeMap<>();
+        boolean authorizationOn = false;
+        long rolePermissionsRows = 0;
         Map<String, List<String>> hostIds = new TreeMap<>();
         Set<String> reportedHosts = new TreeSet<>();
         Set<String> reportedAddresses = new TreeSet<>();
@@ -165,6 +176,10 @@ final class ClusterAggregate
             schemaVersions.computeIfAbsent(String.valueOf(report.node.schemaVersion), s -> new ArrayList<>()).add(node);
             clusterNames.computeIfAbsent(String.valueOf(report.node.clusterName), c -> new ArrayList<>()).add(node);
             builds.computeIfAbsent(String.valueOf(report.softwareVersion), b -> new ArrayList<>()).add(node);
+            if (report.accessControls != null && Boolean.TRUE.equals(report.accessControls.authorizationEnabled))
+                authorizationOn = true;
+            if (report.accessControls != null && report.accessControls.rolePermissionsRows != null)
+                rolePermissionsRows += report.accessControls.rolePermissionsRows;
             if (report.node.hostId != null)
             {
                 hostIds.computeIfAbsent(report.node.hostId, h -> new ArrayList<>()).add(node);
@@ -176,6 +191,8 @@ final class ClusterAggregate
                 reportedAddresses.add(report.node.listenAddress);
         }
         aggregate.warningsByCode.values().forEach(nodes -> nodes.sort(null));
+        if (!reports.isEmpty())
+            builds.computeIfAbsent(build, b -> new ArrayList<>()).add("this aggregate");
 
         if (!blockedNodes.isEmpty())
             findings.add(blocking("NODE_BLOCKED", "nodes with blocking findings: " + list(blockedNodes),
@@ -186,6 +203,11 @@ final class ClusterAggregate
         if (schemaVersions.size() > 1)
             findings.add(blocking("SCHEMA_DISAGREEMENT", "the nodes record different schema versions in nodes/local: " + groups(schemaVersions),
                                   "wait for schema agreement (nodetool describecluster shows one version), then run the tool on every node again"));
+        if (authorizationOn && rolePermissionsRows == 0)
+            findings.add(Finding.warning("NO_GRANTS_READ",
+                                         "DSE checks permissions, but no report read a row of system_auth.role_permissions: the checks of the DSE access " +
+                                         "controls (RESTRICT, row-level access control, lone grants) had nothing to check on any node",
+                                         "check that every node was inspected with all its data directories, after nodetool flush system_auth"));
         if (builds.size() > 1)
             findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different builds of the tool, whose rules may differ: " + groups(builds),
                                   "run the tool of the HCD 2.0 build to be installed on every node again"));

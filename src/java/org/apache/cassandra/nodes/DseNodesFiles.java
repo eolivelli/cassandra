@@ -32,6 +32,7 @@ import javax.annotation.Nullable;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 
 import org.apache.cassandra.locator.InetAddressAndPort;
 
@@ -58,7 +59,7 @@ public final class DseNodesFiles
     public static DseNodeRecord readLocal(Path nodesDirectory)
     {
         Path local = nodesDirectory.resolve("local");
-        if (!Files.exists(local))
+        if (absent(local))
             return null;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(local, StandardOpenOption.READ)))
         {
@@ -80,7 +81,7 @@ public final class DseNodesFiles
     public static List<DseNodeRecord> readPeers(Path nodesDirectory)
     {
         Path peers = nodesDirectory.resolve("peers");
-        if (!Files.exists(peers))
+        if (absent(peers))
             return Collections.emptyList();
         try (InputStream in = new BufferedInputStream(Files.newInputStream(peers, StandardOpenOption.READ)))
         {
@@ -96,6 +97,21 @@ public final class DseNodesFiles
         {
             throw new RuntimeException("cannot decode " + peers + ": " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Whether a nodes file is known not to exist; a file whose existence cannot be told (a directory the process may not
+     * search) is an error, never taken for an absent file.
+     *
+     * @throws RuntimeException when it cannot be told whether the file exists
+     */
+    private static boolean absent(Path file)
+    {
+        if (Files.exists(file))
+            return false;
+        if (Files.notExists(file))
+            return true;
+        throw new RuntimeException("cannot tell whether " + file + " exists (is " + file.getParent() + " readable?)");
     }
 
     /** The keys of an entry of {@code nodes/local} or {@code nodes/peers} that {@link DseNodeRecord} holds. */
@@ -124,7 +140,7 @@ public final class DseNodesFiles
         UUID schemaVersion;
         /** the tokens, only counted: decoding them needs the partitioner */
         @JsonProperty("tokens")
-        List<Object> tokens;
+        JsonNode tokens;
         @JsonProperty("workloads")
         List<String> workloads;
         @JsonProperty("graph")
@@ -139,7 +155,7 @@ public final class DseNodesFiles
                                      isPeer ? null : broadcastAddress,
                                      isPeer ? null : listenAddress,
                                      hostId, clusterName, dataCenter, rack, releaseVersion, dseVersion, schemaVersion,
-                                     tokens == null ? null : tokens.size(),
+                                     tokens != null && tokens.isArray() ? tokens.size() : null,
                                      new DseNodeWorkloads(address, workloads, graph, workload));
         }
     }
