@@ -16,7 +16,12 @@
 
 package org.apache.cassandra.net;
 
+import java.util.regex.Pattern;
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.exceptions.ConfigurationException;
 
 /**
  * The facts about DataStax Enterprise 6's internode protocol that the DSE 6 compatibility mode relies
@@ -56,8 +61,44 @@ public final class DseCompat
      */
     public static final int NET_VERSION_PUBLISHED = MessagingService.VERSION_40;
 
+    /**
+     * The value of {@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION} with which this node
+     * gossips no {@code DSE_GOSSIP_STATE}.
+     */
+    public static final String NO_DSE_VERSION = "none";
+
+    /**
+     * The DSE versions a node may gossip: 6.8.0 and 6.8.1. DSE 6.8.2 and later group the range reads of an index query
+     * by endpoint when every node gossips such a version, with a verb DSE cannot write to this software (A38 Q38.02);
+     * below 6.8 other DSE features change, which nothing here has looked at. Nothing else either: DSE fails on a version
+     * it cannot parse, every second (lab, DSE 6.8.65), and only 6.8.1 ran in the lab.
+     */
+    private static final Pattern GOSSIPED_DSE_VERSION = Pattern.compile("6\\.8\\.[01]");
+
     private DseCompat()
     {
+    }
+
+    /**
+     * The DSE version this node gossips to DSE nodes in DSE 6 compatibility mode
+     * ({@link CassandraRelevantProperties#INTERNODE_COMPATIBILITY_MODE_DSE_VERSION}), or null when it gossips none
+     * ({@link #NO_DSE_VERSION}).
+     *
+     * @throws ConfigurationException if the property is neither {@link #NO_DSE_VERSION} nor such a version
+     */
+    @Nullable
+    public static String gossipedDseVersion()
+    {
+        String configured = CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getString();
+        if (NO_DSE_VERSION.equals(configured))
+            return null;
+        if (!GOSSIPED_DSE_VERSION.matcher(configured).matches())
+            throw new ConfigurationException(String.format("%s is '%s': it must be the DSE version 6.8.0 or 6.8.1, which this " +
+                                                           "node gossips to DSE nodes so that they do not send it the range reads of a " +
+                                                           "storage-attached index query with a verb only DSE nodes understand, or '%s'",
+                                                           CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_VERSION.getKey(), configured,
+                                                           NO_DSE_VERSION));
+        return configured;
     }
 
     /** True while the node accepts DSE 6 peers: the guard of every pre-4.0 code path. */
