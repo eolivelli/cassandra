@@ -751,3 +751,7 @@ multi-range read only while it believes every node is DSE, so the lab failure me
 DSE node; under investigation in stage 8 with the topology churn. Owner decision: SAI queries coordinated by DSE must
 work during the mixed phase, and DSE 6.9 is the release that matters.
 
+**Owner decision 3l (same day).** Instead of deleting the DSE hints a node holds for already-upgraded nodes, HCD 2.0
+will replay them when that node switches, so those writes arrive within minutes rather than at the repair after the
+flag drop. Queued as a stage 10 follow-up.
+

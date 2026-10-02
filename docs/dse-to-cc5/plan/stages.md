@@ -567,6 +567,14 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    validates on 6.9.26). Per A38, DSE falls back to the plain range read when a live node gossips no DSE version; the
    stage 8 investigation must make DSE see upgraded nodes as non-DSE, or the runbook sets
    `-Ddse.disable_endpoint_group_range_reads=true` on DSE nodes before the first upgrade.
+3l. (2026-10-03) **HCD 2.0 replays the DSE hints files it finds when a node switches** (reverses "DSE hints files
+   are never read", stage 10): at the first `DSE_6` start of an upgraded node, its DSE hints files (`*-v*.hints`,
+   decodable at DSE's messaging version, `DseHintsContentTest`) are converted and dispatched to their targets
+   (upgraded nodes and DSE nodes alike), so the writes a node missed while it was down for its switch arrive within
+   minutes instead of at the repair after the flag drop. Hints for an endpoint no longer in the ring, for a table that
+   no longer exists, or past their TTL are dropped and counted; the DSE files are deleted only after their hints are
+   converted (a failure keeps the file and refuses nothing). The lab stops deleting them after the switch. Queued
+   after the stage 8 gossip/SAI investigation (stage 10 follow-up).
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
