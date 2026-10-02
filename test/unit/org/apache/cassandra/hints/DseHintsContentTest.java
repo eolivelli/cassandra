@@ -45,8 +45,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The content of the hints files DataStax Enterprise 6 left in the fixtures: the hints catalog never loads them (see
- * {@link DseHintsFileTest}) and only {@link DseHintsConverter} reads them, in {@code DSE_6} mode (see
- * {@link DseHintsConversionTest}), because their hints are made of what this software can read. Past DSE's descriptor (version -1), the
+ * {@link DseHintsFileTest}), and in {@code DSE_6} mode {@link DseHintsConverter} reads them (see
+ * {@link DseHintsConversionTest}). Their hints are made of what this software can read. Past DSE's descriptor (version -1), the
  * records are framed as this software frames its own (see {@link DseFixtures#hintsRecords}), every hint starts with
  * its creation time and gc grace seconds, and every hint of a table this software knows deserializes with the mutation
  * layout of the DSE 6.8 messaging version, the one the commit log replay uses for DSE's segments; the others stop at

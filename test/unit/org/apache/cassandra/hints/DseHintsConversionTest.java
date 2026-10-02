@@ -24,9 +24,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 
 import com.google.common.collect.ImmutableMap;
 import org.junit.After;
@@ -49,14 +51,22 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.io.FSError;
+import org.apache.cassandra.io.FSErrorHandler;
+import org.apache.cassandra.io.FSReadError;
+import org.apache.cassandra.io.FSWriteError;
+import org.apache.cassandra.io.sstable.CorruptSSTableException;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileInputStreamPlus;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
@@ -74,6 +84,8 @@ public class DseHintsConversionTest extends CQLTester
     private static final String FIXTURE_KEYSPACE = DseFixtures.FIXTURE_KEYSPACE;
     private static final TableId ROLE_PERMISSIONS = TableId.fromUUID(DseFixtures.ROLE_PERMISSIONS_TABLE_ID);
     private static final TableId NODESYNC_STATUS = TableId.fromUUID(DseFixtures.NODESYNC_STATUS_TABLE_ID);
+    /** DSE's hints file header: version, timestamp, host id, parameters length, CRC32, {@code {}}, CRC32. */
+    private static final int HEADER_SIZE = 4 + 8 + 16 + 4 + 4 + 2 + 4;
 
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
@@ -175,8 +187,9 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(warnings()).singleElement().asString().contains("is cut in its hint");
     }
 
+    /** The DSE file is the commit point: a companion that cannot be deleted afterwards is only logged. */
     @Test
-    public void aFailureToDeleteACompanionKeepsTheDseFileAndDeletesTheNewOne() throws Throwable
+    public void aCompanionThatCannotBeDeletedIsLoggedAndTheConversionStands() throws Throwable
     {
         createFixtureSchema(DseVersion.DSE_6_8_65);
         Path dseFile = install(DseVersion.DSE_6_8_65);
@@ -184,19 +197,215 @@ public class DseHintsConversionTest extends CQLTester
         Path crc = companion(dseFile, ".crc32");
         Files.delete(crc);
         Files.createDirectories(crc.resolve("blocker"));
-        byte[] before = Files.readAllBytes(dseFile);
+
+        DseHintsConverter.Counts counts = converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_8_65));
+
+        assertThat(counts).isNotNull();
+        assertThat(counts.converted).isPositive();
+        assertThat(dseFile).doesNotExist();
+        assertThat(companion(dseFile, "-Statistics.hints")).doesNotExist();
+        assertThat(crc).isDirectory();
+        assertThat(handedOver).hasSize(1);
+        List<String> expectedFiles = expectedNewFiles();
+        expectedFiles.add(crc.getFileName().toString());
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(expectedFiles);
+        assertThat(warnings()).singleElement().asString()
+                              .startsWith("DSE 6 compatibility mode: unable to delete " + crc + ", a companion file of the DataStax Enterprise 6 hints file " + dseFile.getFileName())
+                              .contains("DirectoryNotEmptyException")
+                              .endsWith("Delete it by hand; it holds no hint.");
+        assertThat(messages(Level.INFO)).singleElement().asString().endsWith("expired); deleted it");
+    }
+
+    /**
+     * A disk error while converting (here from the ring check, before any hint is written) keeps the DSE files, is
+     * logged and does not reach the disk failure policy, which would stop the starting node.
+     */
+    @Test
+    public void aDiskErrorKeepsTheDseFilesAndSparesTheDiskFailurePolicy() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        List<String> before = list();
+        List<Throwable> handled = new ArrayList<>();
+        FileUtils.setFSErrorHandler(new FSErrorHandler()
+        {
+            public void handleCorruptSSTable(CorruptSSTableException e)
+            {
+                handled.add(e);
+            }
+
+            public void handleFSError(FSError e)
+            {
+                handled.add(e);
+            }
+        });
+        try
+        {
+            Predicate<UUID> failing = id -> { throw new FSReadError(new IOException("disk read error"), dseFile.toString()); };
+            assertThat(converter(failing).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+            assertThat(handled).as("disk failure policy calls").isEmpty();
+            // the handler is live: the stability inspector reports a disk error to it
+            JVMStabilityInspector.inspectThrowable(new FSReadError(new IOException("control"), dseFile.toString()));
+            assertThat(handled).hasSize(1);
+        }
+        finally
+        {
+            FileUtils.setFSErrorHandler(null);
+        }
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(handedOver).isEmpty();
+        assertThat(warnings()).singleElement().asString()
+                              .contains("unable to convert the hints file " + dseFile)
+                              .contains("disk read error")
+                              .contains("left in place with its companion files");
+    }
+
+    /** Past the commit point the new file is the only copy of the hints: a failure keeps it for the next start. */
+    @Test
+    public void aFailureAfterTheDseFileIsDeletedKeepsTheNewFile() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_9_26);
+        Path dseFile = install(DseVersion.DSE_6_9_26);
+        List<HintsDescriptor> offered = new ArrayList<>();
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, d -> {
+            offered.add(d);
+            throw new FSWriteError(new IOException("no space left"), d.fileName());
+        });
+
+        assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_9_26))).as("converted, its dispatch left to the next start").isNotNull();
+
+        assertThat(offered).hasSize(1);
+        assertThat(dseFile).doesNotExist();
+        handedOver.addAll(offered);
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(expectedNewFiles());
+        assertThat(warnings()).singleElement().asString()
+                              .startsWith("DSE 6 compatibility mode: converted the hints file " + dseFile + " written by DataStax Enterprise 6 for host ")
+                              .contains("into " + offered.get(0).fileName() + " and deleted it, but could not hand the new file to the hints dispatch")
+                              .contains("no space left")
+                              .endsWith("It is dispatched after the next start of this node.");
+    }
+
+    @Test
+    public void aFileWhoseDescriptorIsNotDsesIsKept() throws Throwable
+    {
+        Path file = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(), 1L, 2L, 2, "{}");
+        byte[] before = Files.readAllBytes(file);
+
+        assertThat(converter(id -> true).convert(file, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(Files.readAllBytes(file)).isEqualTo(before);
+        assertThat(list()).containsExactly(file.getFileName().toString());
+        assertThat(warnings()).singleElement().asString().contains("its descriptor has version 2, not DSE's -1");
+    }
+
+    @Test
+    public void aCompressedDseFileIsKept() throws Throwable
+    {
+        Path file = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), UUID.randomUUID(), 1L, 2L, -1,
+                                                  "{\"compression\":{\"class_name\":\"LZ4Compressor\"}}");
+
+        assertThat(converter(id -> true).convert(file, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(list()).containsExactly(file.getFileName().toString());
+        assertThat(warnings()).singleElement().asString()
+                              .contains("its descriptor has parameters {compression={class_name=LZ4Compressor}} (compression or encryption)");
+    }
+
+    @Test
+    public void aRecordWhoseSizeFailsItsChecksumKeepsTheFile() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        byte[] bytes = Files.readAllBytes(dseFile);
+        bytes[HEADER_SIZE + Integer.BYTES] ^= 0x01; // the CRC32 of the size of the first record
+        Files.write(dseFile, bytes);
 
         assertThat(converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
 
-        assertThat(Files.readAllBytes(dseFile)).isEqualTo(before);
-        assertThat(list()).containsExactlyInAnyOrder(dseFile.getFileName().toString(), crc.getFileName().toString(),
-                                                     companion(dseFile, "-Statistics.hints").getFileName().toString());
-        assertThat(handedOver).isEmpty();
-        assertThat(warnings()).singleElement().asString()
-                              .startsWith("DSE 6 compatibility mode: unable to convert the hints file " + dseFile + " written by DataStax Enterprise 6 for host ")
-                              .contains("left in place with its companion files")
-                              .contains("DirectoryNotEmptyException")
-                              .contains("tried again at the next start");
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(bytes);
+        assertThat(warnings()).singleElement().asString().contains("the record at offset " + HEADER_SIZE + " fails the checksum of its size");
+    }
+
+    @Test
+    public void aNegativeSizeKeepsTheFile() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        byte[] bytes = Files.readAllBytes(dseFile);
+        // the first record's size set to -1, with a valid CRC32 of the size
+        CRC32 crc = new CRC32();
+        crc.update(new byte[]{ -1, -1, -1, -1 });
+        ByteBuffer.wrap(bytes).putInt(HEADER_SIZE, -1).putInt(HEADER_SIZE + Integer.BYTES, (int) crc.getValue());
+        Files.write(dseFile, bytes);
+
+        assertThat(converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(bytes);
+        assertThat(warnings()).singleElement().asString().contains("the record at offset " + HEADER_SIZE + " is cut in its hint (size -1)");
+    }
+
+    /**
+     * The TTL is the smaller of the gc grace seconds the hint carries and the table's: with the table's raised to 30
+     * days, the fixture table hints (10 days in the hint) are expired 11 days after they were created, those of
+     * {@code system_auth.role_permissions} (90 days) are not.
+     */
+    @Test
+    public void theGcGraceSecondsOfTheHintBoundItsTtl() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        execute("ALTER TABLE " + FIXTURE_KEYSPACE + ".t WITH gc_grace_seconds = 2592000");
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Expected expected = expected(DseVersion.DSE_6_8_65, TableId.fromUUID(DseFixtures.fixtureTableId(DseVersion.DSE_6_8_65)));
+
+        DseHintsConverter.Counts counts = converter(id -> true).convert(dseFile, lastCreationTime(DseVersion.DSE_6_8_65) + TimeUnit.DAYS.toMillis(11));
+
+        assertThat(counts).isNotNull();
+        assertThat(counts.expired).isEqualTo(expected.fixtureHints).isPositive();
+        assertThat(counts.converted).isEqualTo(expected.converted - expected.fixtureHints).isPositive();
+    }
+
+    /** The default ring check also accepts a host id known only from {@code system.peers}, as imported from DSE. */
+    @Test
+    public void dse6ModeConvertsForAHostKnownOnlyFromThePeersTable() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        UUID hostId = UUID.randomUUID();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.86");
+        long timestamp = currentTimeMillis();
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), hostId, timestamp, timestamp);
+        HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
+        assertThat(StorageService.instance.getEndpointForHostId(hostId)).isNull();
+        Nodes.peers().update(peer, info -> info.setHostId(hostId), true);
+        try
+        {
+            assertThat(SystemKeyspace.loadHostIds()).containsEntry(peer, hostId);
+            DseHintsConverter.Summary summary = withMode(InternodeCompatibilityMode.DSE_6, () -> DseHintsConverter.convertIfDse6(catalog));
+            assertThat(summary.hints.unknownHost).isZero();
+            assertThat(summary.hints.converted).isPositive();
+        }
+        finally
+        {
+            Nodes.peers().remove(peer, true, false);
+        }
+        assertThat(dseFile).doesNotExist();
+        assertThat(catalog.getNullable(hostId)).isNotNull();
+    }
+
+    /** A host id neither in the token metadata nor in {@code system.peers}: the default ring check drops its hints. */
+    @Test
+    public void dse6ModeDropsTheHintsForAnUnknownHost() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        UUID hostId = UUID.randomUUID();
+        long timestamp = currentTimeMillis();
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, directory.toPath(), hostId, timestamp, timestamp);
+        int records = DseFixtures.hintsRecords(DseVersion.DSE_6_8_65).size();
+        HintsCatalog catalog = HintsCatalog.load(directory, ImmutableMap.of());
+
+        DseHintsConverter.Summary summary = withMode(InternodeCompatibilityMode.DSE_6, () -> DseHintsConverter.convertIfDse6(catalog));
+
+        assertThat(summary.hints.unknownHost).isEqualTo(records);
+        assertThat(summary.hints.converted).isZero();
+        assertThat(dseFile).doesNotExist();
+        assertThat(catalog.getNullable(hostId)).isNull();
     }
 
     @Test
@@ -239,7 +448,10 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(handedOver).hasSize(2);
 
         List<String> infos = messages(Level.INFO);
-        assertThat(infos).hasSize(3);
+        assertThat(infos).hasSize(4);
+        assertThat(infos.remove(0)).isEqualTo("DSE 6 compatibility mode: converting 2 hints file(s) written by DataStax Enterprise 6 in " + directory +
+                                              " (" + (Files.size(DseFixtures.hintsFile(DseVersion.DSE_6_8_65)) + Files.size(DseFixtures.hintsFile(DseVersion.DSE_6_9_26))) +
+                                              " bytes) before the hints dispatch starts");
         // the files are converted in the order of their names, the host id first
         assertThat(infos.get(0)).startsWith("DSE 6 compatibility mode: converted the hints file " + second.getFileName() + " written by DataStax Enterprise 6 for host ")
                                 .contains(two.converted + " hint(s) written to ")

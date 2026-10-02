@@ -17,6 +17,7 @@
 package org.apache.cassandra.distributed.test.dsecompat;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -38,8 +39,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * stand-in at messaging version 11; HCD 1.2 writes hints files in its own format, so the file is the 6.8.65 fixture
  * written for the peer's host id, with its hints created now so that they are live). In {@code DSE_6} mode the hints
  * dispatch start converts it into a hints file of this software and the hints reach the peer at 11, which applies
- * them: the data set of the fixtures README, which nothing else sends it. The DSE file is deleted, and the converted
- * file once delivered.
+ * them: the data set of the fixtures README, which nothing else sends it. The DSE file and its companions are
+ * deleted, and the converted file once delivered. The in-JVM nodes run without gossip, so the dispatch is started by
+ * reflection ({@link #startHintsDispatch}) rather than by {@code StorageService.prepareToJoin}: the production call
+ * site, after the schema load and the import of DSE's node metadata, is not exercised here.
  */
 public class Dse6HintsConversionTest extends DseDialectTestBase
 {
@@ -65,7 +68,10 @@ public class Dse6HintsConversionTest extends DseDialectTestBase
             long now = currentTimeMillis();
             try
             {
-                dseFile.set(DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, hints, peer, now, now));
+                Path file = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, hints, peer, now, now);
+                Files.write(companion(file, ".crc32"), "0".getBytes(StandardCharsets.UTF_8));
+                Files.write(companion(file, "-Statistics.hints"), new byte[8]);
+                dseFile.set(file);
             }
             catch (IOException e)
             {
@@ -84,18 +90,45 @@ public class Dse6HintsConversionTest extends DseDialectTestBase
             assertThat(cluster.get(DSE).executeInternal("SELECT v FROM " + FIXTURE_TABLE + " WHERE id = 25 AND ck = 'ck2'")[0][0]).isEqualTo("val50");
             assertThat(cluster.get(DSE).executeInternal("SELECT id, ck FROM " + FIXTURE_TABLE + " WHERE id = 1")).isEmpty();
             assertThat(dseFile.get()).doesNotExist();
+            assertThat(companion(dseFile.get(), ".crc32")).doesNotExist();
+            assertThat(companion(dseFile.get(), "-Statistics.hints")).doesNotExist();
+            // DSE's nodesync_status is the one table of the fixture this software does not know
+            int unknownTable = 0;
+            int records = 0;
+            try
+            {
+                for (byte[] record : DseFixtures.hintsRecords(DseVersion.DSE_6_8_65))
+                {
+                    records++;
+                    if (DseFixtures.hintTableId(record).equals(DseFixtures.NODESYNC_STATUS_TABLE_ID))
+                        unknownTable++;
+                }
+            }
+            catch (IOException e)
+            {
+                throw new RuntimeException(e);
+            }
+            int converted = records - unknownTable;
+            assertThat(converted).isEqualTo(DseFixtures.FIXTURE_MUTATIONS_PER_RUN + 3); // the fixture table and three role_permissions hints
             assertThat(cluster.get(node).logs().grep("DSE 6 compatibility mode: converted the hints file " + dseFile.get().getFileName() +
                                                      " written by DataStax Enterprise 6 for host " + cluster.get(DSE).config().hostId() +
-                                                     " \\(.*\\): \\d+ hint\\(s\\) written to .*-2\\.hints, \\d+ dropped \\(0 for a host not in the ring, " +
-                                                     "\\d+ for an unknown table, 0 expired\\); deleted it and its companion files")
+                                                     " \\(.*\\): " + converted + " hint\\(s\\) written to .*-2\\.hints, " + unknownTable +
+                                                     " dropped \\(0 for a host not in the ring, " + unknownTable +
+                                                     " for an unknown table, 0 expired\\); deleted it and its companion files")
                                                .getResult()).hasSize(1);
             assertThat(cluster.get(node).logs().grep("DSE 6 compatibility mode: 1 hints file\\(s\\) written by DataStax Enterprise 6 found in .*, " +
-                                                     "1 converted and deleted, 0 left in place after a failure")
+                                                     "1 converted and deleted, 0 left in place after a failure; " + converted + " hint\\(s\\) converted")
                                                .getResult()).hasSize(1);
             // delivered and acknowledged: the converted file goes too
             awaitAsserted(60, () -> assertThat(hintsFiles(cluster, node)).isEmpty());
         })
         .run();
+    }
+
+    private static Path companion(Path dseFile, String suffix)
+    {
+        String name = dseFile.getFileName().toString();
+        return dseFile.resolveSibling(name.substring(0, name.length() - ".hints".length()) + suffix);
     }
 
     private static Iterable<String> hintsFiles(UpgradeableCluster cluster, int node)

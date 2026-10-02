@@ -103,26 +103,19 @@ public class DseHintsFileTest
         assertDescriptorIsDsesOwn(DseVersion.DSE_6_9_26);
     }
 
+    /** The catalog load logs nothing about DSE files in either mode: in DSE_6 the dispatch start converts them. */
     @Test
-    public void dse6ModeLoadIsSilentAndLeavesTheConversionToTheDispatchStart() throws IOException
+    public void catalogLoadIsSilentInBothModes() throws IOException
     {
-        File directory = new File(folder.newFolder());
-        Path dseFile = install(directory, DseVersion.DSE_6_8_65);
-        Path second = install(directory, DseVersion.DSE_6_9_26);
+        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
+        {
+            File directory = new File(folder.newFolder());
+            Path dseFile = install(directory, DseVersion.DSE_6_8_65);
+            Path second = install(directory, DseVersion.DSE_6_9_26);
 
-        assertThat(loadAndCollectEvents(directory, InternodeCompatibilityMode.DSE_6, 0)).extracting(ILoggingEvent::getFormattedMessage)
-                                                                                       .noneMatch(m -> m.contains("DataStax Enterprise"));
-        assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(), second.getFileName().toString());
-    }
-
-    @Test
-    public void noneModeIsSilent() throws IOException
-    {
-        File directory = new File(folder.newFolder());
-        install(directory, DseVersion.DSE_6_8_65);
-        install(directory, DseVersion.DSE_6_9_26);
-
-        assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.NONE, 0)).isEmpty();
+            assertThat(loadAndCollectEvents(directory, mode, 0)).as("log of the catalog load in " + mode).isEmpty();
+            assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(), second.getFileName().toString());
+        }
     }
 
     @Test
@@ -205,15 +198,13 @@ public class DseHintsFileTest
                      .collect(Collectors.toList());
     }
 
-    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged, DEBUG included. */
+    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged. */
     private static List<ILoggingEvent> loadAndCollectEvents(File directory, InternodeCompatibilityMode mode, int expectedStores)
     {
         Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
-        Level previousLevel = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
-        logger.setLevel(Level.DEBUG);
         InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
         try
         {
@@ -226,7 +217,6 @@ public class DseHintsFileTest
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(previous);
-            logger.setLevel(previousLevel);
             logger.detachAppender(appender);
             appender.stop();
         }

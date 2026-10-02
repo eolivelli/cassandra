@@ -428,17 +428,27 @@ public final class DseFixtures
      */
     public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime) throws IOException
     {
-        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(Files.size(hintsFile(version))));
+        return writeDseHintsFile(version, directory, hostId, timestamp, creationTime, -1, "{}");
+    }
+
+    /**
+     * As {@link #writeDseHintsFile(DseVersion, Path, UUID, long, long)}, with the given descriptor version and parameters
+     * (JSON) in the header instead of DSE's -1 and {@code {}}: a file named as DSE names its files that DSE did not write.
+     */
+    public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime,
+                                         int descriptorVersion, String parametersJson) throws IOException
+    {
+        byte[] parameters = parametersJson.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(Files.size(hintsFile(version))) + parameters.length);
         CRC32 crc = new CRC32();
-        out.putInt(-1);
-        updateChecksumInt(crc, -1);
+        out.putInt(descriptorVersion);
+        updateChecksumInt(crc, descriptorVersion);
         out.putLong(timestamp);
         updateChecksumLong(crc, timestamp);
         out.putLong(hostId.getMostSignificantBits());
         updateChecksumLong(crc, hostId.getMostSignificantBits());
         out.putLong(hostId.getLeastSignificantBits());
         updateChecksumLong(crc, hostId.getLeastSignificantBits());
-        byte[] parameters = "{}".getBytes(StandardCharsets.UTF_8);
         out.putInt(parameters.length);
         updateChecksumInt(crc, parameters.length);
         out.putInt((int) crc.getValue());
@@ -463,6 +473,8 @@ public final class DseFixtures
         return file;
     }
 
+    // deliberately independent of FBUtilities and HintsDescriptor: DseFixturesTest checks the header these write against
+    // the bytes DSE wrote, so the fixture writer does not rely on the code under test
     private static void updateChecksumInt(CRC32 crc, int value)
     {
         crc.update((value >>> 24) & 0xFF);

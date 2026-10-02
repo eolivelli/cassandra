@@ -45,11 +45,13 @@ import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.HintedHandoffMetrics;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.service.StorageProxy;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.MBeanWrapper;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
@@ -220,8 +222,18 @@ public final class HintsService implements HintsServiceMBean
         if (isShutDown)
             throw new IllegalStateException("HintsService is shut down and cannot be restarted");
 
-        // internode_compatibility_mode: DSE_6 only, a no-op otherwise
-        DseHintsConverter.convertIfDse6(catalog);
+        // internode_compatibility_mode: DSE_6 only, a no-op otherwise; never stops the start
+        try
+        {
+            DseHintsConverter.convertIfDse6(catalog);
+        }
+        catch (Throwable t)
+        {
+            logger.warn("DSE 6 compatibility mode: the conversion of the hints files written by DataStax Enterprise 6 failed: {}. " +
+                        "They are left in place and converted at the next start of this node.", t.toString(), t);
+            if (!(t instanceof FSError))
+                JVMStabilityInspector.inspectThrowable(t);
+        }
 
         isDispatchPaused.set(false);
 
