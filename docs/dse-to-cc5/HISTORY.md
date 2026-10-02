@@ -740,3 +740,18 @@ one HCD 2.0 bug (read repair to a DSE replica, stage 7 fix in progress), that DS
 reads to an upgraded node, that DSE strands its hints for upgraded nodes, and a topology-log churn on DSE. The runbook
 draft now has the per-node preflight, gates and flag-drop procedures.
 
+**Read-repair fix (same day).** The speculative read-repair write to a DSE replica at version 11 crashed with an
+`ArrayIndexOutOfBoundsException`; fixed in `DSE_6` (stage 7 `2fc263d753`, umbrella `495b9dfb73`), NONE unchanged, with
+an audit of the same pattern across the tree that found no other reachable site.
+
+## 2026-10-03 — Collector answers A37, A38; owner decision 3k
+
+DSE stores grants as names (A36's bit mask was wrong); DSE 6.9.26 stores `GRANT MODIFY` as `MODIFY`. DSE uses its SAI
+multi-range read only while it believes every node is DSE, so the lab failure means DSE takes the upgraded node for a
+DSE node; under investigation in stage 8 with the topology churn. Owner decision: SAI queries coordinated by DSE must
+work during the mixed phase, and DSE 6.9 is the release that matters.
+
+**Owner decision 3l (same day).** Instead of deleting the DSE hints a node holds for already-upgraded nodes, HCD 2.0
+will replay them when that node switches, so those writes arrive within minutes rather than at the repair after the
+flag drop. Queued as a stage 10 follow-up.
+

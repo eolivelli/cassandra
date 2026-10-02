@@ -76,3 +76,18 @@ node 3 was already running this software during the runs and DSE kept the first 
 only to peers with its own schema version, A33 Q33.03); they were not re-delivered. The segment holds the fixture
 writes of both runs (2 × 203 mutations) and six batchlog updates.
 
+## A37 — grant storage (lab, received 2026-10-03)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| `permissions` is `set<text>` of names (`MODIFY`, `PROXY.LOGIN`, `PROXY.EXECUTE`); A36's "bit mask" wrong, A21 right | CONFIRMED | Matches stage 4. |
+| DSE 6.9.26 stores `GRANT MODIFY` as `MODIFY` (with a deprecation warning: "replaced with the UPDATE, TRUNCATE permissions"), on table, keyspace and all keyspaces; REVOKE deletes the row when the set empties | NEW FACT | 6.8.65 stored `UPDATE`+`TRUNCATE` (lab M1). Stage 4 already reads `MODIFY` as is and maps the pair; nothing to change. |
+
+## A38 — verbs refused to an OSS peer, SAI, gossip churn (received 2026-10-03)
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q38.01 only `READS.MULTI_RANGE_READ` and `READS.NODESYNC` have no OSS mapping; DSE logs ERROR, closes and reconnects (100 ms backoff), backlog retried | ACCEPTED | Matches the lab. |
+| Q38.02 SAI uses `MULTI_RANGE_READ` only while `ENDPOINT_GROUPING` is supported, i.e. every live endpoint gossips a DSE version (`DSE_GOSSIP_STATE`); otherwise plain `RANGE_READ`; override `-Ddse.disable_endpoint_group_range_reads=true` | **IMPORTANT** | Our node gossips no DSE version, yet the lab DSE used `MULTI_RANGE_READ`: DSE believes node 3 is DSE. Stage 8 investigation (with the topology churn). Fallback: the JVM property on DSE nodes (runbook). |
+| Q38.03 `handleStateNormal` runs on every `onChange(STATUS)`, no deduplication; the repeating trigger is UNANSWERED (candidates: ordinal 17 mismatch, relayed DSE state) | PARTLY ANSWERED | Stage 8 investigation in progress. |
+

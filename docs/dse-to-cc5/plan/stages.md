@@ -562,6 +562,19 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    unreadable file) only, warns at every start; `compatstatus` line `Non-core DSE traces`. Lab 6.8.65: `none`, node
    started. *Confirmed by the owner (2026-09-28):* `solr_admin` and DSE's placeholder workload `Unknown`
    are not traces, and the only override covers stale `nodes/peers` entries.
+3k. (2026-10-03) **SAI queries coordinated by DSE must work during the mixed phase**, and **DSE 6.9 is the target
+   release** (6.8 is not of interest; no DSE 6.9 tarball for our lab: our 6.8.65 cluster is the development lab, and
+   every milestone is validated on 6.9.26 by the collector on their lab with our build and playbooks). Per A38, DSE falls back to the plain range read when a live node gossips no DSE version; the
+   stage 8 investigation must make DSE see upgraded nodes as non-DSE, or the runbook sets
+   `-Ddse.disable_endpoint_group_range_reads=true` on DSE nodes before the first upgrade.
+3l. (2026-10-03) **HCD 2.0 replays the DSE hints files it finds when a node switches** (reverses "DSE hints files
+   are never read", stage 10): at the first `DSE_6` start of an upgraded node, its DSE hints files (`*-v*.hints`,
+   decodable at DSE's messaging version, `DseHintsContentTest`) are converted and dispatched to their targets
+   (upgraded nodes and DSE nodes alike), so the writes a node missed while it was down for its switch arrive within
+   minutes instead of at the repair after the flag drop. Hints for an endpoint no longer in the ring, for a table that
+   no longer exists, or past their TTL are dropped and counted; the DSE files are deleted only after their hints are
+   converted (a failure keeps the file and refuses nothing). The lab stops deleting them after the switch. Queued
+   after the stage 8 gossip/SAI investigation (stage 10 follow-up).
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
@@ -820,7 +833,11 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   and reads, 0 failures). Found:
   1. **Bug:** `BlockingPartitionRepair.maybeSendAdditionalWrites` throws `ArrayIndexOutOfBoundsException: Index -1`
      when the speculative read-repair write targets a DSE replica (`msgVersionIdx(11) = 11 - minimum_version(12)`); a
-     QUORUM read coordinated by HCD 2.0 fails (canary, 1 read). Stage 7 fix in progress, with an audit of the pattern.
+     QUORUM read coordinated by HCD 2.0 fails (canary, 1 read). **Fixed** in stage 7 `2fc263d753` (merged forward;
+     umbrella `495b9dfb73`): in `DSE_6` the per-version array starts at `DseCompat.OLDEST_PRE40_VERSION` and the
+     mutation is sized and sent at 11; NONE unchanged. A whole-tree audit of version-offset arrays, caches and
+     `version >= 4.0` assertions reachable by a peer at 11 found no other site. Tests: `BlockingReadRepairTest`, new
+     in-JVM `MixedModeSpeculativeReadRepairTest` (both reproduce the crash before the fix).
   2. **DSE SAI queries:** DSE refuses to send its SAI verb `READS.MULTI_RANGE_READ` to an upgraded node (`Cannot write
      message ... to legacy node`) and reopens that connection every 100 ms until the read times out, dropping the
      other messages on it (DSE hints for node 3 follow). A DSE-coordinated SAI query at ALL always fails; at ONE and
