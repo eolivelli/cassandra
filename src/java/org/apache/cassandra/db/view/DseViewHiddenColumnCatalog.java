@@ -354,17 +354,27 @@ public final class DseViewHiddenColumnCatalog
             return new Translation(null, null);
 
         ColumnMetadata derived = DseViewHiddenColumns.requiredHiddenColumn(view);
-        if (hidden.size() == 1 && derived != null)
-        {
-            HiddenColumn column = hidden.get(0);
-            if (column.name.equals(derived.name.toString()) && REGULAR_KIND.equals(column.kind) && column.requiredForLiveness
-                && derived.type.asCQL3Type().toString().equals(column.type))
-                return new Translation(derived, null);
-        }
+        if (reproduces(hidden, derived))
+            return new Translation(derived, null);
         return new Translation(null, String.format("DSE 6 compatibility mode: DSE keeps the hidden columns %s for materialized view %s; this software only reproduces " +
                                                    "the hidden column of a regular base column in the view primary key, and refuses to exchange the view's " +
                                                    "data with DSE 6 nodes rather than return or store wrong view rows. %s",
                                                    hidden, view, DseViewHiddenColumns.REMEDY));
+    }
+
+    /**
+     * Whether this software reproduces the hidden columns {@code hidden} DSE lists for a view whose hidden column of its
+     * regular base column in the primary key is {@code derived} ({@link DseViewHiddenColumns#requiredHiddenColumn},
+     * null when the view has none): DSE lists exactly that column, regular, required for liveness and of the type of
+     * the view column. A view DSE lists no hidden column for is not covered: its data is exchanged as it is.
+     */
+    public static boolean reproduces(List<HiddenColumn> hidden, ColumnMetadata derived)
+    {
+        if (hidden.size() != 1 || derived == null)
+            return false;
+        HiddenColumn column = hidden.get(0);
+        return column.name.equals(derived.name.toString()) && REGULAR_KIND.equals(column.kind) && column.requiredForLiveness
+               && derived.type.asCQL3Type().toString().equals(column.type);
     }
 
     /**

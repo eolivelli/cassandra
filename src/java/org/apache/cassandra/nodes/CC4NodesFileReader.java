@@ -372,7 +372,7 @@ final class CC4NodesFileReader
         }
     }
 
-    private static ObjectMapper createCC4ObjectMapper()
+    static ObjectMapper createCC4ObjectMapper()
     {
         MessagePackFactory messagePackFactory = new MessagePackFactory();
         messagePackFactory.disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET);
@@ -511,7 +511,7 @@ final class CC4NodesFileReader
      *
      * @throws IllegalStateException if the file holds a map with entries: an array of peer entries is expected
      */
-    private static boolean holdsNoPeer(InputStream in) throws IOException
+    static boolean holdsNoPeer(InputStream in) throws IOException
     {
         in.mark(1);
         int first = in.read();

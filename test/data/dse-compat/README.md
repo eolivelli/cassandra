@@ -2,7 +2,8 @@
 
 These files are the test fixtures of the DSE 6 internode compatibility mode
 (`internode_compatibility_mode: DSE_6`, see `docs/dse-to-cc5/`). They were produced by running DSE,
-never by hand, and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Two DSE versions:
+never by hand (the one exception, `conf/`, is the configuration the lab's Ansible rendered for a DSE
+node), and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Two DSE versions:
 
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
@@ -36,6 +37,18 @@ DSE keeps node identity in msgpack files under `<metadata_directory>/nodes/`.
 
 Copied from `docs/dse-to-cc5/collect/answers/captures/dse-6.8.65-lab/` and
 `…/captures/dse-6.9.26-0c77b67/{node1-nodes-*.msgpack, nodes-peers.msgpack}`.
+
+`dse-6.8.65` are the files of the first lab node (192.168.57.11, host id
+`0c646ff5-7983-460a-9aad-b0cdd24df296`), taken while all three nodes ran DSE.
+
+## `nodes/dse-6.8.65-mixed/`
+
+`local` and `peers` of the second lab node (192.168.57.12, `dc1`/`rack2`, host id
+`9833dda0-6508-4036-aec2-2813215da12f`), taken on 2026-10-02 at the same time as `schema/dse-6.8.65/sstables/`
+and `conf/dse-6.8.65/`, while nodes 1 and 2 ran DSE 6.8.65 and node 3 already ran this software: the
+entry of 192.168.57.11 is a DSE 6.8.65 peer, the entry of 192.168.57.13 records the release
+`5.0.7.0-SNAPSHOT` and the DSE version `6.8.1` that upgraded nodes gossip to DSE nodes. Copied with
+`sudo cat` from `/var/lib/cassandra/metadata/nodes/` on the running node.
 
 ## `sstables/<version>-t/`
 
@@ -217,5 +230,31 @@ a node does at startup. The row format it follows is the one of the `system-sche
 same capture directory; they come from the separate two-node run of A28 and cover only its `test_ks.c`
 and `test_ks.t`. Only 6.9.26 so far: the replication classes of DSE's keyspaces come from DSE 6.9.25's
 code (A21.01), and the DSE 6.8.65 lab cluster of milestone M1 was reported with the same keyspaces and
-classes (`dse_system_local` and `dse_insights_local` with `LocalStrategy`), but no 6.8.65 schema
-artefact (neither the full schema nor `system_schema.keyspaces`) is committed yet.
+classes (`dse_system_local` and `dse_insights_local` with `LocalStrategy`); the 6.8.65 schema is kept
+as DSE's own sstables instead, see the next section.
+
+## `schema/dse-6.8.65/sstables/`
+
+A data directory of the second lab node (192.168.57.12) holding only DSE's `system_schema` (every
+table directory, including DSE's own `hidden_columns`, `vertices` and `edges`) and
+`system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`, as DSE 6.8.65 left them: trie `bb`
+sstables with numeric generations (DSE compacts `system_schema` often, hence generations above 20000),
+no snapshot or backup. Taken on 2026-10-02 from the running node, read-only, with
+`sudo tar -C /var/lib/cassandra/data -cf - --exclude=snapshots --exclude=backups system_schema
+system_auth/role_permissions-3afbe79f219431a7add7f5ab90d8ec9c`, at the same time as
+`nodes/dse-6.8.65-mixed/`. The schema is the lab data set's (keyspaces `lab`, `bbtest`, `hintlab`,
+`rfcheck`, `test_ks`, `test_ks_fixture`, the materialized view `lab.wide_by_v` with its hidden column
+`.v`, SAI indexes) plus DSE core's own keyspaces (`dse_system`, `dse_system_local`, `dse_security`,
+`dse_perf`, `dse_leases`, `dse_insights`, `dse_insights_local`, `solr_admin`, `system_backups`); the
+grants are those DSE and the lab made, among them the `PROXY.LOGIN` and `PROXY.EXECUTE` DSE grants the
+creator of a role (`cassandra` on `roles/dseadmin`). The preflight inspection
+(`org.apache.cassandra.tools.dsepreflight`) reads it as it reads a node.
+
+## `conf/dse-6.8.65/`
+
+The configuration of the same node: `cassandra.yaml`, `dse.yaml` and `cassandra-rackdc.properties`
+as the lab's Ansible rendered them under `/opt/dse/resources/{cassandra,dse}/conf/` (no comment
+line; DSE core with internal authentication through `DseAuthenticator`, `DseAuthorizer` and
+`DseRoleManager`, `GossipingPropertyFileSnitch`, NodeSync off in the YAML, `internode_compression: all`),
+and the `ds_version.txt` of its DSE installation (`/opt/dse`), `DSVersion=6.8.65-4a7b9eb`. The
+directories in `cassandra.yaml` are the node's (`/var/lib/cassandra/...`); the tests move them.

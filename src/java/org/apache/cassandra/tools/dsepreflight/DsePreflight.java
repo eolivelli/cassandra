@@ -1,0 +1,328 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.tools.dsepreflight;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.io.PrintWriter;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import org.apache.commons.cli.CommandLine;
+import org.apache.commons.cli.DefaultParser;
+import org.apache.commons.cli.HelpFormatter;
+import org.apache.commons.cli.Option;
+import org.apache.commons.cli.Options;
+import org.apache.commons.cli.ParseException;
+
+import org.apache.cassandra.config.CassandraRelevantEnv;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.logging.LoggingSupportFactory;
+
+/**
+ * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 node before its in-place upgrade to
+ * HCD 2.0 (stage 12b of the DSE 6 upgrade plan; runbook section 1). Run on every DSE node, DSE running or stopped, from
+ * the unpacked HCD 2.0 tarball; it reads the node's files and never writes to them. It reports whether and how the node
+ * can be upgraded, and exits with {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. The aggregate
+ * mode checks the reports of every node of a cluster together.
+ * <p>
+ * Exit codes: {@value #EXIT_READY} ready (warnings allowed), {@value #EXIT_BLOCKED} blocking findings (or, in the
+ * aggregate mode, a cluster that is not ready), {@value #EXIT_ERROR} wrong usage or an error that stopped the inspection.
+ */
+public final class DsePreflight
+{
+    public static final int EXIT_READY = 0;
+    public static final int EXIT_BLOCKED = 1;
+    public static final int EXIT_ERROR = 2;
+
+    static final long DEFAULT_NODETOOL_TIMEOUT_SECONDS = 120;
+    static final String USAGE = "dsepreflight [options]                     inspect this DSE node\n" +
+                                "       dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster";
+
+    private DsePreflight()
+    {
+    }
+
+    public static void main(String[] args)
+    {
+        quietLibraryWarnings();
+        int exitCode = run(args, System.out, System.err);
+        System.exit(exitCode);
+    }
+
+    /**
+     * Raises to ERROR the level of the logger of a warning that is noise in the output of the tool: every DSE sstable
+     * carries metadata this software skips with a warning. Anything that matters to the inspection is a finding.
+     */
+    private static void quietLibraryWarnings()
+    {
+        for (Class<?> noisy : List.of(StatsMetadata.class))
+        {
+            try
+            {
+                LoggingSupportFactory.getLoggingSupport().setLoggingLevel(noisy.getName(), "ERROR");
+            }
+            catch (Exception e)
+            {
+                // the warnings stay: harmless
+            }
+        }
+    }
+
+    /** Runs the tool; returns the exit code. */
+    public static int run(String[] args, PrintStream out, PrintStream err)
+    {
+        Options options = options();
+        CommandLine cmd;
+        try
+        {
+            cmd = new DefaultParser().parse(options, args);
+        }
+        catch (ParseException e)
+        {
+            err.println(e.getMessage());
+            printUsage(options, err);
+            return EXIT_ERROR;
+        }
+        if (cmd.hasOption("help"))
+        {
+            printUsage(options, out);
+            return EXIT_READY;
+        }
+        if (!cmd.getArgList().isEmpty())
+        {
+            err.println("unexpected arguments: " + cmd.getArgList());
+            printUsage(options, err);
+            return EXIT_ERROR;
+        }
+        try
+        {
+            // as a client: the configuration of the HCD 2.0 installation the tool runs from is neither read nor needed, and
+            // none of its directories is created
+            DatabaseDescriptor.clientInitialization(false);
+        }
+        catch (RuntimeException e)
+        {
+            err.println("cannot initialise the tool: " + e.getMessage());
+            return EXIT_ERROR;
+        }
+        try
+        {
+            if (cmd.hasOption("aggregate"))
+                return aggregate(cmd, out, err);
+            return inspect(cmd, out, err);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            err.println("the inspection failed: " + e);
+            return EXIT_ERROR;
+        }
+    }
+
+    private static int inspect(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        NodeLayout.Options layoutOptions = new NodeLayout.Options();
+        layoutOptions.dseHome = path(cmd, "dse-home");
+        layoutOptions.confDir = path(cmd, "conf-dir");
+        layoutOptions.cassandraYaml = path(cmd, "cassandra-yaml");
+        layoutOptions.dseYaml = path(cmd, "dse-yaml");
+        layoutOptions.rackdc = path(cmd, "rackdc");
+        if (cmd.hasOption("data-dir"))
+            for (String dataDirectory : cmd.getOptionValues("data-dir"))
+                layoutOptions.dataDirectories.add(Path.of(dataDirectory));
+        layoutOptions.metadataDirectory = path(cmd, "metadata-dir");
+        layoutOptions.commitLogDirectory = path(cmd, "commitlog-dir");
+        layoutOptions.hintsDirectory = path(cmd, "hints-dir");
+        layoutOptions.dseHomeFromEnvironment = CassandraRelevantEnv.DSE_HOME.getString();
+        NodeLayout layout = new NodeLayout(layoutOptions);
+
+        Map<String, NodeReport.LiveCommand> live = null;
+        if (cmd.hasOption("nodetool"))
+        {
+            long timeout = DEFAULT_NODETOOL_TIMEOUT_SECONDS;
+            if (cmd.hasOption("nodetool-timeout"))
+            {
+                try
+                {
+                    timeout = Long.parseLong(cmd.getOptionValue("nodetool-timeout"));
+                }
+                catch (NumberFormatException e)
+                {
+                    err.println("--nodetool-timeout must be a number of seconds: " + cmd.getOptionValue("nodetool-timeout"));
+                    return EXIT_ERROR;
+                }
+            }
+            String[] extra = cmd.getOptionValues("nodetool-arg");
+            live = LiveState.collect(cmd.getOptionValue("nodetool"), extra == null ? List.of() : List.of(extra), timeout);
+        }
+
+        NodeReport report = new NodeInspector(layout, live).inspect(hostname());
+        if (cmd.hasOption("json"))
+            Files.write(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(report));
+        printNodeReport(report, out);
+        return report.blocked() ? EXIT_BLOCKED : EXIT_READY;
+    }
+
+    private static int aggregate(CommandLine cmd, PrintStream out, PrintStream err) throws IOException
+    {
+        Path directory = Path.of(cmd.getOptionValue("aggregate"));
+        if (!Files.isDirectory(directory))
+        {
+            err.println("--aggregate needs a directory of JSON reports: " + directory);
+            return EXIT_ERROR;
+        }
+        ClusterAggregate.AggregateReport aggregate = ClusterAggregate.aggregate(directory);
+        aggregate.softwareVersion = FBUtilities.getReleaseVersionString();
+        aggregate.generatedAt = FBUtilities.now().toString();
+        if (cmd.hasOption("json"))
+            Files.write(Path.of(cmd.getOptionValue("json")), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(aggregate));
+        printAggregate(aggregate, out);
+        return NodeReport.READY.equals(aggregate.result) ? EXIT_READY : EXIT_BLOCKED;
+    }
+
+    static void printNodeReport(NodeReport report, PrintStream out)
+    {
+        NodeReport.Node node = report.node;
+        out.println("DSE 6 preflight inspection for the upgrade to HCD 2.0 (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
+        out.println("Node: " + (node.broadcastAddress != null ? node.broadcastAddress : report.hostname) + " (host " + report.hostname + ", host id " + node.hostId +
+                    ", data center " + node.dataCenter + ", rack " + node.rack + ", cluster " + node.clusterName + ')');
+        out.println("DSE release: " + (report.upgradePath.dseRelease == null ? "unknown" : report.upgradePath.dseRelease));
+        out.println("Peers in nodes/peers: " + report.peers.size() + (report.peers.stream().anyMatch(p -> p.upgraded) ? " (some already upgraded)" : ""));
+        out.println();
+        out.println("Result: " + report.result + " (" + report.count(Finding.Severity.BLOCKING) + " blocking, " + report.count(Finding.Severity.WARNING) +
+                    " warnings, " + report.count(Finding.Severity.INFO) + " notes)");
+        printFindings(report.findings, out);
+        out.println();
+        out.println("Upgrade path:");
+        out.println("  SAI on-disk version to pin: " + (report.upgradePath.saiVersion == null ? "none (release not supported)" : report.upgradePath.saiVersion));
+        out.println("  Settings to carry into HCD 2.0:");
+        report.upgradePath.settings.forEach((key, value) -> out.println("    " + key + ": " + value));
+        out.println("  Runbook steps for this node:");
+        report.upgradePath.runbookSteps.forEach(step -> out.println("    - " + step));
+        if (!report.live.isEmpty())
+        {
+            out.println();
+            out.println("Live state (nodetool):");
+            report.live.forEach((command, result) -> out.println("  " + command + ": " + (result.error != null ? result.error : "exit code " + result.exitCode)));
+        }
+    }
+
+    static void printAggregate(ClusterAggregate.AggregateReport aggregate, PrintStream out)
+    {
+        out.println("DSE 6 preflight inspection, cluster aggregate (" + NodeReport.TOOL + ' ' + aggregate.softwareVersion + ')');
+        out.println("Reports read: " + aggregate.reportsRead);
+        for (Map<String, Object> node : aggregate.nodes)
+            out.println("  " + node.get("node") + " (" + node.get("file") + "): " + node.get("result") + ", " + node.get("blocking") + " blocking, " +
+                        node.get("warnings") + " warnings");
+        out.println();
+        out.println("Result: " + aggregate.result);
+        printFindings(aggregate.findings, out);
+        if (!aggregate.warningsByCode.isEmpty())
+        {
+            out.println();
+            out.println("Warnings of the node reports, by code:");
+            aggregate.warningsByCode.forEach((code, nodes) -> out.println("  " + code + ": " + NodeInspector.list(nodes)));
+        }
+    }
+
+    private static void printFindings(List<Finding> findings, PrintStream out)
+    {
+        for (Finding.Severity severity : Finding.Severity.values())
+        {
+            boolean header = false;
+            for (Finding finding : findings)
+            {
+                if (finding.severity != severity)
+                    continue;
+                if (!header)
+                {
+                    out.println();
+                    out.println(severity == Finding.Severity.BLOCKING ? "Blocking findings:" : severity == Finding.Severity.WARNING ? "Warnings:" : "Notes:");
+                    header = true;
+                }
+                out.println("  [" + finding.code + "] " + finding.message);
+                if (finding.remedy != null)
+                    out.println("      What to do: " + finding.remedy);
+            }
+        }
+    }
+
+    private static Path path(CommandLine cmd, String option)
+    {
+        return cmd.hasOption(option) ? Path.of(cmd.getOptionValue(option)) : null;
+    }
+
+    private static String hostname()
+    {
+        try
+        {
+            return InetAddress.getLocalHost().getHostName();
+        }
+        catch (IOException e)
+        {
+            return "unknown";
+        }
+    }
+
+    static Options options()
+    {
+        Options options = new Options();
+        options.addOption(Option.builder().longOpt("dse-home").hasArg().argName("dir")
+                                .desc("the DSE installation directory (ds_version.txt); default DSE_HOME, else /opt/dse, else /usr/share/dse").build());
+        options.addOption(Option.builder().longOpt("conf-dir").hasArg().argName("dir")
+                                .desc("DSE's Cassandra configuration directory; default /etc/dse/cassandra, else <dse home>/resources/cassandra/conf").build());
+        options.addOption(Option.builder().longOpt("cassandra-yaml").hasArg().argName("file").desc("DSE's cassandra.yaml; default <conf dir>/cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("dse-yaml").hasArg().argName("file")
+                                .desc("DSE's dse.yaml; default /etc/dse/dse.yaml, else <dse home>/resources/dse/conf/dse.yaml").build());
+        options.addOption(Option.builder().longOpt("rackdc").hasArg().argName("file")
+                                .desc("DSE's cassandra-rackdc.properties; default next to cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("data-dir").hasArg().argName("dir")
+                                .desc("a data directory, instead of data_file_directories of cassandra.yaml (repeat for each)").build());
+        options.addOption(Option.builder().longOpt("metadata-dir").hasArg().argName("dir").desc("instead of metadata_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("commitlog-dir").hasArg().argName("dir").desc("instead of commitlog_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("hints-dir").hasArg().argName("dir").desc("instead of hints_directory of cassandra.yaml").build());
+        options.addOption(Option.builder().longOpt("nodetool").hasArg().argName("path")
+                                .desc("DSE's nodetool, to collect the live state of the running node (read-only commands)").build());
+        options.addOption(Option.builder().longOpt("nodetool-arg").hasArg().argName("arg")
+                                .desc("an argument passed to every nodetool command before it, written --nodetool-arg=<arg> when it starts with a dash, " +
+                                      "such as --nodetool-arg=-h --nodetool-arg=10.0.0.1 (repeat for each)").build());
+        options.addOption(Option.builder().longOpt("nodetool-timeout").hasArg().argName("seconds")
+                                .desc("the time limit of each nodetool command; default " + DEFAULT_NODETOOL_TIMEOUT_SECONDS).build());
+        options.addOption(Option.builder().longOpt("json").hasArg().argName("file").desc("also write the report as JSON to this file").build());
+        options.addOption(Option.builder().longOpt("aggregate").hasArg().argName("dir")
+                                .desc("check the JSON reports (*.json) of the nodes of a cluster in this directory, instead of inspecting this node").build());
+        options.addOption(Option.builder("h").longOpt("help").desc("print this help").build());
+        return options;
+    }
+
+    private static void printUsage(Options options, PrintStream stream)
+    {
+        PrintWriter writer = new PrintWriter(new java.io.OutputStreamWriter(stream, StandardCharsets.UTF_8));
+        new HelpFormatter().printHelp(writer, 120, USAGE,
+                                      "\nInspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0; see the preflight section of the upgrade runbook.\n\n",
+                                      options, 2, 2,
+                                      "\nExit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
+        writer.flush();
+    }
+}
