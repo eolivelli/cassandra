@@ -269,9 +269,24 @@ final class DseNodeFixture
         write(keyspace, table, metadata, updates);
     }
 
-    private void write(String keyspace, String table, TableMetadata metadata, List<PartitionUpdate> updates) throws IOException
+    /**
+     * Starts writing {@code row} to {@code keyspace.table} as one more sstable, as a flush of DSE in progress: the writer
+     * has appended it but is neither finished nor aborted, so the transaction log lists the sstable as new and its
+     * {@code TOC.txt} is not written yet. The caller aborts it.
+     */
+    SSTableTxnWriter startWriting(String keyspace, String table, List<String> partitionKey, List<String> clustering, SchemaRow row) throws IOException
     {
-        updates.sort((a, b) -> a.partitionKey().compareTo(b.partitionKey()));
+        TableMetadata metadata = DseTableReader.metadataFromSSTables(List.of(new File(data)), keyspace, table, partitionKey, clustering);
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(metadata, row.partitionKey).timestamp(FBUtilities.timestampMicros());
+        Row.SimpleBuilder builder = partition.row(row.clustering);
+        row.columns.forEach(builder::add);
+        SSTableTxnWriter writer = writer(keyspace, table, metadata, 1);
+        writer.append(partition.build().unfilteredIterator());
+        return writer;
+    }
+
+    private SSTableTxnWriter writer(String keyspace, String table, TableMetadata metadata, int keys) throws IOException
+    {
         Path directory;
         try (Stream<Path> tables = Files.list(data.resolve(keyspace)))
         {
@@ -280,8 +295,13 @@ final class DseNodeFixture
         }
         Descriptor descriptor = new Descriptor(new File(directory), keyspace, table, new SequenceBasedSSTableId(generation++), BtiFormat.getInstance());
         SerializationHeader header = new SerializationHeader(true, metadata, metadata.regularAndStaticColumns(), EncodingStats.NO_STATS);
-        try (SSTableTxnWriter writer = SSTableTxnWriter.create(TableMetadataRef.forOfflineTools(metadata), descriptor, updates.size(), 0, null, false,
-                                                               header, Collections.emptyList(), null))
+        return SSTableTxnWriter.create(TableMetadataRef.forOfflineTools(metadata), descriptor, keys, 0, null, false, header, Collections.emptyList(), null);
+    }
+
+    private void write(String keyspace, String table, TableMetadata metadata, List<PartitionUpdate> updates) throws IOException
+    {
+        updates.sort((a, b) -> a.partitionKey().compareTo(b.partitionKey()));
+        try (SSTableTxnWriter writer = writer(keyspace, table, metadata, updates.size()))
         {
             for (PartitionUpdate update : updates)
                 writer.append(update.unfilteredIterator());

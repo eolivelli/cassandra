@@ -191,8 +191,7 @@ final class ClusterAggregate
                 reportedAddresses.add(report.node.listenAddress);
         }
         aggregate.warningsByCode.values().forEach(nodes -> nodes.sort(null));
-        if (!reports.isEmpty())
-            builds.computeIfAbsent(build, b -> new ArrayList<>()).add("this aggregate");
+
 
         if (!blockedNodes.isEmpty())
             findings.add(blocking("NODE_BLOCKED", "nodes with blocking findings: " + list(blockedNodes),
@@ -211,6 +210,10 @@ final class ClusterAggregate
         if (builds.size() > 1)
             findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different builds of the tool, whose rules may differ: " + groups(builds),
                                   "run the tool of the HCD 2.0 build to be installed on every node again"));
+        else if (builds.size() == 1 && !builds.containsKey(build))
+            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports were written by the build " + builds.keySet().iterator().next() + " of the tool, and this " +
+                                                       "aggregate runs the build " + build + ", whose rules may differ",
+                                  "aggregate with the build that wrote the reports, or run the tool of this build on every node again"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));

@@ -249,8 +249,7 @@ public class ClusterAggregateTest
         // the aggregate report written into the directory of the node reports is skipped by the next run
         Aggregate first = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(first.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
-        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2")
-                                                       .contains(FBUtilities.getReleaseVersionString() + " on this aggregate");
+        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2");
         assertThat(first.json).containsEntry("kind", NodeReport.AGGREGATE);
         Aggregate second = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(second.codes("BLOCKING")).containsExactly("MIXED_TOOL_BUILDS");
@@ -273,6 +272,29 @@ public class ClusterAggregateTest
 
         rewrite(reports.resolve("node2.json"), report -> report.accessControls.rolePermissionsRows = 3);
         assertThat(aggregate(reports).codes("WARNING")).isEmpty();
+
+        // permissions not checked, or not known to be: nothing to warn about
+        for (Boolean authorization : new Boolean[]{ false, null })
+        {
+            for (String file : List.of("node1.json", "node2.json"))
+                rewrite(reports.resolve(file), report -> {
+                    report.accessControls.authorizationEnabled = authorization;
+                    report.accessControls.rolePermissionsRows = 0;
+                });
+            assertThat(aggregate(reports).codes("WARNING")).as("authorization %s", authorization).isEmpty();
+        }
+    }
+
+    @Test
+    public void reportsOfAnotherBuildThanTheAggregatingOneBlock() throws IOException
+    {
+        Path reports = cluster(2);
+        for (String file : List.of("node1.json", "node2.json"))
+            rewrite(reports.resolve(file), report -> report.softwareVersion = "4.9.9");
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(aggregate.messages("MIXED_TOOL_BUILDS")).contains("the reports were written by the build 4.9.9 of the tool, and this aggregate runs the build " +
+                                                                     FBUtilities.getReleaseVersionString());
     }
 
     // ---- helpers ----

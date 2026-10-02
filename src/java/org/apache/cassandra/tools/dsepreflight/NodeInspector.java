@@ -41,7 +41,9 @@ import com.google.common.base.Splitter;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
+import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.io.sstable.SSTableId;
@@ -90,8 +92,9 @@ final class NodeInspector
     static final String GOSSIPING_PROPERTY_FILE_SNITCH = "GossipingPropertyFileSnitch";
     static final String DSE_SIMPLE_SNITCH = "DseSimpleSnitch";
     static final String DSE_DELEGATE_SNITCH = "DseDelegateSnitch";
-    /** The major version of the release of this build: that of the nodes already upgraded. */
-    static final int UPGRADED_MAJOR = new CassandraVersion(FBUtilities.getReleaseVersionString()).major;
+    static final String LOCATOR_PACKAGE = "org.apache.cassandra.locator.";
+    /** The major version of HCD 2.0's releases, for a build whose release is not known (no version.properties). */
+    static final int HCD_20_MAJOR = 5;
     /** What DSE's nodetool answers for a command it does not have (DSE 6.8 has no listpendinghints). */
     static final String UNKNOWN_COMMAND = "Found unexpected parameters";
 
@@ -111,6 +114,8 @@ final class NodeInspector
     private boolean nodesyncDisabledInYaml;
     /** the blocking kinds of sstable problem found in the data directories */
     private final Set<String> formatProblems = new TreeSet<>();
+    /** whether every data directory was listed completely */
+    private boolean dataDirectoriesScanned;
     private SchemaInspector schema;
 
     NodeInspector(NodeLayout layout, @Nullable Map<String, NodeReport.LiveCommand> live)
@@ -127,13 +132,22 @@ final class NodeInspector
         recordInputs();
         String snitch = dseSnitch();
         boolean rackdcUsed = snitch != null && snitch.endsWith(GOSSIPING_PROPERTY_FILE_SNITCH);
+        String configuredSnitch = getString(layout.cassandraConf, "endpoint_snitch");
+        String snitchNote;
+        if (layout.cassandraConf.isEmpty())
+            snitchNote = " (the snitch DSE runs with is not known: cassandra.yaml cannot be read)";
+        else if (configuredSnitch == null)
+            snitchNote = " (DSE runs with its DseSimpleSnitch, which does not read it)";
+        else if (snitch == null)
+            snitchNote = " (the snitch DSE delegates to is not known: dse.yaml names no delegated_snitch)";
+        else
+            snitchNote = " (not used by the snitch " + snitch + ')';
         layout.unreadable.forEach((what, why) -> {
             if (what.equals(NodeLayout.RACKDC) && rackdcUsed)
                 findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the data center and rack are taken from nodes/local",
                                      "pass --rackdc <file>: with GossipingPropertyFileSnitch the data center and rack of HCD 2.0 come from it"));
             else if (what.equals(NodeLayout.RACKDC))
-                findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why +
-                                                      (snitch == null ? " (the snitch DSE runs with does not read it)" : " (not used by the snitch " + snitch + ')')));
+                findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why + snitchNote));
             else
                 findings.add(blocking("UNREADABLE_INPUT", "cannot read " + what + ": " + why + ", so the checks that depend on it cannot be made",
                                       "run the tool as the user DSE runs as (or as root), or point it at the file (--cassandra-yaml, --dse-yaml, --conf-dir, --dse-home)"));
@@ -153,7 +167,6 @@ final class NodeInspector
             summary.put("keyspaces", schema.keyspaceCount);
             summary.put("tables", schema.tableCount);
             summary.put("views", schema.viewCount);
-            summary.put("role_permissions_rows", schema.rolePermissionsRows);
             summary.put("keyspace_names", schema.keyspaceNames());
             report.inputs.put("schema", summary);
         }
@@ -491,7 +504,7 @@ final class NodeInspector
         if (authorizer == null || authorizer.endsWith("AllowAllAuthorizer"))
             return false;
         if (authorizer.endsWith(".DseAuthorizer"))
-            return isTrue(get(layout.dseConf, "authorization_options", "enabled"));
+            return layout.dseConf.isEmpty() ? null : isTrue(get(layout.dseConf, "authorization_options", "enabled"));
         return true;
     }
 
@@ -634,11 +647,17 @@ final class NodeInspector
                                  "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have, and dse.yaml names no delegated_snitch, so the " +
                                  "snitch DSE delegates to is not known",
                                  "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, with " + dcAndRack + " in its cassandra-rackdc.properties"));
+        else if (configured.endsWith(DSE_DELEGATE_SNITCH) && target.equals(snitch) && !loadable(snitch, LOCATOR_PACKAGE))
+            findings.add(warning("SNITCH",
+                                 "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have; it delegates to " + snitch + " (delegated_snitch in " +
+                                 "dse.yaml), which HCD 2.0 does not have either",
+                                 "put the jar of " + snitch + " (built against HCD 2.0) in the lib directory of HCD 2.0 and set endpoint_snitch: " + snitch +
+                                 ", or use GossipingPropertyFileSnitch with " + dcAndRack));
         else if (configured.endsWith(DSE_DELEGATE_SNITCH))
             findings.add(warning("SNITCH",
                                  "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have; it delegates to " + snitch + " (delegated_snitch in dse.yaml)",
                                  "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, keeping " + dcAndRack));
-        else if (target.equals(snitch) && !loadable(snitch, "org.apache.cassandra.locator."))
+        else if (target.equals(snitch) && !loadable(snitch, LOCATOR_PACKAGE))
             findings.add(warning("SNITCH",
                                  "the snitch " + snitch + " of DSE's cassandra.yaml is not in HCD 2.0",
                                  "put its jar (built against HCD 2.0) in the lib directory of HCD 2.0, or use GossipingPropertyFileSnitch with " + dcAndRack));
@@ -691,12 +710,14 @@ final class NodeInspector
     private void inspectDataDirectories()
     {
         Map<String, Map<String, List<String>>> formatProblemsFound = new TreeMap<>();
+        boolean complete = true;
         for (File dataDirectory : layout.dataDirectories)
         {
             if (!dataDirectory.isDirectory())
             {
                 findings.add(blocking("UNREADABLE_INPUT", "the data directory " + dataDirectory + " does not exist or is not a directory",
                                       "point the tool at the data directories of this DSE node (--data-dir)"));
+                complete = false;
                 continue;
             }
             File solrData = new File(dataDirectory, Dse6NonCoreTraces.SOLR_DATA);
@@ -721,6 +742,7 @@ final class NodeInspector
             {
                 findings.add(blocking("UNREADABLE_INPUT", "cannot list the data directory " + dataDirectory + " (" + e.getMessage() + ')',
                                       "run the tool as the user DSE runs as (or as root)"));
+                complete = false;
             }
             liveBytesByDataDirectory.put(dataDirectory.toString(), bytes);
         }
@@ -743,6 +765,7 @@ final class NodeInspector
                 findings.add(blocking("SSTABLE_FORMAT", problem.getKey() + ": " + list(items), formatRemedy(problem.getKey())));
             }
         }
+        dataDirectoriesScanned = complete;
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
@@ -768,9 +791,15 @@ final class NodeInspector
                 continue;
             }
             bytes += file.length();
+        }
+        // only the sstables of committed transactions: a running DSE writes the TOC.txt of an sstable last, and a flush
+        // or a compaction in progress is no finding
+        List<File> committed = LifecycleTransaction.getFiles(directory.toPath(),
+                                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
+                                                             Directories.OnTxnErr.IGNORE);
+        for (File file : committed)
+        {
             String name = file.name();
-            if (!name.endsWith("-Data.db"))
-                continue;
             String problem = sstableProblem(name);
             if (problem != null)
                 problems.computeIfAbsent(problem, p -> new TreeMap<>()).computeIfAbsent(table, t -> new ArrayList<>()).add(name);
@@ -951,13 +980,20 @@ final class NodeInspector
     }
 
     /**
-     * Whether a release recorded for a peer has the major version of this build (5 for HCD 2.0's {@code 5.0.x}): a node
+     * Whether a release recorded for a peer has the major version of this build ({@link #upgradedMajor}): a node
      * already upgraded. Any other release that is not a DSE 6 one (DSE 5.1's {@code 3.11.x}, HCD 1.2's {@code 4.0.11.x},
      * ...) is a node that cannot be in the cluster at the upgrade.
      */
     static boolean isUpgradedRelease(CassandraVersion release)
     {
-        return release.major == UPGRADED_MAJOR;
+        return release.major == upgradedMajor();
+    }
+
+    /** The major version of the release of this build, or {@link #HCD_20_MAJOR} when the build does not know its release. */
+    static int upgradedMajor()
+    {
+        CassandraVersion build = parse(FBUtilities.getReleaseVersionString());
+        return build == null ? HCD_20_MAJOR : build.major;
     }
 
     private void inspectCommitLog()
@@ -1197,7 +1233,9 @@ final class NodeInspector
                                                                                                     : "add -Dcassandra.sai.latest.version=" + path.saiVersion + " to conf/jvm-server.options of HCD 2.0 before its first start"));
         steps.add("Section 1, item 5: no topology or schema change, no repair and no upgradesstables during the mixed phase");
         String p5;
-        if (formatProblems.isEmpty())
+        if (!dataDirectoriesScanned)
+            p5 = "not checked (the data directories could not be inspected completely)";
+        else if (formatProblems.isEmpty())
             p5 = "every sstable is in DSE 6's trie format";
         else if (formatProblems.equals(Set.of(BIG_FORMAT)))
             p5 = "run nodetool upgradesstables on DSE first";

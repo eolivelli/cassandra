@@ -19,10 +19,12 @@ package org.apache.cassandra.nodes;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -115,6 +117,24 @@ public class DseNodesFilesTest
         assertThat(DseNodesFiles.readPeers(nodes)).isEmpty();
         Files.copy(DseFixtures.nodesPeersEmpty(), nodes.resolve("peers"));
         assertThat(DseNodesFiles.readPeers(nodes)).isEmpty();
+    }
+
+    @Test
+    public void aFileWhoseExistenceCannotBeToldIsAnError() throws IOException
+    {
+        Path nodes = temporaryFolder.newFolder().toPath();
+        Files.copy(DseFixtures.nodesLocal(DseVersion.DSE_6_8_65), nodes.resolve("local"));
+        Files.setPosixFilePermissions(nodes, PosixFilePermissions.fromString("r--------"));
+        try
+        {
+            Assume.assumeFalse("the directory is still searchable (the tests run as root)", Files.isExecutable(nodes));
+            assertThatThrownBy(() -> DseNodesFiles.readLocal(nodes)).hasMessageContaining("cannot tell whether " + nodes.resolve("local") + " exists");
+            assertThatThrownBy(() -> DseNodesFiles.readPeers(nodes)).hasMessageContaining("cannot tell whether " + nodes.resolve("peers") + " exists");
+        }
+        finally
+        {
+            Files.setPosixFilePermissions(nodes, PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     @Test

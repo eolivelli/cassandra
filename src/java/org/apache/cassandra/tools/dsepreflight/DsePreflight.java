@@ -286,7 +286,14 @@ public final class DsePreflight
         }
         catch (IOException | RuntimeException e)
         {
-            Files.deleteIfExists(temporary);
+            try
+            {
+                Files.deleteIfExists(temporary);
+            }
+            catch (IOException | RuntimeException cleanup)
+            {
+                e.addSuppressed(cleanup);
+            }
             throw e;
         }
     }

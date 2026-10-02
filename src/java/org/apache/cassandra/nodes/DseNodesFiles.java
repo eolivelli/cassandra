@@ -53,7 +53,8 @@ public final class DseNodesFiles
      * {@code nodes/local} of {@code nodesDirectory}.
      *
      * @return the record, or null when the file does not exist
-     * @throws RuntimeException when the file exists but cannot be read or decoded
+     * @throws RuntimeException when the file exists but cannot be read or decoded, or when it cannot be told whether it
+     * exists
      */
     @Nullable
     public static DseNodeRecord readLocal(Path nodesDirectory)
@@ -76,7 +77,8 @@ public final class DseNodesFiles
      * Every entry of {@code nodes/peers} of {@code nodesDirectory}.
      *
      * @return the records, empty when the file does not exist or holds no peer (DSE 6.9 writes an empty map then)
-     * @throws RuntimeException when the file exists but cannot be read or decoded
+     * @throws RuntimeException when the file exists but cannot be read or decoded, or when it cannot be told whether it
+     * exists
      */
     public static List<DseNodeRecord> readPeers(Path nodesDirectory)
     {
@@ -111,7 +113,7 @@ public final class DseNodesFiles
             return false;
         if (Files.notExists(file))
             return true;
-        throw new RuntimeException("cannot tell whether " + file + " exists (is " + file.getParent() + " readable?)");
+        throw new RuntimeException("cannot tell whether " + file + " exists (may this process search " + file.getParent() + "?)");
     }
 
     /** The keys of an entry of {@code nodes/local} or {@code nodes/peers} that {@link DseNodeRecord} holds. */

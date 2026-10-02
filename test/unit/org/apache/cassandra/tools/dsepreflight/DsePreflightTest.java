@@ -47,6 +47,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -198,7 +199,7 @@ public class DsePreflightTest
         // DSE core's own keyspaces, solr_admin and dse_leases included, are no trace of a forbidden feature
         // LOW_DISK_SPACE depends on the file system of the temporary directory, so it is not asserted either way
         assertThat(run.codes(Finding.Severity.WARNING)).contains("AUTH_CONFIG_CHANGE", "PROXY_GRANT")
-                                                       .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS", "FLUSH_FIRST",
+                                                       .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS",
                                                                        "LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION", "DSE_ONLY_RESOURCE", "DELEGATION",
                                                                        "SSTABLE_WITHOUT_TOC", "NO_ROLE_PERMISSIONS", "TRIGGER");
         assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema system_auth right before the tool");
@@ -210,7 +211,8 @@ public class DsePreflightTest
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) report.inputs.get("schema");
         assertThat((Integer) schema.get("keyspaces")).isGreaterThan(10);
-        assertThat(schema).containsEntry("views", 1).containsEntry("role_permissions_rows", 25);
+        assertThat(schema).containsEntry("views", 1).doesNotContainKey("role_permissions_rows");
+        assertThat(report.upgradePath.runbookSteps).contains("Section 3a, P5 (sstable formats): every sstable is in DSE 6's trie format");
         assertThat((List<String>) schema.get("keyspace_names")).contains("lab", "solr_admin", "dse_leases", "dse_system", "system_auth");
         assertThat(run.out).contains("Result: READY").contains("SAI on-disk version to pin: aa");
     }
@@ -994,6 +996,80 @@ public class DsePreflightTest
         custom.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.example.NoSuchSnitch"));
         Run customRun = assertReady(run(custom));
         assertThat(customRun.messages("SNITCH")).contains("the snitch com.example.NoSuchSnitch of DSE's cassandra.yaml is not in HCD 2.0");
+    }
+
+    @Test
+    public void aDelegatedSnitchHcd20DoesNotHaveWarns() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+        node.editYaml("dse.yaml", yaml -> yaml.put("delegated_snitch", "com.example.NoSuchSnitch"));
+        Run run = assertReady(run(node));
+        assertThat(run.messages("SNITCH")).contains("it delegates to com.example.NoSuchSnitch").contains("which HCD 2.0 does not have either");
+        assertThat(run.findings("SNITCH").get(0).remedy).contains("put the jar of com.example.NoSuchSnitch");
+    }
+
+    @Test
+    public void aMissingRackdcFileIsANoteForASnitchThatDoesNotReadIt() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.remove("endpoint_snitch"));
+        Files.delete(node.conf.resolve("cassandra-rackdc.properties"));
+        Run run = assertReady(run(node));
+        assertThat(run.findings("UNREADABLE_INPUT")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
+        assertThat(run.messages("UNREADABLE_INPUT")).contains("(DSE runs with its DseSimpleSnitch, which does not read it)").doesNotContain("null");
+
+        DseNodeFixture gossiping = node();
+        Files.delete(gossiping.conf.resolve("cassandra-rackdc.properties"));
+        Run gossipingRun = assertReady(run(gossiping));
+        assertThat(gossipingRun.findings("UNREADABLE_INPUT")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+    }
+
+    @Test
+    public void onlyBigSstablesAskForUpgradesstablesAlone() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
+        Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
+        Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
+        assertThat(run.report.upgradePath.runbookSteps).contains("Section 3a, P5 (sstable formats): run nodetool upgradesstables on DSE first");
+        assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("SSTABLE_WITHOUT_TOC");
+    }
+
+    @Test
+    public void anSSTableBeingWrittenIsNoFinding() throws IOException
+    {
+        DseNodeFixture node = node();
+        try (SSTableTxnWriter writer = node.startWriting("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                                                         row("being_written").with("durable_writes", true).with("replication", simpleStrategy())))
+        {
+            List<Path> inProgress;
+            try (Stream<Path> files = Files.walk(node.data.resolve("system_schema")))
+            {
+                inProgress = files.filter(p -> p.getFileName().toString().contains("-900000-")).collect(Collectors.toList());
+            }
+            assertThat(inProgress).as("the sstable being written").anyMatch(p -> p.toString().endsWith("-Data.db"))
+                                  .noneMatch(p -> p.toString().endsWith("-TOC.txt"));
+            Run run = assertReady(run(node));
+            assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("SSTABLE_WITHOUT_TOC");
+            @SuppressWarnings("unchecked")
+            List<String> names = (List<String>) ((Map<String, Object>) run.report.inputs.get("schema")).get("keyspace_names");
+            assertThat(names).doesNotContain("being_written");
+            writer.abort();
+        }
+    }
+
+    @Test
+    public void aSolrDataDirectoryIsNotCountedAsSstables() throws IOException
+    {
+        DseNodeFixture node = node();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> before = (Map<String, Object>) assertReady(run(node)).report.inputs.get("live_sstable_bytes");
+        Path core = Files.createDirectories(node.data.resolve("solr.data").resolve("lab.wide").resolve("index"));
+        Files.write(core.resolve("_0.cfs"), new byte[1 << 20]);
+        Run run = assertBlocked(run(node), "SOLR_DATA");
+        assertThat(run.report.inputs.get("live_sstable_bytes")).isEqualTo(before);
     }
 
     @Test
