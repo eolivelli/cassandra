@@ -765,3 +765,8 @@ every state received; DSE peers now get only the delta (stage 8 `8b35773dbc`, `7
 Side effects: DSE counts upgraded nodes as DSE 6.8.1 (NodeSync must stay off, a downgrade WARN); on DSE 6.9 the
 6.9-only features are off while an upgraded node is in the cluster, to be confirmed on 6.9.26 by the collector (Q39).
 
+**Decision 3l delivered (2026-10-03).** In `DSE_6`, HCD 2.0 now converts the DSE hints files it finds when hints
+dispatch starts and delivers them, deleting each DSE file only after its hints are safely on disk (stage 10
+`ed736e0955..d1ee5394d6`, umbrella `9eb2063496`). Because a rollback deletes HCD 2.0's hints files, the runbook now
+drains hints before a rollback.
+
