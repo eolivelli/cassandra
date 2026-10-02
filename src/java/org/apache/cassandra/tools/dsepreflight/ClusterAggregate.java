@@ -192,7 +192,6 @@ final class ClusterAggregate
         }
         aggregate.warningsByCode.values().forEach(nodes -> nodes.sort(null));
 
-
         if (!blockedNodes.isEmpty())
             findings.add(blocking("NODE_BLOCKED", "nodes with blocking findings: " + list(blockedNodes),
                                   "resolve the blocking findings of each node report, then run the tool on those nodes again"));
@@ -208,8 +207,9 @@ final class ClusterAggregate
                                          "controls (RESTRICT, row-level access control, lone grants) had nothing to check on any node",
                                          "check that every node was inspected with all its data directories, after nodetool flush system_auth"));
         if (builds.size() > 1)
-            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different builds of the tool, whose rules may differ: " + groups(builds),
-                                  "run the tool of the HCD 2.0 build to be installed on every node again"));
+            findings.add(blocking("MIXED_TOOL_BUILDS", "the reports come from different builds of the tool, whose rules may differ: " + groups(builds) +
+                                                       (builds.containsKey(build) ? "" : "; this aggregate runs the build " + build),
+                                  "run the tool of the HCD 2.0 build to be installed on every node again, and aggregate with that build"));
         else if (builds.size() == 1 && !builds.containsKey(build))
             findings.add(blocking("MIXED_TOOL_BUILDS", "the reports were written by the build " + builds.keySet().iterator().next() + " of the tool, and this " +
                                                        "aggregate runs the build " + build + ", whose rules may differ",

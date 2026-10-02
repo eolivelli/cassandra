@@ -37,6 +37,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -116,6 +117,8 @@ final class NodeInspector
     private final Set<String> formatProblems = new TreeSet<>();
     /** whether every data directory was listed completely */
     private boolean dataDirectoriesScanned;
+    /** the table directories whose transaction logs could not be read */
+    private final List<String> unreadableTransactionLogs = new ArrayList<>();
     private SchemaInspector schema;
 
     NodeInspector(NodeLayout layout, @Nullable Map<String, NodeReport.LiveCommand> live)
@@ -134,10 +137,12 @@ final class NodeInspector
         boolean rackdcUsed = snitch != null && snitch.endsWith(GOSSIPING_PROPERTY_FILE_SNITCH);
         String configuredSnitch = getString(layout.cassandraConf, "endpoint_snitch");
         String snitchNote;
-        if (layout.cassandraConf.isEmpty())
+        if (layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML))
             snitchNote = " (the snitch DSE runs with is not known: cassandra.yaml cannot be read)";
         else if (configuredSnitch == null)
             snitchNote = " (DSE runs with its DseSimpleSnitch, which does not read it)";
+        else if (snitch == null && layout.unreadable.containsKey(NodeLayout.DSE_YAML))
+            snitchNote = " (the snitch DSE delegates to is not known: dse.yaml cannot be read)";
         else if (snitch == null)
             snitchNote = " (the snitch DSE delegates to is not known: dse.yaml names no delegated_snitch)";
         else
@@ -493,18 +498,19 @@ final class NodeInspector
 
     /**
      * Whether DSE checks permissions on this node: {@code DseAuthorizer} with {@code authorization_options.enabled}, or
-     * any authorizer but {@code AllowAllAuthorizer}; null when {@code cassandra.yaml} cannot be read.
+     * any authorizer but {@code AllowAllAuthorizer}; null when it is not known: {@code cassandra.yaml} cannot be read, or
+     * the authorizer is {@code DseAuthorizer} and {@code dse.yaml} cannot be read.
      */
     @Nullable
     private Boolean authorizationEnabled()
     {
-        if (layout.cassandraConf.isEmpty())
+        if (layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML))
             return null;
         String authorizer = getString(layout.cassandraConf, "authorizer");
         if (authorizer == null || authorizer.endsWith("AllowAllAuthorizer"))
             return false;
         if (authorizer.endsWith(".DseAuthorizer"))
-            return layout.dseConf.isEmpty() ? null : isTrue(get(layout.dseConf, "authorization_options", "enabled"));
+            return layout.unreadable.containsKey(NodeLayout.DSE_YAML) ? null : isTrue(get(layout.dseConf, "authorization_options", "enabled"));
         return true;
     }
 
@@ -644,8 +650,9 @@ final class NodeInspector
                                  "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, with " + dcAndRack + " in its cassandra-rackdc.properties"));
         else if (configured.endsWith(DSE_DELEGATE_SNITCH) && snitch == null)
             findings.add(warning("SNITCH",
-                                 "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have, and dse.yaml names no delegated_snitch, so the " +
-                                 "snitch DSE delegates to is not known",
+                                 "DSE's cassandra.yaml uses " + configured + ", which HCD 2.0 does not have, and " +
+                                 (layout.unreadable.containsKey(NodeLayout.DSE_YAML) ? "dse.yaml cannot be read" : "dse.yaml names no delegated_snitch") +
+                                 ", so the snitch DSE delegates to is not known",
                                  "set endpoint_snitch: " + target + " in the cassandra.yaml of HCD 2.0, with " + dcAndRack + " in its cassandra-rackdc.properties"));
         else if (configured.endsWith(DSE_DELEGATE_SNITCH) && target.equals(snitch) && !loadable(snitch, LOCATOR_PACKAGE))
             findings.add(warning("SNITCH",
@@ -766,6 +773,12 @@ final class NodeInspector
             }
         }
         dataDirectoriesScanned = complete;
+        if (!unreadableTransactionLogs.isEmpty())
+            findings.add(warning("TXN_LOG_UNREADABLE",
+                                 "transaction logs that cannot be read, in table directories whose every sstable was checked instead: " +
+                                 list(unreadableTransactionLogs) + "; HCD 2.0 reads these logs at its first start too",
+                                 "run the tool again once DSE has finished the operation in progress; a log that stays unreadable must be resolved on DSE " +
+                                 "(restart DSE, which completes or rolls back its transactions) before the upgrade"));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
@@ -793,10 +806,22 @@ final class NodeInspector
             bytes += file.length();
         }
         // only the sstables of committed transactions: a running DSE writes the TOC.txt of an sstable last, and a flush
-        // or a compaction in progress is no finding
-        List<File> committed = LifecycleTransaction.getFiles(directory.toPath(),
-                                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
-                                                             Directories.OnTxnErr.IGNORE);
+        // or a compaction in progress is no finding. This scan is advisory, so a transaction log it cannot read (a DSE
+        // operation this build does not know, a race with a commit) falls back to every Data.db file, which can only add
+        // TOC warnings for files in progress (DSE 6 writes bb sstables with numeric generations); the schema read, which
+        // must be exact, refuses such a log instead (DseTableReader), as the startup of HCD 2.0 would
+        List<File> committed;
+        try
+        {
+            committed = LifecycleTransaction.getFiles(directory.toPath(),
+                                                      (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-Data.db"),
+                                                      Directories.OnTxnErr.IGNORE);
+        }
+        catch (RuntimeException e)
+        {
+            unreadableTransactionLogs.add(directory + " (" + e + ')');
+            committed = List.of(directory.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
+        }
         for (File file : committed)
         {
             String name = file.name();
@@ -992,7 +1017,13 @@ final class NodeInspector
     /** The major version of the release of this build, or {@link #HCD_20_MAJOR} when the build does not know its release. */
     static int upgradedMajor()
     {
-        CassandraVersion build = parse(FBUtilities.getReleaseVersionString());
+        return upgradedMajor(FBUtilities.getReleaseVersionString());
+    }
+
+    @VisibleForTesting
+    static int upgradedMajor(String buildRelease)
+    {
+        CassandraVersion build = parse(buildRelease);
         return build == null ? HCD_20_MAJOR : build.major;
     }
 

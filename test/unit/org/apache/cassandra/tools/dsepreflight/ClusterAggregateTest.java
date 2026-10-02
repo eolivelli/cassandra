@@ -249,7 +249,8 @@ public class ClusterAggregateTest
         // the aggregate report written into the directory of the node reports is skipped by the next run
         Aggregate first = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(first.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
-        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2");
+        assertThat(first.messages("MIXED_TOOL_BUILDS")).contains("5.0.7.0 on 10.0.0.1").contains("5.0.8.0 on 10.0.0.2")
+                                                       .contains("; this aggregate runs the build " + FBUtilities.getReleaseVersionString());
         assertThat(first.json).containsEntry("kind", NodeReport.AGGREGATE);
         Aggregate second = aggregate(reports, reports.resolve("aggregate.json"));
         assertThat(second.codes("BLOCKING")).containsExactly("MIXED_TOOL_BUILDS");

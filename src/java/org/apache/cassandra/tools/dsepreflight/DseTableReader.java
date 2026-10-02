@@ -186,6 +186,8 @@ final class DseTableReader
             for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() && (isDirectoryOf(f.name(), table) || f.name().equals(table))))
             {
                 found = true;
+                // a transaction log that cannot be read fails the read: the schema must be exact, and the startup of HCD 2.0 would
+                // fail on the same log (the scan of the data directories, which is advisory, falls back instead)
                 List<File> dataFiles = LifecycleTransaction.getFiles(tableDirectory.toPath(),
                                                                      (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name),
                                                                      Directories.OnTxnErr.THROW);

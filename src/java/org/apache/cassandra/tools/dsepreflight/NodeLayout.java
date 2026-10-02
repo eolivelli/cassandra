@@ -52,6 +52,8 @@ final class NodeLayout
     /** The directory DSE keeps its data in when {@code cassandra.yaml} does not say otherwise. */
     static final Path DSE_STORAGE_DIR = Path.of("/var/lib/cassandra");
     static final String RACKDC = "cassandra-rackdc.properties";
+    static final String CASSANDRA_YAML = "cassandra.yaml";
+    static final String DSE_YAML = "dse.yaml";
 
     /** What the operator gave on the command line; null where nothing was given. */
     static final class Options
@@ -100,8 +102,8 @@ final class NodeLayout
         dseYaml = options.dseYaml != null ? options.dseYaml
                                           : Files.isRegularFile(PACKAGE_DSE_YAML) || dseHome == null ? PACKAGE_DSE_YAML
                                                                                                      : dseHome.resolve("resources/dse/conf/dse.yaml");
-        cassandraConf = readYaml("cassandra.yaml", cassandraYaml);
-        dseConf = readYaml("dse.yaml", dseYaml);
+        cassandraConf = readYaml(CASSANDRA_YAML, cassandraYaml);
+        dseConf = readYaml(DSE_YAML, dseYaml);
         rackdcProperties = readProperties(rackdc);
 
         List<File> data = new ArrayList<>();

@@ -51,6 +51,7 @@ import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -624,6 +625,8 @@ public class DsePreflightTest
         Files.delete(node.conf.resolve("dse.yaml"));
         Run run = assertBlocked(run(node), "NOT_A_DSE_NODE");
         assertThat(run.messages("UNREADABLE_INPUT")).contains("cannot read dse.yaml");
+        // DseAuthorizer without dse.yaml: whether DSE checks permissions is not known
+        assertThat(run.report.accessControls.authorizationEnabled).isNull();
 
         DseNodeFixture noSchema = node();
         try (Stream<Path> paths = Files.walk(noSchema.data.resolve("system_schema")))
@@ -1066,10 +1069,77 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         @SuppressWarnings("unchecked")
         Map<String, Object> before = (Map<String, Object>) assertReady(run(node)).report.inputs.get("live_sstable_bytes");
-        Path core = Files.createDirectories(node.data.resolve("solr.data").resolve("lab.wide").resolve("index"));
+        // directly in the directory of the core: walked as a table directory, its files would count
+        Path core = Files.createDirectories(node.data.resolve("solr.data").resolve("lab.wide"));
         Files.write(core.resolve("_0.cfs"), new byte[1 << 20]);
         Run run = assertBlocked(run(node), "SOLR_DATA");
         assertThat(run.report.inputs.get("live_sstable_bytes")).isEqualTo(before);
+    }
+
+    @Test
+    public void transactionLogsTheToolCannotReadFallBackToEverySstable() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
+        Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
+        // an operation this build does not know
+        Files.write(table.resolve("bb_txn_dsenodesync_" + UUID.randomUUID() + ".log"), "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
+        assertThat(run.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
+        assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString());
+        assertThat(run.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("not checked"));
+        assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
+
+        // a log of a known operation with a damaged record: its parts are ignored, the scan goes on
+        DseNodeFixture damaged = node();
+        Path damagedTable = Files.createDirectories(damaged.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(damagedTable.resolve("mc-1-big-Data.db"), new byte[0]);
+        Files.write(damagedTable.resolve("mc-1-big-TOC.txt"), new byte[0]);
+        Files.write(damagedTable.resolve("bb_txn_compaction_" + UUID.randomUUID() + ".log"), "not a record\n".getBytes(StandardCharsets.UTF_8));
+        Run damagedRun = assertBlocked(run(damaged), "SSTABLE_FORMAT");
+        assertThat(damagedRun.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
+        assertThat(damagedRun.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("not checked"));
+    }
+
+    @Test
+    public void dataDirectoriesNotInspectedCompletelyLeaveTheFormatsUnchecked() throws IOException
+    {
+        DseNodeFixture node = node();
+        Run run = assertBlocked(run(node, "--data-dir", node.root.resolve("no-such-directory").toString()), "UNREADABLE_INPUT");
+        assertThat(run.report.upgradePath.runbookSteps)
+            .contains("Section 3a, P5 (sstable formats): not checked (the data directories could not be inspected completely)");
+    }
+
+    @Test
+    public void theRackdcNoteTellsWhyTheFileDoesNotMatter() throws IOException
+    {
+        DseNodeFixture unreadableYaml = node();
+        Files.delete(unreadableYaml.conf.resolve("cassandra.yaml"));
+        Files.delete(unreadableYaml.conf.resolve("cassandra-rackdc.properties"));
+        Run noYaml = run(unreadableYaml);
+        assertThat(noYaml.findings("UNREADABLE_INPUT")).anyMatch(f -> f.severity == Finding.Severity.INFO &&
+                                                                        f.message.contains("(the snitch DSE runs with is not known: cassandra.yaml cannot be read)"));
+
+        DseNodeFixture noDelegate = node();
+        noDelegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+        Files.delete(noDelegate.conf.resolve("cassandra-rackdc.properties"));
+        Run unknown = assertReady(run(noDelegate));
+        assertThat(unknown.messages("UNREADABLE_INPUT")).contains("(the snitch DSE delegates to is not known: dse.yaml names no delegated_snitch)");
+
+        DseNodeFixture noDseYaml = node();
+        noDseYaml.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+        Files.delete(noDseYaml.conf.resolve("dse.yaml"));
+        Run unreadableDse = run(noDseYaml);
+        assertThat(unreadableDse.messages("SNITCH")).contains("and dse.yaml cannot be read, so the snitch DSE delegates to is not known");
+    }
+
+    @Test
+    public void theMajorReleaseOfUpgradedPeersIsThatOfThisBuild()
+    {
+        assertThat(NodeInspector.upgradedMajor("6.1.0")).isEqualTo(6);
+        assertThat(NodeInspector.upgradedMajor("Unknown")).as("a build that does not know its release").isEqualTo(NodeInspector.HCD_20_MAJOR);
+        assertThat(NodeInspector.upgradedMajor()).isEqualTo(NodeInspector.upgradedMajor(FBUtilities.getReleaseVersionString()));
     }
 
     @Test
