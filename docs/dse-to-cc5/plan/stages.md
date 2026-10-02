@@ -582,7 +582,13 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    unread" WARN is gone. A file with a corrupt record is kept whole (owner's call; the reviewer suggested converting
    the records before a cut). Tests: `DseHintsConversionTest` (45), in-JVM `Dse6HintsConversionTest` (206 fixture hints
    delivered to the HCD 1.2 peer at 11). Rollback consequence: converted hints pending at a rollback are lost with
-   `*-2.hints`, so the runbook drains hints before a rollback. Lab verification in progress.
+   `*-2.hints`, so the runbook drains hints before a rollback. **Lab 6.8.65 (2026-10-03, lab `ed17343`):** DSE node 1
+   held hints for upgraded node 3 and for DSE node 2 (down); at its switch it converted both files (582 hints, 0
+   dropped, 0 left in place) and delivered them 11 s later, 600 rows through every node at ONE; a rollback of node 1
+   refused while hints were pending for a down node, then drained and completed; a further regression converted 880
+   hints, 0 dropped. Lab playbooks: `upgrade-cluster.yml` keeps DSE hints files and checks their conversion (refuses
+   hints dropped for a host not in the ring or an unknown table unless `-e lab_accept_dropped_hints=true`);
+   `rollback-node.yml` drains hints first and refuses unsafe states.
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with

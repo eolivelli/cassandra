@@ -768,5 +768,7 @@ Side effects: DSE counts upgraded nodes as DSE 6.8.1 (NodeSync must stay off, a 
 **Decision 3l delivered (2026-10-03).** In `DSE_6`, HCD 2.0 now converts the DSE hints files it finds when hints
 dispatch starts and delivers them, deleting each DSE file only after its hints are safely on disk (stage 10
 `ed736e0955..d1ee5394d6`, umbrella `9eb2063496`). Because a rollback deletes HCD 2.0's hints files, the runbook now
-drains hints before a rollback.
+drains hints before a rollback. On the lab, DSE hints held for an upgraded node and for a down DSE
+node were converted at the switch (582, none dropped) and delivered within seconds; the lab's rollback now drains
+hints first (lab `ed17343`).
 
