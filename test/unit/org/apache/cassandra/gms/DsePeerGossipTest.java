@@ -45,9 +45,11 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JsonUtils;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.GOSSIP_DISABLE_THREAD_VALIDATION;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
 /**
  * The gossip states exchanged at the pre-4.0 dialect use DSE's application-state ordinals only with the peers identified
@@ -62,6 +64,8 @@ public class DsePeerGossipTest
     // DSE's ordinals (A14 Q14.01) that differ from this software's
     private static final int DSE_NATIVE_TRANSPORT_PORT = 15;
     private static final int DSE_STORAGE_PORT = 17;
+    // DSE's ordinal that is the same here (this software's X_11_PADDING)
+    private static final int DSE_GOSSIP_STATE = 9;
 
     // the pre-4.0 layout carries no port: endpoints are read back with the default storage port, known once the
     // configuration is loaded
@@ -772,6 +776,35 @@ public class DsePeerGossipTest
             else
                 Gossiper.instance.endpointStateMap.put(self, before);
         }
+    }
+
+    /**
+     * The DSE_GOSSIP_STATE this node gossips, which tells DSE nodes the DSE version that keeps them from sending this
+     * node the range reads of an index query with READS.MULTI_RANGE_READ ({@code DseCompat.gossipedDseVersion}, covered
+     * by {@code Dse6StartupChecksTest}), and what it runs.
+     */
+    @Test
+    public void thisNodeGossipsADseStateThatDseReadsAtItsOwnOrdinal() throws Exception
+    {
+        String json = new VersionedValue.VersionedValueFactory(Murmur3Partitioner.instance).dseState("6.8.1").value;
+        Map<String, Object> state = JsonUtils.fromJsonMap(json);
+        // the keys and types DSE gossips (test/data/dse-compat/gossip/dse-6.9.26/gossipinfo.txt): graph a boolean, active a string
+        assertThat(state).containsExactly(entry("cluster_name", DatabaseDescriptor.getClusterName()),
+                                          entry("dse_version", "6.8.1"),
+                                          entry("graph", false),
+                                          entry("workload", "Cassandra"),
+                                          entry("workloads", "Cassandra"),
+                                          entry("active", "true"),
+                                          entry("partitioner_name", DatabaseDescriptor.getPartitionerName()));
+
+        // written to a DSE node at its own ordinal, that of DSE's DSE_GOSSIP_STATE, with its version
+        DsePeers.identify(dsePeer, "test");
+        EndpointState withDseState = ourState();
+        withDseState.addApplicationState(ApplicationState.X_11_PADDING, VersionedValue.unsafeMakeVersionedValue(json, 42));
+        GossipDigestAck2 ack2 = new GossipDigestAck2(Collections.singletonMap(subject, withDseState), dsePeer);
+        EndpointState read = read(GossipDigestAck2.serializer, write(GossipDigestAck2.serializer, ack2, DIALECT), DIALECT).epStateMap.get(subject);
+        assertThat(byOrdinal(read)).containsEntry(DSE_GOSSIP_STATE, json);
+        assertThat(read.getApplicationState(ApplicationState.values()[DSE_GOSSIP_STATE]).version).isEqualTo(42);
     }
 
     @Test
