@@ -220,7 +220,8 @@ public final class HintsService implements HintsServiceMBean
         if (isShutDown)
             throw new IllegalStateException("HintsService is shut down and cannot be restarted");
 
-        // internode_compatibility_mode: DSE_6 only, a no-op otherwise; never stops the start
+        // internode_compatibility_mode: DSE_6 only, a no-op otherwise; stops the start only for an error the stability
+        // inspector deems fatal
         DseHintsConverter.convertAtDispatchStart(catalog);
 
         isDispatchPaused.set(false);

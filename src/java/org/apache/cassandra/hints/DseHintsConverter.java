@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -40,6 +41,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.exceptions.UnknownTableException;
+import org.apache.cassandra.exceptions.UnrecoverableIllegalStateException;
 import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.File;
@@ -50,6 +52,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.SyncUtil;
+import org.apache.cassandra.utils.Throwables;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 
@@ -70,12 +73,13 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * creation time and gc grace seconds, into one new hints file of this software for the same host, named with the
  * timestamp of the DSE file (after a restart the catalog sorts it before newer files; at the conversion it is queued
  * after the files of the host already loaded, which only changes the delivery order: the write timestamps decide the
- * outcome). The new file is fsynced (its directory too, best effort), the DSE file deleted (the commit point), then its companions
- * ({@code .crc32}, {@code -Statistics.hints}, best effort), and the new file is handed to the host's hints store. Any
- * failure before the commit point (a checksum mismatch, a cut record, a hint that does not decode for another reason,
- * a descriptor that is not DSE's, a write or delete error) deletes the partial new file and keeps the DSE file and its
- * companions whole: all or nothing per file, a cut last record included (the runbook drains DSE before the switch).
- * The node logs a WARN and starts, disk errors included; the file is tried again at the next start.
+ * outcome). The new file is fsynced (its directory too, best effort), the DSE file deleted (the commit point), then
+ * its companions ({@code .crc32}, {@code -Statistics.hints}, best effort), and the new file is handed to the host's
+ * hints store. Any failure before the commit point (a checksum mismatch, a cut record, a hint that does not decode for
+ * another reason, a descriptor that is not DSE's, a write or delete error) deletes the partial new file and keeps the
+ * DSE file and its companions whole: all or nothing per file, a cut last record included (the runbook drains DSE
+ * before the switch). The node logs a WARN and starts, disk errors included; the file is tried again at the next
+ * start. Only an error the stability inspector deems fatal (out of memory, an unrecoverable state) stops it.
  */
 final class DseHintsConverter
 {
@@ -95,6 +99,13 @@ final class DseHintsConverter
     interface DseHintsFileLister
     {
         List<Path> list(File hintsDirectory) throws IOException;
+    }
+
+    /** Opens the new hints file of a conversion: {@link HintsWriter#create}, or a failing stand-in in tests. */
+    @VisibleForTesting
+    interface WriterOpener
+    {
+        HintsWriter open(File hintsDirectory, HintsDescriptor descriptor) throws IOException;
     }
 
     /** Deletes a DSE hints file at the commit point of its conversion: {@link Files#delete}, or a failing stand-in in tests. */
@@ -140,6 +151,7 @@ final class DseHintsConverter
     private final Predicate<UUID> isPeerInRing;
     private final Function<UUID, InetAddressAndPort> endpointForHost;
     private final Consumer<HintsDescriptor> hintsStore;
+    private final WriterOpener writerOpener;
     private final DseFileDeleter dseFileDeleter;
 
     @VisibleForTesting
@@ -149,16 +161,20 @@ final class DseHintsConverter
                       Function<UUID, InetAddressAndPort> endpointForHost,
                       Consumer<HintsDescriptor> hintsStore)
     {
-        this(hintsDirectory, writerParams, isPeerInRing, endpointForHost, hintsStore, Files::delete);
+        this(hintsDirectory, writerParams, isPeerInRing, endpointForHost, hintsStore, HintsWriter::create, Files::delete);
     }
 
-    /** As the other constructor, deleting the DSE file at the commit point with the given deleter, a failing one in tests. */
+    /**
+     * As the other constructor, opening the new file and deleting the DSE file at the commit point with the given
+     * functions, failing ones in tests.
+     */
     @VisibleForTesting
     DseHintsConverter(File hintsDirectory,
                       ImmutableMap<String, Object> writerParams,
                       Predicate<UUID> isPeerInRing,
                       Function<UUID, InetAddressAndPort> endpointForHost,
                       Consumer<HintsDescriptor> hintsStore,
+                      WriterOpener writerOpener,
                       DseFileDeleter dseFileDeleter)
     {
         this.hintsDirectory = hintsDirectory;
@@ -166,6 +182,7 @@ final class DseHintsConverter
         this.isPeerInRing = isPeerInRing;
         this.endpointForHost = endpointForHost;
         this.hintsStore = hintsStore;
+        this.writerOpener = writerOpener;
         this.dseFileDeleter = dseFileDeleter;
     }
 
@@ -282,7 +299,7 @@ final class DseHintsConverter
         ByteBuffer buffer = null;
         boolean sessionClosed = false;
         boolean dseFileDeleted = false;
-        boolean handedOver = false;
+        boolean handing = false;
         Counts counts = new Counts();
         try (ChecksummedDataInput input = ChecksummedDataInput.open(new File(dseFile)))
         {
@@ -330,7 +347,7 @@ final class DseHintsConverter
                     {
                         // the file is ours from here, even when the writing of its descriptor fails below
                         converted = candidate;
-                        writer = HintsWriter.create(hintsDirectory, candidate);
+                        writer = writerOpener.open(hintsDirectory, candidate);
                     }
                     catch (FileAlreadyExistsException e)
                     {
@@ -347,30 +364,36 @@ final class DseHintsConverter
 
             if (writer != null)
             {
-                HintsWriter closing = writer;
+                // on a failure of either, the catch below closes the channel only
+                session.close();
+                sessionClosed = true;
+                writer.close();
                 writer = null;
-                try
-                {
-                    session.close();
-                    sessionClosed = true;
-                }
-                finally
-                {
-                    closing.close();
-                }
                 // the new file and its checksum are fsynced; their directory entries too, best effort, before the DSE file goes
                 SyncUtil.trySyncDir(hintsDirectory);
             }
 
-            InetAddressAndPort endpoint = endpointForHost.apply(descriptor.hostId);
             // the commit point: from here the new file is the only copy of the hints
-            dseFileDeleter.delete(dseFile);
+            try
+            {
+                dseFileDeleter.delete(dseFile);
+            }
+            catch (NoSuchFileException e)
+            {
+                // deleted by someone else since it was read: the new file holds its hints all the same
+                logger.warn("DSE 6 compatibility mode: the hints file {} written by DataStax Enterprise 6 disappeared while it was " +
+                            "converted; its hints are kept in {}", dseFile.getFileName(), converted == null ? "no file (none to keep)" : converted.fileName());
+            }
             dseFileDeleted = true;
             SyncUtil.trySyncDir(hintsDirectory);
             boolean companionsDeleted = deleteCompanions(dseFile);
             if (converted != null)
+            {
+                handing = true;
                 hintsStore.accept(converted);
-            handedOver = true;
+                handing = false;
+            }
+            String endpoint = endpointOf(descriptor.hostId);
 
             logger.info("DSE 6 compatibility mode: converted the hints file {} written by DataStax Enterprise 6 for host {} ({}): " +
                         "{} hint(s) written to {}, {} dropped ({} for a host not in the ring, {} for an unknown table, {} expired); " +
@@ -404,7 +427,7 @@ final class DseHintsConverter
                             "tables once internode_compatibility_mode is dropped restores them.",
                             dseFile.getFileName(), descriptor == null ? "" : " for host " + descriptor.hostId, reason(t));
             }
-            else if (converted != null && !handedOver)
+            else if (handing)
             {
                 // the DSE file is gone and the new file is complete on disk: keep it, the catalog loads it at the next start
                 logger.warn("DSE 6 compatibility mode: converted the hints file {} written by DataStax Enterprise 6 for host {} into {} " +
@@ -418,6 +441,9 @@ final class DseHintsConverter
                             converted == null ? " (no hint to write)" : " into " + converted.fileName(), reason(t));
             }
             logger.debug("DSE 6 compatibility mode: failure while converting the hints file {}", dseFile, t);
+            // out of memory goes on to the guard of the dispatch start, which inspects it once
+            if (hides(t, OutOfMemoryError.class))
+                throw Throwables.throwAsUncheckedException(t);
             inspectUnlessDiskError(t);
             // past the commit point the file is converted: at worst its dispatch waits for the next start
             return dseFileDeleted ? counts : null;
@@ -430,33 +456,40 @@ final class DseHintsConverter
     }
 
     /**
-     * {@link JVMStabilityInspector#inspectThrowable} for anything but a disk error, anywhere among the causes and the
+     * {@link JVMStabilityInspector#inspectThrowable} unless the failure is a disk error, anywhere among its causes and
      * suppressed exceptions: the disk failure policy would stop a node that has not finished starting, while the
-     * conversion is simply tried again at the next start. An out of memory error is always inspected.
+     * conversion is simply tried again at the next start. A failure that also holds an out of memory error or an
+     * unrecoverable state, fatal anyway, is always inspected.
      */
     @VisibleForTesting
     static void inspectUnlessDiskError(Throwable t)
     {
-        if (t instanceof OutOfMemoryError || !isOrHidesDiskError(t, Collections.newSetFromMap(new IdentityHashMap<>())))
+        if (hides(t, OutOfMemoryError.class) || hides(t, UnrecoverableIllegalStateException.class) || !hides(t, FSError.class))
             JVMStabilityInspector.inspectThrowable(t);
     }
 
-    private static boolean isOrHidesDiskError(Throwable t, Set<Throwable> seen)
+    /** Whether the failure, one of its causes or one of their suppressed exceptions is of the given class. */
+    private static boolean hides(Throwable t, Class<? extends Throwable> type)
+    {
+        return hides(t, type, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static boolean hides(Throwable t, Class<? extends Throwable> type, Set<Throwable> seen)
     {
         if (t == null || !seen.add(t))
             return false;
-        if (t instanceof FSError)
+        if (type.isInstance(t))
             return true;
         for (Throwable suppressed : t.getSuppressed())
-            if (isOrHidesDiskError(suppressed, seen))
+            if (hides(suppressed, type, seen))
                 return true;
-        return isOrHidesDiskError(t.getCause(), seen);
+        return hides(t.getCause(), type, seen);
     }
 
     /**
      * {@link #convertIfDse6(HintsCatalog)} for the dispatch start: a failure outside the conversion of a single file
-     * (which reports its own) is logged and never stops the start. An out of memory error, already inspected where it
-     * was raised, goes on.
+     * (which reports its own) is logged and does not stop the start, unless the stability inspector deems it fatal; an
+     * out of memory error, wherever it was raised, is inspected here, once.
      */
     static void convertAtDispatchStart(HintsCatalog catalog)
     {
@@ -470,16 +503,31 @@ final class DseHintsConverter
         {
             conversion.get();
         }
-        catch (OutOfMemoryError e)
-        {
-            throw e;
-        }
         catch (Throwable t)
         {
+            if (hides(t, OutOfMemoryError.class))
+            {
+                JVMStabilityInspector.inspectThrowable(t); // throws the out of memory error
+                throw Throwables.throwAsUncheckedException(t);
+            }
             logger.warn("DSE 6 compatibility mode: the conversion of the hints files written by DataStax Enterprise 6 failed: {}. " +
                         "The files not converted yet are left in place and converted at the next start of this node.", reason(t));
             logger.debug("DSE 6 compatibility mode: failure while converting the hints files written by DataStax Enterprise 6", t);
             inspectUnlessDiskError(t);
+        }
+    }
+
+    /** The address of a host for the log, never failing: a custom endpoint provider must not undo a conversion. */
+    private String endpointOf(UUID hostId)
+    {
+        try
+        {
+            InetAddressAndPort endpoint = endpointForHost.apply(hostId);
+            return endpoint == null ? "address unknown" : endpoint.toString();
+        }
+        catch (RuntimeException e)
+        {
+            return "address unknown: " + e;
         }
     }
 
@@ -574,8 +622,8 @@ final class DseHintsConverter
             else
             {
                 logger.warn("DSE 6 compatibility mode: unable to delete {}, written by a failed conversion of a DataStax Enterprise 6 " +
-                            "hints file; after the next start of this node its hints are delivered, and once more once the DSE " +
-                            "file is converted", hintsFile);
+                            "hints file; after the next start of this node its hints are delivered, and delivered again when the " +
+                            "DSE file is converted", hintsFile);
             }
         }
         for (File companion : new File[]{ converted.checksumFile(hintsDirectory), new File(hintsDirectory, converted.statisticsFileName()) })
