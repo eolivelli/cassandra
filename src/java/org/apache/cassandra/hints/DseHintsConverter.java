@@ -16,10 +16,13 @@
 
 package org.apache.cassandra.hints;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -300,6 +303,7 @@ final class DseHintsConverter
         boolean sessionClosed = false;
         boolean dseFileDeleted = false;
         boolean handing = false;
+        boolean dseFileVanished = false;
         Counts counts = new Counts();
         try (ChecksummedDataInput input = ChecksummedDataInput.open(new File(dseFile)))
         {
@@ -381,8 +385,13 @@ final class DseHintsConverter
             catch (NoSuchFileException e)
             {
                 // deleted by someone else since it was read: the new file holds its hints all the same
-                logger.warn("DSE 6 compatibility mode: the hints file {} written by DataStax Enterprise 6 disappeared while it was " +
-                            "converted; its hints are kept in {}", dseFile.getFileName(), converted == null ? "no file (none to keep)" : converted.fileName());
+                dseFileVanished = true;
+                if (converted == null)
+                    logger.warn("DSE 6 compatibility mode: the hints file {} written by DataStax Enterprise 6 disappeared while it was " +
+                                "converted; it had no hint to keep", dseFile.getFileName());
+                else
+                    logger.warn("DSE 6 compatibility mode: the hints file {} written by DataStax Enterprise 6 disappeared while it was " +
+                                "converted; its hints are kept in {}", dseFile.getFileName(), converted.fileName());
             }
             dseFileDeleted = true;
             SyncUtil.trySyncDir(hintsDirectory);
@@ -397,10 +406,11 @@ final class DseHintsConverter
 
             logger.info("DSE 6 compatibility mode: converted the hints file {} written by DataStax Enterprise 6 for host {} ({}): " +
                         "{} hint(s) written to {}, {} dropped ({} for a host not in the ring, {} for an unknown table, {} expired); " +
-                        "deleted it{}",
+                        "{}{}",
                         dseFile.getFileName(), descriptor.hostId, endpoint, counts.converted,
                         converted == null ? "no file" : converted.fileName(), counts.dropped(), counts.unknownHost,
-                        counts.unknownTable, counts.expired, companionsDeleted ? " and its companion files" : "");
+                        counts.unknownTable, counts.expired, dseFileVanished ? "found it gone" : "deleted it",
+                        companionsDeleted ? " and its companion files" : "");
             return counts;
         }
         catch (Throwable t)
@@ -436,13 +446,14 @@ final class DseHintsConverter
             }
             else
             {
+                // defensive: past the hand-over only an Error (from the log lines) can get here
                 logger.warn("DSE 6 compatibility mode: converted the hints file {} written by DataStax Enterprise 6 for host {}{} and " +
                             "deleted it, then failed: {}", dseFile.getFileName(), descriptor.hostId,
                             converted == null ? " (no hint to write)" : " into " + converted.fileName(), reason(t));
             }
             logger.debug("DSE 6 compatibility mode: failure while converting the hints file {}", dseFile, t);
             // out of memory goes on to the guard of the dispatch start, which inspects it once
-            if (hides(t, OutOfMemoryError.class))
+            if (find(t, OutOfMemoryError.class) != null)
                 throw Throwables.throwAsUncheckedException(t);
             inspectUnlessDiskError(t);
             // past the commit point the file is converted: at worst its dispatch waits for the next start
@@ -458,32 +469,52 @@ final class DseHintsConverter
     /**
      * {@link JVMStabilityInspector#inspectThrowable} unless the failure is a disk error, anywhere among its causes and
      * suppressed exceptions: the disk failure policy would stop a node that has not finished starting, while the
-     * conversion is simply tried again at the next start. A failure that also holds an out of memory error or an
-     * unrecoverable state, fatal anyway, is always inspected.
+     * conversion is simply tried again at the next start. An unrecoverable state or an exhaustion of file handles in
+     * the chain, fatal anyway, is inspected by itself (with what it carries) rather than from the top of the chain.
+     * Out of memory is handled by the callers before.
      */
-    @VisibleForTesting
-    static void inspectUnlessDiskError(Throwable t)
+    private static void inspectUnlessDiskError(Throwable t)
     {
-        if (hides(t, OutOfMemoryError.class) || hides(t, UnrecoverableIllegalStateException.class) || !hides(t, FSError.class))
+        Throwable fatal = find(t, UnrecoverableIllegalStateException.class);
+        if (fatal == null)
+            fatal = find(t, DseHintsConverter::isFileHandleExhaustion);
+        if (fatal != null)
+            JVMStabilityInspector.inspectThrowable(fatal);
+        else if (find(t, FSError.class) == null)
             JVMStabilityInspector.inspectThrowable(t);
     }
 
-    /** Whether the failure, one of its causes or one of their suppressed exceptions is of the given class. */
-    private static boolean hides(Throwable t, Class<? extends Throwable> type)
+    /** What {@link JVMStabilityInspector} takes for an exhaustion of file handles, which it deems fatal. */
+    private static boolean isFileHandleExhaustion(Throwable t)
     {
-        return hides(t, type, Collections.newSetFromMap(new IdentityHashMap<>()));
+        return (t instanceof FileNotFoundException || t instanceof FileSystemException || t instanceof SocketException)
+               && t.getMessage() != null && t.getMessage().contains("Too many open files");
     }
 
-    private static boolean hides(Throwable t, Class<? extends Throwable> type, Set<Throwable> seen)
+    /** The failure, one of its causes or one of their suppressed exceptions of the given class, or {@code null}. */
+    private static <T extends Throwable> T find(Throwable t, Class<T> type)
+    {
+        return type.cast(find(t, type::isInstance));
+    }
+
+    private static Throwable find(Throwable t, Predicate<Throwable> matches)
+    {
+        return find(t, matches, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static Throwable find(Throwable t, Predicate<Throwable> matches, Set<Throwable> seen)
     {
         if (t == null || !seen.add(t))
-            return false;
-        if (type.isInstance(t))
-            return true;
+            return null;
+        if (matches.test(t))
+            return t;
         for (Throwable suppressed : t.getSuppressed())
-            if (hides(suppressed, type, seen))
-                return true;
-        return hides(t.getCause(), type, seen);
+        {
+            Throwable found = find(suppressed, matches, seen);
+            if (found != null)
+                return found;
+        }
+        return find(t.getCause(), matches, seen);
     }
 
     /**
@@ -505,10 +536,13 @@ final class DseHintsConverter
         }
         catch (Throwable t)
         {
-            if (hides(t, OutOfMemoryError.class))
+            OutOfMemoryError oom = find(t, OutOfMemoryError.class);
+            if (oom != null)
             {
-                JVMStabilityInspector.inspectThrowable(t); // throws the out of memory error
-                throw Throwables.throwAsUncheckedException(t);
+                // the error alone, so that the disk failure policy cannot act first on a disk error of the same chain;
+                // the default handler throws it, a replaced one may not
+                JVMStabilityInspector.inspectThrowable(oom);
+                throw oom;
             }
             logger.warn("DSE 6 compatibility mode: the conversion of the hints files written by DataStax Enterprise 6 failed: {}. " +
                         "The files not converted yet are left in place and converted at the next start of this node.", reason(t));
@@ -525,21 +559,37 @@ final class DseHintsConverter
             InetAddressAndPort endpoint = endpointForHost.apply(hostId);
             return endpoint == null ? "address unknown" : endpoint.toString();
         }
-        catch (RuntimeException e)
+        catch (RuntimeException | AssertionError e)
         {
             return "address unknown: " + e;
         }
     }
 
-    /** The failure and its causes, one after the other: a disk error names only the file, its cause tells why. */
+    /** The failure, its suppressed exceptions and its causes: a disk error names only the file, its cause tells why. */
     private static String reason(Throwable t)
     {
-        StringBuilder reason = new StringBuilder(t.toString());
-        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        seen.add(t);
-        for (Throwable cause = t.getCause(); cause != null && seen.add(cause); cause = cause.getCause())
-            reason.append(", caused by ").append(cause);
+        StringBuilder reason = new StringBuilder();
+        appendReason(reason, t, Collections.newSetFromMap(new IdentityHashMap<>()));
         return reason.toString();
+    }
+
+    private static void appendReason(StringBuilder reason, Throwable t, Set<Throwable> seen)
+    {
+        if (!seen.add(t))
+            return;
+        reason.append(t);
+        for (Throwable suppressed : t.getSuppressed())
+        {
+            if (seen.contains(suppressed))
+                continue;
+            reason.append(", suppressed: ");
+            appendReason(reason, suppressed, seen);
+        }
+        if (t.getCause() != null && !seen.contains(t.getCause()))
+        {
+            reason.append(", caused by ");
+            appendReason(reason, t.getCause(), seen);
+        }
     }
 
     /** Reads the next record of a DSE hints file, checking both its CRC32s; a cut or corrupt record fails with its offset. */

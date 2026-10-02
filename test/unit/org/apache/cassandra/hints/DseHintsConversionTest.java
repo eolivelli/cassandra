@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -28,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -73,6 +75,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.INativeLibrary;
 import org.apache.cassandra.utils.JVMKiller;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.KillerForTests;
@@ -80,6 +83,7 @@ import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The conversion of the hints files DataStax Enterprise 6 left on a node upgraded in place into hints files of this
@@ -284,9 +288,30 @@ public class DseHintsConversionTest extends CQLTester
             throw e;
         };
 
-        KillerForTests killer = withDiskFailurePolicyDie(new ArrayList<>(), () -> assertThat(converter(failing).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull());
+        List<String> before = list();
+        // best_effort: a disk error alone would not kill, only the unrecoverable state can
+        KillerForTests killer = withDiskFailurePolicy(Config.DiskFailurePolicy.best_effort, new ArrayList<>(),
+                                                      () -> assertThat(converter(failing).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull());
 
         assertThat(killer.wasKilled()).isTrue();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(warnings()).singleElement().asString().contains("unrecoverable").contains("suppressed: ").contains("disk error");
+    }
+
+    /** An exhaustion of file handles inside a disk error is fatal to the stability inspector: it is inspected alone. */
+    @Test
+    public void fileHandleExhaustionInsideADiskErrorIsInspected() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Predicate<UUID> failing = id -> { throw new FSWriteError(new FileSystemException(dseFile.toString(), null, "Too many open files"), dseFile.toString()); };
+        List<Throwable> handled = new ArrayList<>();
+
+        KillerForTests killer = withDiskFailurePolicy(Config.DiskFailurePolicy.best_effort, handled,
+                                                      () -> assertThat(converter(failing).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull());
+
+        assertThat(killer.wasKilled()).isTrue();
+        assertThat(handled).isEmpty();
+        assertThat(dseFile).exists();
     }
 
     /** A disk error hidden as the cause of another failure is spared too. */
@@ -319,7 +344,7 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(killer.wasKilled()).isFalse();
         assertThat(handled).isEmpty();
         assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
-        assertThat(warnings()).singleElement().asString().contains("unable to convert the hints file");
+        assertThat(warnings()).singleElement().asString().contains("unable to convert the hints file").contains("hidden disk error");
     }
 
     /**
@@ -451,6 +476,110 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(warnings()).singleElement().asString()
                               .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax Enterprise 6 " +
                                          "disappeared while it was converted; its hints are kept in " + handedOver.get(0).fileName());
+        assertThat(messages(Level.INFO)).singleElement().asString().endsWith("expired); found it gone and its companion files");
+    }
+
+    /** A failing endpoint provider, used only for the log line, does not undo the conversion. */
+    @Test
+    public void aFailingEndpointLookupLeavesTheConversionStanding() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_9_26);
+        Path dseFile = install(DseVersion.DSE_6_9_26);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true,
+                                                            id -> { throw new IllegalStateException("custom provider broke"); }, handedOver::add);
+
+        assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_9_26))).isNotNull();
+
+        assertThat(dseFile).doesNotExist();
+        assertThat(handedOver).hasSize(1);
+        assertThat(warnings()).isEmpty();
+        assertThat(messages(Level.INFO)).singleElement().asString()
+                                        .contains("(address unknown: java.lang.IllegalStateException: custom provider broke)");
+    }
+
+    /**
+     * Closing the writing session fails (its flush): only the channel is closed, no checksum or statistics file is
+     * written, the new file is deleted and was never counted on disk, the DSE files stay.
+     */
+    @Test
+    public void aFailureClosingTheSessionLeavesNothingBehind() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        List<String> before = list();
+        long onDisk = HintsServiceMetrics.hintsOnDisk.getCount();
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, handedOver::add, (dir, descriptor) -> {
+            HintsWriter real = HintsWriter.create(dir, descriptor);
+            return new HintsWriter(dir, descriptor, real.getFile(), real.channel, INativeLibrary.instance.getfd(real.channel), real.globalCRC)
+            {
+                @Override
+                protected void writeBuffer(ByteBuffer bb) throws IOException
+                {
+                    throw new IOException("flush failed");
+                }
+            };
+        }, Files::delete);
+
+        assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(HintsServiceMetrics.hintsOnDisk.getCount()).isEqualTo(onDisk);
+        assertThat(handedOver).isEmpty();
+        assertThat(warnings()).singleElement().asString().contains("flush failed");
+    }
+
+    /**
+     * Out of memory in the conversion of a file (here when the new file is opened) goes on, after the partial new file
+     * is deleted; the stability inspector sees it once, at the dispatch start, alone even with a disk error beside it.
+     */
+    @Test
+    public void outOfMemoryIsInspectedOnceAtTheDispatchStart() throws Throwable
+    {
+        assertOutOfMemoryInspectedOnce(false);
+    }
+
+    @Test
+    public void outOfMemoryWithADiskErrorIsInspectedOnceAtTheDispatchStart() throws Throwable
+    {
+        assertOutOfMemoryInspectedOnce(true);
+    }
+
+    private void assertOutOfMemoryInspectedOnce(boolean withDiskError) throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        List<String> before = list();
+        OutOfMemoryError oom = new OutOfMemoryError("test");
+        long now = now(DseVersion.DSE_6_8_65);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, handedOver::add, (dir, descriptor) -> {
+            Files.createFile(descriptor.file(dir).toPath());
+            RuntimeException e = new RuntimeException(oom);
+            if (withDiskError)
+                e.addSuppressed(new FSWriteError(new IOException("disk error"), descriptor.fileName()));
+            throw e;
+        }, Files::delete);
+        List<Throwable> inspected = new ArrayList<>();
+        BiConsumer<Throwable, Boolean> previousHandler = JVMStabilityInspector.getGlobalErrorHandler();
+        List<Throwable> handled = new ArrayList<>();
+        try
+        {
+            JVMStabilityInspector.setGlobalErrorHandler((error, uncaught) -> inspected.add(error));
+            KillerForTests killer = withDiskFailurePolicyDie(handled, () -> {
+                assertThatThrownBy(() -> converter.convert(dseFile, now)).isInstanceOf(RuntimeException.class).hasCause(oom);
+                assertThat(inspected).as("inspected by the conversion of the file").isEmpty();
+                assertThatThrownBy(() -> DseHintsConverter.convertAtDispatchStart(() -> converter.convertAll(HintsCatalog::dseHintsFiles, now)))
+                .isSameAs(oom);
+            });
+            assertThat(killer.wasKilled()).isFalse();
+        }
+        finally
+        {
+            JVMStabilityInspector.setGlobalErrorHandler(previousHandler);
+        }
+        assertThat(inspected).containsExactly(oom);
+        assertThat(handled).as("disk failure handler calls").isEmpty();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(handedOver).isEmpty();
     }
 
     /** The guard of the dispatch start spares a disk error too. */
@@ -473,6 +602,12 @@ public class DseHintsConversionTest extends CQLTester
      */
     private static KillerForTests withDiskFailurePolicyDie(List<Throwable> handled, ThrowingRunnable body) throws Throwable
     {
+        return withDiskFailurePolicy(Config.DiskFailurePolicy.die, handled, body);
+    }
+
+    /** As {@link #withDiskFailurePolicyDie}, with the given policy. */
+    private static KillerForTests withDiskFailurePolicy(Config.DiskFailurePolicy policy, List<Throwable> handled, ThrowingRunnable body) throws Throwable
+    {
         Config.DiskFailurePolicy previousPolicy = DatabaseDescriptor.getDiskFailurePolicy();
         KillerForTests killer = new KillerForTests();
         JVMKiller previousKiller = JVMStabilityInspector.replaceKiller(killer);
@@ -490,7 +625,7 @@ public class DseHintsConversionTest extends CQLTester
         });
         try
         {
-            DatabaseDescriptor.setDiskFailurePolicy(Config.DiskFailurePolicy.die);
+            DatabaseDescriptor.setDiskFailurePolicy(policy);
             body.run();
             return killer;
         }
