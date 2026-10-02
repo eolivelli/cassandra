@@ -740,3 +740,7 @@ one HCD 2.0 bug (read repair to a DSE replica, stage 7 fix in progress), that DS
 reads to an upgraded node, that DSE strands its hints for upgraded nodes, and a topology-log churn on DSE. The runbook
 draft now has the per-node preflight, gates and flag-drop procedures.
 
+**Read-repair fix (same day).** The speculative read-repair write to a DSE replica at version 11 crashed with an
+`ArrayIndexOutOfBoundsException`; fixed in `DSE_6` (stage 7 `2fc263d753`, umbrella `495b9dfb73`), NONE unchanged, with
+an audit of the same pattern across the tree that found no other reachable site.
+

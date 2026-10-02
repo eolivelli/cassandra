@@ -820,7 +820,11 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   and reads, 0 failures). Found:
   1. **Bug:** `BlockingPartitionRepair.maybeSendAdditionalWrites` throws `ArrayIndexOutOfBoundsException: Index -1`
      when the speculative read-repair write targets a DSE replica (`msgVersionIdx(11) = 11 - minimum_version(12)`); a
-     QUORUM read coordinated by HCD 2.0 fails (canary, 1 read). Stage 7 fix in progress, with an audit of the pattern.
+     QUORUM read coordinated by HCD 2.0 fails (canary, 1 read). **Fixed** in stage 7 `2fc263d753` (merged forward;
+     umbrella `495b9dfb73`): in `DSE_6` the per-version array starts at `DseCompat.OLDEST_PRE40_VERSION` and the
+     mutation is sized and sent at 11; NONE unchanged. A whole-tree audit of version-offset arrays, caches and
+     `version >= 4.0` assertions reachable by a peer at 11 found no other site. Tests: `BlockingReadRepairTest`, new
+     in-JVM `MixedModeSpeculativeReadRepairTest` (both reproduce the crash before the fix).
   2. **DSE SAI queries:** DSE refuses to send its SAI verb `READS.MULTI_RANGE_READ` to an upgraded node (`Cannot write
      message ... to legacy node`) and reopens that connection every 100 ms until the read times out, dropping the
      other messages on it (DSE hints for node 3 follow). A DSE-coordinated SAI query at ALL always fails; at ONE and
