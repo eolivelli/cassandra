@@ -19,6 +19,7 @@ package org.apache.cassandra.dsecompat;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -415,6 +416,65 @@ public final class DseFixtures
             records.add(hint);
         }
         return records;
+    }
+
+    /**
+     * Writes a hints file as DataStax Enterprise 6 writes one, {@code <host id>-<timestamp>-v1.hints} in the directory:
+     * DSE's header (version -1, the timestamp, the host id, the parameters {@code {}}, each part followed by the CRC32
+     * Cassandra's {@code HintsDescriptor} computes, every long fed low half first), then the hints of the fixture file of
+     * a version, framed as there, each with its creation time replaced by the given one (its gc grace seconds and its
+     * mutation unchanged). Tests use it to send the fixture hints to a host of their own, and to keep them live: the
+     * hints of the fixture files expire ten days after the playbook ran.
+     */
+    public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime) throws IOException
+    {
+        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(Files.size(hintsFile(version))));
+        CRC32 crc = new CRC32();
+        out.putInt(-1);
+        updateChecksumInt(crc, -1);
+        out.putLong(timestamp);
+        updateChecksumLong(crc, timestamp);
+        out.putLong(hostId.getMostSignificantBits());
+        updateChecksumLong(crc, hostId.getMostSignificantBits());
+        out.putLong(hostId.getLeastSignificantBits());
+        updateChecksumLong(crc, hostId.getLeastSignificantBits());
+        byte[] parameters = "{}".getBytes(StandardCharsets.UTF_8);
+        out.putInt(parameters.length);
+        updateChecksumInt(crc, parameters.length);
+        out.putInt((int) crc.getValue());
+        out.put(parameters);
+        crc.update(parameters);
+        out.putInt((int) crc.getValue());
+
+        for (byte[] record : hintsRecords(version))
+        {
+            byte[] hint = record.clone();
+            ByteBuffer.wrap(hint).putLong(0, creationTime);
+            crc.reset();
+            updateChecksumInt(crc, hint.length);
+            out.putInt(hint.length);
+            out.putInt((int) crc.getValue());
+            out.put(hint);
+            crc.update(hint);
+            out.putInt((int) crc.getValue());
+        }
+        Path file = Files.createDirectories(directory).resolve(hostId + "-" + timestamp + "-v1.hints");
+        Files.write(file, Arrays.copyOf(out.array(), out.position()));
+        return file;
+    }
+
+    private static void updateChecksumInt(CRC32 crc, int value)
+    {
+        crc.update((value >>> 24) & 0xFF);
+        crc.update((value >>> 16) & 0xFF);
+        crc.update((value >>> 8) & 0xFF);
+        crc.update(value & 0xFF);
+    }
+
+    private static void updateChecksumLong(CRC32 crc, long value)
+    {
+        updateChecksumInt(crc, (int) (value & 0xFFFFFFFFL));
+        updateChecksumInt(crc, (int) (value >>> 32));
     }
 
     /**

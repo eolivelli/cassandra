@@ -336,6 +336,40 @@ public class DseFixturesTest
         }
     }
 
+    /**
+     * {@link DseFixtures#writeDseHintsFile} with the host id and timestamp of a fixture file gives back its bytes, but for
+     * the creation time of every hint and the two CRC32s of every record: the header (with its two CRC32s) is DSE's own.
+     */
+    @Test
+    public void writtenDseHintsFileIsTheFixtureButForTheCreationTimes() throws IOException
+    {
+        long creationTime = 1790400000000L;
+        for (DseVersion v : DseVersion.values())
+        {
+            UUID hostId = v == DseVersion.DSE_6_8_65 ? HINTS_HOST_ID : HINTS_HOST_ID_6_9_26;
+            long timestamp = v == DseVersion.DSE_6_8_65 ? HINTS_TIMESTAMP : HINTS_TIMESTAMP_6_9_26;
+            Path written = DseFixtures.writeDseHintsFile(v, folder.newFolder().toPath(), hostId, timestamp, creationTime);
+            assertEquals(DseFixtures.hintsFile(v).getFileName(), written.getFileName());
+
+            byte[] fixture = Files.readAllBytes(DseFixtures.hintsFile(v));
+            byte[] bytes = Files.readAllBytes(written);
+            assertEquals("size of the file written for " + v, fixture.length, bytes.length);
+            assertArrayEquals("header of the file written for " + v, Arrays.copyOf(fixture, HINTS_HEADER_SIZE), Arrays.copyOf(bytes, HINTS_HEADER_SIZE));
+
+            // hintsRecords checks both CRC32s of every record
+            List<byte[]> original = DseFixtures.hintsRecords(v);
+            List<byte[]> rewritten = DseFixtures.hintsRecords(written);
+            assertEquals(original.size(), rewritten.size());
+            for (int i = 0; i < original.size(); i++)
+            {
+                assertEquals(creationTime, ByteBuffer.wrap(rewritten.get(i)).getLong(0));
+                assertArrayEquals("hint " + i + " of " + v + " past its creation time",
+                                  Arrays.copyOfRange(original.get(i), Long.BYTES, original.get(i).length),
+                                  Arrays.copyOfRange(rewritten.get(i), Long.BYTES, rewritten.get(i).length));
+            }
+        }
+    }
+
     /** Groups the hints of a DSE hints file by the table id of their partition update. */
     private static Map<UUID, List<byte[]>> hintsByFirstTable(DseVersion v) throws IOException
     {

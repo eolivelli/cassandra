@@ -1,0 +1,395 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.hints;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.exceptions.UnknownTableException;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.JVMStabilityInspector;
+
+import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
+
+/**
+ * Converts the hints files DataStax Enterprise 6 left in the hints directory of a node upgraded in place into hints
+ * files of this software, so that their hints are dispatched like any other: the writes the node's peers missed while
+ * it was DSE (and the ones an upgraded peer missed while DSE held them back, since DSE dispatches hints only to peers
+ * of its own schema version) reach their targets within minutes of the switch instead of at the repair after the
+ * compatibility mode is dropped. Runs only in {@code internode_compatibility_mode: DSE_6}, when hints dispatch starts
+ * (after the schema load and the import of DSE's node metadata), and at every such start while DSE files remain;
+ * with {@code NONE} the files are left alone.
+ * <p>
+ * A DSE hints file holds the hints for one host: past DSE's descriptor (the 3.0 layout with version -1, see
+ * {@link HintsDescriptor#deserialize}), each record is framed as this software frames its own (size, CRC32 of the
+ * size, hint, CRC32 of the size and the hint), and each hint decodes with the layout of the DSE 6.8 messaging version.
+ * The hints of a file are dropped and counted when the host is not a peer in the ring, when the hint's table is unknown
+ * here, or when the hint is past its TTL (computed as {@link Hint#isLive()} does); the others are written, with their
+ * creation time and gc grace seconds, into one new hints file of this software for the same host (the timestamp of
+ * the DSE file, so it is dispatched before newer hints), which is handed to the host's hints store once the DSE file
+ * and its companions ({@code .crc32}, {@code -Statistics.hints}) are deleted. Any failure (a checksum mismatch, a
+ * hint that does not decode for another reason, a write or delete error) deletes the partial new file and keeps the
+ * DSE file and its companions, logs a WARN and lets the node start; the file is tried again at the next start.
+ */
+final class DseHintsConverter
+{
+    private static final Logger logger = LoggerFactory.getLogger(DseHintsConverter.class);
+
+    /** The messaging version whose layout the hints of DSE 6.8 and 6.9 files decode with. */
+    static final int DSE_HINTS_MESSAGING_VERSION = MessagingService.VERSION_DSE_68;
+
+    /** The suffix of a DSE hints file name; its companions replace it with {@code .crc32} and {@code -Statistics.hints}. */
+    private static final String HINTS_SUFFIX = ".hints";
+
+    /** Lists the DSE hints files of a directory: {@link HintsCatalog#dseHintsFiles}, or a failing stand-in in tests. */
+    @VisibleForTesting
+    interface DseHintsFileLister
+    {
+        List<Path> list(File hintsDirectory) throws IOException;
+    }
+
+    /** What the conversion of one DSE hints file, or of all of them, did. */
+    static final class Counts
+    {
+        int converted;
+        int unknownHost;
+        int unknownTable;
+        int expired;
+
+        int dropped()
+        {
+            return unknownHost + unknownTable + expired;
+        }
+
+        void add(Counts other)
+        {
+            converted += other.converted;
+            unknownHost += other.unknownHost;
+            unknownTable += other.unknownTable;
+            expired += other.expired;
+        }
+    }
+
+    /** What a conversion run did: the files found, converted (and deleted) and kept after a failure, and the hints. */
+    static final class Summary
+    {
+        final Counts hints = new Counts();
+        int filesFound;
+        int filesConverted;
+        int filesKept;
+    }
+
+    private final File hintsDirectory;
+    private final ImmutableMap<String, Object> writerParams;
+    private final Predicate<UUID> isPeerInRing;
+    private final Function<UUID, InetAddressAndPort> endpointForHost;
+    private final Consumer<HintsDescriptor> hintsStore;
+
+    @VisibleForTesting
+    DseHintsConverter(File hintsDirectory,
+                      ImmutableMap<String, Object> writerParams,
+                      Predicate<UUID> isPeerInRing,
+                      Function<UUID, InetAddressAndPort> endpointForHost,
+                      Consumer<HintsDescriptor> hintsStore)
+    {
+        this.hintsDirectory = hintsDirectory;
+        this.writerParams = writerParams;
+        this.isPeerInRing = isPeerInRing;
+        this.endpointForHost = endpointForHost;
+        this.hintsStore = hintsStore;
+    }
+
+    /**
+     * In {@code internode_compatibility_mode: DSE_6}, converts the DSE hints files of the catalog's directory and hands
+     * the new files to the catalog's stores; with any other mode does nothing.
+     *
+     * @return what was done, or {@code null} when the mode is not {@code DSE_6}
+     */
+    static Summary convertIfDse6(HintsCatalog catalog)
+    {
+        return convertIfDse6(catalog, currentTimeMillis());
+    }
+
+    /** {@link #convertIfDse6(HintsCatalog)} checking the TTL of the hints against the given time, in ms. */
+    @VisibleForTesting
+    static Summary convertIfDse6(HintsCatalog catalog, long now)
+    {
+        if (!DatabaseDescriptor.isDse6CompatibilityMode())
+            return null;
+        DseHintsConverter converter = new DseHintsConverter(catalog.getHintsDirectory(),
+                                                            catalog.getWriterParams(),
+                                                            DseHintsConverter::isPeerInRing,
+                                                            HintsEndpointProvider.instance::endpointForHost,
+                                                            descriptor -> catalog.get(descriptor.hostId).offerLast(descriptor));
+        return converter.convertAll(HintsCatalog::dseHintsFiles, now);
+    }
+
+    /**
+     * Whether a host id is the one of a peer in the ring: known to the token metadata, or, before gossip has filled it
+     * (with {@code -Dcassandra.load_ring_state=false}), saved in {@code system.peers}, as imported from DSE's node
+     * metadata. This node's own host id is not a peer: no hint is ever meant for the node that holds it.
+     */
+    private static boolean isPeerInRing(UUID hostId)
+    {
+        if (hostId.equals(SystemKeyspace.getLocalHostId()))
+            return false;
+        return StorageService.instance.getEndpointForHostId(hostId) != null
+               || SystemKeyspace.loadHostIds().containsValue(hostId);
+    }
+
+    /**
+     * Converts every DSE hints file the lister finds, one at a time, logging one line per file and a summary line
+     * when there was any; a listing failure is logged and converts nothing.
+     *
+     * @param now the time, in ms, the TTL of the hints is checked against
+     */
+    @VisibleForTesting
+    Summary convertAll(DseHintsFileLister lister, long now)
+    {
+        Summary summary = new Summary();
+        List<Path> files;
+        try
+        {
+            files = lister.list(hintsDirectory);
+        }
+        catch (IOException | UncheckedIOException e)
+        {
+            logger.warn("Unable to look for hints files written by DataStax Enterprise 6 in {}", hintsDirectory, e);
+            return summary;
+        }
+        if (files.isEmpty())
+            return summary;
+
+        summary.filesFound = files.size();
+        for (Path file : files)
+        {
+            Counts counts = convert(file, now);
+            if (counts == null)
+            {
+                summary.filesKept++;
+                continue;
+            }
+            summary.filesConverted++;
+            summary.hints.add(counts);
+        }
+        logger.info("DSE 6 compatibility mode: {} hints file(s) written by DataStax Enterprise 6 found in {}, {} converted and deleted, " +
+                    "{} left in place after a failure; {} hint(s) converted, {} dropped ({} for a host not in the ring, " +
+                    "{} for an unknown table, {} expired)",
+                    summary.filesFound, hintsDirectory, summary.filesConverted, summary.filesKept, summary.hints.converted,
+                    summary.hints.dropped(), summary.hints.unknownHost, summary.hints.unknownTable, summary.hints.expired);
+        return summary;
+    }
+
+    /**
+     * Converts one DSE hints file; see the class comment.
+     *
+     * @return what was converted and dropped, or {@code null} when the file was kept after a failure
+     */
+    @VisibleForTesting
+    Counts convert(Path dseFile, long now)
+    {
+        HintsDescriptor descriptor = null;
+        HintsDescriptor converted = null;
+        HintsWriter writer = null;
+        HintsWriter.Session session = null;
+        ByteBuffer buffer = null;
+        boolean dseFileDeleted = false;
+        Counts counts = new Counts();
+        try (ChecksummedDataInput input = ChecksummedDataInput.open(new File(dseFile)))
+        {
+            descriptor = HintsDescriptor.deserialize(input);
+            if (!descriptor.parameters.isEmpty())
+                throw new IOException("its descriptor has parameters " + descriptor.parameters + " (compression or encryption), which the conversion does not support");
+
+            boolean peer = isPeerInRing.test(descriptor.hostId);
+            long fileSize = input.getChannel().size();
+            while (!input.isEOF())
+            {
+                long recordStart = input.getPosition();
+                byte[] record = readRecord(input, fileSize, recordStart);
+                if (!peer)
+                {
+                    counts.unknownHost++;
+                    continue;
+                }
+
+                Hint hint;
+                try (DataInputBuffer in = new DataInputBuffer(record))
+                {
+                    hint = Hint.serializer.deserialize(in, DSE_HINTS_MESSAGING_VERSION);
+                    if (in.available() > 0)
+                        throw new IOException("the hint at offset " + recordStart + " has " + in.available() + " byte(s) left after its mutation");
+                }
+                catch (UnknownTableException e)
+                {
+                    counts.unknownTable++;
+                    continue;
+                }
+
+                if (!Hint.isLive(hint.creationTime, now, hint.ttl()))
+                {
+                    counts.expired++;
+                    continue;
+                }
+
+                if (writer == null)
+                {
+                    converted = freeDescriptor(descriptor.hostId, descriptor.timestamp);
+                    writer = HintsWriter.create(hintsDirectory, converted);
+                    buffer = ByteBuffer.allocateDirect(HintsWriteExecutor.WRITE_BUFFER_SIZE);
+                    session = writer.newSession(buffer);
+                }
+                session.append(hint);
+                counts.converted++;
+            }
+
+            if (writer != null)
+            {
+                HintsWriter closing = writer;
+                writer = null;
+                try
+                {
+                    session.close();
+                }
+                finally
+                {
+                    closing.close();
+                }
+            }
+
+            deleteDseFile(dseFile);
+            dseFileDeleted = true;
+            if (converted != null)
+                hintsStore.accept(converted);
+
+            logger.info("DSE 6 compatibility mode: converted the hints file {} written by DataStax Enterprise 6 for host {} ({}): " +
+                        "{} hint(s) written to {}, {} dropped ({} for a host not in the ring, {} for an unknown table, {} expired); " +
+                        "deleted it and its companion files",
+                        dseFile.getFileName(), descriptor.hostId, endpointForHost.apply(descriptor.hostId), counts.converted,
+                        converted == null ? "no file" : converted.fileName(), counts.dropped(), counts.unknownHost,
+                        counts.unknownTable, counts.expired);
+            return counts;
+        }
+        catch (Throwable t)
+        {
+            if (writer != null)
+            {
+                try
+                {
+                    writer.close();
+                }
+                catch (Throwable closeFailure)
+                {
+                    t.addSuppressed(closeFailure);
+                }
+            }
+            // once the DSE file is gone, the new file is the only copy of the hints: keep it, the catalog loads it at the next start
+            if (converted != null && !dseFileDeleted)
+                deleteConverted(converted);
+            logger.warn("DSE 6 compatibility mode: unable to convert the hints file {} written by DataStax Enterprise 6{}, left in place " +
+                        "with its companion files: {}. The conversion is tried again at the next start of this node; until then " +
+                        "its hints are delivered only if this node is rolled back to DSE, and otherwise a repair of the affected " +
+                        "tables once internode_compatibility_mode is dropped restores them.",
+                        dseFile, descriptor == null ? "" : " for host " + descriptor.hostId, t.toString(), t);
+            JVMStabilityInspector.inspectThrowable(t);
+            return null;
+        }
+        finally
+        {
+            if (buffer != null)
+                FileUtils.clean(buffer);
+        }
+    }
+
+    /** Reads the next record of a DSE hints file, checking both its CRC32s; a cut or corrupt record fails with its offset. */
+    private static byte[] readRecord(ChecksummedDataInput input, long fileSize, long recordStart) throws IOException
+    {
+        input.resetCrc();
+        if (fileSize - recordStart < 2 * Integer.BYTES)
+            throw new IOException("the record at offset " + recordStart + " is cut in its size");
+        int size = input.readInt();
+        if (!input.checkCrc())
+            throw new IOException("the record at offset " + recordStart + " fails the checksum of its size");
+        if (size < 0 || size > fileSize - input.getPosition() - Integer.BYTES)
+            throw new IOException("the record at offset " + recordStart + " is cut in its hint (size " + size + ')');
+        byte[] record = new byte[size];
+        input.readFully(record);
+        if (!input.checkCrc())
+            throw new IOException("the record at offset " + recordStart + " fails the checksum of its hint");
+        return record;
+    }
+
+    /**
+     * A descriptor of this software for the host, with the given timestamp or, when a file of that name or one of its
+     * companions exists (left by a conversion interrupted before the DSE file was deleted), the next free one.
+     */
+    private HintsDescriptor freeDescriptor(UUID hostId, long timestamp)
+    {
+        while (true)
+        {
+            HintsDescriptor candidate = new HintsDescriptor(hostId, timestamp, writerParams);
+            if (!candidate.file(hintsDirectory).exists()
+                && !candidate.checksumFile(hintsDirectory).exists()
+                && !new File(hintsDirectory, candidate.statisticsFileName()).exists())
+                return candidate;
+            timestamp++;
+        }
+    }
+
+    /** Deletes the companions of a DSE hints file, then the file itself; a missing companion is not an error. */
+    private static void deleteDseFile(Path dseFile) throws IOException
+    {
+        String name = dseFile.getFileName().toString();
+        String base = name.substring(0, name.length() - HINTS_SUFFIX.length());
+        Files.deleteIfExists(dseFile.resolveSibling(base + ".crc32"));
+        Files.deleteIfExists(dseFile.resolveSibling(base + "-Statistics" + HINTS_SUFFIX));
+        Files.delete(dseFile);
+    }
+
+    /** Deletes a new hints file of this software and its companions after a failed conversion, logging what it cannot. */
+    private void deleteConverted(HintsDescriptor converted)
+    {
+        for (File file : new File[]{ converted.file(hintsDirectory),
+                                     converted.checksumFile(hintsDirectory),
+                                     new File(hintsDirectory, converted.statisticsFileName()) })
+        {
+            if (file.exists() && !file.tryDelete())
+                logger.warn("DSE 6 compatibility mode: unable to delete {}, written by a failed conversion of a DataStax Enterprise 6 hints file; " +
+                            "its hints are delivered as well, and once more after the DSE file is converted", file);
+        }
+    }
+}
