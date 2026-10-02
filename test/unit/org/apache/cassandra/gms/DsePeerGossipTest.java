@@ -17,6 +17,7 @@
 package org.apache.cassandra.gms;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -677,6 +678,99 @@ public class DsePeerGossipTest
             // out of quarantine, for the other tests of the JVM
             Gossiper.instance.unsafeAnnulEndpoint(dsePeer);
             Gossiper.instance.unsafeAnnulEndpoint(hcdPeer);
+        }
+    }
+
+    /**
+     * The states of this node sent in answer to a digest of {@code from} asking for those above {@code askedAbove}: by the
+     * answer to a syn ({@code Gossiper.examineGossiper}) and by the ack2 answering an ack ({@code requestedStates}), which
+     * must agree; null when neither sends any.
+     */
+    private static EndpointState ownStatesSentTo(InetAddressAndPort from, int generation, int askedAbove)
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        List<GossipDigest> digests = Collections.singletonList(new GossipDigest(self, generation, askedAbove));
+        Map<InetAddressAndPort, EndpointState> answeringSyn = new HashMap<>();
+        Gossiper.instance.examineGossiper(digests, new ArrayList<>(), answeringSyn, from);
+        Map<InetAddressAndPort, EndpointState> answeringAck = GossipDigestAckVerbHandler.requestedStates(digests, from);
+        EndpointState sent = answeringAck.get(self);
+        if (sent == null)
+        {
+            assertThat(answeringSyn).as("the answer to a syn sends nothing either").doesNotContainKey(self);
+            return null;
+        }
+        assertThat(byOrdinal(answeringSyn.get(self))).as("the answer to a syn and the ack2 send the same states").isEqualTo(byOrdinal(sent));
+        assertThat(answeringSyn.get(self).getHeartBeatState().getHeartBeatVersion()).isEqualTo(sent.getHeartBeatState().getHeartBeatVersion());
+        return sent;
+    }
+
+    /**
+     * Since CASSANDRA-19983 a node answers a digest about itself with all of its states, whatever version the digest asks
+     * for. DSE fires its listeners for every state a message carries, so a DSE node would handle this node's STATUS as new,
+     * a "state jump to NORMAL" and a topology update, every gossip round: a DSE node is sent the states it asks for only.
+     */
+    @Test
+    public void aDsePeerIsSentOnlyTheStatesOfThisNodeItAsksFor() throws Exception
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.STATUS_WITH_PORT, VersionedValue.unsafeMakeVersionedValue("NORMAL,1", 3));
+        states.put(ApplicationState.STATUS, VersionedValue.unsafeMakeVersionedValue("NORMAL,1", 4));
+        states.put(ApplicationState.DC, VersionedValue.unsafeMakeVersionedValue("dc1", 5));
+        states.put(ApplicationState.LOAD, VersionedValue.unsafeMakeVersionedValue("1.0", 9));
+        int generation = 7;
+        Map<Integer, String> all = byOrdinal(new EndpointState(new HeartBeatState(generation, 10), states));
+        EndpointState before = Gossiper.instance.endpointStateMap.put(self, new EndpointState(new HeartBeatState(generation, 10), states));
+        DsePeers.identify(dsePeer, "test");
+        try
+        {
+            // the heartbeat moved since the peer's digest (8): a DSE node gets it and LOAD, the only state above 8
+            EndpointState toDse = ownStatesSentTo(dsePeer, generation, 8);
+            assertThat(toDse.getHeartBeatState().getHeartBeatVersion()).isEqualTo(10);
+            assertThat(byOrdinal(toDse)).containsOnlyKeys(ApplicationState.LOAD.ordinal());
+
+            // and so a DSE node reads the ack: no STATUS, DC or other state it already has
+            GossipDigestAck ack = new GossipDigestAck(Collections.emptyList(), Collections.singletonMap(self, toDse), dsePeer);
+            GossipDigestAck read = read(GossipDigestAck.serializer, write(GossipDigestAck.serializer, ack, DIALECT), DIALECT);
+            assertThat(byOrdinal(read.epStateMap.get(self))).containsOnlyKeys(ApplicationState.LOAD.ordinal());
+
+            // a peer not identified as a DSE node (this software, HCD 1.2) still gets all of them (CASSANDRA-19983), and so
+            // does a peer only presumed to be one (the acks sent to it carry no state at all on the wire)
+            assertThat(byOrdinal(ownStatesSentTo(hcdPeer, generation, 8))).isEqualTo(all);
+            DsePeers.presume(relayed, "test");
+            assertThat(byOrdinal(ownStatesSentTo(relayed, generation, 8))).isEqualTo(all);
+
+            // a DSE node whose digest is up to date is sent nothing, as any peer
+            assertThat(ownStatesSentTo(dsePeer, generation, 10)).isNull();
+
+            // a DSE node that has none of this node's states asks for all of them, and gets them on both paths
+            assertThat(byOrdinal(ownStatesSentTo(dsePeer, generation, HeartBeatState.EMPTY_VERSION))).isEqualTo(all);
+
+            // a DSE node that holds an older generation of this node gets all the states in the answer to its syn
+            Map<InetAddressAndPort, EndpointState> answeringSyn = new HashMap<>();
+            Gossiper.instance.examineGossiper(Collections.singletonList(new GossipDigest(self, generation - 1, 10)), new ArrayList<>(), answeringSyn, dsePeer);
+            assertThat(byOrdinal(answeringSyn.get(self))).isEqualTo(all);
+
+            // a DSE node known so far only by the NET_VERSION this node stores for it is identified first, as when a
+            // message to it is written
+            Map<ApplicationState, VersionedValue> subjectStates = new EnumMap<>(ApplicationState.class);
+            subjectStates.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue("1024", 1));
+            Gossiper.instance.endpointStateMap.put(subject, new EndpointState(new HeartBeatState(3, 4), subjectStates));
+            assertThat(DsePeers.isDse(subject)).isFalse();
+            assertThat(byOrdinal(ownStatesSentTo(subject, generation, 8))).containsOnlyKeys(ApplicationState.LOAD.ordinal());
+            assertThat(DsePeers.isDse(subject)).isTrue();
+
+            // with the mode off a recorded DSE peer gets all the states, as before
+            DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+            assertThat(byOrdinal(ownStatesSentTo(dsePeer, generation, 8))).isEqualTo(all);
+        }
+        finally
+        {
+            Gossiper.instance.endpointStateMap.remove(subject);
+            if (before == null)
+                Gossiper.instance.endpointStateMap.remove(self);
+            else
+                Gossiper.instance.endpointStateMap.put(self, before);
         }
     }
 

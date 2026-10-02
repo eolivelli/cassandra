@@ -73,6 +73,9 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * serializer cannot tell the two apart, since it does not know the peer: a message to send is bound to its recipient
  * ({@link Recipient}), and a received one is translated by its verb handler, which knows the sender
  * ({@link #receivedFrom}).
+ * <p>
+ * Besides the translations, a peer identified as a DSE node is not sent all the states of this node when it asks for
+ * some of them, unlike any other peer ({@link #sendsAllOwnStates}).
  */
 final class DseGossipStates
 {
@@ -270,6 +273,33 @@ final class DseGossipStates
         {
             // a value that is not a number says nothing
         }
+    }
+
+    /**
+     * Whether this node answers a gossip digest of {@code peer} about this node with all of its own states, whatever
+     * version the digest asks for, as this software does since CASSANDRA-19983: always, except in DSE 6 compatibility
+     * mode to a peer identified as a DSE node, which is sent the states above the version its digest asks for, as before
+     * CASSANDRA-19983 (DSE 6.8.65 answered the digests of the other DSE nodes that way in the lab).
+     * <p>
+     * DSE fires its state listeners for every state a gossip message carries, whether or not it already has it at that
+     * version, where this software skips the states it has ({@code Gossiper.applyNewStates}; A38 Q38.03). In the lab
+     * every gossip round between a DSE 6.8.65 node and a node of this software carried all the states of the latter, so
+     * each DSE node handled its {@code STATUS} as a new one ("state jump to NORMAL"), updated its topology for its
+     * {@code DC} and {@code RACK}, asked for a schema pull and rewrote its peer row, about every 1.3 seconds. A DSE node
+     * does not need the whole state: its digest asks for all of it when it has none of it or an older generation, which
+     * is answered in full ({@code Gossiper.examineGossiper}). What it loses is the repair CASSANDRA-19983 brought, of a
+     * peer that holds this node's state at a version as high as this node's with states missing: DSE nodes do not have
+     * it with each other either.
+     * <p>
+     * The gossiped {@code NET_VERSION} this node stores for the peer identifies it first, as when a message to it is
+     * written ({@link Recipient}), so that the states sent to a DSE node and their ordinals are decided alike.
+     */
+    static boolean sendsAllOwnStates(InetAddressAndPort peer)
+    {
+        if (!DseCompat.enabled())
+            return true;
+        identify(peer, null);
+        return !DsePeers.isDse(peer);
     }
 
     /** An endpoint state received from a DSE node, with its states translated by {@link #fromDse(Map)}. */
