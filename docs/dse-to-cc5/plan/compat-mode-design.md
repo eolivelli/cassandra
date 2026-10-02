@@ -118,6 +118,16 @@ current messaging layer; the removal ticket is filed at M8 with the list of guar
 
 ## 7. Decisions after A12/A14 (2026-09-24)
 
+* **Superseded 2026-10-02 (lab):** a node in `DSE_6` mode gossips a `DSE_GOSSIP_STATE` (DSE ordinal 9, `X_11_PADDING`)
+  with `dse_version` 6.8.1 (property `cassandra.internode_compatibility_mode.dse_version`: 6.8.0, 6.8.1 or `none`,
+  checked at startup). DSE keeps the `dse_version` a node had while it ran DSE in its `system.peers` and keeps using it
+  when the node gossips none, so it went on sending SAI range reads as `READS.MULTI_RANGE_READ`, which it cannot write
+  to us; a version below 6.8.2 turns that endpoint grouping off. DSE still counts the node as a DSE node: NodeSync
+  must stay disabled, DSE logs a version-downgrade WARN, and on DSE 6.9 the 6.9-only features are off while an
+  upgraded node is in the cluster (to verify on 6.9.26). Also: a DSE peer gets only the states of this node above the
+  version its digest asks for, not all of them as CASSANDRA-19983 does (DSE runs its listeners for every state it
+  receives: "state jump to NORMAL" 30–48 times a minute per DSE node before the fix, 0 after).
+  Original text kept below for history.
 * **No `DSE_GOSSIP_STATE` is published.** DSE processes SYN/ACK/ACK2/ECHO/SHUTDOWN from a peer
   without it; `maybeBelongsInCluster` returns true when the state is absent (A14 Q14.03).
 * **`NET_VERSION` in `DSE_6` mode.** DSE parses our value with `updateNetVersion`; an unknown value

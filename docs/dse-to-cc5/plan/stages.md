@@ -841,11 +841,19 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   2. **DSE SAI queries:** DSE refuses to send its SAI verb `READS.MULTI_RANGE_READ` to an upgraded node (`Cannot write
      message ... to legacy node`) and reopens that connection every 100 ms until the read times out, dropping the
      other messages on it (DSE hints for node 3 follow). A DSE-coordinated SAI query at ALL always fails; at ONE and
-     QUORUM it works only while DSE can avoid upgraded replicas. Owner decision and collector question (Q38) pending.
+     QUORUM it works only while DSE can avoid upgraded replicas. **Fixed** (stage 8 `7b55e5c7a7`, decision 3k): DSE kept
+     node 3's old `dse_version` from `system.peers`; upgraded nodes now gossip `DSE_GOSSIP_STATE` with `dse_version`
+     6.8.1, which turns DSE's endpoint grouping off, so DSE sends SAI range reads as `READS.RANGE_READ`. Lab (umbrella
+     `0efa882080`): SAI queries coordinated by both DSE nodes at ALL and QUORUM return the rows, no `to legacy node`
+     error since. Fallback: `-Dcassandra.internode_compatibility_mode.dse_version=none` on upgraded nodes plus
+     `-Ddse.disable_endpoint_group_range_reads=true` on DSE nodes.
   3. **DSE hints for upgraded nodes are stranded** (~60 KB per switch per DSE node; `truncatehints` cannot remove
      them while DSE holds them open): deleted after each switch, writes restored by the repair after the flag drop.
   4. **Topology churn on DSE:** DSE logs `Node /<upgraded> state jump to NORMAL` and two `Updating topology` lines
-     every ~1.3 s (about 2 700 an hour per DSE node) while node 3's own gossip state is stable. To investigate (stage 8).
+     every ~1.3 s (about 2 700 an hour per DSE node) while node 3's own gossip state is stable. **Fixed** (stage 8
+     `8b35773dbc`): CASSANDRA-19983 makes a node answer a digest about itself with all its states and DSE runs its
+     listeners for each; DSE peers now get only the delta. Lab: 30–48 lines a minute before, 0 after (one per node 3
+     start).
   5. DSE SERIAL reads time out with 0 responses under heavy contention (nothing written); counted apart in M3.
   M4 (whole cluster, flag drop) is next; it consumes the DSE lab, which is then rebuilt with `e2e.sh` and the DSE
   6.8.65 tarball now kept in `ansible/artifacts/`.
