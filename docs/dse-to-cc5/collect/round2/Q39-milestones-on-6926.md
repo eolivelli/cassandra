@@ -1,7 +1,9 @@
 # Q39 — Milestones M2, M3 and M5 on DSE 6.9.26 (lab), with DSE-coordinated SAI queries
 
-**Status: draft — do not start until this line says READY** (it waits for the stage 8 fix that makes DSE
-coordinate SAI queries with the plain range read; the build commit is filled in then).
+**Status: READY (2026-10-03).** The stage 8 fix that makes DSE coordinate SAI queries with the plain range read is
+in the build below: upgraded nodes gossip a DSE state with `dse_version` 6.8.1 (expect on each DSE node one
+`Detected DSE version downgrade of a node to DSE version 6.8.1` WARN and `Endpoint grouping range read will be
+disabled`).
 
 DSE 6.9 is the release that matters (owner decision 3k), and our own lab only has 6.8.65, so every milestone is
 validated on your 6.9.26 cluster with our build and the lab playbooks. Rules of Q30/Q34 apply (no commits in the
@@ -12,8 +14,8 @@ and `export LAB_INTERNODE_COMPRESSION=all`. Answer in `collect/answers/A39-miles
 last 300 lines of `system.log` of each node.
 
 ### Q39.01 — Sources, build, cluster
-1. `dse-to-cc5` at `<docs commit>` or later; lab submodule at `<lab commit>` or later.
-2. Build HCD 2.0 from `dse-to-cc5-integration` at `<build commit>` or later (JDK 17, `ant -Dno-checkstyle=true
+1. `dse-to-cc5` at `95717e0a01` or later; lab submodule at `d7ea459` or later.
+2. Build HCD 2.0 from `dse-to-cc5-integration` at `0efa882080` or later (JDK 17, `ant -Dno-checkstyle=true
    -Drat.skip=true artifacts`), copy the tarball to `ansible/artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`; report
    `sha256sum`.
 3. Cluster: three DSE 6.9.26 nodes, every node on DSE (`rollback-node.yml -e target=dse-node-3.lab` if node 3 runs
@@ -41,3 +43,16 @@ wrong reads) at each point, and `m1-logs.yml -e m1_since="<T0 of Q39.02>"`.
 
 ### Q39.06 — Leave the lab
 `canary-stop.yml`; node 3 may stay on HCD 2.0. Report the final `nodetool status` from a DSE node.
+
+### Q39.07 — DSE 6.9 features gated by version (source questions)
+Upgraded nodes now gossip `dse_version` 6.8.1 (DSE kept the version a node had as DSE in `system.peers` otherwise).
+1. Where do `ClusterVersionBarrier.computeClusterVersionInfo` and `DseState.getDseVersion` take a `dse_version` from
+   when the gossip state has none or a null one (is it `system.peers.dse_version`)?
+2. List every `VersionDependentFeature` and `ClusterVersionListener` in DSE 6.9.26 with a minimum DSE version, and
+   what each one does when the cluster minimum drops from 6.9.x to 6.8.1 (stays off, switches off, refuses
+   something, rewrites data?). Is any of them unsafe to switch off while it is in use?
+3. Who reads `active`, `health`, `server_id` and `workloads` from `DSE_GOSSIP_STATE`, and what does DSE do with a
+   node whose state has `active: true`, `workloads: Cassandra` and no `health`?
+4. During Q39.02, paste from each DSE node the lines logged by `VersionDependentFeature` and `ClusterVersionBarrier`
+   after node 3's switch.
+
