@@ -120,7 +120,34 @@ left the files untouched, and index queries at CONSISTENCY ALL returned the rows
 ignored the `SAI+ec+` files, logged `Submitting 1 parallel initial index builds over 1 total sstables`, wrote its
 own `aa` files next to them and kept both sets in `TOC.txt`.
 
-## 3. Per node (summary; stage 12 expands it)
+## 3. Per node
+
+### 3a. Preflight, before every node (stop on any deviation)
+
+- P1. `nodetool status` on every node: every node `UN`.
+- P2. `nodetool describecluster` on every node: one schema version before the first upgrade; in the mixed phase
+  exactly two, one listing only DSE nodes and one listing only upgraded nodes.
+- P3. `dse -v` gives the same release on every DSE node.
+- P4. `nodetool nodesyncservice status` says `The NodeSync service is not running`, and DSE's `cassandra.yaml` has
+  `enabled: false` under `nodesync:`.
+- P5. `find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -- '-big-'`
+  prints nothing; otherwise run `nodetool upgradesstables` on DSE first.
+- P6. `nodetool compactionstats` shows no Validation or Anticompaction, and `nodetool netstats` says
+  `Not sending any streams`.
+- P7. `nodetool compatstatus` on every upgraded node: `Internode compatibility mode : DSE_6`, `SAI version pinned : aa`
+  (6.8) or `ca` (6.9), one `<ip>:7000  11  (pre-4.0 dialect)` line per DSE node; no `*-v*.hints` file in its hints
+  directory.
+- P8. Every driver pins native protocol V4.
+- P9. The application's monitoring is green: no failed request, no wrong read, the DSE schema version unchanged.
+- A DSE node restarted during the mixed phase sees two schema versions; that is expected.
+
+### 3b. The node itself
+
+0. `nodetool disablebinary`, then wait 15 s (longer than `hints_flush_period`). List `<hints_dir>/*-v*.hints` and map
+   the host id at the start of each name with `nodetool status`: files for DSE nodes — wait until they disappear
+   (`Finished hinted handoff of file`); files for a host id not in the ring — stop; files for upgraded nodes — leave
+   them for step 3b (DSE keeps them open: `nodetool truncatehints` cannot remove them). If you stop here, run
+   `nodetool enablebinary`.
 
 1. `nodetool flush`, then `nodetool snapshot -t pre-cc5-<UTC timestamp>` (the rollback restores `system` and
    `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside.
@@ -138,6 +165,9 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    `/etc/systemd/system`, as with tarball installs; the drop-in works for any install.) Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
    format with numeric sstable generations, the node's data, commit log, hints and metadata directories; add the
    SAI pin (section 2).
+3b. With DSE stopped, delete the DSE hints files for upgraded nodes (`<hostid>-<ts>-v<n>.hints` with their `.crc32`
+   and `-Statistics.hints`): DSE never delivers them while the cluster is mixed. Record names and sizes; the full
+   repair after the flag drop brings those writes. A remaining file for a DSE peer is a stop condition.
 4. Start it. Expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
    connecting to them with the pre-4.0 handshake at version 11`, then `Identified /<ip> as a DSE 6 node`. Check
    `nodetool status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (DSE peers at 11).
@@ -147,6 +177,9 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    then shows `answered the echo request sent again ... marking it up`. A DSE node that stays `DN` on an upgraded
    node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not expected: collect `debug.log` of
    both nodes. Disable NodeSync on the restarted DSE node again (section 1).
+7. Gate before the next node: P1 and P2 on every node; table counts at ALL; P7 on the new node with one line at 11
+   per remaining DSE node; no `Unexpected error while negotiating internode protocol handshake` on any DSE node since
+   step 0; monitoring green, with only this node briefly unavailable. Wait at least one minute before the next node.
 
 **Starting an upgraded node while other replicas are down.** It reads DSE's access controls from `system_auth` at
 LOCAL_QUORUM and waits up to `dse_restrictions_check_wait_seconds` (120 s) before refusing to start. In a
@@ -172,7 +205,7 @@ them; `=` on map entries works.
 **Reads during the mixed phase.** A filtered read above CL ONE that involves a DSE replica can miss a row whose
 matching values were written to different replicas by separate partial updates, as on DSE itself.
 
-## 4. Rolling a node back to DSE (summary)
+## 4. Rolling a node back to DSE
 
 Stop HCD 2.0; restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
 compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
@@ -182,11 +215,25 @@ compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log
 configuration remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse`
 and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
 as dead). SAI: nothing to do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run
-are lost: drain first.
+are lost: drain first. Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the
+hints it held for the node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the
+rolled-back node: its restored `cassandra.yaml` is the backup taken before those settings, if they were set later.
 
-## 5. After the last node: the flag drop (summary)
+## 5. After the last node: the flag drop
 
-Rolling restart of every node with `internode_compatibility_mode: NONE` (remove the SAI pin in the same restart,
-section 2). Then: a full repair (mandatory: DSE held back its hints for upgraded nodes, and hints that DSE nodes dropped, or that
-expired or were truncated before DSE acknowledged them, never reached them); rebuild `system_auth.resource_role_permissons_index` from `role_permissions` after the last NONE
-restart; schema changes and topology operations are allowed again.
+- F1. Refuse unless all of these hold: `systemctl is-active dse` is inactive on every node; P1 passes and there is
+  one schema version; on every node `compatstatus` answers with no `(pre-4.0 dialect)` line, no `known from gossip
+  only` line and `DSE 6 peers on record : 0`; `grep -v '^#' <metadata_dir>/dse-peers-seen` prints nothing (or the
+  file is absent); no `*-v*.hints` file anywhere; monitoring green.
+- F2. One node at a time: set `internode_compatibility_mode: NONE` in `cassandra.yaml` and remove
+  `-Dcassandra.sai.latest.version=...`; `nodetool drain` and stop; delete `dse-upgrade-in-progress`, `dse-peers-seen`,
+  `dse-peers-seen.tmp` and `commitlog/*.log.replayed`; start. `compatstatus` must say `NONE`, every node `UN`, counts
+  right at ALL, monitoring green. If the start fails: restore `cassandra.yaml` and the JVM options, recreate the
+  marker and start with `DSE_6`.
+- F3. Every node on `NONE`: run `nodetool repair -full -pr` on each node in turn. Mandatory: DSE held back its hints
+  for upgraded nodes, the DSE hints deleted in 3b never reached them, and hints that DSE nodes dropped, or that
+  expired or were truncated before DSE acknowledged them, never reached them.
+- F4. For every row of `SELECT role, resource FROM system_auth.role_permissions`, run
+  `INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES (...)` at QUORUM, then check that
+  every pair is present.
+- Schema changes and topology operations are allowed again.

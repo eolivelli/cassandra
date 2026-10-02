@@ -730,3 +730,13 @@ workaround, which cannot work for Search indexes outside `DSE_6`; it states that
 before the upgrade (owner decision; stage 9 `337a90ddaa`, umbrella `be25eaa967`). Work paused here at the owner's
 request; next is stage 11.
 
+## 2026-10-02 — Stage 11 part A: canary, cluster playbooks, M2, M3 and M5 on DSE 6.8.65
+
+**What happened.** After a host reboot (lab networks restarted by hand), the lab gained a canary client, a cluster-wide
+upgrade playbook with gates between nodes and a flag-drop playbook (lab `d7ea459`). On the mixed cluster, M2 (reads,
+writes and paging across the two products), M3 (LWT, counters, batches, views, hints) and M5 (rollback rehearsal after
+an hour under traffic, then re-upgrade) passed: 80 672 canary operations with no failure in the M5 run. The runs found
+one HCD 2.0 bug (read repair to a DSE replica, stage 7 fix in progress), that DSE cannot send its SAI multi-range
+reads to an upgraded node, that DSE strands its hints for upgraded nodes, and a topology-log churn on DSE. The runbook
+draft now has the per-node preflight, gates and flag-drop procedures.
+
