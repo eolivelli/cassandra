@@ -17,11 +17,9 @@
 package org.apache.cassandra.hints;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -51,12 +49,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * What this software does with a hints file left behind by DataStax Enterprise 6 on a node upgraded in
- * place: nothing. DSE names its files {@code <host id>-<timestamp>-v<version>.hints}, which the hints
- * catalog's file-name filter does not match, so the file is never opened, never delivered and never moved
- * aside as corrupt, in either mode. Its descriptor has the 3.0 layout but DSE's own version (-1), which this
- * software does not know. In {@code internode_compatibility_mode: DSE_6} the catalog lists such files in one
- * warning when it loads; with {@code NONE} it is silent.
+ * What the hints catalog does with a hints file left behind by DataStax Enterprise 6 on a node upgraded in place:
+ * nothing. DSE names its files {@code <host id>-<timestamp>-v<version>.hints}, which the catalog's file-name filter
+ * does not match, so the catalog never opens, delivers or moves the file aside as corrupt, in either mode, and logs
+ * nothing about it. Its descriptor has the 3.0 layout but DSE's own version (-1), which this software does not know.
+ * In {@code internode_compatibility_mode: DSE_6} the file is converted when hints dispatch starts, not when the catalog
+ * loads (see {@link DseHintsConversionTest}); with {@code NONE} it is left alone for good.
  */
 public class DseHintsFileTest
 {
@@ -76,7 +74,7 @@ public class DseHintsFileTest
     }
 
     @Test
-    public void dseHintsFileIsNeitherLoadedNorTouchedInDse6Mode() throws IOException
+    public void dseHintsFileIsNeitherLoadedNorTouchedByTheCatalogInDse6Mode() throws IOException
     {
         assertDseFileUntouched(InternodeCompatibilityMode.DSE_6, DseVersion.DSE_6_8_65);
     }
@@ -88,7 +86,7 @@ public class DseHintsFileTest
     }
 
     @Test
-    public void dse6926HintsFileIsNeitherLoadedNorTouchedInDse6Mode() throws IOException
+    public void dse6926HintsFileIsNeitherLoadedNorTouchedByTheCatalogInDse6Mode() throws IOException
     {
         assertDseFileUntouched(InternodeCompatibilityMode.DSE_6, DseVersion.DSE_6_9_26);
     }
@@ -105,94 +103,19 @@ public class DseHintsFileTest
         assertDescriptorIsDsesOwn(DseVersion.DSE_6_9_26);
     }
 
+    /** The catalog load logs nothing about DSE files in either mode: in DSE_6 the dispatch start converts them. */
     @Test
-    public void dse6ModeWarnsOnceListingTheDseHintsFiles() throws IOException
+    public void catalogLoadIsSilentInBothModes() throws IOException
     {
-        File directory = new File(folder.newFolder());
-        Path dseFile = install(directory, DseVersion.DSE_6_8_65);
-        Path second = install(directory, DseVersion.DSE_6_9_26);
-
-        List<String> warnings = loadAndCollectWarnings(directory, InternodeCompatibilityMode.DSE_6, 0);
-        assertThat(warnings).hasSize(1);
-        assertThat(warnings.get(0)).startsWith("2 hints file(s) written by DataStax Enterprise 6")
-                                   .contains(dseFile.toString())
-                                   .contains(second.toString())
-                                   .contains("left in place unread")
-                                   .contains("rolled back to DSE")
-                                   .contains("run a repair");
-    }
-
-    @Test
-    public void dse6ModeNamesAtMostTheFirstHundredDseHintsFiles() throws IOException
-    {
-        File directory = new File(folder.newFolder());
-        List<String> names = new ArrayList<>();
-        for (int i = 0; i <= HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING; i++)
+        for (InternodeCompatibilityMode mode : new InternodeCompatibilityMode[]{ InternodeCompatibilityMode.NONE, InternodeCompatibilityMode.DSE_6 })
         {
-            // only the names matter: the catalog never opens these files
-            String name = new UUID(0, i) + "-1790335633208-v1.hints";
-            Files.createFile(directory.toPath().resolve(name));
-            names.add(name);
+            File directory = new File(folder.newFolder());
+            Path dseFile = install(directory, DseVersion.DSE_6_8_65);
+            Path second = install(directory, DseVersion.DSE_6_9_26);
+
+            assertThat(loadAndCollectEvents(directory, mode, 0)).as("log of the catalog load in " + mode).isEmpty();
+            assertThat(list(directory)).containsExactlyInAnyOrder(dseFile.getFileName().toString(), second.getFileName().toString());
         }
-        Collections.sort(names);
-
-        List<ILoggingEvent> events = loadAndCollectEvents(directory, InternodeCompatibilityMode.DSE_6, 0);
-        List<String> warnings = messages(events, Level.WARN);
-        assertThat(warnings).hasSize(1);
-        assertThat(warnings.get(0)).startsWith((HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING + 1) + " hints file(s) written by DataStax Enterprise 6")
-                                   .contains(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING - 1))
-                                   .doesNotContain(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING))
-                                   .contains(" and 1 more (all listed at DEBUG)");
-        List<String> debug = messages(events, Level.DEBUG).stream()
-                                                          .filter(m -> m.startsWith("Hints files written by DataStax Enterprise 6"))
-                                                          .collect(Collectors.toList());
-        assertThat(debug).hasSize(1);
-        assertThat(debug.get(0)).contains(names.get(0)).contains(names.get(HintsCatalog.MAX_DSE_HINTS_FILES_IN_WARNING));
-    }
-
-    @Test
-    public void aListingFailureIsLoggedAndNotFatal() throws IOException
-    {
-        // a regular file where the directory should be: listing it fails with an IOException
-        File notADirectory = new File(folder.newFile());
-        assertListingFailureLogged(notADirectory, HintsCatalog::dseHintsFiles);
-    }
-
-    @Test
-    public void aFailureWhileIteratingTheListingIsLoggedAndNotFatal() throws IOException
-    {
-        // Files.list reports an I/O error met while iterating the directory as an UncheckedIOException
-        File directory = new File(folder.newFolder());
-        assertListingFailureLogged(directory, dir -> { throw new UncheckedIOException(new IOException("read error")); });
-    }
-
-    private static void assertListingFailureLogged(File directory, HintsCatalog.DseHintsFileLister lister)
-    {
-        Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        try
-        {
-            assertThat(HintsCatalog.warnAboutDseHintsFiles(directory, lister)).isEqualTo(-1);
-            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
-                                     .containsExactly("Unable to look for hints files written by DataStax Enterprise 6 in " + directory);
-        }
-        finally
-        {
-            logger.detachAppender(appender);
-            appender.stop();
-        }
-    }
-
-    @Test
-    public void noneModeIsSilent() throws IOException
-    {
-        File directory = new File(folder.newFolder());
-        install(directory, DseVersion.DSE_6_8_65);
-        install(directory, DseVersion.DSE_6_9_26);
-
-        assertThat(loadAndCollectWarnings(directory, InternodeCompatibilityMode.NONE, 0)).isEmpty();
     }
 
     @Test
@@ -275,15 +198,13 @@ public class DseHintsFileTest
                      .collect(Collectors.toList());
     }
 
-    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged, DEBUG included. */
+    /** Loads the catalog in the given mode, asserts the number of stores it found, returns what it logged. */
     private static List<ILoggingEvent> loadAndCollectEvents(File directory, InternodeCompatibilityMode mode, int expectedStores)
     {
         Logger logger = (Logger) LoggerFactory.getLogger(HintsCatalog.class);
-        Level previousLevel = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
-        logger.setLevel(Level.DEBUG);
         InternodeCompatibilityMode previous = DatabaseDescriptor.getInternodeCompatibilityMode();
         try
         {
@@ -296,7 +217,6 @@ public class DseHintsFileTest
         finally
         {
             DatabaseDescriptor.setInternodeCompatibilityMode(previous);
-            logger.setLevel(previousLevel);
             logger.detachAppender(appender);
             appender.stop();
         }
