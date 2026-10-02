@@ -82,7 +82,8 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * another reason, a descriptor that is not DSE's, a write or delete error) deletes the partial new file and keeps the
  * DSE file and its companions whole: all or nothing per file, a cut last record included (the runbook drains DSE
  * before the switch). The node logs a WARN and starts, disk errors included; the file is tried again at the next
- * start. Only an error the stability inspector deems fatal (out of memory, an unrecoverable state) stops it.
+ * start. Only an error the stability inspector deems fatal (out of memory, an unrecoverable state, an exhaustion of
+ * file handles) stops it.
  */
 final class DseHintsConverter
 {
@@ -446,7 +447,8 @@ final class DseHintsConverter
             }
             else
             {
-                // defensive: past the hand-over only an Error (from the log lines) can get here
+                // a failure past the commit point outside the hand-over: closing the input after the INFO line, or an
+                // Error from the directory sync, the companion deletion, the endpoint lookup or the log lines
                 logger.warn("DSE 6 compatibility mode: converted the hints file {} written by DataStax Enterprise 6 for host {}{} and " +
                             "deleted it, then failed: {}", dseFile.getFileName(), descriptor.hostId,
                             converted == null ? " (no hint to write)" : " into " + converted.fileName(), reason(t));
@@ -484,7 +486,10 @@ final class DseHintsConverter
             JVMStabilityInspector.inspectThrowable(t);
     }
 
-    /** What {@link JVMStabilityInspector} takes for an exhaustion of file handles, which it deems fatal. */
+    /**
+     * What {@link JVMStabilityInspector} takes for an exhaustion of file handles, which it deems fatal: a copy of the
+     * check of its private defaultGlobalErrorHandler, to be kept in step with it.
+     */
     private static boolean isFileHandleExhaustion(Throwable t)
     {
         return (t instanceof FileNotFoundException || t instanceof FileSystemException || t instanceof SocketException)
@@ -519,8 +524,8 @@ final class DseHintsConverter
 
     /**
      * {@link #convertIfDse6(HintsCatalog)} for the dispatch start: a failure outside the conversion of a single file
-     * (which reports its own) is logged and does not stop the start, unless the stability inspector deems it fatal; an
-     * out of memory error, wherever it was raised, is inspected here, once.
+     * (which reports its own) is logged and does not stop the start, unless the stability inspector deems it fatal, a
+     * disk error excepted; an out of memory error, wherever it was raised, is inspected here, once.
      */
     static void convertAtDispatchStart(HintsCatalog catalog)
     {
@@ -551,7 +556,10 @@ final class DseHintsConverter
         }
     }
 
-    /** The address of a host for the log, never failing: a custom endpoint provider must not undo a conversion. */
+    /**
+     * The address of a host for the log, never failing on an exception or an assertion of the provider: a custom
+     * endpoint provider must not undo a conversion.
+     */
     private String endpointOf(UUID hostId)
     {
         try
@@ -582,8 +590,9 @@ final class DseHintsConverter
         {
             if (seen.contains(suppressed))
                 continue;
-            reason.append(", suppressed: ");
+            reason.append(", suppressed: [");
             appendReason(reason, suppressed, seen);
+            reason.append(']');
         }
         if (t.getCause() != null && !seen.contains(t.getCause()))
         {

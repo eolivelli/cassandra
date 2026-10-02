@@ -295,7 +295,9 @@ public class DseHintsConversionTest extends CQLTester
 
         assertThat(killer.wasKilled()).isTrue();
         assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
-        assertThat(warnings()).singleElement().asString().contains("unrecoverable").contains("suppressed: ").contains("disk error");
+        assertThat(warnings()).singleElement().asString()
+                              .contains("UnrecoverableIllegalStateException: unrecoverable, suppressed: [FSReadError in ")
+                              .contains(", caused by java.io.IOException: disk error]");
     }
 
     /** An exhaustion of file handles inside a disk error is fatal to the stability inspector: it is inspected alone. */
@@ -303,6 +305,7 @@ public class DseHintsConversionTest extends CQLTester
     public void fileHandleExhaustionInsideADiskErrorIsInspected() throws Throwable
     {
         Path dseFile = install(DseVersion.DSE_6_8_65);
+        List<String> before = list();
         Predicate<UUID> failing = id -> { throw new FSWriteError(new FileSystemException(dseFile.toString(), null, "Too many open files"), dseFile.toString()); };
         List<Throwable> handled = new ArrayList<>();
 
@@ -311,7 +314,15 @@ public class DseHintsConversionTest extends CQLTester
 
         assertThat(killer.wasKilled()).isTrue();
         assertThat(handled).isEmpty();
-        assertThat(dseFile).exists();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(warnings()).singleElement().asString().contains("Too many open files");
+
+        // control: the same disk error with an ordinary message is spared
+        Predicate<UUID> ordinary = id -> { throw new FSWriteError(new FileSystemException(dseFile.toString(), null, "Input/output error"), dseFile.toString()); };
+        KillerForTests control = withDiskFailurePolicy(Config.DiskFailurePolicy.best_effort, handled,
+                                                       () -> assertThat(converter(ordinary).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull());
+        assertThat(control.wasKilled()).isFalse();
+        assertThat(handled).isEmpty();
     }
 
     /** A disk error hidden as the cause of another failure is spared too. */
@@ -479,14 +490,50 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(messages(Level.INFO)).singleElement().asString().endsWith("expired); found it gone and its companion files");
     }
 
+    /** Same with nothing to convert: no new file, the WARN says so. */
+    @Test
+    public void aDseFileWithNothingToConvertGoneAtTheCommitPoint() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_9_26);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> false, id -> null, handedOver::add, HintsWriter::create, file -> {
+            Files.delete(file);
+            throw new NoSuchFileException(file.toString());
+        });
+
+        assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_9_26))).isNotNull();
+
+        assertThat(handedOver).isEmpty();
+        assertThat(list()).isEmpty();
+        assertThat(warnings()).singleElement().asString()
+                              .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax Enterprise 6 " +
+                                         "disappeared while it was converted; it had no hint to keep");
+        assertThat(messages(Level.INFO)).singleElement().asString()
+                                        .contains("0 hint(s) written to no file")
+                                        .endsWith("expired); found it gone and its companion files");
+    }
+
     /** A failing endpoint provider, used only for the log line, does not undo the conversion. */
     @Test
     public void aFailingEndpointLookupLeavesTheConversionStanding() throws Throwable
     {
+        assertEndpointFailureHarmless(new IllegalStateException("custom provider broke"));
+    }
+
+    @Test
+    public void anAssertingEndpointLookupLeavesTheConversionStanding() throws Throwable
+    {
+        assertEndpointFailureHarmless(new AssertionError("custom provider broke"));
+    }
+
+    private void assertEndpointFailureHarmless(Throwable failure) throws Throwable
+    {
         createFixtureSchema(DseVersion.DSE_6_9_26);
         Path dseFile = install(DseVersion.DSE_6_9_26);
-        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true,
-                                                            id -> { throw new IllegalStateException("custom provider broke"); }, handedOver::add);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> {
+            if (failure instanceof Error)
+                throw (Error) failure;
+            throw (RuntimeException) failure;
+        }, handedOver::add);
 
         assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_9_26))).isNotNull();
 
@@ -494,7 +541,7 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(handedOver).hasSize(1);
         assertThat(warnings()).isEmpty();
         assertThat(messages(Level.INFO)).singleElement().asString()
-                                        .contains("(address unknown: java.lang.IllegalStateException: custom provider broke)");
+                                        .contains("(address unknown: " + failure + ')');
     }
 
     /**
@@ -570,6 +617,7 @@ public class DseHintsConversionTest extends CQLTester
                 assertThatThrownBy(() -> DseHintsConverter.convertAtDispatchStart(() -> converter.convertAll(HintsCatalog::dseHintsFiles, now)))
                 .isSameAs(oom);
             });
+            // holds only because the recording handler replaces the default one, the only caller of the killer
             assertThat(killer.wasKilled()).isFalse();
         }
         finally
@@ -577,6 +625,9 @@ public class DseHintsConversionTest extends CQLTester
             JVMStabilityInspector.setGlobalErrorHandler(previousHandler);
         }
         assertThat(inspected).containsExactly(oom);
+        // one per conversion of the file: the direct call and the one through the dispatch start
+        assertThat(warnings()).hasSize(2).allSatisfy(w -> assertThat(w).contains("unable to convert the hints file")
+                                                                     .contains("java.lang.OutOfMemoryError: test"));
         assertThat(handled).as("disk failure handler calls").isEmpty();
         assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
         assertThat(handedOver).isEmpty();
