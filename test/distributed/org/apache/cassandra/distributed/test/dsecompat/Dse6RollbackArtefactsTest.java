@@ -77,8 +77,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     still pending at the rollback reach the peer only by a repair once every node runs the same product again
  *     (repair is refused while the cluster is mixed). They include the hints converted from DSE's own hints files at
  *     the first start of this software ({@code DseHintsConverter}), whose DSE files are gone by then: drain the hints
- *     before a rollback. Here they stay pending: the peer stays down, and
- *     the in-JVM instances never start the hints dispatch (no gossip, see {@link #startHintsDispatch});</li>
+ *     before a rollback. Here they stay pending: the peer stays down, and the in-JVM instances never start the hints
+ *     dispatch (no gossip, see {@link #startHintsDispatch});</li>
  * <li>metadata: {@code nodes/local} and {@code nodes/peers} byte-for-byte as before the upgrade: keep; the import
  *     marker {@code nodes/.imported-by-cc5-<host id>}: delete. A later upgrade of the node already imports again
  *     when DSE rewrote {@code nodes/local} or {@code nodes/peers} after the rollback (the marker records their size
