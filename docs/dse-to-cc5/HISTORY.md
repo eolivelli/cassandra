@@ -725,3 +725,18 @@ rate-limited WARN names a node that keeps not acknowledging (stage 7 `741f28f91c
 `34c99d5e9c`). On the 6.8.65 lab, hints written while a DSE node was down were delivered, acknowledged and deleted
 after it came back, and the rows are on that node. The umbrella PR #21 was retitled as the tracking PR.
 
+**Stage 9 wording (same day).** The NONE-mode refusal of a leftover DSE-only index no longer suggests a no-op-index
+workaround, which cannot work for Search indexes outside `DSE_6`; it states that the index must be dropped on DSE
+before the upgrade (owner decision; stage 9 `337a90ddaa`, umbrella `be25eaa967`). Work paused here at the owner's
+request; next is stage 11.
+
+## 2026-10-02 — Stage 11 part A: canary, cluster playbooks, M2, M3 and M5 on DSE 6.8.65
+
+**What happened.** After a host reboot (lab networks restarted by hand), the lab gained a canary client, a cluster-wide
+upgrade playbook with gates between nodes and a flag-drop playbook (lab `d7ea459`). On the mixed cluster, M2 (reads,
+writes and paging across the two products), M3 (LWT, counters, batches, views, hints) and M5 (rollback rehearsal after
+an hour under traffic, then re-upgrade) passed: 80 672 canary operations with no failure in the M5 run. The runs found
+one HCD 2.0 bug (read repair to a DSE replica, stage 7 fix in progress), that DSE cannot send its SAI multi-range
+reads to an upgraded node, that DSE strands its hints for upgraded nodes, and a topology-log churn on DSE. The runbook
+draft now has the per-node preflight, gates and flag-drop procedures.
+

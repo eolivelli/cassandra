@@ -808,6 +808,30 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   (`internode_compression: all`) as a unit-test fixture for `LegacyLZ4FramingTest`; DSE reading our LZ4 stream is
   already shown by the M1 runs on 6.8.65 and 6.9.26 (counts right with compression on). Stage 6 changed HCD 1.2's
   legacy LZ4 decoder (block hand-off, release after a fatal error) rather than restoring it unchanged.
+* **Stage 11 part A (2026-10-02, lab `5791e16..d7ea459`):** canary (`canary-*.yml`, QUORUM writes and reads through
+  every node of both products), `upgrade-cluster.yml` (preflight, serial per-node upgrade with gates, resumable;
+  deletes DSE hints stranded for the upgraded node after its switch, `-e lab_truncate_undeliverable_hints=false`
+  refuses instead), `drop-compat.yml` (refusal checks, NONE rolling restart, full repair, auth index rebuild; not run
+  yet), `m2-checks.yml`, `m3-checks.yml`, `m3-hints.yml`. Runbook §3a/3b/§4/§5 now carry the manual procedures.
+  **M2 passed** (269 checks: every writer/reader pair at ONE/ALL, QUORUM/QUORUM, ALL/ONE, statics, range, IN, GROUP BY,
+  token-range and filtering reads, paging switching product every page). **M3 passed** (LWT v1 from three coordinators:
+  162 applied, no lost update; counters; logged/unlogged/conditional batches; views 12/12; hints HCD→DSE delivered).
+  **M5 passed** (61 min clean under canary, rollback, re-upgrade through `upgrade-cluster.yml`; canary 80 672 writes
+  and reads, 0 failures). Found:
+  1. **Bug:** `BlockingPartitionRepair.maybeSendAdditionalWrites` throws `ArrayIndexOutOfBoundsException: Index -1`
+     when the speculative read-repair write targets a DSE replica (`msgVersionIdx(11) = 11 - minimum_version(12)`); a
+     QUORUM read coordinated by HCD 2.0 fails (canary, 1 read). Stage 7 fix in progress, with an audit of the pattern.
+  2. **DSE SAI queries:** DSE refuses to send its SAI verb `READS.MULTI_RANGE_READ` to an upgraded node (`Cannot write
+     message ... to legacy node`) and reopens that connection every 100 ms until the read times out, dropping the
+     other messages on it (DSE hints for node 3 follow). A DSE-coordinated SAI query at ALL always fails; at ONE and
+     QUORUM it works only while DSE can avoid upgraded replicas. Owner decision and collector question (Q38) pending.
+  3. **DSE hints for upgraded nodes are stranded** (~60 KB per switch per DSE node; `truncatehints` cannot remove
+     them while DSE holds them open): deleted after each switch, writes restored by the repair after the flag drop.
+  4. **Topology churn on DSE:** DSE logs `Node /<upgraded> state jump to NORMAL` and two `Updating topology` lines
+     every ~1.3 s (about 2 700 an hour per DSE node) while node 3's own gossip state is stable. To investigate (stage 8).
+  5. DSE SERIAL reads time out with 0 responses under heavy contention (nothing written); counted apart in M3.
+  M4 (whole cluster, flag drop) is next; it consumes the DSE lab, which is then rebuilt with `e2e.sh` and the DSE
+  6.8.65 tarball now kept in `ansible/artifacts/`.
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,
@@ -815,6 +839,9 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index> (<class>).
   DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster using them
   cannot be upgraded: the index must be dropped on DSE before the upgrade (the runbook's preflight and the DSE_6 startup
-  checks refuse it)`. In progress on stage 9.
+  checks refuse it)`. Delivered: stage 9 `337a90ddaa`, umbrella `be25eaa967`. Note: the message covers every
+  `com.datastax.bdp.*` index class while the `DSE_6` check covers the Search classes; no other DSE index class exists
+  (`CreateIndexStatement.DSE_INDEXES`). Minor leftover: the javadoc of `DseUpgradeGuards` (line ~218) says "the
+  runbook quotes it" before the runbook exists.
 * **Collector:** Q32 (6.9.26 commit log and hints) and Q33 (mixed-phase follow-up) are open; Q34 (M1 on 6.9.26,
   including the NodeSync question Q34.10) is ready.
