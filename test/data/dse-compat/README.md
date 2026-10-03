@@ -218,6 +218,50 @@ values a peer of this software receives at messaging version 11 (`DSE_GOSSIP_STA
 `NET_VERSION` 1536, `RELEASE_VERSION` 4.0.0.6926, the DSE-only port states). The names map to DSE's
 `ApplicationState` ordinals as listed in collection answer A14 Q14.01; `TOKENS` is printed hidden.
 
+## `paxos/dse-6.8.65/system-paxos.tsv`
+
+Paxos state DSE 6.8.65 left in `system.paxos`: the 118 rows tagged with DSE's messaging version 1024
+in `proposal_version` or `most_recent_commit_version` on the first node of the lab cluster (milestone
+M4), read on 2026-10-03 with `cqlsh` after the node was upgraded to this software and the mode
+dropped, before any fix touched them. One line per row, tab separated, blobs in hex without `0x`,
+`null` for a column DSE left null; `in_progress_read_ballot`, which DSE does not have, is null in every
+row and left out. The second node holds the same rows, except that the 9 empty commits carry their
+commit time as maximum timestamp where the first node has `Long.MIN_VALUE`; the third node holds only
+the 100 rows of `lab.lwt`.
+
+* 100 rows of `lab.lwt` (`id int PRIMARY KEY, v int`, id `a77c0571-b80b-11f1-acb3-9d12a1a4d70a`): the
+  data set loaded each id on 2026-09-24 with `INSERT … VALUES (<id>, 1) IF NOT EXISTS` then
+  `UPDATE … SET v = 2 WHERE id = <id> IF v = 1` (lab role `dataset`); each row holds the commit of the
+  second, `v = 2`, and no proposal (DSE nulls the proposal at commit but leaves `proposal_version`).
+* 18 rows of `bbtest.t` (the collection table above, id `9f201230-b811-11f1-acb3-9d12a1a4d70a`)
+  written by the lightweight transactions of milestone M3 on 2026-10-02, when the third node already
+  ran this software (`m3-checks.txt` next to the capture), and stored by the two DSE nodes with DSE's
+  version: 9
+  committed conditional batches (`UPDATE … IF` of row `u1` and `INSERT` of row `u3`, both with
+  `v = 'cas-<coordinator>'`), 6 coordinated by the DSE nodes, whose ballots end in 0 (in tenths of a
+  microsecond), 3 by the third node, whose ballots end in 2, this software's digit for a round at
+  `SERIAL`; and 9 rounds that changed nothing: an empty commit of a DSE coordinator, then the empty
+  proposal a serial read of the third node leaves (CASSANDRA-12126).
+
+DSE wrote every column with the TTL of the table's `gc_grace_seconds` (864000; when the rows were
+read, 88719 to 88720 seconds were left on the commits of `lab.lwt`, 779601 to 781322 on those of
+`bbtest.t`) and with the timestamp of its ballot; the file keeps neither, the tests write the rows
+back that way.
+
+The update bytes carry the maximum timestamp of the update after the table id: the layout of DSE's
+WRITES version DSE_68, which this software reads as `MessagingService.VERSION_DSE_68`, as in DSE's
+commit log. That DSE uses the WRITES version of its current messaging version for every DSE 6 release
+(OSS_30, without the timestamp, for 6.0 and 6.0.3; DSE_68 from 6.8.0 on, so also for the 1280 and
+1536 of 6.9) follows from DSE's version matrix (collection answer A13 Q13.02); only the 6.8.65 rows
+here show it, no row DSE 6.9 wrote has been captured yet.
+
+Extracted from `docs/dse-to-cc5/collect/answers/captures/m4-6865-paxos/system-paxos-blobs-all-nodes.txt`,
+the output of the three nodes as the lab's ad-hoc Ansible command printed it (no playbook): `cqlsh`
+on each node, `PAGING OFF; SELECT row_key, cf_id, in_progress_ballot,
+in_progress_read_ballot, proposal_ballot, proposal, proposal_version, most_recent_commit_at,
+most_recent_commit, most_recent_commit_version, writetime(most_recent_commit_at),
+ttl(most_recent_commit_at) FROM system.paxos;`, the first node's rows tagged 1024 kept.
+
 ## `schema/<version>/describe-schema.txt`
 
 The whole schema of the single-node 6.9.26 cluster of collection answer A27 (Q27.05) as cqlsh
