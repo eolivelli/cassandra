@@ -6,8 +6,8 @@ sha256 2451285aad7083f0fe78449982e68ed33a8634a0b41381dc0d3300e30291d832. Times a
 Copied here from the lab (`captures/m5-6865-paxos/`, not tracked there): this README, the Paxos experiments
 (`m5a-*`, `m5b-c-*`, `m5-mitigation-during-hold.txt`, `m5-after-rollback-risk-tests.txt`,
 `injected-ballots-ids-20-22.txt`), `system-paxos-{before,after}-rollback.txt`, `node3-paxos-sstables-during-hold.txt`,
-`rollback-node.txt` (the lab's `rollback-node.log`) and `after-rollback/{log-scan,lwt}-after-rollback.txt`. The other files named below stay in the
-lab.
+`rollback-node.txt` (the lab's `rollback-node.log`) and `after-rollback/{log-scan,lwt}-after-rollback.txt`. The
+other files named below stay in the lab.
 
 ## Reset (reset/)
 cc5 removed by hand on the three DSE VMs, `dse-uninstall.yml -e purge_data=true --limit dse`,

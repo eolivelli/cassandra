@@ -277,9 +277,11 @@ until it is drained.
    the time UUIDs (for example Python's `uuid.UUID(<ballot>).time`), never their text: the text of a time UUID does
    not sort by time. A row with neither column holds only a promise and is not open. HCD 2.0's serial reads and LWTs
    that did not apply leave empty proposals that are never committed, so most LWT partitions the node served in the
-   last `gc_grace_seconds` are listed; include them (skipping them was not tested). `cf_id` is the table
+   last `gc_grace_seconds` are listed; include them: one of them may be all that keeps a future quorum from replaying a proposal a minority accepted
+   earlier, which would make a never-acknowledged write appear after a serial read reported it absent. `cf_id` is the table
    (`system_schema.tables.id`) and `row_key` the serialized partition key: for a single-column key, the column type's
-   own encoding, usable as is (`WHERE id = blobAsInt(0x0000000a)`); for a composite key, each component as a 2-byte
+   own encoding, usable as is for native types (`WHERE id = blobAsInt(0x0000000a)`; frozen collections, tuples and
+   UDTs need a literal); for a composite key, each component as a 2-byte
    length, its bytes, then a 0x00 byte. Decoding composite keys by hand is error-prone; a helper that lists the open
    rounds and prints the reads is planned.
 6. For each listed partition, with every other replica of it up, read the partition at the table's serial
@@ -287,26 +289,25 @@ until it is drained.
    `CONSISTENCY SERIAL` (or `LOCAL_SERIAL`, through a node in this node's data center with every local replica up, for
    tables written at `LOCAL_SERIAL`; not tested, the lab has one data center), then `SELECT … WHERE <partition key> =
    …`, as a role with `SELECT` on the table. Retry on Unavailable, timeouts and `CasWriteUnknownResult` until the read
-   succeeds; do not start DSE before every read has succeeded. Keyspaces with a replication factor of 2 or less in
-   this node's data center need no read: every quorum includes the other replica, which holds both the accepted value
-   and the later commits.
+   succeeds; do not start DSE before every read has succeeded. No read is needed where every quorum used on the table
+   includes all the other replicas: a total replication factor of 2 for tables written at `SERIAL`, a local one of 2
+   for tables written at `LOCAL_SERIAL`. A replication factor of 1 cannot be protected: the node is the whole quorum,
+   so the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can replay over newer data.
 
-Then restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
-compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
-`*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
-`metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`);
-keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
+Then restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and compacts DSE's
+own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`, `*-2.crc32`,
+`*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`, `metadata/nodes/.imported-by-cc5-*`,
+`metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own
+hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
 DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
 do if the version was pinned (section 2). Batchlog entries of the run and LWT rounds that never reached a quorum are
-lost: drain first.
-Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest
-without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises, several data
-centers, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written into `system.paxos`).
-Keep
-`metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the node as
-soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its restored
-`cassandra.yaml` is the backup taken before those settings, if they were set later.
+lost: drain first. Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE
+reads the rest without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises,
+several data centers, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written into
+`system.paxos`). Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints
+it held for the node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back
+node: its restored `cassandra.yaml` is the backup taken before those settings, if they were set later.
 
 ## 5. After the last node: the flag drop
 
