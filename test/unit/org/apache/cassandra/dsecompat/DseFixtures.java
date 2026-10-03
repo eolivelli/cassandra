@@ -19,6 +19,7 @@ package org.apache.cassandra.dsecompat;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -29,12 +30,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
+import org.apache.cassandra.service.paxos.Ballot;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.vint.VIntCoding;
 
@@ -507,6 +511,254 @@ public final class DseFixtures
         }
         assertFalse("no application state in " + file, states.isEmpty());
         return states;
+    }
+
+    /** The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.8.65 lab cluster of {@link #paxosRows()}. */
+    public static final UUID PAXOS_LWT_TABLE_ID = UUID.fromString("a77c0571-b80b-11f1-acb3-9d12a1a4d70a");
+
+    /** The id of {@code bbtest.t} (the collection table) on the DSE 6.8.65 lab cluster of {@link #paxosRows()}. */
+    public static final UUID PAXOS_COLLECTION_TABLE_ID = UUID.fromString("9f201230-b811-11f1-acb3-9d12a1a4d70a");
+
+    /** The messaging version DSE 6.8.65 stores in {@code proposal_version} and {@code most_recent_commit_version}. */
+    public static final int PAXOS_DSE_6_8_65_VERSION = 1024;
+
+    /** A messaging version of 256 or more that is not one of DSE 6, for the tests of the refusal and of its remedy. */
+    public static final int PAXOS_UNKNOWN_DSE_VERSION = 2304;
+
+    /** The TTL DSE wrote the rows of {@link #paxosRows()} with: the gc_grace_seconds of their tables on the lab. */
+    public static final int PAXOS_DSE_TTL_SECONDS = 864000;
+
+    /**
+     * The CQL creating the two tables of {@link #paxosRows()} with their ids on the DSE lab cluster, keyspaces
+     * {@code lab} and {@code bbtest} with {@code SimpleStrategy} and the given replication factor.
+     */
+    public static List<String> paxosSchema(int replicationFactor)
+    {
+        String replication = " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': " + replicationFactor + '}';
+        return Arrays.asList("CREATE KEYSPACE lab" + replication,
+                             "CREATE TABLE lab.lwt (id int PRIMARY KEY, v int) WITH ID = " + PAXOS_LWT_TABLE_ID,
+                             "CREATE KEYSPACE bbtest" + replication,
+                             "CREATE TYPE bbtest.addr (street text, zip int)",
+                             "CREATE TABLE bbtest.t (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
+                             "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
+                             PAXOS_COLLECTION_TABLE_ID);
+    }
+
+    /** A CQL statement and its bound values. */
+    public static final class Statement
+    {
+        public final String cql;
+        public final Object[] values;
+
+        private Statement(String cql, Object... values)
+        {
+            this.cql = cql;
+            this.values = values;
+        }
+    }
+
+    /** A row of DSE 6.8.65's {@code system.paxos}; a null field is a column DSE left null. */
+    public static final class PaxosRow
+    {
+        public final ByteBuffer rowKey;
+        public final UUID cfId;
+        public final UUID inProgressBallot;
+        public final UUID proposalBallot;
+        public final ByteBuffer proposal;
+        public final Integer proposalVersion;
+        public final UUID mostRecentCommitAt;
+        public final ByteBuffer mostRecentCommit;
+        public final Integer mostRecentCommitVersion;
+
+        private PaxosRow(String[] f)
+        {
+            rowKey = ByteBuffer.wrap(hex(f[0]));
+            cfId = UUID.fromString(f[1]);
+            inProgressBallot = uuidOrNull(f[2]);
+            proposalBallot = uuidOrNull(f[3]);
+            proposal = blobOrNull(f[4]);
+            proposalVersion = "null".equals(f[5]) ? null : Integer.valueOf(f[5]);
+            mostRecentCommitAt = uuidOrNull(f[6]);
+            mostRecentCommit = blobOrNull(f[7]);
+            mostRecentCommitVersion = "null".equals(f[8]) ? null : Integer.valueOf(f[8]);
+        }
+
+        private PaxosRow(PaxosRow row, UUID inProgressBallot, UUID proposalBallot, ByteBuffer proposal, UUID mostRecentCommitAt,
+                         ByteBuffer mostRecentCommit)
+        {
+            rowKey = row.rowKey;
+            cfId = row.cfId;
+            this.inProgressBallot = inProgressBallot;
+            this.proposalBallot = proposalBallot;
+            this.proposal = proposal;
+            proposalVersion = row.proposalVersion;
+            this.mostRecentCommitAt = mostRecentCommitAt;
+            this.mostRecentCommit = mostRecentCommit;
+            mostRecentCommitVersion = row.mostRecentCommitVersion;
+        }
+
+        private static UUID uuidOrNull(String s)
+        {
+            return "null".equals(s) ? null : UUID.fromString(s);
+        }
+
+        private static ByteBuffer blobOrNull(String s)
+        {
+            return "null".equals(s) ? null : ByteBuffer.wrap(hex(s));
+        }
+
+        /**
+         * This row with its updates as DSE 6.0 serializes them (WRITES version OSS_30): without the maximum timestamp
+         * that follows the table id from DSE 6.8 on.
+         */
+        public PaxosRow withoutMaxTimestamp()
+        {
+            return new PaxosRow(this, inProgressBallot, proposalBallot, withoutMaxTimestamp(proposal), mostRecentCommitAt,
+                                withoutMaxTimestamp(mostRecentCommit));
+        }
+
+        private static ByteBuffer withoutMaxTimestamp(ByteBuffer update)
+        {
+            if (update == null)
+                return null;
+            byte[] bytes = new byte[update.remaining()];
+            update.duplicate().get(bytes);
+            byte[] stripped = new byte[bytes.length - 8];
+            System.arraycopy(bytes, 0, stripped, 0, 16);
+            System.arraycopy(bytes, 24, stripped, 16, bytes.length - 24);
+            return ByteBuffer.wrap(stripped);
+        }
+
+        /**
+         * This row with its ballots moved by {@code micros}, keeping their flag and their unique part: the update bytes do
+         * not depend on the ballots, and a test that runs the Paxos of this software over the row needs ballots within the
+         * gc_grace_seconds of the table, since older state is purged.
+         */
+        public PaxosRow withBallotsShiftedBy(long micros)
+        {
+            return new PaxosRow(this, shift(inProgressBallot, micros), shift(proposalBallot, micros), proposal,
+                                shift(mostRecentCommitAt, micros), mostRecentCommit);
+        }
+
+        private static UUID shift(UUID ballot, long micros)
+        {
+            if (ballot == null)
+                return null;
+            Ballot b = Ballot.fromUuid(ballot);
+            return Ballot.atUnixMicrosWithLsb(b.unixMicros() + micros, b.lsb(), b.flag()).asUUID();
+        }
+
+        /**
+         * For a committed conditional batch of {@code bbtest.t}, the value it wrote in {@code v} of the rows {@code u1} and
+         * {@code u3}: {@code cas-<coordinator>}.
+         */
+        public String casBatchValue()
+        {
+            assertEquals(PAXOS_COLLECTION_TABLE_ID, cfId);
+            byte[] bytes = new byte[mostRecentCommit.remaining()];
+            mostRecentCommit.duplicate().get(bytes);
+            Matcher m = Pattern.compile("cas-dse-node-[123]\\.lab").matcher(new String(bytes, StandardCharsets.ISO_8859_1));
+            assertTrue("no conditional batch in the commit of " + Hex.bytesToHex(bytes), m.find());
+            return m.group();
+        }
+
+        /** The partition key of the row in the user table, an {@code int} in both tables. */
+        public int key()
+        {
+            return rowKey.getInt(rowKey.position());
+        }
+
+        /**
+         * The statements writing this row to {@code system.paxos} as DSE wrote it, its versions replaced by
+         * {@code storedVersion}: each column with the timestamp of its ballot and the TTL {@link #PAXOS_DSE_TTL_SECONDS}.
+         * DSE nulls the proposal at commit but leaves its version, written with the commit.
+         */
+        public List<Statement> saveStatements(int storedVersion)
+        {
+            String update = "UPDATE system.paxos USING TIMESTAMP ? AND TTL ? SET ";
+            String where = " WHERE row_key = ? AND cf_id = ?";
+            long commitMicros = Ballot.fromUuid(mostRecentCommitAt).unixMicros();
+            List<Statement> statements = new ArrayList<>();
+            statements.add(new Statement(update + "most_recent_commit_at = ?, most_recent_commit = ?, most_recent_commit_version = ?" + where,
+                                         commitMicros, PAXOS_DSE_TTL_SECONDS, mostRecentCommitAt, mostRecentCommit, storedVersion, rowKey, cfId));
+            if (inProgressBallot != null)
+                statements.add(new Statement(update + "in_progress_ballot = ?" + where,
+                                             Ballot.fromUuid(inProgressBallot).unixMicros(), PAXOS_DSE_TTL_SECONDS, inProgressBallot, rowKey, cfId));
+            if (proposalBallot != null)
+                statements.add(new Statement(update + "proposal_ballot = ?, proposal = ?, proposal_version = ?" + where,
+                                             Ballot.fromUuid(proposalBallot).unixMicros(), PAXOS_DSE_TTL_SECONDS, proposalBallot, proposal,
+                                             storedVersion, rowKey, cfId));
+            else if (proposalVersion != null)
+                statements.add(new Statement(update + "proposal_version = ?" + where,
+                                             commitMicros, PAXOS_DSE_TTL_SECONDS, storedVersion, rowKey, cfId));
+            return statements;
+        }
+
+        /**
+         * The statement writing this row's committed update to {@code system.paxos} as a proposal DSE accepted but did not
+         * commit, at its commit ballot, with no commit: DSE nulls the proposal at commit, so the fixture has none.
+         */
+        public Statement saveCommitAsAcceptedProposal(int storedVersion)
+        {
+            return new Statement("UPDATE system.paxos USING TIMESTAMP ? AND TTL ? SET in_progress_ballot = ?, proposal_ballot = ?, " +
+                                 "proposal = ?, proposal_version = ? WHERE row_key = ? AND cf_id = ?",
+                                 Ballot.fromUuid(mostRecentCommitAt).unixMicros(), PAXOS_DSE_TTL_SECONDS, mostRecentCommitAt,
+                                 mostRecentCommitAt, mostRecentCommit, storedVersion, rowKey, cfId);
+        }
+    }
+
+    /**
+     * The runbook's remedy for a row of {@code system.paxos} this software cannot decode: delete that one row (never a
+     * range of {@code cf_id}) at a timestamp above every cell of it, so that the deletion covers the row whatever the
+     * clocks and shadows nothing the next rounds write.
+     */
+    public static Statement paxosRowDeletion(PaxosRow row, long... cellWritetimes)
+    {
+        long timestamp = Long.MIN_VALUE;
+        for (long writetime : cellWritetimes)
+            timestamp = Math.max(timestamp, writetime);
+        assertTrue("no live cell in the row to delete", timestamp > Long.MIN_VALUE);
+        return new Statement("DELETE FROM system.paxos USING TIMESTAMP ? WHERE row_key = ? AND cf_id = ?", timestamp + 1, row.rowKey, row.cfId);
+    }
+
+    /**
+     * The rows tagged with {@link #PAXOS_DSE_6_8_65_VERSION} in {@code system.paxos} of the first node of the DSE 6.8.65
+     * lab cluster after its upgrade to this software, as {@code cqlsh} printed them (README, {@code paxos/}): 100 of
+     * {@code lab.lwt} and 18 of {@code bbtest.t}.
+     */
+    public static List<PaxosRow> paxosRows() throws IOException
+    {
+        Path file = existing(ROOT.resolve("paxos").resolve(DseVersion.DSE_6_8_65.dir).resolve("system-paxos.tsv"));
+        List<String> lines = Files.readAllLines(file);
+        assertEquals("row_key\tcf_id\tin_progress_ballot\tproposal_ballot\tproposal\tproposal_version\t" +
+                     "most_recent_commit_at\tmost_recent_commit\tmost_recent_commit_version", lines.get(0));
+        List<PaxosRow> rows = new ArrayList<>();
+        for (String line : lines.subList(1, lines.size()))
+        {
+            String[] f = line.split("\t");
+            assertEquals("expected 9 columns in " + line, 9, f.length);
+            rows.add(new PaxosRow(f));
+        }
+        return rows;
+    }
+
+    /**
+     * {@link #paxosRows()} with their ballots moved together so that the latest is an hour old: the state DSE would have
+     * left on a node upgraded an hour after the last of those lightweight transactions.
+     */
+    public static List<PaxosRow> paxosRowsOfAnHourAgo() throws IOException
+    {
+        List<PaxosRow> rows = paxosRows();
+        long latest = Long.MIN_VALUE;
+        for (PaxosRow row : rows)
+            for (UUID ballot : Arrays.asList(row.inProgressBallot, row.proposalBallot, row.mostRecentCommitAt))
+                if (ballot != null)
+                    latest = Math.max(latest, Ballot.fromUuid(ballot).unixMicros());
+        long shift = FBUtilities.timestampMicros() - TimeUnit.HOURS.toMicros(1) - latest;
+        List<PaxosRow> shifted = new ArrayList<>(rows.size());
+        for (PaxosRow row : rows)
+            shifted.add(row.withBallotsShiftedBy(shift));
+        return shifted;
     }
 
     private static Path single(Path dir, String prefix, String suffix) throws IOException
