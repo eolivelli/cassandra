@@ -17,6 +17,9 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   only to clusters without TDE tables; check on a DSE node that no table uses the `Encryptor` compression class
   (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`).
 
+* **TDE support is a follow-up**, to be added once the TDE work on `main-5.0` is done; until then the preflight tool
+  blocks a node with TDE enabled.
+
 ## 1. Before the first node
 
 0. **Run the preflight inspection on every DSE node.** Unpack the HCD 2.0 tarball anywhere on the node (for example
@@ -35,7 +38,8 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
    and one tool build, with a report for every DSE node listed in any `nodes/peers`. Do not start the upgrade while
    any node or the aggregate reports a blocking finding; resolve each with the "What to do" line it prints (items 1 to
    5 below are what the tool checks). Read every warning, in particular lone UPDATE/TRUNCATE grants, proxy grants
-   (applications must stop using proxy login), pending hints, and the snitch and security classes to carry. Keep each
+   (applications must stop using proxy login), pending hints, and the snitch and security classes to carry. A table whose sstables lack a `TOC.txt` file is reported as a **warning only**: find out why (an
+   interrupted copy or restore) before upgrading that node. Keep each
    node's report: its "Settings to carry" and "SAI on-disk version to pin" are the input to §2 and §3b step 3.
 1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. Run `UNRESTRICT` for every
    restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants

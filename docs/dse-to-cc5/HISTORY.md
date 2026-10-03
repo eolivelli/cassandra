@@ -782,3 +782,8 @@ other than 6.8/6.9), warns on the rest, prints the SAI version to pin and the se
 reports of a whole cluster. On the 6.8.65 lab both DSE nodes and the aggregate report READY, and a doctored copy of a
 node's files is blocked. The runbook preflight now starts with it (umbrella `8545e7931e`).
 
+**Owner decisions 3m and 3n (same day).** The preflight tool's policies are confirmed (proxy and `search/` grants warn;
+scheme permissions and TDE block; only 5.x peers count as upgraded; a missing TOC only warns), TDE support stays a
+follow-up, and the lab refuses hints dropped for a dropped table. M4 approved; the collector's 6.9.26 runs (Q39) start
+on Monday 2026-10-05.
+

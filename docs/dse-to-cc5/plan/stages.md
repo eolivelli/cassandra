@@ -450,10 +450,7 @@ items, prints the upgrade path, writes `--json` reports; `--aggregate` checks cl
 `--nodetool`. Tests: DsePreflightTest 70, DsePreflightToolTest 2, ClusterAggregateTest 9, DseNodesFilesTest 6,
 CassandraAuthorizerDseNamesTest 3 (new fixtures from lab node 2: sstables, nodes files, configuration). Lab 6.8.65
 (2026-10-03): READY on both live DSE nodes, aggregate READY; a copy of node 1's files with `solr.data`, a `big` sstable
-and LDAP blocks with exit 1. Choices pending owner confirmation: proxy (`PROXY.LOGIN/EXECUTE`) and `search/…` grants
-warn (DSE grants proxy rights to every role's creator); `authentication_options.scheme_permissions: true` blocks; TDE
-enabled in DSE's `cassandra.yaml` blocks; a peer counts as upgraded only on this build's major release; a missing
-`TOC.txt` warns. Pending: the 6.9.26 run (collector), a lab fan-out playbook, a collector question on DSE transaction
+and LDAP blocks with exit 1. Policies confirmed by the owner: decision 3m. Pending: the 6.9.26 run (collector), a lab fan-out playbook, a collector question on DSE transaction
 log names and operation types.
 
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
@@ -603,6 +600,22 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    hints, 0 dropped. Lab playbooks: `upgrade-cluster.yml` keeps DSE hints files and checks their conversion (refuses
    hints dropped for a host not in the ring or an unknown table unless `-e lab_accept_dropped_hints=true`);
    `rollback-node.yml` drains hints first and refuses unsafe states.
+3m. (2026-10-03) **Preflight tool policies** (stage 12b, confirmed by the owner):
+   * proxy grants (`PROXY.LOGIN`, `PROXY.EXECUTE`) and `search/…` grants **warn**, they do not block: DSE grants proxy
+     rights to the creator of every role automatically, so blocking would block every cluster;
+   * `authentication_options.scheme_permissions: true` in `dse.yaml` **blocks**: HCD 2.0 ignores scheme grants, so a
+     role DSE keeps out could log in (same reasoning as 3b);
+   * transparent data encryption enabled in DSE's `cassandra.yaml` **blocks** (decision 3i); TDE support is a follow-up
+     once the TDE work on `main-5.0` is done;
+   * a peer counts as already upgraded only when it runs this build's major release (5.x); any other non-DSE release
+     blocks (`PEER_RELEASE`);
+   * **a table data directory whose sstables lack a `TOC.txt` file is only a warning, not a blocking finding**: the
+     tool reads the components it needs without the TOC and never writes one; the operator should check why the TOC
+     is missing (an interrupted copy or restore) before upgrading that node.
+3n. (2026-10-03) **Lab policy:** `upgrade-cluster.yml` refuses to continue when the converted DSE hints of a node
+   include hints dropped for an unknown (dropped) table or for a host not in the ring (`-e lab_accept_dropped_hints=true`
+   overrides); expired hints are accepted. In production the same hints are lost writes that a repair of the affected
+   tables restores (runbook §3b step 4).
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
