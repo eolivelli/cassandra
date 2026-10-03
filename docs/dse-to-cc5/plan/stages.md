@@ -383,15 +383,21 @@ Content:
     turn (the table is local): read `writetime` of its `in_progress_ballot`, `in_progress_read_ballot`,
     `proposal_ballot`, `proposal_version` and `most_recent_commit_at`, then `DELETE FROM system.paxos
     USING TIMESTAMP <largest + 1> WHERE row_key = <key> AND cf_id = <table id>`, one row per
-    statement, never a range of `cf_id` (a range tombstone fails the flush of `system.paxos`); then a
-    Paxos-only repair of the table (`nodetool repair --paxos-only <keyspace> <table>`). Without the
+    statement, never a range of `cf_id` (a range deletion is not supported and not tested); then,
+    after the flag drop, a Paxos-only repair of the table (`nodetool repair --paxos-only <keyspace>
+    <table>`); in `DSE_6` repair is refused and the next serial read or CAS of the partition completes
+    the round (runbook section 6). Without the
     same fix a deleted row failed the next flush of `system.paxos` (a `NullPointerException` in
     `PaxosKeyState`), which stopped a node at its next start on the lab.
   - Every failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`
     (a double close in `PaxosState.maybeLoad`, not specific to DSE rows).
 
-  Open: what DSE reads after a rollback from the rows this software wrote (version 12 in `HCD_1`,
-  which DSE maps to OSS_40, A19 Q19.03), to be checked at M5.
+  Open, to check at M5: the rollback restores `system` from the pre-upgrade snapshot, so the
+  rolled-back replica forgets the Paxos promises and accepted proposals it made while it ran this
+  software. Does that break an LWT accepted by a quorum that included it and not yet committed, and
+  is a serial read of the affected partitions before the rollback enough? If some `system.paxos` rows
+  written by this software (version 12 in `HCD_1`, which DSE maps to OSS_40, A19 Q19.03) survive the
+  restore, can DSE read them?
 
 Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
 in-JVM `DsePaxosStateTest` for the Paxos state.
