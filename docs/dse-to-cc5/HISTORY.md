@@ -841,9 +841,10 @@ and LWTs would not be linearizable against DSE. `NONE` is unchanged. Stage 9 `50
 The preflight tool gets a mode that automates runbook section 4 steps 5–6 on the stopped node: it lists the open Paxos
 rounds of the data directories and of the `pre-cc5` snapshot, each sstable on its own (time-UUID timestamps, empty
 proposals flagged, DSE or HCD 2.0 named as writer), decodes the partition keys into CQL literals checked by round
-trip, applies the replication-factor rules and writes separate SERIAL and LOCAL_SERIAL cqlsh files. It reads only at
-the table's serial consistency: it decides alone where both levels are the same quorum, otherwise it asks for
-`--serial-consistency`. It refuses a layout that looks already restored unless told where HCD 2.0's sstables went
-(`--paxos-dir`) or that `system` was not restored (`--not-restored`). Stage 12b `2a6516f5b4` (19 new tests, one of
-them on the M5 lab sstables), umbrella `51d504d9c7`. No sstable of `system.paxos` written by DSE is among the test
-data yet; the collector's Q39.08 capture should provide one.
+trip, applies the replication-factor rules and writes separate SERIAL and LOCAL_SERIAL cqlsh files. It lists each read
+only at the table's serial consistency: it decides alone where both levels are the same quorum, otherwise it asks for
+`--serial-consistency`. It flags (exit 1) a layout that looks already restored until told where HCD 2.0's sstables
+went (`--paxos-dir`) or that `system` was not restored (`--not-restored`). Stage 12b `2a6516f5b4` (19 new tests, one
+of them on the M5 lab sstables), umbrella `51d504d9c7`, which the runbook now requires. Not yet run on the lab, and no
+sstable of `system.paxos` written by DSE is among the test data yet; the collector's Q39.08 capture should provide
+one.

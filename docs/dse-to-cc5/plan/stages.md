@@ -396,23 +396,21 @@ Content:
     (a double close in `PaxosState.maybeLoad`, not specific to DSE rows).
 
   Checked at M5 (lab 6.8.65, 2026-10-03, umbrella `6c0d06ea72`, lab `c4d7311`; capture
-  `collect/answers/captures/m5-6865-paxos/`): the rollback's restore replaces `system.paxos`
-  completely (no version-12 row survives; DSE logs no error). It costs LWT safety, shown with Paxos
-  states written directly into `system.paxos` (controls in the capture show both products complete
-  such rows like real ones): a value accepted by a quorum that included the rolled-back node, not
-  committed, was lost; a proposal accepted before the upgrade by that node but never by a quorum (so
-  in the snapshot) came back after the rollback and overwrote a newer committed value, through a
-  quorum of that node and a replica that had missed the later commits. A SERIAL read of those
-  partitions through a DSE node, after HCD 2.0 stopped and before DSE started, prevented both;
-  runbook section 4 steps 5–6. The lab held after the restore and read HCD 2.0's sstables from the
-  quarantine directory and the snapshot's from the restored copy; with HCD 2.0 stopped the order does
-  not matter. Lost promises were not tested: a round lasts at most the CAS contention and write
-  timeouts, and the node is down for minutes. Helper delivered: `dsepreflight --paxos-rollback` (stage 12b
-  `2a6516f5b4`, umbrella `51d504d9c7`). Open: whether this software's in-memory Paxos cache hides a `DELETE
-  FROM system.paxos` (runbook section 6) for a partition already loaded; an HCD 2.0 coordinator for
-  the reads; several data centers (`LOCAL_SERIAL`); M5 again on DSE 6.9.26 (stage 11 gate) with the
-  6.9 Paxos capture (Q39.08). A total replication factor of 1, or a local one of 1 for tables written
-  at `LOCAL_SERIAL`, cannot be protected: the rolled-back node is the whole quorum.
+  `collect/answers/captures/m5-6865-paxos/`): the rollback's restore replaces `system.paxos` completely (no version-12
+  row survives; DSE logs no error). It costs LWT safety, shown with Paxos states written directly into `system.paxos`
+  (controls in the capture show both products complete such rows like real ones): a value accepted by a quorum that
+  included the rolled-back node, not committed, was lost; a proposal accepted before the upgrade by that node but
+  never by a quorum (so in the snapshot) came back after the rollback and overwrote a newer committed value, through a
+  quorum of that node and a replica that had missed the later commits. A SERIAL read of those partitions through a DSE
+  node, after HCD 2.0 stopped and before DSE started, prevented both; runbook section 4 steps 5–6. The lab held after
+  the restore and read HCD 2.0's sstables from the quarantine directory and the snapshot's from the restored copy;
+  with HCD 2.0 stopped the order does not matter. Lost promises were not tested: a round lasts at most the CAS
+  contention and write timeouts, and the node is down for minutes. Helper delivered: `dsepreflight --paxos-rollback`
+  (stage 12b `2a6516f5b4`, umbrella `51d504d9c7`), not yet run on the lab. Open: a lab run of the helper; whether this
+  software's in-memory Paxos cache hides a `DELETE FROM system.paxos` (runbook section 6) for a partition already
+  loaded; an HCD 2.0 coordinator for the reads; several data centers (`LOCAL_SERIAL`); M5 again on DSE 6.9.26 (stage
+  11 gate) with the 6.9 Paxos capture (Q39.08). A total replication factor of 1, or a local one of 1 for tables
+  written at `LOCAL_SERIAL`, cannot be protected: the rolled-back node is the whole quorum.
 
 Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
 in-JVM `DsePaxosStateTest` for the Paxos state.
@@ -504,6 +502,11 @@ CassandraAuthorizerDseNamesTest 3 (new fixtures from lab node 2: sstables, nodes
 (2026-10-03): READY on both live DSE nodes, aggregate READY; a copy of node 1's files with `solr.data`, a `big` sstable
 and LDAP blocks with exit 1. Policies confirmed by the owner: decision 3m. Pending: the 6.9.26 run (collector), a lab fan-out playbook, a collector question on DSE transaction
 log names and operation types.
+
+*Follow-up delivered* (`2a6516f5b4`, umbrella `51d504d9c7`, 2026-10-04): `--paxos-rollback`, the rollback mode of
+runbook section 4 steps 5–6 (open Paxos rounds of the data directories and the `pre-cc5` snapshot, decoded keys,
+replication-factor rules, SERIAL and LOCAL_SERIAL cqlsh files). Tests: PaxosRollbackTest 19 (one on the M5 lab
+sstables). Pending: a lab run; a `system.paxos` sstable written by DSE (Q39.08).
 
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 

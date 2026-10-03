@@ -22,9 +22,11 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 
 ## 1. Before the first node
 
-**Build requirement.** The HCD 2.0 build must read the Paxos state DSE leaves in `system.paxos`: build
-`dse-to-cc5-integration` at `1c3056b3ae` or later. With an older build, LWTs fail on partitions that took an LWT while
-any of their replicas ran DSE, within `gc_grace_seconds` (found at lab M4, 2026-10-03).
+**Build requirement.** Build `dse-to-cc5-integration` at `51d504d9c7` or later. From `1c3056b3ae` on, HCD 2.0 reads
+the Paxos state DSE leaves in `system.paxos` (with an older build, LWTs fail on partitions that took an LWT while any
+of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `51d504d9c7` adds
+`dsepreflight --paxos-rollback`, which a rollback needs (section 4, step 5). On a node installed from an older build,
+take the tool from a tarball of `51d504d9c7` or later: it only reads files.
 
 0. **Run the preflight inspection on every DSE node.** Unpack the HCD 2.0 tarball anywhere on the node (for example
    `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack one and set `JAVA_HOME` for the
@@ -270,40 +272,72 @@ node but never by a quorum can come back and overwrite a newer committed value, 
 a replica that missed the later commits. A serial read through another node completes or supersedes such a round. A
 serial read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node
 until it is drained.
-5. With HCD 2.0 stopped after a successful drain and DSE not yet started, run from HCD 2.0's tarball
-   `tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json` (add DSE's
-   layout options if DSE's `cassandra.yaml` is not in `/etc/dse/cassandra`). It reads, each sstable on its own, the
-   `system.paxos` sstables of the data directories and of the `pre-cc5-<timestamp>` snapshot (`--snapshot <tag>` if
-   there are several), and lists the partitions with an open round: `proposal_ballot` set and newer than
-   `most_recent_commit_at` (compared by time-UUID timestamp), empty proposals included. HCD 2.0's serial reads and
-   LWTs that did not apply leave empty proposals that are never committed, so most LWT partitions the node served in
-   the last `gc_grace_seconds` are listed; they are read too: one of them may be all that keeps a future quorum from
-   replaying a proposal a minority accepted earlier, which would make a never-acknowledged write appear after a serial
-   read reported it absent. If `system` was already restored, pass `--paxos-dir <quarantine>/system/paxos-<id>` with
-   the directory HCD 2.0's sstables were moved to. If the tool says `system` looks restored but it was not (HCD 2.0
-   wrote no `system.paxos` sstable on this node), pass `--not-restored`. Where a keyspace has replicas outside this
-   node's data center, the tool lists no read for it until you pass `--serial-consistency <keyspace>=SERIAL` or
-   `=LOCAL_SERIAL`, the level the application uses (`*=` for all other keyspaces): never read at the other level, a
-   serial read at the wrong level can itself replay an old proposal over a newer committed value. Exit 0: go to step 6
-   with the files it wrote. Exit 1: read the report; it lists rounds that cannot be protected, partitions to decide or
-   to read by hand, and problems; resolve them before DSE starts.
-6. Run `/tmp/paxos-reads.cql` (the SERIAL reads) through another node, a DSE node while one exists (the lab validated
-   a DSE coordinator only), and `/tmp/paxos-reads-local-serial.cql` (the LOCAL_SERIAL reads; not tested, the lab
-   has one data center) through another node of this node's data center: `cqlsh <node> -f <file>`, as a role with
-   `SELECT` on the tables, with every other replica up. Run each file again until no statement fails (Unavailable,
-   timeouts, `CasWriteUnknownResult`); do not start DSE before every read has succeeded. A file starting with `--
-   INCOMPLETE:` leaves partitions out (see the report); a `-- CHECK` line marks a read whose replication rules could
-   not be applied. The tool applies these rules: no read is needed where every quorum used on the table includes all
-   the other replicas (a total replication factor of 2 for tables written at `SERIAL`, a local one of 2 for tables
-   written at `LOCAL_SERIAL`); a total replication factor of 1, or a local one of 1 for tables written at
-   `LOCAL_SERIAL`, cannot be protected: the node is the whole quorum, so the Paxos state of its upgrade is lost at the
-   rollback and an open snapshot proposal can replay over newer data.
+5. With HCD 2.0 stopped after a successful drain and DSE not yet started, as root or as the DSE user, run the
+   preflight tool of a tarball of `51d504d9c7` or later (section 1) in its rollback mode:
+   ```
+   JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
+   ```
+   It finds DSE's files as in section 1 item 0 (package under `/etc/dse`, tarball under `DSE_HOME`, `/opt/dse` or
+   `/usr/share/dse`); otherwise pass `--conf-dir`, `--cassandra-yaml`, `--dse-home`, `--dse-yaml`, `--rackdc`,
+   `--data-dir` or `--metadata-dir` (`--commitlog-dir`, `--hints-dir` and the `--nodetool` options are refused in this
+   mode). It reads, each sstable on its own, the `system.paxos` sstables of the data directories and of the
+   `pre-cc5-<timestamp>` snapshot (`--snapshot <tag>` if there are several), and lists the partitions with an open
+   round: `proposal_ballot` set, and `most_recent_commit_at` absent or older (compared by time-UUID timestamp), empty
+   proposals included. HCD 2.0's serial reads and LWTs that did not apply leave empty proposals that are never
+   committed, so most LWT partitions the node served in the last `gc_grace_seconds` are listed; they are read too: one
+   of them may be all that keeps a future quorum from replaying a proposal a minority accepted earlier, which would
+   make a never-acknowledged write appear after a serial read reported it absent. The tool is tested on the M5 lab
+   sstables; it has not yet been run on the lab.
+   Exit 2 is a usage error, no snapshot or several snapshots without `--snapshot`, no readable schema, or an
+   inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the report, then run the tool again with
+   the options it names, until only entries that need a decision are left; each run rewrites both files, so step 6
+   uses the files of the last run:
+   * a keyspace with replicas outside this node's data center gets no read until you pass `--serial-consistency
+     <keyspace>=SERIAL` or `--serial-consistency <keyspace>=LOCAL_SERIAL` (`*=<level>` for every keyspace not named),
+     the level the application uses; never read at the other level: a serial read at the wrong level can itself replay
+     an old proposal over a newer committed value;
+   * * an unknown data center: pass `--dc <name>`; a keyspace with no replica in this node's data center (or none at
+     all) although the node holds its Paxos state means the replication or the data center is wrong: check them;
+   * * `system` looks restored: if the restore below already ran (out of order), pass `--paxos-dir` once per directory
+     HCD 2.0's `system/paxos-<id>` was moved to, and make sure the snapshot is still at `<data
+     dir>/system/paxos-<id>/snapshots/pre-cc5-<timestamp>` (the tool looks for it only there); if it did not (HCD 2.0
+     wrote no `system.paxos` sstable on this node), pass `--not-restored`. `system` looks partly restored: a restore
+     in progress or interrupted (finish it and pass `--paxos-dir`), or snapshot sstables HCD 2.0 dropped as fully
+     expired without writing any (pass `--not-restored`);
+   * a round that cannot be protected (replication factor 1, below) keeps exit 1: accept that its Paxos state is lost
+     at the rollback, or do not roll back;
+   * a read marked to check (`-- CHECK` in the file): the tool could not apply the replication rules (step 6); apply
+     them by hand and keep or drop the read;
+   * an sstable the tool cannot read, or a partition to handle by hand (the report says why; a table in no schema was
+     dropped and needs no read): use HCD 2.0's `tools/bin/sstabledump` on that sstable. A row is open when
+     `proposal_ballot` is set (not deleted) and `most_recent_commit_at` is absent or older, comparing the 60-bit
+     timestamps of the time UUIDs (for example Python's `uuid.UUID(<ballot>).time`), never their text; a row with
+     neither holds only a promise. `cf_id` is the table (`system_schema.tables.id`) and `row_key` the serialized
+     partition key: for a single-column key, the column type's own encoding, usable as is for native types (`WHERE id
+     = blobAsInt(0x0000000a)`; frozen collections, tuples and UDTs need a literal); for a composite key, each
+     component as a 2-byte length, its bytes, then a 0x00 byte. Put the reads found this way in a separate file per
+     serial consistency, chosen as in the first bullet and filtered by the replication rules of step 6, and run them
+     in step 6 with the tool's files (each run of the tool rewrites its own files).
+6. Run `/tmp/paxos-reads.cql` (the SERIAL reads) through another node, and `/tmp/paxos-reads-local-serial.cql` (the
+   LOCAL_SERIAL reads; not tested, the lab has one data center) through another node of this node's data center, in
+   both cases a DSE node while one exists (the lab validated a DSE coordinator only): `cqlsh <node> -f <file>`, as a
+   role with `SELECT` on the tables, with every other replica up. `cqlsh -f` goes on after a failed statement: check
+   its output for errors (Unavailable, timeouts, `CasWriteUnknownResult`) and run the failed reads again until every
+   read has succeeded; do not start DSE before. A file starting with `-- INCOMPLETE:` (partitions left out, reads to
+   check or problems; see the report) or `-- NOTE:` (nothing left out here; the other file or the report needs
+   attention) belongs to a run that exited 1: handle the report as in step 5. The replication rules the tool applies:
+   no read is needed where every quorum used on the table includes all the other replicas (a total replication factor
+   of 2 for tables written at `SERIAL`, a local one of 2 for tables written at `LOCAL_SERIAL`); a total replication
+   factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be protected: the node is the whole
+   quorum, so the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can replay over
+   newer data.
 
-Then restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and compacts DSE's
-own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`, `*-2.crc32`,
-`*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`, `metadata/nodes/.imported-by-cc5-*`,
-`metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own
-hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
+Then move HCD 2.0's `system` and `system_schema` directories aside (keep them until DSE runs) and restore them from
+the `pre-cc5-<timestamp>` snapshot, keeping the snapshot in the restored table directories (HCD 2.0 writes and
+compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
+`*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
+`metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`);
+keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
 DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
 do if the version was pinned (section 2). Batchlog entries of the run and LWT rounds that never reached a quorum are
