@@ -254,18 +254,56 @@ public class Dse6UpgradeGuardsTest
     {
         dse6();
         Paxos.setPaxosVariant(Config.PaxosVariant.v1);
-        // the two v1 variants are both accepted in DSE_6 at startup, and so at run time: DSE speaks v1 either way
+        // DSE_6 accepts exactly v1 at startup, and so at run time: setting it again is not a change of the variant
+        StorageProxy.instance.setPaxosVariant("v1");
+        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+        int refused = 0;
+        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+        {
+            if (variant == Config.PaxosVariant.v1)
+                continue;
+            assertRefused("changing paxos_variant to " + variant, () -> StorageProxy.instance.setPaxosVariant(variant.name()));
+            assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+            assertThat(DseCompatRefusals.count("changing paxos_variant to " + variant)).isEqualTo(1);
+            refused++;
+        }
+        // v1_without_linearizable_reads_or_rejected_writes and the three v2 variants
+        assertThat(DseCompatRefusals.total()).isEqualTo(refused).isEqualTo(4);
+
+        // without the mode and without DSE peers, every variant is accepted
+        none();
+        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+        {
+            StorageProxy.instance.setPaxosVariant(variant.name());
+            assertThat(Paxos.getPaxosVariant()).isEqualTo(variant);
+        }
+        assertThat(DseCompatRefusals.total()).isEqualTo(4);
+    }
+
+    @Test
+    public void paxosVariantChangeWithoutTheModeButWithADsePeerRefusesOnlyV2()
+    {
+        none();
+        Paxos.setPaxosVariant(Config.PaxosVariant.v1);
+        MessagingService.instance().versions.set(dsePeer, 1536);
+        assertThat(DseUpgradeGuards.upgradeInProgress()).isTrue();
+        // as before the DSE_6 mode required exactly v1: both v1 variants are accepted
         StorageProxy.instance.setPaxosVariant("v1_without_linearizable_reads_or_rejected_writes");
         assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes);
         StorageProxy.instance.setPaxosVariant("v1");
         assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-        assertRefused("changing paxos_variant to v2", () -> StorageProxy.instance.setPaxosVariant("v2"));
-        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-
-        none();
-        StorageProxy.instance.setPaxosVariant("v2");
-        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
-        assertThat(DseCompatRefusals.total()).isEqualTo(1);
+        for (Config.PaxosVariant variant : new Config.PaxosVariant[]{ Config.PaxosVariant.v2,
+                                                                      Config.PaxosVariant.v2_without_linearizable_reads,
+                                                                      Config.PaxosVariant.v2_without_linearizable_reads_or_rejected_writes })
+        {
+            assertThatThrownBy(() -> StorageProxy.instance.setPaxosVariant(variant.name()))
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageStartingWith("changing paxos_variant to " + variant + " " + REFUSED)
+            .hasMessageEndingWith(NONE_REMEDY);
+            assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+            assertThat(DseCompatRefusals.count("changing paxos_variant to " + variant)).isEqualTo(1);
+        }
+        assertThat(DseCompatRefusals.total()).isEqualTo(3);
     }
 
     @Test

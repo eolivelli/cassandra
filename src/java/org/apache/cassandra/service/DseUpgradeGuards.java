@@ -48,9 +48,10 @@ import org.apache.cassandra.utils.FBUtilities;
  * While the upgrade is in progress, the cluster topology and the on-disk formats must not change: bootstrap,
  * replace, decommission, removenode (also forced), assassinate, move, rebuild, repair, upgradesstables,
  * recompress_sstables, refresh, sstable import and resetlocalschema are refused, and so is a change of
- * {@code paxos_variant} to a variant DSE does not speak. The schema is frozen too: DDL is refused in {@code DSE_6}
- * mode unless {@code -Dcassandra.internode_compatibility_mode.allow_ddl=true} (DDL run on a DSE node never reaches
- * this software, A15; DDL run here would not be understood by DSE); a statement that would change nothing runs.
+ * {@code paxos_variant} to anything but {@code v1} in {@code DSE_6} mode (to a v2 variant in {@code NONE} mode).
+ * The schema is frozen too: DDL is refused in {@code DSE_6} mode unless
+ * {@code -Dcassandra.internode_compatibility_mode.allow_ddl=true} (DDL run on a DSE node never reaches this
+ * software, A15; DDL run here would not be understood by DSE); a statement that would change nothing runs.
  * Every refusal is counted in
  * {@link DseCompatRefusals} and shown by {@code nodetool compatstatus}; a status line with the DSE peers and the
  * counters is logged every {@link #STATUS_LOG_INTERVAL_MINUTES} minutes, together with a new check of the DSE access

@@ -43,6 +43,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -189,12 +190,16 @@ public class DsePreflightTest
         assertThat(report.upgradePath.saiVersion).isEqualTo("aa");
         assertThat(report.upgradePath.dseRelease).isEqualTo("DSE 6.8.65 (release 4.0.0.6865, installation 6.8.65-4a7b9eb)");
         assertThat(report.upgradePath.settings).containsEntry("internode_compatibility_mode", "DSE_6")
+                                               // the only variant the DSE_6 mode accepts
+                                               .containsEntry("paxos_variant", "v1")
                                                .containsEntry("jvm-server.options", "-Dcassandra.sai.latest.version=aa")
                                                .containsEntry("cluster_name", "dse-lab")
                                                .containsEntry("authenticator", "PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator)")
                                                .containsEntry("role_manager", "CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager)")
                                                .containsEntry("authorizer", "CassandraAuthorizer (was com.datastax.bdp.cassandra.auth.DseAuthorizer)")
                                                .containsEntry("internode_compression", "all");
+        // the printed variant is the one the DSE_6 mode accepts
+        assertThat(DatabaseDescriptor.isDse6PaxosVariant(Config.PaxosVariant.valueOf(report.upgradePath.settings.get("paxos_variant")))).isTrue();
         assertThat(report.upgradePath.runbookSteps).anyMatch(s -> s.contains("-Dcassandra.sai.latest.version=aa"))
                                                    .anyMatch(s -> s.startsWith("Section 1, item 2 (materialized views): 1 view(s), none to drop"));
         // DSE core's own keyspaces, solr_admin and dse_leases included, are no trace of a forbidden feature
