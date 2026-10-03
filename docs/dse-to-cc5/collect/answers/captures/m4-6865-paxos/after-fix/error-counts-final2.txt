@@ -1,0 +1,12 @@
+dse-node-3.lab | CHANGED | rc=0 >>
+before 2026-10-03T13:34:00: {'assertion_error': 11, 'error_events': 28, 'failed_paxos_prepare_locally': 3, 'vint_out_of_range': 10}
+since  2026-10-03T13:34:00: {}
+first ERROR since: None
+dse-node-1.lab | CHANGED | rc=0 >>
+before 2026-10-03T13:34:00: {'assertion_error': 1087654, 'error_events': 523800, 'failed_paxos_prepare_locally': 4, 'failing_paxos_cleanup': 26, 'paxos_repair_stage_exception': 523790, 'vint_out_of_range': 10}
+since  2026-10-03T13:34:00: {}
+first ERROR since: None
+dse-node-2.lab | CHANGED | rc=0 >>
+before 2026-10-03T13:34:00: {'assertion_error': 1113942, 'error_events': 540002, 'failed_paxos_prepare_locally': 3, 'failing_paxos_cleanup': 22, 'paxos_repair_stage_exception': 539974, 'vint_out_of_range': 10}
+since  2026-10-03T13:34:00: {}
+first ERROR since: None

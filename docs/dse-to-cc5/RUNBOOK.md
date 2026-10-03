@@ -17,14 +17,14 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   only to clusters without TDE tables; check on a DSE node that no table uses the `Encryptor` compression class
   (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`).
 
-* **Lightweight transactions:** use a build of `dse-to-cc5-integration` at `1c3056b3ae` or later. Older builds cannot
-  read the Paxos state DSE left in `system.paxos` (found at lab M4, 2026-10-03), so LWTs on partitions that took an
-  LWT on DSE within `gc_grace_seconds` before the upgrade fail there. Keep `paxos_variant: v1` until
-  `gc_grace_seconds` after the last DSE node was upgraded (section 5).
 * **TDE support is a follow-up**, to be added once the TDE work on `main-5.0` is done; until then the preflight tool
   blocks a node with TDE enabled.
 
 ## 1. Before the first node
+
+**Build requirement.** The HCD 2.0 build must read the Paxos state DSE leaves in `system.paxos`: build
+`dse-to-cc5-integration` at `1c3056b3ae` or later. With an older build, LWTs fail on partitions that took an LWT while
+any of their replicas ran DSE, within `gc_grace_seconds` (found at lab M4, 2026-10-03).
 
 0. **Run the preflight inspection on every DSE node.** Unpack the HCD 2.0 tarball anywhere on the node (for example
    `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack one and set `JAVA_HOME` for the
@@ -270,7 +270,8 @@ compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log
 configuration remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse`
 and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
 as dead). SAI: nothing to do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run
-are lost: drain first. Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the
+are lost: drain first. Restoring `system` also restores `system.paxos`: the node forgets the Paxos promises and the
+accepted proposals it made while it ran HCD 2.0 (what this means for LWTs is checked at lab milestone M5). Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the
 hints it held for the node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the
 rolled-back node: its restored `cassandra.yaml` is the backup taken before those settings, if they were set later.
 
@@ -298,8 +299,31 @@ rolled-back node: its restored `cassandra.yaml` is the backup taken before those
   until those peers restart; this is harmless.
 - Settings that stay after the flag drop (to change later, one rolling restart each, not part of this procedure):
   `-Dcassandra.trie_index_format_version=bb`, `storage_compatibility_mode: HCD_1` (the CIDR and identity tables appear
-  only with the 5.0 storage mode), `paxos_variant: v1` (do not switch to v2 before `gc_grace_seconds` of the LWT tables have passed since the last DSE
-  node was upgraded: under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed),
-  `uuid_sstable_identifiers_enabled: false`; the
+  only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
   `metadata/nodes.migrated` directory stays.
+- `paxos_variant: v1` stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the tables
+  that used LWTs has passed since the last DSE node was upgraded: DSE's Paxos state in `system.paxos` expires then.
+  Before that, under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed.
 - Schema changes and topology operations are allowed again.
+
+## 6. Troubleshooting
+
+### `Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>`
+
+HCD 2.0 reads the Paxos state DSE wrote (messaging versions 256, 512, 768, 1024, 1280 and 1536). A row stored with any
+other version of 256 or more fails the LWTs of its partition with this error, and its Paxos repair too when the
+round's ballot carries a serial consistency, until the row expires (DSE wrote it with the TTL of the table's
+`gc_grace_seconds`). To remove it sooner, as a superuser connected to each replica in turn (`system.paxos` is local to
+each node):
+
+1. Read the write times of the row: `SELECT writetime(in_progress_ballot), writetime(in_progress_read_ballot),
+   writetime(proposal_ballot), writetime(proposal_version), writetime(most_recent_commit_at) FROM system.paxos WHERE
+   row_key = <key> AND cf_id = <table id>;`
+2. Delete that one row above the largest of them: `DELETE FROM system.paxos USING TIMESTAMP <largest + 1> WHERE row_key
+   = <key> AND cf_id = <table id>;`. One row per statement; never delete a range of `cf_id` (not supported, not
+   tested).
+3. During the mixed phase repair is refused: the next serial read or LWT of the partition completes the round. After
+   the flag drop, run `nodetool repair --paxos-only <keyspace> <table>`.
+
+Each failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`; it is a known side
+effect of the failure (a double close), not a separate problem.

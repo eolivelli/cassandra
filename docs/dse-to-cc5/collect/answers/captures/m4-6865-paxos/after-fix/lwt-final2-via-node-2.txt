@@ -1,0 +1,39 @@
+dse-node-2.lab | CHANGED | rc=0 >>
+
+Warning: Using a password on the command line interface can be insecure.
+
+Consistency level set to SERIAL.
+
+ id | v
+----+---
+  7 | 2
+
+(1 rows)
+Consistency level set to QUORUM.
+Serial consistency level set to SERIAL.
+
+ [applied]
+-----------
+      True
+Consistency level set to SERIAL.
+
+ id | v
+----+---
+  7 | 3
+
+(1 rows)
+
+ id | ck | v
+----+----+---
+
+
+(0 rows)
+Consistency level set to QUORUM.
+
+ [applied]
+-----------
+      True
+
+ [applied]
+-----------
+      True

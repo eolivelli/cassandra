@@ -15,8 +15,8 @@ last 300 lines of `system.log` of each node.
 
 ### Q39.01 — Sources, build, cluster
 1. `dse-to-cc5` at the latest commit; lab submodule at `8e4948b` or later.
-2. Build HCD 2.0 from `dse-to-cc5-integration` at `1c3056b3ae` or later (it contains the Paxos fix; `8545e7931e` does not) (JDK 17, `ant -Dno-checkstyle=true
-   -Drat.skip=true artifacts`), copy the tarball to `ansible/artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`; report
+2. Build HCD 2.0 from `dse-to-cc5-integration` at `1c3056b3ae` or later, which contains the Paxos fix
+   (`8545e7931e` does not), with JDK 17: `ant -Dno-checkstyle=true -Drat.skip=true artifacts`; copy the tarball to `ansible/artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`; report
    `sha256sum`.
 3. Cluster: three DSE 6.9.26 nodes, every node on DSE (`rollback-node.yml -e target=dse-node-3.lab` if node 3 runs
    HCD 2.0). `m1-prepare.yml` (NodeSync off, compression), `verify.yml -e lab_count_consistency=ALL`.
@@ -69,7 +69,8 @@ Upgraded nodes now gossip `dse_version` 6.8.1 (DSE kept the version a node had a
    after node 3's switch.
 
 ### Q39.08 — DSE 6.9 Paxos state (source questions and a capture) — please do this one early
-A fix is in progress for the bug above. On 6.8.65 DSE writes `system.paxos` rows with `proposal_version` and
+The fix (`1c3056b3ae`) assumes that DSE 6.9 stores 1280 (6.9.0–6.9.6) or 1536 (6.9.7+) with the DSE_68 layout; this
+capture confirms or refutes it. On 6.8.65 DSE writes `system.paxos` rows with `proposal_version` and
 `most_recent_commit_version` = 1024.
 1. Source: which value does DSE 6.9.26 store in those columns (and 6.8.x), and in which serialization are
    `proposal` / `most_recent_commit` encoded (the DSE internal format of that messaging version, as in its commit log
@@ -78,7 +79,8 @@ A fix is in progress for the bug above. On 6.8.65 DSE writes `system.paxos` rows
 2. Lab capture, while every node runs DSE 6.9.26 (before Q39.02, or after rolling node 3 back): through a DSE node run
    `CONSISTENCY QUORUM; INSERT INTO lab.lwt (...) VALUES (...) IF NOT EXISTS;` for three new keys (use `DESCRIBE TABLE
    lab.lwt` for the columns), then on each DSE node `nodetool flush system paxos` and
-   `SELECT row_key, cf_id, proposal_version, most_recent_commit_version, proposal_ballot FROM system.paxos;`
+   `SELECT row_key, cf_id, proposal_ballot, proposal, proposal_version, most_recent_commit_at, most_recent_commit,
+   most_recent_commit_version FROM system.paxos;`
    (paste the output), and copy the `system/paxos-*` sstable files of one node to
    `collect/answers/captures/dse-6.9.26-0c77b67/paxos/` (they are small; keep the directory name). Delete the three keys
    afterwards (`DELETE ... IF EXISTS` is fine).
