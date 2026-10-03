@@ -772,3 +772,13 @@ drains hints before a rollback. On the lab, DSE hints held for an upgraded node 
 node were converted at the switch (582, none dropped) and delivered within seconds; the lab's rollback now drains
 hints first (lab `ed17343`).
 
+## 2026-10-03 — Stage 12b delivered: the preflight inspection tool
+
+PR #34 adds `tools/bin/dsepreflight`, run on every DSE node from the unpacked HCD 2.0 tarball without writing to the
+node. It reads DSE's configuration, nodes files and schema and auth sstables offline, blocks on every forbidden feature
+(non-core workloads and keyspaces, Search, Graph, Advanced Replication, DSEFS, unloadable classes, LDAP/Kerberos, RESTRICT
+and row-level access control, non-Java UDFs, TDE, legacy auth tables, compact storage, old sstable formats, releases
+other than 6.8/6.9), warns on the rest, prints the SAI version to pin and the settings to carry, and aggregates the JSON
+reports of a whole cluster. On the 6.8.65 lab both DSE nodes and the aggregate report READY, and a doctored copy of a
+node's files is blocked. The runbook preflight now starts with it (umbrella `8545e7931e`).
+

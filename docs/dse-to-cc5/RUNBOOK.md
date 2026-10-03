@@ -19,10 +19,24 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 
 ## 1. Before the first node
 
-0. **Run the preflight inspection tool on every DSE node** (to be delivered, stage 12b of the plan): it reads the
-   node's files, reports the upgrade path (DSE release, SAI version to pin) and exits non-zero when a forbidden
-   feature is present. Collect every node's report; do not start while any node reports a blocking finding or the
-   reports disagree on the DSE release. The checks below are what it automates.
+0. **Run the preflight inspection on every DSE node.** Unpack the HCD 2.0 tarball anywhere on the node (for example
+   `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack one and set `JAVA_HOME` for the
+   tool only). On a running node, first run `nodetool flush system_schema system_auth`. Then, as root or as the DSE
+   user:
+   ```
+   JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --nodetool <dse home>/bin/nodetool --json /tmp/preflight-$(hostname).json
+   ```
+   Add `--nodetool-arg=-u --nodetool-arg=<user> --nodetool-arg=-pw --nodetool-arg=<password>` if JMX needs credentials.
+   Package installations are found under `/etc/dse`, tarball installations under `/opt/dse` or `DSE_HOME`; otherwise
+   pass `--conf-dir`, `--dse-yaml`, `--dse-home` or the directory options. The tool only reads the node's files. It
+   exits 1 on a blocking finding, 0 when the node can be upgraded (warnings included) and 2 when it could not inspect
+   the node. Collect every node's JSON report into one directory and run `dsepreflight --aggregate <directory>` with
+   the same build: it exits 1 unless every report is ready and the cluster runs one DSE release, one schema version
+   and one tool build, with a report for every DSE node listed in any `nodes/peers`. Do not start the upgrade while
+   any node or the aggregate reports a blocking finding; resolve each with the "What to do" line it prints (items 1 to
+   5 below are what the tool checks). Read every warning, in particular lone UPDATE/TRUNCATE grants, proxy grants
+   (applications must stop using proxy login), pending hints, and the snitch and security classes to carry. Keep each
+   node's report: its "Settings to carry" and "SAI on-disk version to pin" are the input to §2 and §3b step 3.
 1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. Run `UNRESTRICT` for every
    restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants
    before upgrading the first node; an upgraded node refuses to start otherwise. Do not run `GRANT`, `REVOKE`,
@@ -124,6 +138,8 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
 
 ### 3a. Preflight, before every node (stop on any deviation)
 
+- P0. Run `dsepreflight` on the next node, as in §1 item 0. No blocking finding is allowed; in the mixed phase,
+  LIVE_SCHEMA (two schema versions) and UPGRADED_PEERS are expected.
 - P1. `nodetool status` on every node: every node `UN`.
 - P2. `nodetool describecluster` on every node: one schema version before the first upgrade; in the mixed phase
   exactly two, one listing only DSE nodes and one listing only upgraded nodes.

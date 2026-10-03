@@ -442,6 +442,20 @@ Content:
 Gate: the tool blocks on every forbidden feature of the list above on fixtures and in the lab, and the runbook's
 preflight uses it.
 
+*Delivered* (PR #34, branch `dse-to-cc5-s12b-preflight` on stage 9, `fda54b588f..48ade68bd0`; umbrella `8545e7931e`):
+`tools/bin/dsepreflight` (`org.apache.cassandra.tools.dsepreflight`), a read-only client run from the unpacked HCD 2.0
+tarball (JDK 17); it reads DSE's yaml files, `ds_version.txt`, the nodes files and the `system_schema` and
+`system_auth.role_permissions` sstables offline, blocks on every item above and of the A36 table, warns on the listed
+items, prints the upgrade path, writes `--json` reports; `--aggregate` checks cluster-wide consistency; live state with
+`--nodetool`. Tests: DsePreflightTest 70, DsePreflightToolTest 2, ClusterAggregateTest 9, DseNodesFilesTest 6,
+CassandraAuthorizerDseNamesTest 3 (new fixtures from lab node 2: sstables, nodes files, configuration). Lab 6.8.65
+(2026-10-03): READY on both live DSE nodes, aggregate READY; a copy of node 1's files with `solr.data`, a `big` sstable
+and LDAP blocks with exit 1. Choices pending owner confirmation: proxy (`PROXY.LOGIN/EXECUTE`) and `search/…` grants
+warn (DSE grants proxy rights to every role's creator); `authentication_options.scheme_permissions: true` blocks; TDE
+enabled in DSE's `cassandra.yaml` blocks; a peer counts as upgraded only on this build's major release; a missing
+`TOC.txt` warns. Pending: the 6.9.26 run (collector), a lab fan-out playbook, a collector question on DSE transaction
+log names and operation types.
+
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 
 The project owner's private machine holds Docker images of both HCD (Cassandra) and DSE. Once
