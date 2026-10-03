@@ -49,8 +49,30 @@ public final class DseCompat
      */
     public static final int DSE_RELATIVE_MIN = 1;
 
+    /**
+     * DSE 6.0, relative version 1. DSE 6's messaging versions are {@code relative << 8} (A19 Q19.03, A04); DSE also stores
+     * its current one next to the update bytes of {@code system.paxos} ({@code proposal_version},
+     * {@code most_recent_commit_version}). Their WRITES group version (A13 Q13.02) is OSS_30 for {@link #DSE_60_VERSION}
+     * and {@link #DSE_603_VERSION}, DSE_68 from {@link #DSE_68_VERSION} on (A13 Q13.04: only DSE_68 adds the maximum
+     * timestamp of the update after the table id).
+     */
+    public static final int DSE_60_VERSION = 1 << 8;
+    /** DSE 6.0.3, relative version 2 (see {@link #DSE_60_VERSION}). */
+    public static final int DSE_603_VERSION = 2 << 8;
+    /** DSE 6.8.0, relative version 3 (see {@link #DSE_60_VERSION}). */
+    public static final int DSE_68_VERSION = 3 << 8;
+    /**
+     * DSE 6.8.1 and later 6.8 releases, relative version 4: what the lab's 6.8.65 stored in system.paxos (see
+     * {@link #DSE_60_VERSION}).
+     */
+    public static final int DSE_681_VERSION = 4 << 8;
+    /** DSE 6.9.0 to 6.9.6, relative version 5 (see {@link #DSE_60_VERSION}). */
+    public static final int DSE_69_VERSION = 5 << 8;
+    /** DSE 6.9.7 and later, relative version 6 (see {@link #DSE_60_VERSION}). */
+    public static final int DSE_697_VERSION = 6 << 8;
+
     /** A 4-byte second handshake message of at least this value is a DSE messaging version ({@code relative << 8}). */
-    public static final int DSE_HANDSHAKE_MIN = 256;
+    public static final int DSE_HANDSHAKE_MIN = DSE_60_VERSION;
 
     /** The lowest pre-4.0 version a peer may request; older versions are refused (Cassandra 3.0.0). */
     public static final int OLDEST_PRE40_VERSION = MessagingService.VERSION_30;
