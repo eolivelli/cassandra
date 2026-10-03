@@ -943,8 +943,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   version 1024 and this software decodes them as its own format (`AssertionError` in `PartitionUpdate`), so LWTs on
   partitions that took an LWT on DSE within `gc_grace_seconds` fail on HCD 2.0 replicas, in `DSE_6` and in NONE, and
   Paxos repair floods ERRORs (63 457 per node in 8 minutes). **Fixed** on stage 7 (`3d2a40db90`, merged up to s10 and
-  s12b, umbrella `1c3056b3ae`; stage 10 bullet above): verified on the lab before the rows expired (build `4798146db2` =
-  `8545e7931e` + `3d2a40db90`, 2026-10-03 13:34–13:40 UTC): LWTs through every node and every repair form succeed,
+  s12b, umbrella `1c3056b3ae`; stage 10 bullet above): verified on the lab before the rows expired (build `8545e7931e` +
+  `3d2a40db90`, 2026-10-03 13:34–13:40 UTC): LWTs through every node and every repair form succeed,
   zero ERRORs since the restarts (capture `m4-6865-paxos/after-fix/`). Lab reset next.
   The deferred system-keyspace additions could not be checked (DSE had merged them in M1 from an older build).
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for

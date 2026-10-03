@@ -265,15 +265,16 @@ the hints converted from DSE's own files at the upgrade, so any left would be lo
 Stop HCD 2.0; restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
 compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
 `*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
-`metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`,
-`dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's
-configuration remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse`
-and start DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0
-as dead). SAI: nothing to do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run
-are lost: drain first. Restoring `system` also restores `system.paxos`: the node forgets the Paxos promises and the
-accepted proposals it made while it ran HCD 2.0 (what this means for LWTs is checked at lab milestone M5). Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the
-hints it held for the node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the
-rolled-back node: its restored `cassandra.yaml` is the backup taken before those settings, if they were set later.
+`metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`);
+keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
+`/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
+DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
+do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run are lost: drain first.
+Restoring `system` also restores `system.paxos`: the node forgets the Paxos promises and the accepted proposals it
+made while it ran HCD 2.0 (what this means for LWTs is checked at lab milestone M5). Keep
+`metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the node as
+soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its restored
+`cassandra.yaml` is the backup taken before those settings, if they were set later.
 
 ## 5. After the last node: the flag drop
 

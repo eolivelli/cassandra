@@ -799,12 +799,13 @@ before the upgrade fail; fix in progress, lab reproduction kept until the rows e
 
 DSE stores its own messaging version (1024 on 6.8.1+, 1536 on 6.9.7+) next to the Paxos state in `system.paxos`, with
 the update in the layout of DSE's WRITES version (DSE_68 from 6.8 on). HCD 2.0 decoded it as its own layout, so LWTs
-on those partitions timed out and Paxos repair logged over 520 000 errors on each of two of the three lab nodes in a
-day. HCD 2.0 now decodes DSE's versions with the DSE 6.8 layout, in every mode
-because the rows outlive the flag, and refuses unknown versions with a clear error (runbook section 6 gives the remedy). A second
-bug found on the way (a deleted row broke the flush of `system.paxos` and stopped a lab node once) is fixed too. Stage
-7 `3d2a40db90`, merged into s8, s9, s10 and s12b, umbrella `1c3056b3ae`; tests on 118 real DSE rows and a three-node
-in-JVM test. On the lab (build `8545e7931e` + `3d2a40db90`, 2026-10-03 13:34–13:40 UTC), LWTs through every node and every repair
-form succeed with zero errors since the restarts (capture `m4-6865-paxos/after-fix/`). Runbook: the LWT
-limitation is lifted (a build requirement in section 1 instead); keep `paxos_variant: v1` until `gc_grace_seconds` after the last DSE node was upgraded. Still
-open: a DSE 6.9 capture of `system.paxos` (Q39.08) and what DSE reads after a rollback (M5).
+on those partitions timed out, and by 13:34 UTC Paxos repair had logged over 520 000 errors on each of two of the
+three lab nodes. HCD 2.0 now decodes DSE's versions with the DSE 6.8 layout, in every mode because the rows outlive
+the flag, and refuses unknown versions with a clear error (runbook section 6 gives the remedy). A second bug found on
+the way (a deleted row broke the flush of `system.paxos` and stopped a lab node once) is fixed too. Stage 7
+`3d2a40db90`, merged into s8, s9, s10 and s12b, umbrella `1c3056b3ae`; tests on 118 real DSE rows and a three-node
+in-JVM test. On the lab (build `8545e7931e` + `3d2a40db90`, 2026-10-03 13:34–13:40 UTC), LWTs through every node and
+every repair form succeed with zero errors since the restarts (capture `m4-6865-paxos/after-fix/`). Runbook: the LWT
+limitation is lifted (a build requirement in section 1 instead); keep `paxos_variant: v1` as long as runbook section 5
+says. Still open: a DSE 6.9 capture of `system.paxos` (Q39.08) and what the rollback's restore of `system.paxos` means
+for LWTs (M5).
