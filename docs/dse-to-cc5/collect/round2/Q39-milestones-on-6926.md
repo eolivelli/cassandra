@@ -14,12 +14,20 @@ and `export LAB_INTERNODE_COMPRESSION=all`. Answer in `collect/answers/A39-miles
 last 300 lines of `system.log` of each node.
 
 ### Q39.01 — Sources, build, cluster
-1. `dse-to-cc5` at `95717e0a01` or later; lab submodule at `d7ea459` or later.
-2. Build HCD 2.0 from `dse-to-cc5-integration` at `0efa882080` or later (JDK 17, `ant -Dno-checkstyle=true
+1. `dse-to-cc5` at the latest commit; lab submodule at `8e4948b` or later.
+2. Build HCD 2.0 from `dse-to-cc5-integration` at `8545e7931e` or later (JDK 17, `ant -Dno-checkstyle=true
    -Drat.skip=true artifacts`), copy the tarball to `ansible/artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`; report
    `sha256sum`.
 3. Cluster: three DSE 6.9.26 nodes, every node on DSE (`rollback-node.yml -e target=dse-node-3.lab` if node 3 runs
    HCD 2.0). `m1-prepare.yml` (NodeSync off, compression), `verify.yml -e lab_count_consistency=ALL`.
+
+### Q39.01b — Preflight tool on every DSE node (before any upgrade)
+On each DSE node: unpack the HCD 2.0 tarball in `/tmp/hcd` (and a JDK 17 if the node has none, `JAVA_HOME` for the tool
+only), `nodetool flush system_schema && nodetool flush system_auth`, then
+`JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --nodetool /opt/dse/bin/nodetool --json /tmp/preflight-$(hostname).json`.
+Copy the three JSON reports to one directory and run `/tmp/hcd/tools/bin/dsepreflight --aggregate <dir>`. Report each
+node's printed summary (Result line, warnings, notes, SAI version to pin) and the aggregate result; keep the JSON files
+under `captures/m2-6926/preflight/`. Expected: READY. Remove the `/tmp` copies afterwards.
 
 ### Q39.02 — Upgrade node 3 with the cluster playbook, canary on
 `canary-start.yml -e canary_reset=true -e capture_tag=m2-6926`, then
@@ -34,6 +42,9 @@ and `grep -c 'to legacy node' /var/log/cassandra/system.log` on both DSE nodes (
 
 ### Q39.04 — M3
 `m3-checks.yml -e capture_tag=m3-6926` and `m3-hints.yml -e capture_tag=m3-6926`. Report the RESULT lines.
+**Known bug:** HCD 2.0 cannot yet read the Paxos state DSE wrote (lab 6.8.65: `system.paxos` rows with version 1024).
+LWT checks on partitions that took an LWT on DSE within `gc_grace_seconds` may time out, with `AssertionError` or
+`VIntOutOfRangeException` in node 3's log. If that happens, report it and continue (do not stop).
 
 ### Q39.05 — M5 rollback rehearsal
 After at least one hour with the canary on: `canary-report.yml`, `rollback-node.yml -e target=dse-node-3.lab`,
@@ -55,4 +66,19 @@ Upgraded nodes now gossip `dse_version` 6.8.1 (DSE kept the version a node had a
    node whose state has `active: true`, `workloads: Cassandra` and no `health`?
 4. During Q39.02, paste from each DSE node the lines logged by `VersionDependentFeature` and `ClusterVersionBarrier`
    after node 3's switch.
+
+### Q39.08 — DSE 6.9 Paxos state (source questions and a capture) — please do this one early
+A fix is in progress for the bug above. On 6.8.65 DSE writes `system.paxos` rows with `proposal_version` and
+`most_recent_commit_version` = 1024.
+1. Source: which value does DSE 6.9.26 store in those columns (and 6.8.x), and in which serialization are
+   `proposal` / `most_recent_commit` encoded (the DSE internal format of that messaging version, as in its commit log
+   and hints)? Which other system tables store a serialization version next to serialized data (`system.batches`,
+   `system.paxos_repair_history`, others), and with which values?
+2. Lab capture, while every node runs DSE 6.9.26 (before Q39.02, or after rolling node 3 back): through a DSE node run
+   `CONSISTENCY QUORUM; INSERT INTO lab.lwt (...) VALUES (...) IF NOT EXISTS;` for three new keys (use `DESCRIBE TABLE
+   lab.lwt` for the columns), then on each DSE node `nodetool flush system paxos` and
+   `SELECT row_key, cf_id, proposal_version, most_recent_commit_version, proposal_ballot FROM system.paxos;`
+   (paste the output), and copy the `system/paxos-*` sstable files of one node to
+   `collect/answers/captures/dse-6.9.26-0c77b67/paxos/` (they are small; keep the directory name). Delete the three keys
+   afterwards (`DELETE ... IF EXISTS` is fine).
 
