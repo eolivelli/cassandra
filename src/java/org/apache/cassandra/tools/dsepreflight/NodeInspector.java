@@ -39,6 +39,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
+import com.google.common.base.Throwables;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -742,7 +743,22 @@ final class NodeInspector
                     if (keyspace.name().equals(Dse6NonCoreTraces.SOLR_DATA))
                         continue; // reported above, and its index files are no sstables
                     for (File table : keyspace.listUnchecked(File::isDirectory))
-                        bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table, formatProblemsFound);
+                    {
+                        try
+                        {
+                            bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table, formatProblemsFound);
+                        }
+                        catch (RuntimeException e)
+                        {
+                            // a table DSE drops during the scan takes its directory away: nothing left to check
+                            if (table.exists())
+                            {
+                                findings.add(blocking("UNREADABLE_INPUT", "cannot list the table directory " + table + " (" + rootCause(e) + ')',
+                                                      "run the tool as the user DSE runs as (or as root)"));
+                                complete = false;
+                            }
+                        }
+                    }
                 }
             }
             catch (RuntimeException e)
@@ -775,10 +791,11 @@ final class NodeInspector
         dataDirectoriesScanned = complete;
         if (!unreadableTransactionLogs.isEmpty())
             findings.add(warning("TXN_LOG_UNREADABLE",
-                                 "transaction logs that cannot be read, in table directories whose every sstable was checked instead: " +
-                                 list(unreadableTransactionLogs) + "; HCD 2.0 reads these logs at its first start too",
-                                 "run the tool again once DSE has finished the operation in progress; a log that stays unreadable must be resolved on DSE " +
-                                 "(restart DSE, which completes or rolls back its transactions) before the upgrade"));
+                                 "transaction logs that cannot be read: " + list(unreadableTransactionLogs) + "; every sstable of these table directories " +
+                                 "was checked instead, so a blocking format finding there may come from an sstable a DSE operation has already replaced, and " +
+                                 "HCD 2.0 refuses to start while such a log remains",
+                                 "run the tool again once DSE has finished the operation in progress; a log that remains must be gone once DSE is drained and " +
+                                 "stopped (restart DSE, which completes or rolls back its transactions, if it is not) before the node is upgraded"));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
@@ -807,9 +824,10 @@ final class NodeInspector
         }
         // only the sstables of committed transactions: a running DSE writes the TOC.txt of an sstable last, and a flush
         // or a compaction in progress is no finding. This scan is advisory, so a transaction log it cannot read (a DSE
-        // operation this build does not know, a race with a commit) falls back to every Data.db file, which can only add
-        // TOC warnings for files in progress (DSE 6 writes bb sstables with numeric generations); the schema read, which
-        // must be exact, refuses such a log instead (DseTableReader), as the startup of HCD 2.0 would
+        // operation this build does not know, a race with a commit) falls back to every Data.db file of the directory:
+        // files in progress (DSE 6 writes bb sstables with numeric generations) can then only add TOC warnings, but an
+        // sstable an operation already replaced and not yet deleted is checked too, which the warning says. The schema
+        // read, which must be exact, refuses such a log instead (DseTableReader), as the startup of HCD 2.0 would
         List<File> committed;
         try
         {
@@ -819,7 +837,7 @@ final class NodeInspector
         }
         catch (RuntimeException e)
         {
-            unreadableTransactionLogs.add(directory + " (" + e + ')');
+            unreadableTransactionLogs.add(directory + " (" + rootCause(e) + ')');
             committed = List.of(directory.listUnchecked(f -> f.isFile() && f.name().endsWith("-Data.db")));
         }
         for (File file : committed)
@@ -1020,8 +1038,9 @@ final class NodeInspector
         return upgradedMajor(FBUtilities.getReleaseVersionString());
     }
 
+    /** {@link #upgradedMajor()} for the release {@code buildRelease} of a build, null or not a version when it is not known. */
     @VisibleForTesting
-    static int upgradedMajor(String buildRelease)
+    static int upgradedMajor(@Nullable String buildRelease)
     {
         CassandraVersion build = parse(buildRelease);
         return build == null ? HCD_20_MAJOR : build.major;
@@ -1325,6 +1344,13 @@ final class NodeInspector
             return String.join(", ", items);
         List<String> shown = new ArrayList<>(items).subList(0, LISTED);
         return String.join(", ", shown) + " and " + (items.size() - LISTED) + " more";
+    }
+
+    /** The message of the innermost cause of an error, which names what went wrong rather than what failed with it. */
+    private static String rootCause(Throwable e)
+    {
+        Throwable root = Throwables.getRootCause(e);
+        return root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
     @Nullable

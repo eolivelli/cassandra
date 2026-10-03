@@ -74,21 +74,25 @@ public final class DsePreflight
     }
 
     /**
-     * Raises to ERROR the level of the logger of a warning that is noise in the output of the tool: every DSE sstable
-     * carries metadata this software skips with a warning. Anything that matters to the inspection is a finding.
+     * Quiets the loggers whose messages are noise in the output of the tool, where anything that matters to the
+     * inspection is a finding: every DSE sstable carries metadata this software skips with a warning, and a transaction
+     * log the scan cannot read (finding TXN_LOG_UNREADABLE) is also logged with the whole listing of its directory.
      */
     private static void quietLibraryWarnings()
     {
-        for (Class<?> noisy : List.of(StatsMetadata.class))
+        quiet(StatsMetadata.class.getName(), "ERROR");
+        quiet("org.apache.cassandra.db.lifecycle", "OFF");
+    }
+
+    private static void quiet(String logger, String level)
+    {
+        try
         {
-            try
-            {
-                LoggingSupportFactory.getLoggingSupport().setLoggingLevel(noisy.getName(), "ERROR");
-            }
-            catch (Exception e)
-            {
-                // the warnings stay: harmless
-            }
+            LoggingSupportFactory.getLoggingSupport().setLoggingLevel(logger, level);
+        }
+        catch (Exception e)
+        {
+            // the messages stay: harmless
         }
     }
 

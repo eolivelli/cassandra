@@ -76,9 +76,9 @@ final class NodeLayout
     final Path cassandraYaml;
     final Path dseYaml;
     final Path rackdc;
-    /** the YAML of {@code cassandra.yaml}; empty when it cannot be read */
+    /** the YAML of {@code cassandra.yaml}; empty when the file is empty or cannot be read (see {@link #unreadable}) */
     final Map<String, Object> cassandraConf;
-    /** the YAML of {@code dse.yaml}; empty when it cannot be read */
+    /** the YAML of {@code dse.yaml}; empty when the file is empty or cannot be read (see {@link #unreadable}) */
     final Map<String, Object> dseConf;
     /** {@code cassandra-rackdc.properties}; empty when it cannot be read */
     final Properties rackdcProperties;

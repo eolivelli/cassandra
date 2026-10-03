@@ -1084,10 +1084,10 @@ public class DsePreflightTest
         Files.write(table.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(table.resolve("mc-1-big-TOC.txt"), new byte[0]);
         // an operation this build does not know
-        Files.write(table.resolve("bb_txn_dsenodesync_" + UUID.randomUUID() + ".log"), "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(table.resolve("bb_txn_dsenodesync_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "ADD:[x,0,1][2]\n".getBytes(StandardCharsets.UTF_8));
         Run run = assertBlocked(run(node), "SSTABLE_FORMAT");
         assertThat(run.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
-        assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString());
+        assertThat(run.messages("TXN_LOG_UNREADABLE")).contains(table.toString()).contains("dsenodesync");
         assertThat(run.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("not checked"));
         assertThat(run.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
 
@@ -1096,8 +1096,11 @@ public class DsePreflightTest
         Path damagedTable = Files.createDirectories(damaged.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
         Files.write(damagedTable.resolve("mc-1-big-Data.db"), new byte[0]);
         Files.write(damagedTable.resolve("mc-1-big-TOC.txt"), new byte[0]);
-        Files.write(damagedTable.resolve("bb_txn_compaction_" + UUID.randomUUID() + ".log"), "not a record\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(damagedTable.resolve("bb_txn_compaction_" + TimeUUID.Generator.nextTimeUUID() + ".log"), "not a record\n".getBytes(StandardCharsets.UTF_8));
         Run damagedRun = assertBlocked(run(damaged), "SSTABLE_FORMAT");
+        // the damaged record is ignored (OnTxnErr.IGNORE): no fallback
+        assertThat(damagedRun.findings("TXN_LOG_UNREADABLE")).isEmpty();
+        assertThat(damagedRun.messages("SSTABLE_FORMAT")).contains("lab.wide: 1 (mc-1-big-Data.db)");
         assertThat(damagedRun.codes(Finding.Severity.BLOCKING)).doesNotContain("INSPECTION_ERROR", "UNREADABLE_INPUT");
         assertThat(damagedRun.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("not checked"));
     }
@@ -1117,7 +1120,9 @@ public class DsePreflightTest
         DseNodeFixture unreadableYaml = node();
         Files.delete(unreadableYaml.conf.resolve("cassandra.yaml"));
         Files.delete(unreadableYaml.conf.resolve("cassandra-rackdc.properties"));
-        Run noYaml = run(unreadableYaml);
+        // without cassandra.yaml the directories are given, so that nothing of this machine is read
+        Run noYaml = run(unreadableYaml, "--data-dir", unreadableYaml.data.toString(), "--metadata-dir", unreadableYaml.metadata.toString(),
+                         "--commitlog-dir", unreadableYaml.commitLog.toString(), "--hints-dir", unreadableYaml.hints.toString());
         assertThat(noYaml.findings("UNREADABLE_INPUT")).anyMatch(f -> f.severity == Finding.Severity.INFO &&
                                                                         f.message.contains("(the snitch DSE runs with is not known: cassandra.yaml cannot be read)"));
 
@@ -1130,8 +1135,27 @@ public class DsePreflightTest
         DseNodeFixture noDseYaml = node();
         noDseYaml.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
         Files.delete(noDseYaml.conf.resolve("dse.yaml"));
+        Files.delete(noDseYaml.conf.resolve("cassandra-rackdc.properties"));
         Run unreadableDse = run(noDseYaml);
         assertThat(unreadableDse.messages("SNITCH")).contains("and dse.yaml cannot be read, so the snitch DSE delegates to is not known");
+        assertThat(unreadableDse.messages("UNREADABLE_INPUT")).contains("(the snitch DSE delegates to is not known: dse.yaml cannot be read)");
+
+        DseNodeFixture propertyFile = node();
+        propertyFile.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "PropertyFileSnitch"));
+        Files.delete(propertyFile.conf.resolve("cassandra-rackdc.properties"));
+        Run notUsed = assertReady(run(propertyFile));
+        assertThat(notUsed.messages("UNREADABLE_INPUT")).contains("(not used by the snitch PropertyFileSnitch)");
+    }
+
+    @Test
+    public void anEmptyDseYamlIsReadNotUnreadable() throws IOException
+    {
+        DseNodeFixture node = node();
+        Files.write(node.conf.resolve("dse.yaml"), new byte[0]);
+        Run run = run(node);
+        // DseAuthorizer without authorization_options: DSE checks no permission
+        assertThat(run.report.accessControls.authorizationEnabled).isFalse();
+        assertThat(run.findings("UNREADABLE_INPUT")).noneMatch(f -> f.message.contains("dse.yaml"));
     }
 
     @Test
