@@ -171,6 +171,13 @@ Ballot generation: Cassandra Paxos uses UUID-based ballots generated from the cu
 
 **Confidence.** MEDIUM (no explicit block found; system.paxos null-column handling not verified)
 
+**Correction (lab milestone M4, 2026-10-03).** The two version columns are not DSE-only: this software
+has them too and decodes the update bytes with the version stored there, which DSE sets to its own
+messaging version (1024 on 6.8.1+). Read as this software's layout, DSE's rows failed every LWT and
+every Paxos repair of their partitions; see the stage 10 bullet on DSE's Paxos state in
+`plan/stages.md`, the capture `captures/m4-6865-paxos` and the fixture
+`test/data/dse-compat/paxos/dse-6.8.65`.
+
 ---
 
 ### Q10.08 — Timeouts and back-pressure towards slow or unknown peers
