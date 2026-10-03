@@ -407,8 +407,8 @@ Content:
   runbook section 4 steps 5–6. The lab held after the restore and read HCD 2.0's sstables from the
   quarantine directory and the snapshot's from the restored copy; with HCD 2.0 stopped the order does
   not matter. Lost promises were not tested: a round lasts at most the CAS contention and write
-  timeouts, and the node is down for minutes. Open: a helper that lists the open rounds and prints
-  the reads (composite keys need it); whether this software's in-memory Paxos cache hides a `DELETE
+  timeouts, and the node is down for minutes. Helper delivered: `dsepreflight --paxos-rollback` (stage 12b
+  `2a6516f5b4`, umbrella `51d504d9c7`). Open: whether this software's in-memory Paxos cache hides a `DELETE
   FROM system.paxos` (runbook section 6) for a partition already loaded; an HCD 2.0 coordinator for
   the reads; several data centers (`LOCAL_SERIAL`); M5 again on DSE 6.9.26 (stage 11 gate) with the
   6.9 Paxos capture (Q39.08). A total replication factor of 1, or a local one of 1 for tables written

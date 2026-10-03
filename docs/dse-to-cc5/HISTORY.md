@@ -835,3 +835,15 @@ its quorum reports but proposes nothing, so it does not fence a proposal accepte
 and LWTs would not be linearizable against DSE. `NONE` is unchanged. Stage 9 `50512c56c3`, merged into stage 12b
 (`dfc6534acb`, the preflight test checks `v1`) and the umbrella (`07d065b01a`). The runbook quotes the refusal texts
 (section 6).
+
+## 2026-10-04 — `dsepreflight --paxos-rollback` for the rollback's Paxos steps
+
+The preflight tool gets a mode that automates runbook section 4 steps 5–6 on the stopped node: it lists the open Paxos
+rounds of the data directories and of the `pre-cc5` snapshot, each sstable on its own (time-UUID timestamps, empty
+proposals flagged, DSE or HCD 2.0 named as writer), decodes the partition keys into CQL literals checked by round
+trip, applies the replication-factor rules and writes separate SERIAL and LOCAL_SERIAL cqlsh files. It reads only at
+the table's serial consistency: it decides alone where both levels are the same quorum, otherwise it asks for
+`--serial-consistency`. It refuses a layout that looks already restored unless told where HCD 2.0's sstables went
+(`--paxos-dir`) or that `system` was not restored (`--not-restored`). Stage 12b `2a6516f5b4` (19 new tests, one of
+them on the M5 lab sstables), umbrella `51d504d9c7`. No sstable of `system.paxos` written by DSE is among the test
+data yet; the collector's Q39.08 capture should provide one.
