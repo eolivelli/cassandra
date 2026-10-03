@@ -392,12 +392,17 @@ Content:
   - Every failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`
     (a double close in `PaxosState.maybeLoad`, not specific to DSE rows).
 
-  Open, to check at M5: the rollback restores `system` from the pre-upgrade snapshot, so the
-  rolled-back replica forgets the Paxos promises and accepted proposals it made while it ran this
-  software. Does that break an LWT accepted by a quorum that included it and not yet committed, and
-  is a serial read of the affected partitions before the rollback enough? If some `system.paxos` rows
-  written by this software (version 12 in `HCD_1`, which DSE maps to OSS_40, A19 Q19.03) survive the
-  restore, can DSE read them?
+  Checked at M5 (lab 6.8.65, 2026-10-03, umbrella `6c0d06ea72`, lab `c4d7311`): the rollback's
+  restore replaces `system.paxos` completely (no version-12 row survives; DSE logs no error). It
+  costs LWT safety: a value accepted by a quorum that included the rolled-back node, not committed,
+  was lost; a proposal the node had accepted alone before the upgrade (so in the snapshot) came back
+  after the rollback and overwrote a newer committed value, through a quorum of that node and a
+  replica that had missed the later commits. A SERIAL read of those partitions through another node,
+  after HCD 2.0 stopped and before DSE started, prevented both; runbook section 4 steps 5–6. Lost
+  promises were not tested (the node is down for minutes, longer than a round). Open: a helper that
+  lists the open rounds and turns `row_key` into key values (composite keys need it); whether this
+  software's in-memory Paxos cache hides a `DELETE FROM system.paxos` (runbook section 6) for a
+  partition already loaded.
 
 Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
 in-JVM `DsePaxosStateTest` for the Paxos state.

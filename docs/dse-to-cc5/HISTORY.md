@@ -809,3 +809,15 @@ every repair form succeed with zero errors since the restarts (capture `m4-6865-
 limitation is lifted (a build requirement in section 1 instead); keep `paxos_variant: v1` as long as runbook section 5
 says. Still open: a DSE 6.9 capture of `system.paxos` (Q39.08) and what the rollback's restore of `system.paxos` means
 for LWTs (M5).
+
+## 2026-10-03 — Lab M5 on DSE 6.8.65: Paxos state at the rollback
+
+With the lab reset to DSE 6.8.65 and node 3 on HCD 2.0 (umbrella `6c0d06ea72`), M2, M3 and the hints checks passed,
+LWTs on rows DSE wrote work through every node, and no node logged an error. The rollback replaces `system.paxos` with
+the pre-upgrade snapshot (no row written by HCD 2.0 survives, DSE reads the rest without error), and the lab showed
+what that costs: a value accepted by a quorum that included the rolled-back node but not yet committed was lost, and
+a proposal the node had accepted alone before the upgrade came back after the rollback and overwrote a newer
+committed value, once a quorum formed from that node and a replica that had missed the later commits. A SERIAL read
+of the affected partitions through another node, after HCD 2.0 stops and before DSE starts, prevented both. The
+runbook's rollback gets that step (section 4, steps 5–6); lab `c4d7311` adds a hold to the lab rollback playbook for
+it. Owner decision the same day: `paxos_variant` pinned to v1 (decision 3o).

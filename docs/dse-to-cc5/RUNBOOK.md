@@ -262,6 +262,21 @@ the hints converted from DSE's own files at the upgrade, so any left would be lo
 4. Then drain, check the drain succeeded, and stop HCD 2.0. If a hints file appears after the stop, start HCD 2.0
    again and repeat from step 1.
 
+**Then complete the node's open Paxos rounds, before DSE starts** (lab M5, 2026-10-03). The restore below replaces
+`system.paxos` with the pre-upgrade snapshot. Two LWT anomalies follow if a round is left open: a value accepted by a
+quorum that included this node, but not committed, can be lost; and a proposal this node had accepted alone before
+the upgrade can come back and overwrite a newer committed value, once a quorum forms from this node and a replica
+that missed the later commits. A SERIAL read through another node completes or supersedes such a round. A SERIAL read
+before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node until it is
+drained.
+5. With HCD 2.0 stopped and DSE not yet started, and every other replica up, list the partitions with an open round
+   in two places: HCD 2.0's `system/paxos-*` sstables (flushed by the drain) and the `system.paxos` sstables of the
+   `pre-cc5-<timestamp>` snapshot, both read offline with HCD 2.0's `tools/bin/sstabledump`. A row is open when its
+   `proposal_ballot` is newer than its `most_recent_commit_at` (or that is null). `cf_id` names the table
+   (`system_schema.tables.id`), `row_key` is the partition key in its serialized form.
+6. For each of them, run a SERIAL read of the partition (`CONSISTENCY SERIAL; SELECT … WHERE <partition key> = …`)
+   through another node. Then continue with the restore.
+
 Stop HCD 2.0; restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
 compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
 `*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
@@ -270,8 +285,8 @@ keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restor
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
 DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
 do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run are lost: drain first.
-Restoring `system` also restores `system.paxos`: the node forgets the Paxos promises and the accepted proposals it
-made while it ran HCD 2.0 (what this means for LWTs is checked at lab milestone M5). Keep
+Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest
+without error; steps 5 and 6 above make that safe for LWTs. Keep
 `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the node as
 soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its restored
 `cassandra.yaml` is the backup taken before those settings, if they were set later.
