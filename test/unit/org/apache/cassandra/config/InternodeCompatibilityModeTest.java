@@ -136,33 +136,61 @@ public class InternodeCompatibilityModeTest
         .hasMessage("internode_compatibility_mode DSE_6 requires sstable.selected_format bti, found big: DSE 6 only reads its own trie format");
     }
 
+    private static String paxosVariantRefusal(Config.PaxosVariant variant)
+    {
+        String reason = variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes
+                        ? "with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks the linearizability of LWTs against the DSE nodes"
+                        : "DSE 6 has no Paxos v2";
+        return "internode_compatibility_mode DSE_6 requires paxos_variant v1, found " + variant + ": " + reason;
+    }
+
     @Test
     public void dse6RequiresPaxosV1()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        Config config = dse6Config();
+        int refused = 0;
         for (Config.PaxosVariant variant : Config.PaxosVariant.values())
         {
-            if (variant == Config.PaxosVariant.v1 || variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes)
+            if (variant == Config.PaxosVariant.v1)
                 continue;
+            Config config = dse6Config();
             config.paxos_variant = variant;
             assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("internode_compatibility_mode DSE_6 requires a Paxos v1 variant for paxos_variant (v1 or " +
-                        "v1_without_linearizable_reads_or_rejected_writes), found " + variant + ": DSE 6 only speaks Paxos v1");
+            .hasMessage(paxosVariantRefusal(variant));
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(internodeModeBefore);
+            refused++;
         }
+        // v1_without_linearizable_reads_or_rejected_writes and the three v2 variants
+        assertThat(refused).isEqualTo(Config.PaxosVariant.values().length - 1).isEqualTo(4);
     }
 
     @Test
-    public void dse6AcceptsBothPaxosV1Variants()
+    public void dse6AcceptsPaxosV1()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        for (Config.PaxosVariant variant : new Config.PaxosVariant[]{ Config.PaxosVariant.v1, Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes })
+        Config config = dse6Config();
+        config.paxos_variant = Config.PaxosVariant.v1;
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        Paxos.setPaxosVariant(Config.PaxosVariant.v2);
+        DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+        assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+        // and at runtime (the variant is changed before the mode only to make setting v1 an actual change)
+        Paxos.setPaxosVariant(Config.PaxosVariant.v1);
+        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+        assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+    }
+
+    @Test
+    public void noneAcceptsEveryPaxosVariant()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
         {
-            Config config = dse6Config();
+            Config config = new Config();
             config.paxos_variant = variant;
             DatabaseDescriptor.applyInternodeCompatibilityMode(config);
-            assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
             // and at runtime
             Paxos.setPaxosVariant(variant);
             assertThat(Paxos.getPaxosVariant()).isEqualTo(variant);
@@ -324,32 +352,27 @@ public class InternodeCompatibilityModeTest
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         Paxos.setPaxosVariant(Config.PaxosVariant.v1);
-        String refusal = "internode_compatibility_mode DSE_6 requires a Paxos v1 variant for paxos_variant (v1 or " +
-                         "v1_without_linearizable_reads_or_rejected_writes), found v2: DSE 6 only speaks Paxos v1";
-        assertThatThrownBy(() -> Paxos.setPaxosVariant(Config.PaxosVariant.v2))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage(refusal);
-        assertThatThrownBy(() -> DatabaseDescriptor.setPaxosVariant(Config.PaxosVariant.v2))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage(refusal);
-        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-        assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
-
-        // the startup refusal says the same
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
-        Config config = dse6Config();
-        config.paxos_variant = Config.PaxosVariant.v2;
-        assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
-        .isInstanceOf(ConfigurationException.class)
-        .hasMessage(refusal);
-    }
+        for (Config.PaxosVariant variant : Config.PaxosVariant.values())
+        {
+            if (variant == Config.PaxosVariant.v1)
+                continue;
+            String refusal = paxosVariantRefusal(variant);
+            assertThatThrownBy(() -> Paxos.setPaxosVariant(variant))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage(refusal);
+            assertThatThrownBy(() -> DatabaseDescriptor.setPaxosVariant(variant))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage(refusal);
+            assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
+            assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);
 
-    @Test
-    public void runtimePaxosVariantChangeIsAllowedInNone()
-    {
-        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        Paxos.setPaxosVariant(Config.PaxosVariant.v2);
-        assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
-        assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
+            // the startup refusal says the same: one text for both paths
+            Config config = dse6Config();
+            config.paxos_variant = variant;
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage(refusal);
+        }
     }
 }
