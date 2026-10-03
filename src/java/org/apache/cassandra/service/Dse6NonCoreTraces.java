@@ -243,6 +243,18 @@ public final class Dse6NonCoreTraces
         status = null;
     }
 
+    /**
+     * The DSE feature a keyspace belongs to when it is one of the keyspaces of the features this software does not
+     * support (DSE Analytics, DSEFS and CFS, or Advanced Replication), as the refusal names it; null for any other
+     * keyspace. Names are case-sensitive.
+     */
+    @Nullable
+    public static String nonCoreKeyspaceFeature(String keyspace)
+    {
+        Feature feature = NON_CORE_KEYSPACES.get(keyspace);
+        return feature == null ? null : feature.displayName;
+    }
+
     /** Whether {@code className} is the class of a DSE Search index. */
     public static boolean isSearchIndexClass(String className)
     {
@@ -322,8 +334,7 @@ public final class Dse6NonCoreTraces
      * What {@code fields} record beyond the Cassandra workload, e.g. {@code [workloads [Search, Cassandra], graph true]};
      * empty when the node ran the Cassandra workload alone, or when DSE did not know its workload ({@code Unknown}).
      */
-    @VisibleForTesting
-    static List<String> nonCore(DseNodeWorkloads fields)
+    public static List<String> nonCore(DseNodeWorkloads fields)
     {
         List<String> found = new ArrayList<>(3);
         if (fields.workloads.stream().anyMatch(w -> !DseNodeWorkloads.CASSANDRA.equals(w) && !UNKNOWN_WORKLOAD.equals(w)))

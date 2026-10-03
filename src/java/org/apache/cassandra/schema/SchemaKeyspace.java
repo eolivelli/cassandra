@@ -1178,8 +1178,14 @@ public final class SchemaKeyspace
                             .build();
     }
 
-    @VisibleForTesting
-    static TableParams createTableParamsFromRow(UntypedResultSet.Row row)
+    /**
+     * The table parameters of a row of {@code system_schema.tables} or {@code system_schema.views}, as the schema load
+     * reads them; also used by the DSE 6 preflight inspection on the rows it reads offline from DSE's sstables.
+     *
+     * @throws RuntimeException (a {@code ConfigurationException}, for instance) when a parameter cannot be loaded, such
+     * as a compaction or compression class this software does not have
+     */
+    public static TableParams createTableParamsFromRow(UntypedResultSet.Row row)
     {
         TableParams.Builder builder = TableParams.builder()
                                                  .bloomFilterFpChance(row.getDouble("bloom_filter_fp_chance"))

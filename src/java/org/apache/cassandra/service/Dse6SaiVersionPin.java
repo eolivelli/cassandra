@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -203,6 +204,17 @@ public final class Dse6SaiVersionPin
                 return version;
         }
         return null;
+    }
+
+    /**
+     * The SAI on-disk version the DSE release {@code release} writes ({@code aa} for DSE 6.8, {@code ca} for DSE 6.9),
+     * by the rules of {@link #dseVersion}; null when {@code release} is not a DSE 6 release of either version.
+     */
+    @Nullable
+    public static String saiVersionOf(@Nullable CassandraVersion release)
+    {
+        DseVersion version = DseDialectVersions.isDse6ReleaseVersion(release) ? dseVersion(release) : null;
+        return version == null ? null : version.saiVersion;
     }
 
     /** Runs the check in {@code DSE_6}; does nothing with {@code NONE}. */

@@ -96,7 +96,7 @@ public final class DseViewHiddenColumns
     /** The first character of every DSE hidden column name. */
     public static final String HIDDEN_COLUMN_PREFIX = ".";
 
-    static final String REMEDY = "Drop the view on DSE before the upgrade and create it again once no node runs DSE; " +
+    public static final String REMEDY = "Drop the view on DSE before the upgrade and create it again once no node runs DSE; " +
                                  "a node already running this software must first be rolled back to DSE";
 
     private static final Set<TableId> loggedViews = ConcurrentHashMap.newKeySet();
@@ -172,6 +172,20 @@ public final class DseViewHiddenColumns
             return null;
         TableMetadata baseTable = viewMetadata.baseTableMetadata();
         if (baseTable == null)
+            return null;
+        return requiredHiddenColumn(view, baseTable);
+    }
+
+    /**
+     * {@link #requiredHiddenColumn(TableMetadata)} for a view and its base table given, which need not be in the schema
+     * (the DSE 6 preflight inspection builds them from DSE's {@code system_schema} rows, offline).
+     *
+     * @return the column, or {@code null} when {@code view} is not a materialized view, or its primary key holds no
+     * regular column of {@code baseTable} or more than one
+     */
+    public static ColumnMetadata requiredHiddenColumn(TableMetadata view, TableMetadata baseTable)
+    {
+        if (!view.isView())
             return null;
         ColumnMetadata regularBaseColumn = null;
         for (ColumnMetadata viewColumn : view.primaryKeyColumns())

@@ -330,6 +330,38 @@ public final class DseFixtures
         return existing(ROOT.resolve("schema").resolve(version.dir).resolve("describe-schema.txt"));
     }
 
+    /**
+     * A data directory of a DSE 6.8.65 node holding only DSE's {@code system_schema} (every table, as the node
+     * left it) and {@code system_auth/role_permissions} sstables, copied from the second node of the lab cluster
+     * {@code dse-lab} on 2026-10-02, while nodes 1 and 2 ran DSE and node 3 already ran this software: the lab data
+     * set's keyspaces, the materialized view {@code lab.wide_by_v}, DSE core's own keyspaces, and the grants DSE and
+     * the lab made.
+     */
+    public static Path schemaDataDirectory()
+    {
+        return existing(ROOT.resolve("schema").resolve(DseVersion.DSE_6_8_65.dir).resolve("sstables"));
+    }
+
+    /**
+     * The configuration of the same DSE 6.8.65 node as {@link #schemaDataDirectory()}: {@code cassandra.yaml},
+     * {@code dse.yaml} and {@code cassandra-rackdc.properties} as the lab's Ansible rendered them (no comment), and
+     * the {@code ds_version.txt} of its DSE installation.
+     */
+    public static Path confDirectory()
+    {
+        return existing(ROOT.resolve("conf").resolve(DseVersion.DSE_6_8_65.dir));
+    }
+
+    /**
+     * {@code nodes/local} and {@code nodes/peers} of the same DSE 6.8.65 node as {@link #schemaDataDirectory()},
+     * taken at the same time: one DSE peer (192.168.57.11) and one peer already running this software
+     * (192.168.57.13, release {@code 5.0.7.0-SNAPSHOT}).
+     */
+    public static Path nodesDirectoryMixed()
+    {
+        return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_8_65.dir + "-mixed"));
+    }
+
     /** The directory holding the commit log segment of a version. */
     public static Path commitLogDirectory(DseVersion version)
     {

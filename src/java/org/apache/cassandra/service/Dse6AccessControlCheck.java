@@ -111,11 +111,11 @@ public final class Dse6AccessControlCheck
 {
     private static final Logger logger = LoggerFactory.getLogger(Dse6AccessControlCheck.class);
 
-    static final String RESTRICTED_COLUMN = "restricted";
-    static final String GRANTABLES_COLUMN = "grantables";
-    static final String ROWS_RESOURCE_PREFIX = "rows/";
+    public static final String RESTRICTED_COLUMN = "restricted";
+    public static final String GRANTABLES_COLUMN = "grantables";
+    public static final String ROWS_RESOURCE_PREFIX = "rows/";
     /** The table extension key of DSE's row-level access control; its value is the name of the tenant column. */
-    static final String RLAC_EXTENSION_KEY = "DSE_RLACA";
+    public static final String RLAC_EXTENSION_KEY = "DSE_RLACA";
     /**
      * How many characters of a tenant column name or of an extension key, or bytes of a value that is not text, are
      * shown in logs and refusals.
@@ -802,11 +802,11 @@ public final class Dse6AccessControlCheck
                 findings.loneWriteGrants.add(lone);
         }
         if (hasRestricted && row.has(RESTRICTED_COLUMN) && !row.getSet(RESTRICTED_COLUMN, UTF8Type.instance).isEmpty())
-            findings.restrictions.add(entry(role, resource, row.getSet(RESTRICTED_COLUMN, UTF8Type.instance)));
+            findings.restrictions.add(permissionsEntry(role, resource, row.getSet(RESTRICTED_COLUMN, UTF8Type.instance)));
         if (resource.startsWith(ROWS_RESOURCE_PREFIX))
-            findings.rowLevelGrants.add(entry(role, resource, row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of()));
+            findings.rowLevelGrants.add(permissionsEntry(role, resource, row.has("permissions") ? row.getSet("permissions", UTF8Type.instance) : Set.of()));
         if (hasGrantables && row.has(GRANTABLES_COLUMN) && !row.getSet(GRANTABLES_COLUMN, UTF8Type.instance).isEmpty())
-            findings.delegations.add(entry(role, resource, row.getSet(GRANTABLES_COLUMN, UTF8Type.instance)));
+            findings.delegations.add(permissionsEntry(role, resource, row.getSet(GRANTABLES_COLUMN, UTF8Type.instance)));
     }
 
     /**
@@ -846,8 +846,7 @@ public final class Dse6AccessControlCheck
      * paragraph separator), is shown in hexadecimal instead, and either form is cut at {@value #TENANT_COLUMN_SHOWN}
      * characters or bytes, since the value goes into logs and the refusal.
      */
-    @VisibleForTesting
-    static String tenantColumn(ByteBuffer value)
+    public static String tenantColumn(ByteBuffer value)
     {
         String name;
         try
@@ -950,7 +949,8 @@ public final class Dse6AccessControlCheck
         return table.getColumn(new ColumnIdentifier(name, true)) != null;
     }
 
-    private static String entry(String role, String resource, Set<String> permissions)
+    /** A row of {@code system_auth.role_permissions} as the refusals and warnings list it: {@code role 'r' on <resource>: [names]}. */
+    public static String permissionsEntry(String role, String resource, Set<String> permissions)
     {
         return "role '" + role + "' on " + resource + ": " + new TreeSet<>(permissions);
     }
