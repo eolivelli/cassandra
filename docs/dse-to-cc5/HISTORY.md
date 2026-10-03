@@ -787,3 +787,11 @@ scheme permissions and TDE block; only 5.x peers count as upgraded; a missing TO
 follow-up, and the lab refuses hints dropped for a dropped table. M4 approved; the collector's 6.9.26 runs (Q39) start
 on Monday 2026-10-05.
 
+## 2026-10-03 — Lab M4: full rolling upgrade and the first flag drop on DSE 6.8.65; LWT bug found
+
+The preflight tool passed on both DSE nodes, the cluster playbook upgraded them under the canary (DSE hints converted
+at each switch), M2 and M3 passed with every node on HCD 2.0 in `DSE_6`, and the first flag drop completed: NONE on all
+nodes, one schema version, repair and DDL allowed again, 19 322 canary operations without failure. The post-drop checks
+found that DSE's Paxos state rows (version 1024) cannot be read, so LWTs on partitions that took an LWT on DSE shortly
+before the upgrade fail; fix in progress, lab reproduction kept until the rows expire.
+

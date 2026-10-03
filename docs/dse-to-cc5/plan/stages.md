@@ -898,6 +898,16 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   5. DSE SERIAL reads time out with 0 responses under heavy contention (nothing written); counted apart in M3.
   M4 (whole cluster, flag drop) is next; it consumes the DSE lab, which is then rebuilt with `e2e.sh` and the DSE
   6.8.65 tarball now kept in `ansible/artifacts/`.
+* **Lab M4 on DSE 6.8.65 (2026-10-03, umbrella `8545e7931e`, lab `8e4948b`):** `dsepreflight` READY on both DSE nodes and
+  the aggregate; `upgrade-cluster.yml` upgraded nodes 1 and 2 (DSE hints converted: 327 and 755, 0 dropped); with all
+  nodes on HCD 2.0 in `DSE_6`, M2 271/271 and M3 30/30; **the first flag drop passed** (`drop-compat.yml`: NONE rolling
+  restart, full repair, 25 auth index pairs), then one schema version, counts right at ALL, M2 271/271, DDL and repair
+  allowed again; canary 19 322 operations, 0 failures, 0 wrong reads. **Bug found:** DSE's rows in `system.paxos` carry
+  version 1024 and this software decodes them as its own format (`AssertionError` in `PartitionUpdate`), so LWTs on
+  partitions that took an LWT on DSE within `gc_grace_seconds` fail on HCD 2.0 replicas, in `DSE_6` and in NONE, and
+  Paxos repair floods ERRORs (63 457 per node in 8 minutes). Fix in progress (map DSE versions to the `VERSION_DSE_68`
+  decoder in every mode); the lab keeps the reproduction until the rows expire (~2026-10-04 11:30 UTC); lab reset after.
+  The deferred system-keyspace additions could not be checked (DSE had merged them in M1 from an older build).
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,

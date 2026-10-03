@@ -17,6 +17,10 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   only to clusters without TDE tables; check on a DSE node that no table uses the `Encryptor` compression class
   (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`).
 
+* **Lightweight transactions (open bug, fix in progress, lab M4 2026-10-03):** on partitions that took an LWT on DSE
+  within `gc_grace_seconds` before the upgrade, LWTs fail on HCD 2.0 replicas (DSE's Paxos state, stored with version
+  1024, cannot be read yet) and Paxos repair logs AssertionErrors for them. Until the fix lands, do not upgrade
+  clusters that use LWT.
 * **TDE support is a follow-up**, to be added once the TDE work on `main-5.0` is done; until then the preflight tool
   blocks a node with TDE enabled.
 
@@ -24,7 +28,8 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 
 0. **Run the preflight inspection on every DSE node.** Unpack the HCD 2.0 tarball anywhere on the node (for example
    `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack one and set `JAVA_HOME` for the
-   tool only). On a running node, first run `nodetool flush system_schema system_auth`. Then, as root or as the DSE
+   tool only). On a running node, first run `nodetool flush system_schema && nodetool flush system_auth` (one keyspace per command: nodetool reads a
+   second argument as a table). Then, as root or as the DSE
    user:
    ```
    JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --nodetool <dse home>/bin/nodetool --json /tmp/preflight-$(hostname).json
@@ -277,10 +282,13 @@ rolled-back node: its restored `cassandra.yaml` is the backup taken before those
   file is absent); no `*-v*.hints` file anywhere; monitoring green.
 - F2. One node at a time: set `internode_compatibility_mode: NONE` in `cassandra.yaml` and remove
   `-Dcassandra.sai.latest.version=...`; `nodetool drain` and stop; delete `dse-upgrade-in-progress`, `dse-peers-seen`,
-  `dse-peers-seen.tmp` and `commitlog/*.log.replayed`; start. `compatstatus` must say `NONE`, every node `UN`, counts
+  `dse-peers-seen.tmp` and `commitlog/*.log.replayed`; start (check that the drain succeeded: `nodetool drain` exits
+  0 and `system.log` shows `DRAINED`, before stopping). `compatstatus` must say `NONE`, every node `UN`, counts
   right at ALL, monitoring green. If the start fails: restore `cassandra.yaml` and the JVM options, recreate the
   marker and start with `DSE_6`.
-- F3. Every node on `NONE`: run `nodetool repair -full -pr` on each node in turn. Mandatory: DSE held back its hints
+- F3. Every node on `NONE`: run `nodetool repair -full -pr` on each node in turn; it skips `system_distributed`
+  (CASSANDRA-9621) and keyspaces with one replica, so also run `nodetool repair -full -pr system_distributed` on each
+  node. Mandatory: DSE held back its hints
   for upgraded nodes, and hints that DSE nodes dropped, or that
   expired or were truncated before DSE acknowledged them, never reached them.
 - F4. For every row of `SELECT role, resource FROM system_auth.role_permissions`, run
@@ -288,4 +296,8 @@ rolled-back node: its restored `cassandra.yaml` is the backup taken before those
   every pair is present.
 - Nodes already restarted in NONE show peers still in `DSE_6` with an `X_11_PADDING` JSON in `nodetool gossipinfo`
   until those peers restart; this is harmless.
+- Settings that stay after the flag drop (to change later, one rolling restart each, not part of this procedure):
+  `-Dcassandra.trie_index_format_version=bb`, `storage_compatibility_mode: HCD_1` (the CIDR and identity tables appear
+  only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
+  `metadata/nodes.migrated` directory stays.
 - Schema changes and topology operations are allowed again.
