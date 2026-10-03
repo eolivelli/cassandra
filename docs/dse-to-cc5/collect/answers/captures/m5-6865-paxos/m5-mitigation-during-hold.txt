@@ -1,0 +1,23 @@
+== 16:26:32 rollback hold: node 3 down (HCD 2.0 stopped, system restored, DSE not started); the mitigation = SERIAL read through dse-node-2.lab, quorum = nodes 1 + 2
+   columns: in_progress_ballot | proposal_ballot | proposal_version | most_recent_commit_at
+-- id 22 before
+   node 1:  842c7cc1-bf46-11f1-9329-a91c0286ad6d | 842c7cc1-bf46-11f1-9329-a91c0286ad6d | 1024 | 80ba1250-bf46-11f1-3ddd-1b228a7d8f00
+   node 2:  80ba1250-bf46-11f1-3ddd-1b228a7d8f00 | null | 1024 | 80ba1250-bf46-11f1-3ddd-1b228a7d8f00
+-- id 22: SERIAL read via dse-node-2.lab
+ 22 | 555 |    X | 1791044795787000
+-- id 22 after
+   node 1:  33cf8fa0-bf47-11f1-6786-4c12c8f11c42 | null | 1024 | 33cf8fa0-bf47-11f1-6786-4c12c8f11c42
+   node 2:  33cf8fa0-bf47-11f1-6786-4c12c8f11c42 | null | 1024 | 33cf8fa0-bf47-11f1-6786-4c12c8f11c42
+-- id 11 before
+   node 1:  d2c1c610-bf41-11f1-720a-3804e36d21a1 | null | 1024 | d2c1c610-bf41-11f1-720a-3804e36d21a1
+   node 2:  b9455260-bf46-11f1-a5ae-2ed8d51680b6 | null | 1024 | b9455260-bf46-11f1-a5ae-2ed8d51680b6
+-- id 11: SERIAL read via dse-node-2.lab
+ 11 | 2000 |    C | 1791044589423000
+-- id 11 after
+   node 1:  364c4f70-bf47-11f1-c045-da44653c1c77 | null | 1024 | 364c4f70-bf47-11f1-c045-da44653c1c77
+   node 2:  364c4f70-bf47-11f1-c045-da44653c1c77 | null | 1024 | 364c4f70-bf47-11f1-c045-da44653c1c77
+-- ids 10 and 21 (no mitigation), untouched:
+   node 1:  d1c368e0-bf41-11f1-9af8-aaf816ecb511 | null | 1024 | d1c368e0-bf41-11f1-9af8-aaf816ecb511
+   node 2:  b7e26700-bf46-11f1-3ef6-f856c17be46b | null | 1024 | b7e26700-bf46-11f1-3ef6-f856c17be46b
+   node 1:  82b1c3a1-bf46-11f1-9329-a91c0286ad6d | 82b1c3a1-bf46-11f1-9329-a91c0286ad6d | 1024 | 80415fe0-bf46-11f1-2fa6-ed6ee651c4c6
+   node 2:  80415fe0-bf46-11f1-2fa6-ed6ee651c4c6 | null | 1024 | 80415fe0-bf46-11f1-2fa6-ed6ee651c4c6

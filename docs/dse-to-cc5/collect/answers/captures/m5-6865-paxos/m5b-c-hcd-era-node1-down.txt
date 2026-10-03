@@ -1,0 +1,13 @@
+== 16:23:04 node 1 (DSE) stopped; quorum = nodes 2 (DSE) + 3 (HCD 2.0)
+-- control id 20 (X=555 accepted on nodes 1+3 with ballot newer than the commit of Y=666): SERIAL read via dse-node-2.lab
+ 20 | 555 |    X | 1791044585482000
+-- id 10 (P_old 777 accepted on node 3 while it ran DSE, uncommitted, in its pre-cc5 snapshot; committed 1000 before): SERIAL read via dse-node-2.lab
+ 10 | 777 |  old | 1791044586271000
+-- id 10: CAS v=2000 IF v=777 via dse-node-2.lab
+      True
+ 10 | 2000 |    C | 1791044587081000
+-- id 11 (P_old 777 accepted on node 3 while it ran DSE, uncommitted, in its pre-cc5 snapshot; committed 1000 before): SERIAL read via dse-node-2.lab
+ 11 | 777 |  old | 1791044588643000
+-- id 11: CAS v=2000 IF v=777 via dse-node-2.lab
+      True
+ 11 | 2000 |    C | 1791044589423000

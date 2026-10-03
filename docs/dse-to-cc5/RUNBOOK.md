@@ -264,29 +264,46 @@ the hints converted from DSE's own files at the upgrade, so any left would be lo
 
 **Then complete the node's open Paxos rounds, before DSE starts** (lab M5, 2026-10-03). The restore below replaces
 `system.paxos` with the pre-upgrade snapshot. Two LWT anomalies follow if a round is left open: a value accepted by a
-quorum that included this node, but not committed, can be lost; and a proposal this node had accepted alone before
-the upgrade can come back and overwrite a newer committed value, once a quorum forms from this node and a replica
-that missed the later commits. A SERIAL read through another node completes or supersedes such a round. A SERIAL read
-before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node until it is
-drained.
-5. With HCD 2.0 stopped and DSE not yet started, and every other replica up, list the partitions with an open round
-   in two places: HCD 2.0's `system/paxos-*` sstables (flushed by the drain) and the `system.paxos` sstables of the
-   `pre-cc5-<timestamp>` snapshot, both read offline with HCD 2.0's `tools/bin/sstabledump`. A row is open when its
-   `proposal_ballot` is newer than its `most_recent_commit_at` (or that is null). `cf_id` names the table
-   (`system_schema.tables.id`), `row_key` is the partition key in its serialized form.
-6. For each of them, run a SERIAL read of the partition (`CONSISTENCY SERIAL; SELECT … WHERE <partition key> = …`)
-   through another node. Then continue with the restore.
+quorum that included this node, but not committed, can be lost; and a proposal accepted before the upgrade by this
+node but never by a quorum can come back and overwrite a newer committed value, once a quorum forms from this node and
+a replica that missed the later commits. A serial read through another node completes or supersedes such a round. A
+serial read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node
+until it is drained.
+5. With HCD 2.0 stopped and DSE not yet started, list the partitions with an open round. Read offline, with HCD 2.0's
+   `tools/bin/sstabledump`, HCD 2.0's `data/system/paxos-*` sstables (flushed by the drain) and the `system.paxos`
+   sstables of the `pre-cc5-<timestamp>` snapshot. Check each sstable on its own; a partition is open when any of them
+   has a row where `proposal_ballot` is set (not deleted) and either `most_recent_commit_at` is absent or the
+   timestamp of `proposal_ballot` is greater than that of `most_recent_commit_at`. Compare the 60-bit timestamps of
+   the time UUIDs (for example Python's `uuid.UUID(<ballot>).time`), never their text: the text of a time UUID does
+   not sort by time. A row with neither column holds only a promise and is not open. HCD 2.0's serial reads and LWTs
+   that did not apply leave empty proposals that are never committed, so most LWT partitions the node served in the
+   last `gc_grace_seconds` are listed; include them (skipping them was not tested). `cf_id` is the table
+   (`system_schema.tables.id`) and `row_key` the serialized partition key: for a single-column key, the column type's
+   own encoding, usable as is (`WHERE id = blobAsInt(0x0000000a)`); for a composite key, each component as a 2-byte
+   length, its bytes, then a 0x00 byte. Decoding composite keys by hand is error-prone; a helper that lists the open
+   rounds and prints the reads is planned.
+6. For each listed partition, with every other replica of it up, read the partition at the table's serial
+   consistency through another node, through a DSE node while one exists (the lab validated a DSE coordinator only):
+   `CONSISTENCY SERIAL` (or `LOCAL_SERIAL`, through a node in this node's data center with every local replica up, for
+   tables written at `LOCAL_SERIAL`; not tested, the lab has one data center), then `SELECT … WHERE <partition key> =
+   …`, as a role with `SELECT` on the table. Retry on Unavailable, timeouts and `CasWriteUnknownResult` until the read
+   succeeds; do not start DSE before every read has succeeded. Keyspaces with a replication factor of 2 or less in
+   this node's data center need no read: every quorum includes the other replica, which holds both the accepted value
+   and the later commits.
 
-Stop HCD 2.0; restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
+Then restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
 compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
 `*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
 `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`);
 keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
 DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
-do if the version was pinned (section 2). LWTs in flight and batchlog entries of the run are lost: drain first.
+do if the version was pinned (section 2). Batchlog entries of the run and LWT rounds that never reached a quorum are
+lost: drain first.
 Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest
-without error; steps 5 and 6 above make that safe for LWTs. Keep
+without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises, several data
+centers, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written into `system.paxos`).
+Keep
 `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the node as
 soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its restored
 `cassandra.yaml` is the backup taken before those settings, if they were set later.
@@ -318,9 +335,10 @@ soon as it runs DSE again. Re-apply NodeSync off and internode compression on th
   only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
   `metadata/nodes.migrated` directory stays.
 - `paxos_variant: v1` is pinned: DSE has no Paxos v2, so v1 is required for the whole mixed phase (`DSE_6` refuses
-  any other variant), and it stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the
+  the v2 variants; use exactly `v1`, not `v1_without_linearizable_reads_or_rejected_writes`), and it stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the
   tables that used LWTs has passed since the last DSE node was upgraded: DSE's Paxos state in `system.paxos` expires
-  then. Before that, under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed.
+  then. Before that, under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed. After
+  the flag drop nothing enforces the pin: it is this procedure's rule.
 - Schema changes and topology operations are allowed again.
 
 ## 6. Troubleshooting

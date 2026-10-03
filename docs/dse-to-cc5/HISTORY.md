@@ -812,12 +812,16 @@ for LWTs (M5).
 
 ## 2026-10-03 — Lab M5 on DSE 6.8.65: Paxos state at the rollback
 
-With the lab reset to DSE 6.8.65 and node 3 on HCD 2.0 (umbrella `6c0d06ea72`), M2, M3 and the hints checks passed,
-LWTs on rows DSE wrote work through every node, and no node logged an error. The rollback replaces `system.paxos` with
-the pre-upgrade snapshot (no row written by HCD 2.0 survives, DSE reads the rest without error), and the lab showed
-what that costs: a value accepted by a quorum that included the rolled-back node but not yet committed was lost, and
-a proposal the node had accepted alone before the upgrade came back after the rollback and overwrote a newer
-committed value, once a quorum formed from that node and a replica that had missed the later commits. A SERIAL read
-of the affected partitions through another node, after HCD 2.0 stops and before DSE starts, prevented both. The
-runbook's rollback gets that step (section 4, steps 5–6); lab `c4d7311` adds a hold to the lab rollback playbook for
-it. Owner decision the same day: `paxos_variant` pinned to v1 (decision 3o).
+With the lab reset to DSE 6.8.65 and node 3 on HCD 2.0 (umbrella `6c0d06ea72`), M2 (275), M3 (30) and the hints checks
+passed, LWTs on rows DSE wrote work through every node, and no node logged an error. Some first runs failed because of
+the checks themselves: M2's markers for the fixed DSE SAI issue were stale, the hints check let other replicas answer
+for the restarted one, and the conditional-batch check lost a race between the client's timestamp and the ballot's;
+lab `c4d7311` fixes the three checks and adds a hold to the lab rollback playbook. The rollback replaces
+`system.paxos` with the pre-upgrade snapshot (no row written by HCD 2.0 survives, DSE reads the rest without error).
+With Paxos states written directly into `system.paxos` (controls show both products complete such rows like real
+ones), the lab showed what that costs: a value accepted by a quorum that included the rolled-back node but not yet
+committed was lost, and a proposal accepted before the upgrade by that node but never by a quorum came back after the
+rollback and overwrote a newer committed value, once a quorum formed from that node and a replica that had missed the
+later commits. A SERIAL read of the affected partitions through a DSE node, after HCD 2.0 stops and before DSE starts,
+prevented both. The runbook's rollback gets that step (section 4, steps 5–6); capture
+`collect/answers/captures/m5-6865-paxos/`. Owner decision the same day: `paxos_variant` pinned to v1 (decision 3o).

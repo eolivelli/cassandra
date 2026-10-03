@@ -1,0 +1,18 @@
+== CAS via dse-node-1.lab on lab.lwt ids 0..9 (v 3 -> 4; last LWTs by HCD 2.0 or DSE coordinators while node 3 ran HCD 2.0)
+     10       True
+== CAS via dse-node-2.lab on lab.lwt ids 10..19 (v 3 -> 4; last LWTs by HCD 2.0 or DSE coordinators while node 3 ran HCD 2.0)
+     10       True
+== CAS via dse-node-3.lab on lab.lwt ids 20..29 (v 3 -> 4; last LWTs by HCD 2.0 or DSE coordinators while node 3 ran HCD 2.0)
+     10       True
+== SERIAL reads via dse-node-1.lab of lab.lwt 0..39 and m5.px 100..109 (M5-a rows, 9 expected), value -> count
+     10 2
+     30 4
+     10 9
+== SERIAL reads via dse-node-2.lab of lab.lwt 0..39 and m5.px 100..109 (M5-a rows, 9 expected), value -> count
+     10 2
+     30 4
+     10 9
+== SERIAL reads via dse-node-3.lab of lab.lwt 0..39 and m5.px 100..109 (M5-a rows, 9 expected), value -> count
+     10 2
+     30 4
+     10 9
