@@ -189,6 +189,12 @@ public class Dse6GuardsTest extends TestBaseImpl
             Throwable paxos = catchThrowable(() -> node.runOnInstance(() -> StorageProxy.instance.setPaxosVariant("v2")));
             assertThat(paxos).isNotNull();
             assertThat(messages(paxos)).contains("changing paxos_variant to v2 " + REFUSED);
+            // and to the v1 variant without linearizable reads: the mode accepts exactly v1
+            String nonLinearizableV1 = "v1_without_linearizable_reads_or_rejected_writes";
+            Throwable nonLinearizable = catchThrowable(() -> node.runOnInstance(() -> StorageProxy.instance.setPaxosVariant(nonLinearizableV1)));
+            assertThat(nonLinearizable).isNotNull();
+            assertThat(messages(nonLinearizable)).contains("changing paxos_variant to " + nonLinearizableV1 + " " + REFUSED);
+            assertThat(node.callOnInstance(() -> StorageProxy.instance.getPaxosVariant())).isEqualTo("v1");
 
             // the cluster still works: every node is up, the data is still readable
             node.nodetoolResult("status").asserts().success();
@@ -204,8 +210,9 @@ public class Dse6GuardsTest extends TestBaseImpl
             assertThat(out).contains("DSE 6 peers on record        : 0\n");
             // the cluster-wide pass ran at the start in the mode (mirrored from CassandraDaemon)
             assertThat(out).contains("DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)\n");
-            assertThat(out).contains("Requests refused (upgrade)   : 17\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 18\n");
             assertThat(out).containsPattern("  changing paxos_variant to v2 +1\n");
+            assertThat(out).containsPattern("  changing paxos_variant to v1_without_linearizable_reads_or_rejected_writes +1\n");
             assertThat(out).containsPattern("  assassinate +1\n");
             assertThat(out).containsPattern("  bootstrap resume +1\n");
             assertThat(out).containsPattern("  decommission +1\n");
