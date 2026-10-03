@@ -795,3 +795,14 @@ nodes, one schema version, repair and DDL allowed again, 19 322 canary operation
 found that DSE's Paxos state rows (version 1024) cannot be read, so LWTs on partitions that took an LWT on DSE shortly
 before the upgrade fail; fix in progress, lab reproduction kept until the rows expire.
 
+## 2026-10-03 — LWT bug fixed: HCD 2.0 reads the Paxos state DSE left behind
+
+DSE stores its own messaging version (1024 on 6.8, 1536 on 6.9) next to the Paxos state in `system.paxos`, with the
+update in DSE's 6.8 layout. HCD 2.0 decoded it as its own layout, so LWTs on those partitions timed out and Paxos
+repair logged over 520 000 errors per node. HCD 2.0 now decodes DSE's versions with the DSE 6.8 layout, in every mode
+because the rows outlive the flag, and refuses unknown versions with a clear error and a documented remedy. A second
+bug found on the way (a deleted row broke the flush of `system.paxos` and stopped a lab node once) is fixed too. Stage
+7 `3d2a40db90`, merged into s8, s9, s10 and s12b, umbrella `1c3056b3ae`; tests on 118 real DSE rows and a three-node
+in-JVM test. On the lab, LWTs through every node and every repair form succeed with zero errors. Runbook: the LWT
+limitation is lifted; keep `paxos_variant: v1` until `gc_grace_seconds` after the last DSE node was upgraded. Still
+open: a DSE 6.9 capture of `system.paxos` (Q39.08) and what DSE reads after a rollback (M5).

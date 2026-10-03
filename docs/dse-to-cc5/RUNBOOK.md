@@ -17,10 +17,10 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   only to clusters without TDE tables; check on a DSE node that no table uses the `Encryptor` compression class
   (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`).
 
-* **Lightweight transactions (open bug, fix in progress, lab M4 2026-10-03):** on partitions that took an LWT on DSE
-  within `gc_grace_seconds` before the upgrade, LWTs fail on HCD 2.0 replicas (DSE's Paxos state, stored with version
-  1024, cannot be read yet) and Paxos repair logs AssertionErrors for them. Until the fix lands, do not upgrade
-  clusters that use LWT.
+* **Lightweight transactions:** use a build of `dse-to-cc5-integration` at `1c3056b3ae` or later. Older builds cannot
+  read the Paxos state DSE left in `system.paxos` (found at lab M4, 2026-10-03), so LWTs on partitions that took an
+  LWT on DSE within `gc_grace_seconds` before the upgrade fail there. Keep `paxos_variant: v1` until
+  `gc_grace_seconds` after the last DSE node was upgraded (section 5).
 * **TDE support is a follow-up**, to be added once the TDE work on `main-5.0` is done; until then the preflight tool
   blocks a node with TDE enabled.
 
@@ -298,6 +298,8 @@ rolled-back node: its restored `cassandra.yaml` is the backup taken before those
   until those peers restart; this is harmless.
 - Settings that stay after the flag drop (to change later, one rolling restart each, not part of this procedure):
   `-Dcassandra.trie_index_format_version=bb`, `storage_compatibility_mode: HCD_1` (the CIDR and identity tables appear
-  only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
+  only with the 5.0 storage mode), `paxos_variant: v1` (do not switch to v2 before `gc_grace_seconds` of the LWT tables have passed since the last DSE
+  node was upgraded: under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed),
+  `uuid_sstable_identifiers_enabled: false`; the
   `metadata/nodes.migrated` directory stays.
 - Schema changes and topology operations are allowed again.

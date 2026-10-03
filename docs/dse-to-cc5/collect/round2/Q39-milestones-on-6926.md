@@ -15,7 +15,7 @@ last 300 lines of `system.log` of each node.
 
 ### Q39.01 — Sources, build, cluster
 1. `dse-to-cc5` at the latest commit; lab submodule at `8e4948b` or later.
-2. Build HCD 2.0 from `dse-to-cc5-integration` at `8545e7931e` or later (JDK 17, `ant -Dno-checkstyle=true
+2. Build HCD 2.0 from `dse-to-cc5-integration` at `1c3056b3ae` or later (it contains the Paxos fix; `8545e7931e` does not) (JDK 17, `ant -Dno-checkstyle=true
    -Drat.skip=true artifacts`), copy the tarball to `ansible/artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`; report
    `sha256sum`.
 3. Cluster: three DSE 6.9.26 nodes, every node on DSE (`rollback-node.yml -e target=dse-node-3.lab` if node 3 runs
@@ -42,9 +42,10 @@ and `grep -c 'to legacy node' /var/log/cassandra/system.log` on both DSE nodes (
 
 ### Q39.04 — M3
 `m3-checks.yml -e capture_tag=m3-6926` and `m3-hints.yml -e capture_tag=m3-6926`. Report the RESULT lines.
-**Known bug:** HCD 2.0 cannot yet read the Paxos state DSE wrote (lab 6.8.65: `system.paxos` rows with version 1024).
-LWT checks on partitions that took an LWT on DSE within `gc_grace_seconds` may time out, with `AssertionError` or
-`VIntOutOfRangeException` in node 3's log. If that happens, report it and continue (do not stop).
+**Paxos state (fixed in `1c3056b3ae`):** builds before it cannot read the Paxos state DSE wrote (lab 6.8.65:
+`system.paxos` rows with version 1024), so LWT checks may time out, with `AssertionError` or `VIntOutOfRangeException`
+in node 3's log. With `1c3056b3ae` or later the LWT checks are expected to pass; if they fail, report it with the log
+excerpts and continue (do not stop). If you already started with an older build, say which.
 
 ### Q39.05 — M5 rollback rehearsal
 After at least one hour with the canary on: `canary-report.yml`, `rollback-node.yml -e target=dse-node-3.lab`,
