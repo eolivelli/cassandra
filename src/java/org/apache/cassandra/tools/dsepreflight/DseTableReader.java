@@ -23,7 +23,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -103,8 +105,20 @@ final class DseTableReader
      */
     static TableRows read(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
     {
+        return read(dataDirectories, null, keyspace, table, partitionKey, clustering);
+    }
+
+    /**
+     * Reads every live row of {@code keyspace.table} from the data directories, or, when {@code snapshot} is not null,
+     * from the snapshot of that name of the table ({@code <table directory>/snapshots/<snapshot>}) instead; the table is
+     * {@link TableRows#found} when a directory of it (of the snapshot) exists.
+     *
+     * @see #read(List, String, String, List, List)
+     */
+    static TableRows read(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
+    {
         List<Descriptor> descriptors = new ArrayList<>();
-        boolean found = descriptors(dataDirectories, keyspace, table, descriptors);
+        boolean found = descriptors(dataDirectories, snapshot, keyspace, table, descriptors);
         List<String> names = new ArrayList<>(descriptors.size());
         for (Descriptor descriptor : descriptors)
             names.add(descriptor.baseFile().toString());
@@ -112,9 +126,40 @@ final class DseTableReader
             return new TableRows(keyspace, table, List.of(), names, found);
 
         TableMetadata metadata = metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
+        List<UntypedResultSet.Row> rows = new ArrayList<>();
+        rows(descriptors, metadata, rows::add);
+        return new TableRows(keyspace, table, rows, names, found);
+    }
+
+    /**
+     * Passes every live row of one sstable on its own, described by its own serialization header, to {@code consumer}, one
+     * at a time: the rows a node reading that sstable alone would return, never all held in memory.
+     */
+    static void readSSTable(Descriptor descriptor, List<String> partitionKey, List<String> clustering, Consumer<UntypedResultSet.Row> consumer) throws IOException
+    {
+        TableMetadata metadata = metadataFromHeaders(descriptor.ksname, descriptor.cfname, List.of(descriptor), partitionKey, clustering);
+        rows(List.of(descriptor), metadata, consumer);
+    }
+
+    /** The descriptors of the sstables of committed transactions in one directory: a table directory, or a snapshot of one. */
+    static List<Descriptor> sstablesIn(File directory)
+    {
+        List<Descriptor> descriptors = new ArrayList<>();
+        // a transaction log that cannot be read fails the read: the schema must be exact, and the startup of HCD 2.0 would
+        // fail on the same log (the scan of the data directories, which is advisory, falls back instead)
+        List<File> dataFiles = LifecycleTransaction.getFiles(directory.toPath(),
+                                                             (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name),
+                                                             Directories.OnTxnErr.THROW);
+        for (File dataFile : dataFiles)
+            descriptors.add(Descriptor.fromFileWithComponent(dataFile, false).left);
+        return descriptors;
+    }
+
+    /** Passes the live rows of the sstables given, merged as a node merges them, to {@code consumer}. */
+    private static void rows(List<Descriptor> descriptors, TableMetadata metadata, Consumer<UntypedResultSet.Row> consumer) throws IOException
+    {
         List<SSTableReader> readers = new ArrayList<>(descriptors.size());
         List<UnfilteredPartitionIterator> scanners = new ArrayList<>(descriptors.size());
-        List<UntypedResultSet.Row> rows = new ArrayList<>();
         try
         {
             for (Descriptor descriptor : descriptors)
@@ -140,7 +185,7 @@ final class DseTableReader
                         while (partition.hasNext())
                         {
                             Row row = partition.next();
-                            rows.add(UntypedResultSet.Row.fromInternalRow(metadata, partition.partitionKey(), row));
+                            consumer.accept(UntypedResultSet.Row.fromInternalRow(metadata, partition.partitionKey(), row));
                         }
                     }
                 }
@@ -153,7 +198,6 @@ final class DseTableReader
             for (SSTableReader reader : readers)
                 reader.selfRef().release();
         }
-        return new TableRows(keyspace, table, rows, names, found);
     }
 
     /**
@@ -165,7 +209,7 @@ final class DseTableReader
     static TableMetadata metadataFromSSTables(List<File> dataDirectories, String keyspace, String table, List<String> partitionKey, List<String> clustering) throws IOException
     {
         List<Descriptor> descriptors = new ArrayList<>();
-        descriptors(dataDirectories, keyspace, table, descriptors);
+        descriptors(dataDirectories, null, keyspace, table, descriptors);
         if (descriptors.isEmpty())
             throw new IllegalStateException("no sstable of " + keyspace + '.' + table + " in " + dataDirectories);
         return metadataFromHeaders(keyspace, table, descriptors, partitionKey, clustering);
@@ -173,9 +217,10 @@ final class DseTableReader
 
     /**
      * Adds the descriptors of the sstables of committed transactions of {@code keyspace.table} in the data directories
-     * to {@code descriptors}; returns whether a directory of the table exists.
+     * (in its snapshot {@code snapshot}, when not null) to {@code descriptors}; returns whether a directory of the table
+     * (of the snapshot) exists.
      */
-    private static boolean descriptors(List<File> dataDirectories, String keyspace, String table, List<Descriptor> descriptors)
+    private static boolean descriptors(List<File> dataDirectories, @Nullable String snapshot, String keyspace, String table, List<Descriptor> descriptors)
     {
         boolean found = false;
         for (File dataDirectory : dataDirectories)
@@ -185,14 +230,11 @@ final class DseTableReader
                 continue;
             for (File tableDirectory : keyspaceDirectory.listUnchecked(f -> f.isDirectory() && (isDirectoryOf(f.name(), table) || f.name().equals(table))))
             {
+                File directory = snapshot == null ? tableDirectory : new File(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR), snapshot);
+                if (!directory.isDirectory())
+                    continue;
                 found = true;
-                // a transaction log that cannot be read fails the read: the schema must be exact, and the startup of HCD 2.0 would
-                // fail on the same log (the scan of the data directories, which is advisory, falls back instead)
-                List<File> dataFiles = LifecycleTransaction.getFiles(tableDirectory.toPath(),
-                                                                     (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + Components.DATA.name),
-                                                                     Directories.OnTxnErr.THROW);
-                for (File dataFile : dataFiles)
-                    descriptors.add(Descriptor.fromFileWithComponent(dataFile, false).left);
+                descriptors.addAll(sstablesIn(directory));
             }
         }
         return found;

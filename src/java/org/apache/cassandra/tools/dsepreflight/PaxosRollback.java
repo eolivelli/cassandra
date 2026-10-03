@@ -1,0 +1,1112 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.tools.dsepreflight;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.cql3.CQL3Type;
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.Terms;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteBufferAccessor;
+import org.apache.cassandra.db.marshal.CompositeType;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.DeserializationHelper;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.ReplicationFactor;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.nodes.DseNodeRecord;
+import org.apache.cassandra.nodes.DseNodesFiles;
+import org.apache.cassandra.schema.CQLTypeParser;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaKeyspaceTables;
+import org.apache.cassandra.schema.Types;
+import org.apache.cassandra.service.paxos.uncommitted.PaxosRows;
+import org.apache.cassandra.tools.dsepreflight.PaxosRollbackReport.Action;
+import org.apache.cassandra.utils.ByteBufferUtil;
+
+/**
+ * The Paxos rollback mode of {@code dsepreflight} ({@code --paxos-rollback}): steps 5 and 6 of the rollback of a node
+ * to DSE in the upgrade runbook (section 4). Run on the node to roll back, with HCD 2.0 stopped after its drain and DSE
+ * not started, from the unpacked HCD 2.0 tarball; it reads the node's files offline and never writes to them.
+ * <p>
+ * It lists the partitions with an open Paxos round in the {@code system.paxos} sstables of the data directories (those
+ * HCD 2.0 left, flushed by the drain) and in those of the {@code pre-cc5-<timestamp>} snapshot the rollback restores,
+ * and writes the serial reads that complete or supersede those rounds through another node before DSE starts. Each
+ * sstable is read on its own, as the runbook prescribes (a row that a later sstable shadows is still listed: one read too
+ * many is harmless, one too few is not). A row is open when {@code proposal_ballot} is live and either
+ * {@code most_recent_commit_at} is absent or the timestamp of the proposal ballot is greater than that of the commit (the
+ * 60-bit timestamps of the time UUIDs, as {@code Commit.isAfter} of Paxos v1 compares them, never their text). A row
+ * with only a promise is not open; an empty proposal (left by a serial read or an LWT that did not apply) is, and is
+ * marked as such.
+ * <p>
+ * The tables are found by {@code cf_id} in {@code system_schema}, read offline from the data directories and from the
+ * snapshot; the serialized partition key ({@code row_key}) is rendered as CQL literals of the partition key types, each
+ * checked by parsing it back to the same bytes. Per keyspace the replication rules of the runbook apply: no read where
+ * every quorum includes all the other replicas (a total replication factor of 2 at {@code SERIAL}, a local one of 2 at
+ * {@code LOCAL_SERIAL}), no protection where this node is the whole quorum (1).
+ * <p>
+ * A partition is read at the serial consistency its table is written at, never at the other: where the two are
+ * different quorums, a serial read at the other one can itself complete an old proposal its quorum still holds over a
+ * value a quorum of the right consistency committed later. The tool cannot know which one a table uses, so it chooses
+ * only where both are the same quorum: a keyspace whose replicas are all in this node's data center (any keyspace of a
+ * cluster with one data center, by the nodes files). Elsewhere it lists no read until the operator names the consistency
+ * with {@code --serial-consistency <keyspace>=<level>} ({@code *} for every keyspace not named).
+ */
+final class PaxosRollback
+{
+    private static final String SNAPSHOT_PREFIX = "pre-cc5-";
+    static final String SERIAL = "SERIAL";
+    static final String LOCAL_SERIAL = "LOCAL_SERIAL";
+    private static final String DATA_DIRECTORY = "data directory";
+    private static final String HCD = "HCD 2.0";
+    private static final String DSE = "DSE";
+    private static final String PAXOS_DIRECTORY_OPTION = "--paxos-dir";
+    /** The key of {@code --serial-consistency} that applies to every keyspace not named. */
+    private static final String ALL_KEYSPACES = "*";
+    private static final List<String> PAXOS_KEY = List.of("row_key");
+    private static final List<String> PAXOS_CLUSTERING = List.of("cf_id");
+    private static final String SIMPLE_STRATEGY = "SimpleStrategy";
+    private static final String NETWORK_TOPOLOGY_STRATEGY = "NetworkTopologyStrategy";
+    private static final String LOCAL_STRATEGY = "LocalStrategy";
+    private static final String EVERYWHERE_STRATEGY = "EverywhereStrategy";
+    private static final String LOCATOR_PACKAGE = "org.apache.cassandra.locator.";
+
+    /** A wrong use of the mode, or an input the runbook requires that is missing: exit code {@link DsePreflight#EXIT_ERROR}. */
+    static final class UsageException extends Exception
+    {
+        UsageException(String message)
+        {
+            super(message);
+        }
+    }
+
+    /** What the operator gave on the command line, and the layout of the node. */
+    static final class Options
+    {
+        List<File> dataDirectories = new ArrayList<>();
+        File metadataDirectory;
+        /** DSE's {@code cassandra-rackdc.properties}, the last source of the data center */
+        @Nullable
+        String rackdcDataCenter;
+        @Nullable
+        String snapshot;
+        List<File> paxosDirectories = new ArrayList<>();
+        /** the operator states that system has not been restored yet ({@code --not-restored}) */
+        boolean notRestored;
+        @Nullable
+        String dataCenter;
+        /** the serial consistency by keyspace, {@link #ALL_KEYSPACES} for every keyspace not named */
+        Map<String, String> serialConsistencies = new TreeMap<>();
+        /** the directories taken from DSE's defaults because DSE's {@code cassandra.yaml} does not set them */
+        List<String> defaultsAssumed = new ArrayList<>();
+        String hostname;
+        String softwareVersion;
+        String generatedAt;
+    }
+
+    /** A directory of {@code system.paxos} sstables, and what it is. */
+    private static final class Source
+    {
+        final String label;
+        final File directory;
+
+        Source(String label, File directory)
+        {
+            this.label = label;
+            this.directory = directory;
+        }
+    }
+
+    /** A partition key column of a table. */
+    private static final class KeyColumn
+    {
+        final String name;
+        final AbstractType<?> type;
+
+        KeyColumn(String name, AbstractType<?> type)
+        {
+            this.name = name;
+            this.type = type;
+        }
+    }
+
+    /** A table of the schema, by id. */
+    private static final class Table
+    {
+        final String keyspace;
+        final String name;
+        /** the partition key columns in order; empty when {@link #problem} is set */
+        final List<KeyColumn> partitionKey;
+        @Nullable
+        final String problem;
+
+        Table(String keyspace, String name, List<KeyColumn> partitionKey, @Nullable String problem)
+        {
+            this.keyspace = keyspace;
+            this.name = name;
+            this.partitionKey = partitionKey;
+            this.problem = problem;
+        }
+    }
+
+    /** The replication of a keyspace, as far as the tool can tell. */
+    private static final class Replication
+    {
+        final String description;
+        /** the number of replicas of each partition; null when unknown, with {@link #unknown} */
+        @Nullable
+        final Integer total;
+        /** the number of replicas in this node's data center; null when unknown, with {@link #unknown} */
+        @Nullable
+        final Integer local;
+        /** why {@link #total} or {@link #local} is unknown */
+        @Nullable
+        final String unknown;
+        /** whether every replica is in this node's data center: then SERIAL and LOCAL_SERIAL are the same quorum */
+        final boolean localOnly;
+        /** a keyspace whose data never leaves a node ({@code LocalStrategy}) */
+        final boolean nodeLocal;
+
+        Replication(String description, @Nullable Integer total, @Nullable Integer local, @Nullable String unknown, boolean localOnly, boolean nodeLocal)
+        {
+            this.description = description;
+            this.total = total;
+            this.local = local;
+            this.unknown = unknown;
+            this.localOnly = localOnly;
+            this.nodeLocal = nodeLocal;
+        }
+    }
+
+    private final Options options;
+    private final PaxosRollbackReport report = new PaxosRollbackReport();
+    private final Map<String, Map<String, String>> keyspaces = new HashMap<>();
+    private final Map<UUID, Table> tables = new HashMap<>();
+    /** the partitions with an open row, by cf_id then row_key in hex */
+    private final Map<String, PaxosRollbackReport.Partition> partitions = new TreeMap<>();
+    /** the number of nodes in each data center by the nodes files; null when they cannot tell */
+    @Nullable
+    private Map<String, Integer> nodesByDataCenter;
+
+    PaxosRollback(Options options)
+    {
+        this.options = options;
+    }
+
+    /**
+     * Reads the node and builds the report.
+     *
+     * @throws UsageException when an input the runbook requires cannot be found: the snapshot, or any schema
+     */
+    PaxosRollbackReport run() throws UsageException
+    {
+        report.softwareVersion = options.softwareVersion;
+        report.generatedAt = options.generatedAt;
+        report.hostname = options.hostname;
+        options.dataDirectories.forEach(d -> report.dataDirectories.add(d.toString()));
+        report.defaultsAssumed.addAll(options.defaultsAssumed);
+        report.notRestored = options.notRestored;
+        String snapshot = snapshot();
+        report.snapshot = snapshot;
+        readDataCenters();
+        readSchema(snapshot);
+        checkDataCenter();
+        checkSerialConsistencies();
+        for (Source source : sources(snapshot))
+            scan(source);
+        for (PaxosRollbackReport.Partition partition : partitions.values())
+        {
+            plan(partition);
+            report.partitions.add(partition);
+        }
+        report.partitions.sort(Comparator.comparing((PaxosRollbackReport.Partition p) -> p.keyspace == null ? "" : p.keyspace)
+                                         .thenComparing(p -> p.table == null ? "" : p.table)
+                                         .thenComparing(p -> p.cfId)
+                                         .thenComparing(p -> p.rowKey));
+        boolean attention = !report.problems.isEmpty() || report.partitions.stream().anyMatch(PaxosRollbackReport.Partition::needsAttention);
+        boolean reads = !readAt(report, SERIAL).isEmpty() || !readAt(report, LOCAL_SERIAL).isEmpty();
+        report.result = attention ? PaxosRollbackReport.NEEDS_ATTENTION
+                                  : report.partitions.isEmpty() ? PaxosRollbackReport.NOTHING_TO_READ
+                                  : reads ? PaxosRollbackReport.READS_LISTED : PaxosRollbackReport.NO_READ_NEEDED;
+        return report;
+    }
+
+    // ---- inputs ----
+
+    /** The tag of the snapshot to read: the one given, else the only {@code pre-cc5-*} snapshot of the node. */
+    private String snapshot() throws UsageException
+    {
+        Set<String> tags = new TreeSet<>();
+        for (File dataDirectory : options.dataDirectories)
+            for (String keyspace : List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME, SchemaConstants.SCHEMA_KEYSPACE_NAME))
+                for (File tableDirectory : tableDirectories(new File(dataDirectory, keyspace), null))
+                    for (File snapshotDirectory : list(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR), File::isDirectory))
+                        if (options.snapshot != null ? snapshotDirectory.name().equals(options.snapshot) : snapshotDirectory.name().startsWith(SNAPSHOT_PREFIX))
+                            tags.add(snapshotDirectory.name());
+        if (options.snapshot != null)
+        {
+            if (tags.isEmpty())
+                throw new UsageException("no snapshot " + options.snapshot + " of the system or system_schema tables in the data directories " + options.dataDirectories);
+            return options.snapshot;
+        }
+        if (tags.isEmpty())
+            throw new UsageException("no " + SNAPSHOT_PREFIX + "<timestamp> snapshot of the system or system_schema tables in the data directories " + options.dataDirectories +
+                                     ": pass --snapshot <tag>, the snapshot taken before the upgrade (runbook section 3b), or --data-dir if the data " +
+                                     "directories are not those of DSE's cassandra.yaml");
+        if (tags.size() > 1)
+            throw new UsageException("several " + SNAPSHOT_PREFIX + "<timestamp> snapshots in the data directories: " + String.join(", ", tags) +
+                                     "; pass --snapshot <tag>, the one the rollback restores");
+        return tags.iterator().next();
+    }
+
+    /**
+     * The directories of {@code system.paxos} to read: those of the data directories, their snapshot, and those given
+     * with {@code --paxos-dir}. A data directory without {@code system.paxos}, or a snapshot without it, is a problem:
+     * the runbook requires both to be read. Without {@code --paxos-dir}, data directories that hold only sstables of the
+     * snapshot are a problem too ({@link #restoreState}): the sstables HCD 2.0 wrote may be elsewhere.
+     */
+    private List<Source> sources(String snapshot)
+    {
+        List<Source> sources = new ArrayList<>();
+        boolean snapshotFound = false;
+        for (File dataDirectory : options.dataDirectories)
+        {
+            for (File tableDirectory : tableDirectories(new File(dataDirectory, SchemaConstants.SYSTEM_KEYSPACE_NAME), SystemKeyspace.PAXOS))
+            {
+                sources.add(new Source(DATA_DIRECTORY, tableDirectory));
+                File snapshotDirectory = new File(new File(tableDirectory, Directories.SNAPSHOT_SUBDIR), snapshot);
+                if (snapshotDirectory.isDirectory())
+                {
+                    sources.add(new Source("snapshot " + snapshot, snapshotDirectory));
+                    snapshotFound = true;
+                }
+            }
+        }
+        if (sources.isEmpty())
+            report.problems.add("no directory of system.paxos (system/paxos-<id>) in the data directories " + options.dataDirectories +
+                                ": nothing was read; check the data directories (--data-dir)");
+        RestoreState state = snapshotFound && options.paxosDirectories.isEmpty() ? restoreState(sources) : RestoreState.NOT_RESTORED;
+        if (state == RestoreState.PARTLY_RESTORED && !options.notRestored)
+            report.problems.add("the system.paxos sstables of the data directories are some of those of the snapshot " + snapshot + " (by name and size; also " +
+                                "when the data directories hold none), and the others are missing: a restore of system in progress or interrupted (the " +
+                                "system.paxos sstables HCD 2.0 wrote would not be read: finish the restore and pass --paxos-dir with each directory they " +
+                                "were moved to, such as <quarantine>/system/paxos-<id>), or snapshot sstables HCD 2.0 dropped because all their cells had " +
+                                "expired, without writing any of its own (then pass --not-restored)");
+        else if (state == RestoreState.LOOKS_RESTORED && !options.notRestored)
+            report.problems.add("every system.paxos sstable of the data directories is also in the snapshot " + snapshot + " (by name and size; also when " +
+                                "the data directories hold none): system looks already restored, so the system.paxos sstables HCD 2.0 wrote would not be " +
+                                "read. If the restore ran, pass --paxos-dir with each directory they were moved to (such as " +
+                                "<quarantine>/system/paxos-<id>); if it did not (HCD 2.0 wrote no system.paxos sstable on this node: no LWT and no " +
+                                "compaction of system.paxos), pass --not-restored");
+        if (!sources.isEmpty() && !snapshotFound)
+            report.problems.add("the snapshot " + snapshot + " has no directory of system.paxos (system/paxos-<id>/snapshots/" + snapshot + "): its Paxos state was " +
+                                "not read; check that the snapshot is complete before the restore");
+        for (File directory : options.paxosDirectories)
+            sources.add(new Source(PAXOS_DIRECTORY_OPTION + ' ' + directory, directory));
+        return sources;
+    }
+
+    /** How the {@code system.paxos} sstables of the data directories compare with those of the snapshot. */
+    private enum RestoreState
+    {
+        /** the data directories hold an sstable the snapshot does not: HCD 2.0's */
+        NOT_RESTORED,
+        /** the same sstables, by name and size (none in both included) */
+        LOOKS_RESTORED,
+        /** only sstables of the snapshot, but not all of them (none included) */
+        PARTLY_RESTORED
+    }
+
+    /**
+     * How the {@code system.paxos} sstables of the data directories compare with those of the snapshot, by name and size.
+     * The same sstables are the layout after the restore of {@code system}, where the sstables HCD 2.0 wrote are elsewhere,
+     * and also the layout of a node where HCD 2.0 wrote no {@code system.paxos} sstable, which the tool cannot tell apart
+     * (DSE 6 has no {@code system.local} sstable either, A25): the operator says which. Only some of the snapshot's is a
+     * restore in progress or interrupted, or the layout of a node where HCD 2.0 dropped snapshot sstables whose cells had
+     * all expired (system tables have no gc_grace_seconds, and Paxos cells carry a TTL) without writing any: the operator
+     * says which too.
+     */
+    private static RestoreState restoreState(List<Source> sources)
+    {
+        Map<String, Long> live = new HashMap<>();
+        Map<String, Long> snapshot = new HashMap<>();
+        for (Source source : sources)
+        {
+            Map<String, Long> target = DATA_DIRECTORY.equals(source.label) ? live : snapshot;
+            for (File file : list(source.directory, f -> f.isFile() && f.name().endsWith("-Data.db")))
+                target.put(file.name(), file.length());
+        }
+        if (!live.entrySet().stream().allMatch(e -> e.getValue().equals(snapshot.get(e.getKey()))))
+            return RestoreState.NOT_RESTORED;
+        return live.size() == snapshot.size() ? RestoreState.LOOKS_RESTORED : RestoreState.PARTLY_RESTORED;
+    }
+
+    /** The table directories of a keyspace directory: of {@code table} only when it is not null; empty when there is none. */
+    private static List<File> tableDirectories(File keyspaceDirectory, @Nullable String table)
+    {
+        return list(keyspaceDirectory, f -> f.isDirectory() && (table == null || DseTableReader.isDirectoryOf(f.name(), table) || f.name().equals(table)));
+    }
+
+    /** The files of a directory accepted by {@code filter}, sorted by name; empty when it is not a directory or cannot be listed. */
+    private static List<File> list(File directory, Predicate<File> filter)
+    {
+        File[] files = directory.tryList(filter);
+        if (files == null)
+            return List.of();
+        List<File> sorted = new ArrayList<>(List.of(files));
+        sorted.sort(Comparator.comparing(File::toString));
+        return sorted;
+    }
+
+    /** This node's data center, and the nodes of each data center, from the options and the nodes files. */
+    private void readDataCenters()
+    {
+        DseNodeRecord local = null;
+        List<DseNodeRecord> peers = null;
+        Path nodes = options.metadataDirectory.toPath().resolve("nodes");
+        try
+        {
+            local = DseNodesFiles.readLocal(nodes);
+            // an absent peers file tells nothing about the other nodes; an empty one says there is none
+            if (Files.exists(nodes.resolve("peers")))
+                peers = DseNodesFiles.readPeers(nodes);
+        }
+        catch (RuntimeException e)
+        {
+            report.problems.add("cannot read the nodes files of " + nodes + " (" + e.getMessage() + "): the data centers of the cluster are unknown");
+        }
+        if (options.dataCenter != null)
+        {
+            report.dataCenter = options.dataCenter;
+            report.dataCenterSource = "--dc";
+            if (local != null && local.dataCenter != null && !local.dataCenter.equals(options.dataCenter))
+                report.problems.add("--dc " + options.dataCenter + " but " + nodes.resolve("local") + " records data center " + local.dataCenter + ": check --dc");
+        }
+        else if (local != null && local.dataCenter != null)
+        {
+            report.dataCenter = local.dataCenter;
+            report.dataCenterSource = nodes.resolve("local").toString();
+        }
+        else if (options.rackdcDataCenter != null)
+        {
+            report.dataCenter = options.rackdcDataCenter;
+            report.dataCenterSource = "cassandra-rackdc.properties";
+        }
+        if (local != null && local.dataCenter != null && peers != null && peers.stream().allMatch(p -> p.dataCenter != null))
+        {
+            Map<String, Integer> counts = new TreeMap<>();
+            counts.merge(local.dataCenter, 1, Integer::sum);
+            for (DseNodeRecord peer : peers)
+                counts.merge(peer.dataCenter, 1, Integer::sum);
+            nodesByDataCenter = counts;
+            report.singleDataCenter = counts.size() == 1;
+        }
+    }
+
+    /** That this node's data center is one the nodes files or the replication of some keyspace name. */
+    private void checkDataCenter()
+    {
+        if (report.dataCenter == null)
+            return;
+        Set<String> known = new TreeSet<>();
+        if (nodesByDataCenter != null)
+            known.addAll(nodesByDataCenter.keySet());
+        for (Map<String, String> replication : keyspaces.values())
+            if (NETWORK_TOPOLOGY_STRATEGY.equals(simpleName(replication.getOrDefault("class", ""))))
+                replication.keySet().stream().filter(k -> !"class".equals(k) && !"replication_factor".equals(k)).forEach(known::add);
+        if (!known.isEmpty() && !known.contains(report.dataCenter))
+            report.problems.add("data center " + report.dataCenter + " (" + report.dataCenterSource + ") is neither in the nodes files nor in the replication of any " +
+                                "keyspace (" + String.join(", ", known) + "): check --dc");
+    }
+
+    /** That every keyspace named with {@code --serial-consistency} is in the schema. */
+    private void checkSerialConsistencies()
+    {
+        for (String keyspace : options.serialConsistencies.keySet())
+            if (!ALL_KEYSPACES.equals(keyspace) && !keyspaces.containsKey(keyspace))
+                report.problems.add("--serial-consistency names keyspace " + keyspace + ", which is in no schema read: check its name");
+    }
+
+    /** Reads {@code system_schema} of the data directories, then of the snapshot for what they do not have. */
+    private void readSchema(String snapshot) throws UsageException
+    {
+        List<String> absent = new ArrayList<>();
+        boolean live = readSchema(null, "data directories", absent);
+        boolean fromSnapshot = readSchema(snapshot, "snapshot " + snapshot, absent);
+        if (!live && !fromSnapshot)
+        {
+            List<String> reasons = new ArrayList<>(absent);
+            reasons.addAll(report.problems);
+            throw new UsageException("cannot read system_schema in the data directories " + options.dataDirectories + " nor in their snapshot " + snapshot + ": " +
+                                     String.join("; ", reasons));
+        }
+    }
+
+    /**
+     * Reads one schema; returns whether it was read. A schema that is absent is added to {@code absent}, which is not a
+     * problem while the other one is read (both describe the same tables: the schema does not change during the upgrade); a
+     * schema that cannot be read is a problem of the report.
+     */
+    private boolean readSchema(@Nullable String snapshot, String label, List<String> absent)
+    {
+        String schema = SchemaConstants.SCHEMA_KEYSPACE_NAME;
+        try
+        {
+            DseTableReader.TableRows keyspaceRows = DseTableReader.read(options.dataDirectories, snapshot, schema, SchemaKeyspaceTables.KEYSPACES, List.of("keyspace_name"), List.of());
+            DseTableReader.TableRows tableRows = DseTableReader.read(options.dataDirectories, snapshot, schema, SchemaKeyspaceTables.TABLES, List.of("keyspace_name"), List.of("table_name"));
+            DseTableReader.TableRows columnRows = DseTableReader.read(options.dataDirectories, snapshot, schema, SchemaKeyspaceTables.COLUMNS, List.of("keyspace_name"),
+                                                                      List.of("table_name", "column_name"));
+            DseTableReader.TableRows typeRows = DseTableReader.read(options.dataDirectories, snapshot, schema, SchemaKeyspaceTables.TYPES, List.of("keyspace_name"), List.of("type_name"));
+            if (keyspaceRows.rows.isEmpty() || tableRows.rows.isEmpty() || columnRows.rows.isEmpty())
+            {
+                absent.add("no schema in system_schema of the " + label + " (keyspaces, tables or columns has no row)");
+                return false;
+            }
+            Map<String, Map<String, String>> replication = new HashMap<>();
+            for (UntypedResultSet.Row row : keyspaceRows.rows)
+                replication.put(row.getString("keyspace_name"), row.has("replication") ? row.getFrozenTextMap("replication") : Map.of());
+            Map<String, Types.RawBuilder> typeBuilders = new HashMap<>();
+            for (UntypedResultSet.Row row : typeRows.rows)
+                typeBuilders.computeIfAbsent(row.getString("keyspace_name"), Types::rawBuilder)
+                            .add(row.getString("type_name"),
+                                 row.has("field_names") ? row.getFrozenList("field_names", UTF8Type.instance) : List.of(),
+                                 row.has("field_types") ? row.getFrozenList("field_types", UTF8Type.instance) : List.of());
+            Map<String, Types> types = new HashMap<>();
+            Map<String, String> typeProblems = new HashMap<>();
+            typeBuilders.forEach((keyspace, builder) -> {
+                try
+                {
+                    types.put(keyspace, builder.build());
+                }
+                catch (RuntimeException e)
+                {
+                    typeProblems.put(keyspace, "the user types of keyspace " + keyspace + " cannot be loaded (" + e.getMessage() + ')');
+                }
+            });
+            Map<String, Map<String, List<UntypedResultSet.Row>>> keyColumns = new HashMap<>();
+            for (UntypedResultSet.Row row : columnRows.rows)
+                if ("partition_key".equals(row.getString("kind")))
+                    keyColumns.computeIfAbsent(row.getString("keyspace_name"), k -> new HashMap<>()).computeIfAbsent(row.getString("table_name"), k -> new ArrayList<>()).add(row);
+
+            replication.forEach(keyspaces::putIfAbsent);
+            for (UntypedResultSet.Row row : tableRows.rows)
+            {
+                UUID id = row.getUUID("id");
+                if (tables.containsKey(id))
+                    continue;
+                String keyspace = row.getString("keyspace_name");
+                String table = row.getString("table_name");
+                tables.put(id, table(keyspace, table, keyColumns.getOrDefault(keyspace, Map.of()).getOrDefault(table, List.of()),
+                                     types.getOrDefault(keyspace, Types.none()), typeProblems.get(keyspace)));
+            }
+            report.schemas.add(label);
+            return true;
+        }
+        catch (IOException | RuntimeException e)
+        {
+            report.problems.add("cannot read system_schema of the " + label + " (" + e + ')');
+            return false;
+        }
+    }
+
+    private static Table table(String keyspace, String table, List<UntypedResultSet.Row> keyColumnRows, Types types, @Nullable String typeProblem)
+    {
+        if (keyColumnRows.isEmpty())
+            return new Table(keyspace, table, List.of(), "no partition key column in system_schema.columns");
+        List<UntypedResultSet.Row> sorted = new ArrayList<>(keyColumnRows);
+        sorted.sort(Comparator.comparingInt(r -> r.getInt("position")));
+        List<KeyColumn> columns = new ArrayList<>();
+        try
+        {
+            for (UntypedResultSet.Row row : sorted)
+                columns.add(new KeyColumn(row.getString("column_name"), CQLTypeParser.parse(keyspace, row.getString("type"), types)));
+        }
+        catch (RuntimeException e)
+        {
+            return new Table(keyspace, table, List.of(), "the partition key types cannot be parsed (" + e.getMessage() + ')' +
+                                                         (typeProblem == null ? "" : "; " + typeProblem));
+        }
+        return new Table(keyspace, table, columns, null);
+    }
+
+    // ---- the scan ----
+
+    private void scan(Source source)
+    {
+        List<Descriptor> descriptors;
+        try
+        {
+            descriptors = new ArrayList<>(DseTableReader.sstablesIn(source.directory));
+        }
+        catch (RuntimeException e)
+        {
+            report.problems.add("cannot list the sstables of " + source.directory + " (" + e.getMessage() + "): check them by hand with sstabledump");
+            return;
+        }
+        descriptors.sort(Comparator.comparing(d -> d.baseFile().toString()));
+        for (Descriptor descriptor : descriptors)
+        {
+            PaxosRollbackReport.SSTable sstable = new PaxosRollbackReport.SSTable();
+            sstable.source = source.label;
+            sstable.path = descriptor.baseFile().toString();
+            sstable.format = descriptor.version.format.name() + ' ' + descriptor.version;
+            report.sstables.add(sstable);
+            if (!SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(descriptor.ksname) || !SystemKeyspace.PAXOS.equals(descriptor.cfname))
+            {
+                sstable.error = "not an sstable of system.paxos: its directory names " + descriptor.ksname + '.' + descriptor.cfname +
+                                " (the directory of an sstable of system.paxos is laid out as <...>/system/paxos-<id>)";
+                report.problems.add(sstable.path + ": " + sstable.error);
+                continue;
+            }
+            try
+            {
+                // streamed: a system.paxos sstable of a cluster with many LWTs is large; only the open rows are kept
+                DseTableReader.readSSTable(descriptor, PAXOS_KEY, PAXOS_CLUSTERING, row -> {
+                    sstable.rows++;
+                    PaxosRollbackReport.OpenRow open = openRow(row, source.label, descriptor.baseFile().name());
+                    if (open == null)
+                        return;
+                    sstable.openRows++;
+                    UUID cfId = row.getUUID("cf_id");
+                    String rowKey = ByteBufferUtil.bytesToHex(row.getBytes("row_key"));
+                    partitions.computeIfAbsent(cfId + "/" + rowKey, k -> {
+                        PaxosRollbackReport.Partition p = new PaxosRollbackReport.Partition();
+                        p.cfId = cfId.toString();
+                        p.rowKey = rowKey;
+                        return p;
+                    }).openRows.add(open);
+                });
+            }
+            catch (IOException | RuntimeException e)
+            {
+                sstable.error = e.toString();
+                report.problems.add("cannot read " + sstable.path + " (" + e + "): check it by hand with sstabledump (runbook section 4, step 5)");
+            }
+            report.rowsRead += sstable.rows;
+        }
+    }
+
+    /**
+     * The open round of a row of {@code system.paxos}; null when the row has none. A row whose proposal ballot is set but
+     * whose proposal or proposal version is missing is listed too: Paxos would ignore such a proposal, so the read is only
+     * one too many.
+     */
+    @Nullable
+    private static PaxosRollbackReport.OpenRow openRow(UntypedResultSet.Row row, String source, String sstable)
+    {
+        if (!row.has("proposal_ballot"))
+            return null;
+        UUID proposal = row.getUUID("proposal_ballot");
+        UUID commit = row.has("most_recent_commit_at") ? row.getUUID("most_recent_commit_at") : null;
+        List<String> notes = new ArrayList<>();
+        if (proposal.version() != 1 || (commit != null && commit.version() != 1))
+            notes.add("a ballot is not a time UUID: listed, since the order of the proposal and the commit cannot be told");
+        else if (commit != null && proposal.timestamp() <= commit.timestamp())
+            return null;
+
+        PaxosRollbackReport.OpenRow open = new PaxosRollbackReport.OpenRow();
+        open.source = source;
+        open.sstable = sstable;
+        open.proposalBallot = proposal.toString();
+        open.mostRecentCommitAt = commit == null ? null : commit.toString();
+        Integer proposalVersion = row.has("proposal_version") ? row.getInt("proposal_version") : null;
+        Integer commitVersion = row.has("most_recent_commit_version") ? row.getInt("most_recent_commit_version") : null;
+        open.version = proposalVersion != null ? proposalVersion : commitVersion;
+        open.writtenBy = open.version == null ? "unknown" : open.version >= DseCompat.DSE_60_VERSION ? DSE : HCD;
+        ByteBuffer update = row.has("proposal") ? row.getBytes("proposal") : null;
+        if (update == null || !update.hasRemaining() || proposalVersion == null)
+        {
+            notes.add("the proposal or its version is missing: listed conservatively, Paxos ignores such a proposal");
+        }
+        else if (PaxosRows.isUnknownDseVersion(proposalVersion))
+        {
+            notes.add("proposal_version " + proposalVersion + " is not a DSE 6 version: whether the proposal is empty is unknown");
+        }
+        else
+        {
+            try
+            {
+                open.emptyProposal = PartitionUpdate.PartitionUpdateSerializer.isEmpty(update, DeserializationHelper.Flag.LOCAL, null,
+                                                                                      PaxosRows.decodingVersion(proposalVersion));
+            }
+            catch (IOException | RuntimeException e)
+            {
+                notes.add("the proposal cannot be decoded (" + e + "): whether it is empty is unknown");
+            }
+        }
+        open.note = notes.isEmpty() ? null : String.join("; ", notes);
+        return open;
+    }
+
+    // ---- the plan ----
+
+    private void plan(PaxosRollbackReport.Partition partition)
+    {
+        Table table = tables.get(UUID.fromString(partition.cfId));
+        if (table == null)
+        {
+            manual(partition, null, "table " + partition.cfId + " is in no schema read (" + String.join(", ", report.schemas) + "): if it was dropped, nothing is to " +
+                                    "read; otherwise find it by its id (system_schema.tables.id) and read the partition of row_key 0x" + partition.rowKey + " by hand");
+            return;
+        }
+        partition.keyspace = table.keyspace;
+        partition.table = table.name;
+        if (table.problem != null)
+        {
+            manual(partition, null, "the partition key of " + qualified(table) + " cannot be decoded: " + table.problem + "; read the partition of row_key 0x" +
+                                    partition.rowKey + " by hand");
+            return;
+        }
+        String where = where(table, partition);
+        if (where == null)
+            return;
+        partition.where = where;
+        partition.select = "SELECT " + table.partitionKey.stream().map(c -> ColumnIdentifier.maybeQuote(c.name)).collect(Collectors.joining(", ")) +
+                           " FROM " + qualified(table) + " WHERE " + where + " LIMIT 1;";
+
+        Replication replication = replication(table.keyspace);
+        if (!replication.nodeLocal && (Integer.valueOf(0).equals(replication.total) || Integer.valueOf(0).equals(replication.local)))
+        {
+            // whatever the serial consistency: this node holds Paxos state of the keyspace, so it is one of its replicas
+            manual(partition, null, replication.description + ": " +
+                                    (Integer.valueOf(0).equals(replication.total) ? "the replication places no replica of the keyspace"
+                                                                                  : "the replication places no replica in data center " + report.dataCenter + " (" +
+                                                                                    report.dataCenterSource + ')') +
+                                    ", yet this node holds Paxos state of it: the replication (the schema, or the nodes files for EverywhereStrategy) " +
+                                    "or this node's data center is wrong; no read is listed, check them");
+            return;
+        }
+        String given = options.serialConsistencies.get(table.keyspace);
+        String override = given != null ? given : options.serialConsistencies.get(ALL_KEYSPACES);
+        if (override != null)
+        {
+            partition.reads.add(read(override, replication, "--serial-consistency " + (given != null ? table.keyspace : ALL_KEYSPACES) + '=' + override));
+        }
+        else if (replication.localOnly)
+        {
+            partition.reads.add(read(SERIAL, replication, "every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum"));
+        }
+        else
+        {
+            partition.reads.add(new PaxosRollbackReport.Read(null, Action.CHOOSE,
+                                                             replication.description + ": SERIAL and LOCAL_SERIAL may be different quorums" +
+                                                             (replication.unknown == null ? "" : " (" + replication.unknown + ')') +
+                                                             ", and a serial read at the consistency the table is not written at can complete an old proposal over a " +
+                                                             "newer committed value: no read is listed; pass --serial-consistency " + table.keyspace +
+                                                             "=SERIAL or " + table.keyspace + "=LOCAL_SERIAL, the serial consistency of the application"));
+        }
+    }
+
+    private static void manual(PaxosRollbackReport.Partition partition, @Nullable String consistency, String reason)
+    {
+        partition.reads.add(new PaxosRollbackReport.Read(consistency, Action.MANUAL, reason));
+    }
+
+    /** The read of a partition at one serial consistency, by the replication rules of the runbook. */
+    private PaxosRollbackReport.Read read(String consistency, Replication replication, String why)
+    {
+        String prefix = replication.description + "; " + why + ": ";
+        if (replication.nodeLocal)
+            return new PaxosRollbackReport.Read(consistency, Action.SKIPPED, prefix + "the keyspace is local to each node, no other node holds the partition");
+        boolean serial = SERIAL.equals(consistency);
+        Integer replicas = serial ? replication.total : replication.local;
+        String what = serial ? "total replication factor" : "replication factor in data center " + report.dataCenter;
+        if (replicas == null)
+            return new PaxosRollbackReport.Read(consistency, Action.CHECK,
+                                                prefix + replication.unknown + ": the read is listed, check by hand that it is needed and enough (runbook section 4, step 6)");
+        if (replicas == 0)
+            throw new IllegalStateException("zero replicas are handled by plan()");
+        if (replicas == 1)
+            return new PaxosRollbackReport.Read(consistency, Action.CANNOT_PROTECT,
+                                                prefix + what + " 1: this node is the whole quorum, so the Paxos state of the upgrade is lost at the rollback " +
+                                                "and an open proposal of the snapshot can replay over newer data");
+        if (replicas == 2)
+            return new PaxosRollbackReport.Read(consistency, Action.SKIPPED, prefix + what + " 2: every quorum includes all the other replicas");
+        return new PaxosRollbackReport.Read(consistency, Action.READ, prefix + what + ' ' + replicas);
+    }
+
+    private static String simpleName(String className)
+    {
+        return className.startsWith(LOCATOR_PACKAGE) ? className.substring(LOCATOR_PACKAGE.length()) : className;
+    }
+
+    /** The replication of a keyspace, from its schema row, this node's data center and the nodes files. */
+    private Replication replication(String keyspace)
+    {
+        Map<String, String> options = keyspaces.getOrDefault(keyspace, Map.of());
+        String className = options.getOrDefault("class", "unknown");
+        String dataCenter = report.dataCenter;
+        boolean singleDataCenter = nodesByDataCenter != null && nodesByDataCenter.size() == 1;
+        String dataCenterUnknown = "this node's data center is unknown, pass --dc";
+        try
+        {
+            switch (simpleName(className))
+            {
+                case SIMPLE_STRATEGY:
+                {
+                    int replicas = ReplicationFactor.fromString(options.get("replication_factor")).allReplicas;
+                    String description = "keyspace " + keyspace + ": SimpleStrategy, replication factor " + replicas;
+                    if (singleDataCenter)
+                        return new Replication(description, replicas, replicas, null, true, false);
+                    return new Replication(description, replicas, null,
+                                           dataCenter == null ? dataCenterUnknown
+                                                              : "the nodes files do not say that the cluster has a single data center, and SimpleStrategy " +
+                                                                "places replicas regardless of data centers, so the replicas in data center " + dataCenter + " are unknown",
+                                           false, false);
+                }
+                case NETWORK_TOPOLOGY_STRATEGY:
+                {
+                    Map<String, Integer> byDataCenter = new TreeMap<>();
+                    // the schema stores one entry per data center; replication_factor is only a shorthand of CREATE KEYSPACE
+                    for (Map.Entry<String, String> entry : options.entrySet())
+                        if (!"class".equals(entry.getKey()) && !"replication_factor".equals(entry.getKey()))
+                            byDataCenter.put(entry.getKey(), ReplicationFactor.fromString(entry.getValue()).allReplicas);
+                    int total = byDataCenter.values().stream().mapToInt(Integer::intValue).sum();
+                    String description = "keyspace " + keyspace + ": NetworkTopologyStrategy " + byDataCenter;
+                    if (dataCenter == null)
+                        return new Replication(description, total, null, dataCenterUnknown, false, false);
+                    int local = byDataCenter.getOrDefault(dataCenter, 0);
+                    return new Replication(description, total, local, null, local > 0 && local == total, false);
+                }
+                case EVERYWHERE_STRATEGY:
+                {
+                    // DSE's strategy of a replica on every node: as many replicas as the nodes files list nodes
+                    String description = "keyspace " + keyspace + ": EverywhereStrategy";
+                    if (nodesByDataCenter == null || dataCenter == null)
+                        return new Replication(description, null, null, "EverywhereStrategy places a replica on every node, and the nodes files do not tell " +
+                                                                        "how many nodes each data center has", false, false);
+                    int total = nodesByDataCenter.values().stream().mapToInt(Integer::intValue).sum();
+                    int local = nodesByDataCenter.getOrDefault(dataCenter, 0);
+                    return new Replication(description + " (" + total + " nodes in the nodes files, " + local + " in data center " + dataCenter + ')',
+                                           total, local, null, local == total, false);
+                }
+                case LOCAL_STRATEGY:
+                    return new Replication("keyspace " + keyspace + ": LocalStrategy", null, null, null, true, true);
+                default:
+                    return new Replication("keyspace " + keyspace + ": replication " + options, null, null,
+                                           "the replication class " + className + " is not one the tool knows", false, false);
+            }
+        }
+        catch (RuntimeException e)
+        {
+            return new Replication("keyspace " + keyspace + ": replication " + options, null, null,
+                                   "the replication cannot be read (" + e.getMessage() + ')', false, false);
+        }
+    }
+
+    /** The partition key of a partition as a CQL condition; null, with the partition marked for manual handling, when it cannot be rendered. */
+    @Nullable
+    private static String where(Table table, PaxosRollbackReport.Partition partition)
+    {
+        ByteBuffer key = ByteBufferUtil.hexToBytes(partition.rowKey);
+        List<KeyColumn> columns = table.partitionKey;
+        ByteBuffer[] components;
+        if (columns.size() == 1)
+        {
+            components = new ByteBuffer[]{ key };
+        }
+        else
+        {
+            List<AbstractType<?>> types = columns.stream().<AbstractType<?>>map(c -> c.type).collect(Collectors.toList());
+            try
+            {
+                components = CompositeType.getInstance(types).split(key);
+                if (components.length != columns.size() || !CompositeType.build(ByteBufferAccessor.instance, components).equals(key))
+                    components = null;
+            }
+            catch (RuntimeException e)
+            {
+                components = null;
+            }
+            if (components == null)
+            {
+                manual(partition, null, "row_key 0x" + partition.rowKey + " is not a composite of the " + columns.size() + " partition key columns of " +
+                                        qualified(table) + "; read the partition by hand");
+                return null;
+            }
+        }
+        List<String> conditions = new ArrayList<>();
+        for (int i = 0; i < columns.size(); i++)
+        {
+            KeyColumn column = columns.get(i);
+            String literal = literal(table.keyspace, column.name, column.type, components[i], partition);
+            if (literal == null)
+            {
+                manual(partition, null, "the value 0x" + ByteBufferUtil.bytesToHex(components[i]) + " of partition key column " + column.name + " (" +
+                                        column.type.asCQL3Type() + ") of " + qualified(table) + " cannot be written as a CQL literal; read the partition of row_key 0x" +
+                                        partition.rowKey + " by hand");
+                return null;
+            }
+            conditions.add(ColumnIdentifier.maybeQuote(column.name) + " = " + literal);
+        }
+        return String.join(" AND ", conditions);
+    }
+
+    /**
+     * A partition key value as a CQL literal, checked by parsing it back to the same bytes; for a valid value of a native
+     * type whose literal does not parse back to the same bytes, {@code blobAs<type>(0x...)}, with a note on the partition;
+     * null when neither works (an invalid value is refused by the {@code blobAs} functions too).
+     */
+    @Nullable
+    private static String literal(String keyspace, String name, AbstractType<?> type, ByteBuffer value, PaxosRollbackReport.Partition partition)
+    {
+        CQL3Type cqlType = type.asCQL3Type();
+        try
+        {
+            type.validate(value);
+        }
+        catch (RuntimeException e)
+        {
+            return null;
+        }
+        try
+        {
+            String literal = cqlType.toCQLLiteral(value);
+            if (Terms.asBytes(keyspace, literal, type).equals(value))
+                return literal;
+        }
+        catch (RuntimeException e)
+        {
+            // rendered as a blob below, when the type is native
+        }
+        if (cqlType instanceof CQL3Type.Native)
+        {
+            String typeName = cqlType.toString();
+            partition.notes.add("the value of " + name + " (" + typeName + ") is written as a blob: it does not render as a " + typeName + " literal");
+            return "blobAs" + Character.toUpperCase(typeName.charAt(0)) + typeName.substring(1) + "(0x" + ByteBufferUtil.bytesToHex(value) + ')';
+        }
+        return null;
+    }
+
+    private static String qualified(Table table)
+    {
+        return ColumnIdentifier.maybeQuote(table.keyspace) + '.' + ColumnIdentifier.maybeQuote(table.name);
+    }
+
+    // ---- output ----
+
+    /** The file of the LOCAL_SERIAL reads written next to the file of the SERIAL reads {@code cql}. */
+    static Path localSerialFile(Path cql)
+    {
+        String name = cql.getFileName().toString();
+        String local = (name.endsWith(".cql") ? name.substring(0, name.length() - 4) : name) + "-local-serial.cql";
+        return cql.resolveSibling(local);
+    }
+
+    /** The partitions read at {@code consistency}: those whose read there is listed. */
+    private static List<PaxosRollbackReport.Partition> readAt(PaxosRollbackReport report, String consistency)
+    {
+        List<PaxosRollbackReport.Partition> read = new ArrayList<>();
+        for (PaxosRollbackReport.Partition partition : report.partitions)
+            for (PaxosRollbackReport.Read r : partition.reads)
+                if (consistency.equals(r.consistency) && (r.action == Action.READ || r.action == Action.CHECK))
+                    read.add(partition);
+        return read;
+    }
+
+    /**
+     * The cqlsh input with the reads of the report at {@code consistency}: the SERIAL reads go through any other node, the
+     * LOCAL_SERIAL ones through a node of this node's data center, hence a file each.
+     */
+    static String cql(PaxosRollbackReport report, String consistency)
+    {
+        boolean serial = SERIAL.equals(consistency);
+        String dataCenter = report.dataCenter == null ? "<this node's data center>" : report.dataCenter;
+        StringBuilder out = new StringBuilder();
+        if (PaxosRollbackReport.NEEDS_ATTENTION.equals(report.result))
+            out.append(attention(report, consistency));
+        out.append("-- ").append(consistency).append(" reads completing the open Paxos rounds of ").append(report.hostname)
+           .append(" before its rollback to DSE (upgrade runbook, section 4, step 6).\n");
+        out.append("-- Written by ").append(NodeReport.TOOL).append(' ').append(report.softwareVersion).append(" at ").append(report.generatedAt).append(".\n");
+        if (serial)
+            out.append("-- Run it through another node (a DSE node while one exists), as a role with SELECT on these tables, with every other replica\n")
+               .append("-- of these partitions up: cqlsh <node> -f <this file>.");
+        else
+            out.append("-- Run it through a node of data center ").append(dataCenter).append(" (this node's) other than this node, never through a node of another\n")
+               .append("-- data center, as a role with SELECT on these tables, with every replica of that data center up: cqlsh <node of ")
+               .append(dataCenter).append("> -f <this file>.");
+        out.append(" Run it again until no statement fails\n")
+           .append("-- (Unavailable, a timeout, CasWriteUnknownResult): the reads can be repeated. Do not start DSE before every read has succeeded.\n");
+        List<PaxosRollbackReport.Partition> partitions = readAt(report, consistency);
+        if (partitions.isEmpty())
+        {
+            out.append("-- No read is needed at ").append(consistency).append(".\n");
+            return out.toString();
+        }
+        out.append("CONSISTENCY ").append(consistency).append(";\n");
+        for (PaxosRollbackReport.Partition partition : partitions)
+        {
+            if (partition.reads.stream().anyMatch(r -> consistency.equals(r.consistency) && r.action == Action.CHECK))
+                out.append("-- CHECK by hand that this read is needed and enough (see the report):\n");
+            out.append(partition.select).append('\n');
+        }
+        return out.toString();
+    }
+
+    /**
+     * The first line of the cqlsh file of the reads at {@code consistency} of a report that needs attention: what that file
+     * leaves out (the partitions to decide at that consistency or at an unknown one, its reads to check), and the problems;
+     * a note when it leaves out nothing.
+     */
+    private static String attention(PaxosRollbackReport report, String consistency)
+    {
+        long undecided = report.partitions.stream().filter(p -> p.reads.stream().anyMatch(r -> (r.consistency == null || consistency.equals(r.consistency)) &&
+                                                                                            (r.action == Action.CHOOSE || r.action == Action.MANUAL ||
+                                                                                             r.action == Action.CANNOT_PROTECT))).count();
+        long toCheck = report.partitions.stream().filter(p -> p.reads.stream().anyMatch(r -> consistency.equals(r.consistency) && r.action == Action.CHECK)).count();
+        List<String> parts = new ArrayList<>();
+        if (undecided > 0)
+            parts.add(count(undecided, "partition needs", "partitions need") + " a decision (--serial-consistency, or by hand)");
+        if (toCheck > 0)
+            parts.add(count(toCheck, "partition has a read", "partitions have a read") + " to check by hand");
+        if (!report.problems.isEmpty())
+            parts.add("the report lists " + count(report.problems.size(), "problem", "problems"));
+        if (parts.isEmpty())
+            return "-- NOTE: this file leaves nothing out; the report needs attention for the other serial consistency.\n";
+        return "-- INCOMPLETE: " + String.join("; ", parts) + ". See the report before running this file.\n";
+    }
+
+    private static String count(long n, String singular, String plural)
+    {
+        return n + " " + (n == 1 ? singular : plural);
+    }
+
+    private static String actionName(PaxosRollbackReport.Read read)
+    {
+        return (read.action == Action.CANNOT_PROTECT ? "CANNOT BE PROTECTED" : read.action.name()) + (read.consistency == null ? "" : " at " + read.consistency);
+    }
+
+    private static String describe(PaxosRollbackReport.Read read)
+    {
+        return actionName(read) + ": " + read.reason;
+    }
+
+    private static boolean sameReads(List<PaxosRollbackReport.Read> reads, List<PaxosRollbackReport.Read> others)
+    {
+        if (reads.size() != others.size())
+            return false;
+        for (int i = 0; i < reads.size(); i++)
+            if (!describe(reads.get(i)).equals(describe(others.get(i))))
+                return false;
+        return true;
+    }
+
+    static void print(PaxosRollbackReport report, String serialCql, String localSerialCql, PrintStream out)
+    {
+        out.println("DSE 6 rollback: open Paxos rounds of this node (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
+        out.println("Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.");
+        out.println("Host: " + report.hostname + "; data center: " + (report.dataCenter == null ? "unknown" : report.dataCenter + " (" + report.dataCenterSource + ')') +
+                    (report.singleDataCenter == null ? "; the nodes files do not tell whether the cluster has one data center"
+                                                     : report.singleDataCenter ? "; one data center in the nodes files" : "; several data centers in the nodes files"));
+        out.println("Data directories: " + String.join(", ", report.dataDirectories) +
+                    (report.defaultsAssumed.isEmpty() ? "" : " (DSE's defaults assumed: " + String.join(", ", report.defaultsAssumed) + ')'));
+        out.println("Snapshot: " + report.snapshot + "; schema read from: " + String.join(", ", report.schemas));
+        if (report.notRestored)
+            out.println("--not-restored: the operator states that system has not been restored yet.");
+        out.println("system.paxos sstables read, each on its own (" + report.rowsRead + " rows):");
+        for (PaxosRollbackReport.SSTable sstable : report.sstables)
+            out.println("  " + sstable.source + ": " + sstable.path + " (" + sstable.format + (sstable.error != null ? ", unreadable: " + sstable.error
+                                                                                                                     : ", " + sstable.rows + " rows, " + sstable.openRows + " open") + ')');
+        if (report.sstables.isEmpty())
+            out.println("  none");
+        out.println();
+
+        Map<Action, Integer> counts = new TreeMap<>();
+        for (PaxosRollbackReport.Partition partition : report.partitions)
+            for (PaxosRollbackReport.Read read : partition.reads)
+                counts.merge(read.action, 1, Integer::sum);
+        out.println("Result: " + report.result + " (" + report.partitions.size() + " partitions with an open round; reads listed: " + readAt(report, SERIAL).size() +
+                    " at SERIAL, " + readAt(report, LOCAL_SERIAL).size() + " at LOCAL_SERIAL; " + counts.getOrDefault(Action.SKIPPED, 0) + " need no read, " +
+                    counts.getOrDefault(Action.CANNOT_PROTECT, 0) + " cannot be protected, " + counts.getOrDefault(Action.CHOOSE, 0) + " need their serial consistency, " +
+                    counts.getOrDefault(Action.CHECK, 0) + " to check, " + counts.getOrDefault(Action.MANUAL, 0) + " to handle by hand)");
+        for (String problem : report.problems)
+            out.println("  PROBLEM: " + problem);
+
+        if (!report.partitions.isEmpty())
+        {
+            out.println();
+            out.println("Partitions with an open round, by table (what to do, then the open rows):");
+            String table = null;
+            List<PaxosRollbackReport.Read> tableReads = List.of();
+            for (PaxosRollbackReport.Partition partition : report.partitions)
+            {
+                String name = partition.keyspace == null ? "table " + partition.cfId + " (in no schema read)" : partition.keyspace + '.' + partition.table;
+                if (!name.equals(table))
+                {
+                    // the reads of a table are the same for all its partitions, but for those to handle by hand: printed once
+                    table = name;
+                    out.println("  " + name);
+                    tableReads = partition.reads.stream().anyMatch(r -> r.action == Action.MANUAL) ? List.of() : partition.reads;
+                    for (PaxosRollbackReport.Read read : tableReads)
+                        out.println("    " + describe(read));
+                }
+                boolean asTable = sameReads(partition.reads, tableReads);
+                out.println("    " + (partition.where != null ? partition.where : "row_key 0x" + partition.rowKey) + ": " +
+                            partition.reads.stream().map(r -> asTable ? actionName(r) : describe(r)).collect(Collectors.joining("; ")));
+                for (String note : partition.notes)
+                    out.println("      note: " + note);
+                for (PaxosRollbackReport.OpenRow row : partition.openRows)
+                    out.println("      open in " + row.source + ", " + row.sstable + ", written by " + row.writtenBy + (row.version == null ? "" : " (version " + row.version + ')') +
+                                ": " + (Boolean.TRUE.equals(row.emptyProposal) ? "empty proposal " : "proposal ") + row.proposalBallot +
+                                (row.mostRecentCommitAt == null ? ", no commit" : " after commit " + row.mostRecentCommitAt) + (row.note == null ? "" : "; " + row.note));
+            }
+        }
+        if (counts.containsKey(Action.CANNOT_PROTECT))
+        {
+            out.println();
+            out.println("WARNING: some open rounds cannot be protected (replication factor 1 at their serial consistency): the Paxos state of the upgrade of those");
+            out.println("partitions is lost at the rollback, and an open proposal of the snapshot can replay over newer data. Decide before DSE starts.");
+        }
+        out.println();
+        if (report.cqlFile != null)
+        {
+            out.println("cqlsh input written to " + report.cqlFile + " (SERIAL, through any other node) and " + report.cqlLocalSerialFile +
+                        " (LOCAL_SERIAL, through another node of data center " + (report.dataCenter == null ? "<this node's>" : report.dataCenter) +
+                        "): run them as their headers say, before DSE starts.");
+        }
+        else
+        {
+            out.println("cqlsh input of the SERIAL reads (--cql <file> writes it to a file):");
+            out.print(serialCql);
+            out.println();
+            out.println("cqlsh input of the LOCAL_SERIAL reads (written to a second file with --cql):");
+            out.print(localSerialCql);
+        }
+    }
+}

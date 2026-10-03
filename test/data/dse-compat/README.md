@@ -259,6 +259,24 @@ in_progress_read_ballot, proposal_ballot, proposal, proposal_version, most_recen
 most_recent_commit, most_recent_commit_version, writetime(most_recent_commit_at),
 ttl(most_recent_commit_at) FROM system.paxos;`, the first node's rows tagged 1024 kept.
 
+## `paxos/dse-6.8.65-m5/node3-paxos-sstables-during-hold.txt`
+
+The `system.paxos` sstables of the third node of the DSE 6.8.65 lab cluster during the rollback of milestone M5
+(2026-10-03), as `tools/bin/sstabledump -d` of this software printed them, rows of `m5.px` only (`id int PRIMARY
+KEY, v int, note text`, id `0f59f853-bf41-11f1-9b7d-b57cc343566d`, keyspace `m5` with `SimpleStrategy` and replication
+factor 3): HCD 2.0 was stopped after its drain, `system` was restored from the `pre-cc5-20261003T155007Z` snapshot and
+DSE was not started yet. `bb-7` (this software's compaction of DSE's `bb-3` with its own flushes) and `bb-8` (its flush
+at the drain) were in the data directory before the restore moved them to a quarantine; `bb-3` is DSE's own sstable,
+restored from the snapshot. Each cell with its write time, and its TTL and local deletion time when it has them (the
+cells written by hand for the experiment have none); a commit of this software deletes the proposal (`<tombstone>`).
+The rows: open proposals of DSE (version 1024, ids 10 and 11, in `bb-3` and again in `bb-7`), open proposals of this
+software (version 12, ids 20 to 22), the empty proposals the serial reads of this software left (ids 100 to 109), a
+committed row of DSE with `proposal_version` and no proposal (id 12), and in `bb-8` the commits of ids 10, 11 and 20.
+The `-- rows:` line after each sstable counts all its rows, of every table (122, 3 and 103); only the rows of `m5.px` are
+printed (16, 3 and 3). The tests write the rows back cell by cell into sstables (`PaxosRollbackTest`). Copied from
+`docs/dse-to-cc5/collect/answers/captures/m5-6865-paxos/node3-paxos-sstables-during-hold.txt` of the project's
+documentation branch `dse-to-cc5`.
+
 ## `schema/<version>/describe-schema.txt`
 
 The whole schema of the single-node 6.9.26 cluster of collection answer A27 (Q27.05) as cqlsh

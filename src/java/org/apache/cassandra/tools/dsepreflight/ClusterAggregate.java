@@ -100,6 +100,7 @@ final class ClusterAggregate
         Map<Path, NodeReport> reports = new TreeMap<>();
         List<String> unreadable = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        List<String> skippedPaxos = new ArrayList<>();
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*.json"))
         {
             for (Path file : files)
@@ -113,6 +114,8 @@ final class ClusterAggregate
                         unreadable.add(file.getFileName() + " (not a report of " + NodeReport.TOOL + ')');
                     else if (NodeReport.AGGREGATE.equals(report.kind))
                         skipped.add(file.getFileName().toString());
+                    else if (PaxosRollbackReport.KIND.equals(report.kind))
+                        skippedPaxos.add(file.getFileName().toString());
                     else if (report.node == null)
                         unreadable.add(file.getFileName() + " (no node section)");
                     else if (report.formatVersion > NodeReport.FORMAT_VERSION)
@@ -141,6 +144,8 @@ final class ClusterAggregate
             findings.add(blocking("NO_REPORT", "no report in " + directory, "collect the --json report of every DSE node into one directory"));
         if (!skipped.isEmpty())
             findings.add(info("AGGREGATE_REPORT_SKIPPED", "aggregate reports in the directory, skipped: " + list(skipped)));
+        if (!skippedPaxos.isEmpty())
+            findings.add(info("PAXOS_ROLLBACK_REPORT_SKIPPED", "Paxos rollback reports (--paxos-rollback) in the directory, skipped: " + list(skippedPaxos)));
 
         Map<String, List<String>> releases = new TreeMap<>();
         Map<String, List<String>> schemaVersions = new TreeMap<>();

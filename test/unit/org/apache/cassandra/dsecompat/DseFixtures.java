@@ -775,6 +775,15 @@ public final class DseFixtures
     }
 
     /**
+     * The {@code system.paxos} sstables of the third node of the DSE 6.8.65 lab cluster during the rollback of milestone M5,
+     * as {@code sstabledump -d} printed them, rows of {@code m5.px} only (README, {@code paxos/dse-6.8.65-m5/}).
+     */
+    public static Path paxosRollbackDump()
+    {
+        return existing(ROOT.resolve("paxos").resolve("dse-6.8.65-m5").resolve("node3-paxos-sstables-during-hold.txt"));
+    }
+
+    /**
      * {@link #paxosRows()} with their ballots moved together so that the latest is an hour old: the state DSE would have
      * left on a node upgraded an hour after the last of those lightweight transactions.
      */

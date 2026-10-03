@@ -25,7 +25,6 @@ import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 
 import org.apache.cassandra.db.DecoratedKey;
@@ -174,13 +173,13 @@ public class PaxosRows
      * DSE_68 from DSE 6.8 on, which is {@link MessagingService#VERSION_DSE_68} here; OSS_30 for DSE 6.0 and 6.0.3, the
      * 3.0 layout, decoded at {@link MessagingService#VERSION_40} because this software decodes an update with the same
      * layout at every version but {@link MessagingService#VERSION_DSE_68}, and {@link MessagingService#VERSION_40} takes no
-     * mode-dependent pre-4.0 path.
+     * mode-dependent pre-4.0 path. Public for the Paxos rollback mode of {@code dsepreflight}, which reads
+     * {@code system.paxos} offline.
      *
      * @throws IllegalArgumentException for a version {@link #isUnknownDseVersion}, which is never decoded as this
      * software's own layout
      */
-    @VisibleForTesting
-    static int decodingVersion(int storedVersion)
+    public static int decodingVersion(int storedVersion)
     {
         if (storedVersion < DseCompat.DSE_60_VERSION)
             return storedVersion;
@@ -200,9 +199,11 @@ public class PaxosRows
         }
     }
 
-    /** Whether a version stored in {@code system.paxos} is in DSE's range (256 or more) but none of DSE 6's versions. */
-    @VisibleForTesting
-    static boolean isUnknownDseVersion(int storedVersion)
+    /**
+     * Whether a version stored in {@code system.paxos} is in DSE's range (256 or more) but none of DSE 6's versions; public
+     * for the Paxos rollback mode of {@code dsepreflight}, which reads {@code system.paxos} offline.
+     */
+    public static boolean isUnknownDseVersion(int storedVersion)
     {
         switch (storedVersion)
         {
