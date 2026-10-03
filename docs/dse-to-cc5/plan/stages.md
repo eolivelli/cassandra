@@ -653,6 +653,9 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    include hints dropped for an unknown (dropped) table or for a host not in the ring (`-e lab_accept_dropped_hints=true`
    overrides); expired hints are accepted. In production the same hints are lost writes that a repair of the affected
    tables restores (runbook §3b step 4).
+3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every node runs v1 for the whole
+   mixed phase (`DSE_6` refuses another variant at startup and at runtime), and after the flag drop until DSE's Paxos
+   state has expired (runbook §5). Repair is not changed to treat DSE's proposals as serial rounds.
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with

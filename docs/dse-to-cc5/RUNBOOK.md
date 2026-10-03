@@ -302,9 +302,10 @@ soon as it runs DSE again. Re-apply NodeSync off and internode compression on th
   `-Dcassandra.trie_index_format_version=bb`, `storage_compatibility_mode: HCD_1` (the CIDR and identity tables appear
   only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
   `metadata/nodes.migrated` directory stays.
-- `paxos_variant: v1` stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the tables
-  that used LWTs has passed since the last DSE node was upgraded: DSE's Paxos state in `system.paxos` expires then.
-  Before that, under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed.
+- `paxos_variant: v1` is pinned: DSE has no Paxos v2, so v1 is required for the whole mixed phase (`DSE_6` refuses
+  any other variant), and it stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the
+  tables that used LWTs has passed since the last DSE node was upgraded: DSE's Paxos state in `system.paxos` expires
+  then. Before that, under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed.
 - Schema changes and topology operations are allowed again.
 
 ## 6. Troubleshooting
