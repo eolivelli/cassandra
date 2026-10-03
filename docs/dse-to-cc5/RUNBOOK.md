@@ -277,22 +277,23 @@ until it is drained.
    the time UUIDs (for example Python's `uuid.UUID(<ballot>).time`), never their text: the text of a time UUID does
    not sort by time. A row with neither column holds only a promise and is not open. HCD 2.0's serial reads and LWTs
    that did not apply leave empty proposals that are never committed, so most LWT partitions the node served in the
-   last `gc_grace_seconds` are listed; include them: one of them may be all that keeps a future quorum from replaying a proposal a minority accepted
-   earlier, which would make a never-acknowledged write appear after a serial read reported it absent. `cf_id` is the table
-   (`system_schema.tables.id`) and `row_key` the serialized partition key: for a single-column key, the column type's
-   own encoding, usable as is for native types (`WHERE id = blobAsInt(0x0000000a)`; frozen collections, tuples and
-   UDTs need a literal); for a composite key, each component as a 2-byte
-   length, its bytes, then a 0x00 byte. Decoding composite keys by hand is error-prone; a helper that lists the open
-   rounds and prints the reads is planned.
-6. For each listed partition, with every other replica of it up, read the partition at the table's serial
-   consistency through another node, through a DSE node while one exists (the lab validated a DSE coordinator only):
-   `CONSISTENCY SERIAL` (or `LOCAL_SERIAL`, through a node in this node's data center with every local replica up, for
-   tables written at `LOCAL_SERIAL`; not tested, the lab has one data center), then `SELECT … WHERE <partition key> =
-   …`, as a role with `SELECT` on the table. Retry on Unavailable, timeouts and `CasWriteUnknownResult` until the read
+   last `gc_grace_seconds` are listed; include them: one of them may be all that keeps a future quorum from replaying
+   a proposal a minority accepted earlier, which would make a never-acknowledged write appear after a serial read
+   reported it absent. `cf_id` is the table (`system_schema.tables.id`) and `row_key` the serialized partition key:
+   for a single-column key, the column type's own encoding, usable as is for native types (`WHERE id =
+   blobAsInt(0x0000000a)`; frozen collections, tuples and UDTs need a literal); for a composite key, each component as
+   a 2-byte length, its bytes, then a 0x00 byte. Decoding composite keys by hand is error-prone; a helper that lists
+   the open rounds and prints the reads is planned.
+6. For each listed partition, with every other replica of it up, read the partition at the table's serial consistency
+   through another node, through a DSE node while one exists (the lab validated a DSE coordinator only): `CONSISTENCY
+   SERIAL` (or `LOCAL_SERIAL`, through a node in this node's data center with every local replica up, for tables
+   written at `LOCAL_SERIAL`; not tested, the lab has one data center), then `SELECT … WHERE <partition key> = …`, as
+   a role with `SELECT` on the table. Retry on Unavailable, timeouts and `CasWriteUnknownResult` until the read
    succeeds; do not start DSE before every read has succeeded. No read is needed where every quorum used on the table
    includes all the other replicas: a total replication factor of 2 for tables written at `SERIAL`, a local one of 2
-   for tables written at `LOCAL_SERIAL`. A replication factor of 1 cannot be protected: the node is the whole quorum,
-   so the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can replay over newer data.
+   for tables written at `LOCAL_SERIAL`. A total replication factor of 1, or a local one of 1 for tables written at
+   `LOCAL_SERIAL`, cannot be protected: the node is the whole quorum, so the Paxos state of its upgrade is lost at the
+   rollback and an open snapshot proposal can replay over newer data.
 
 Then restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and compacts DSE's
 own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`, `*-2.crc32`,
@@ -335,11 +336,12 @@ node: its restored `cassandra.yaml` is the backup taken before those settings, i
   `-Dcassandra.trie_index_format_version=bb`, `storage_compatibility_mode: HCD_1` (the CIDR and identity tables appear
   only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
   `metadata/nodes.migrated` directory stays.
-- `paxos_variant: v1` is pinned: DSE has no Paxos v2, so v1 is required for the whole mixed phase (`DSE_6` refuses
-  the v2 variants; use exactly `v1`, not `v1_without_linearizable_reads_or_rejected_writes`), and it stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the
-  tables that used LWTs has passed since the last DSE node was upgraded: DSE's Paxos state in `system.paxos` expires
-  then. Before that, under v2 a Paxos repair loses a proposal a DSE coordinator got accepted but not committed. After
-  the flag drop nothing enforces the pin: it is this procedure's rule.
+- `paxos_variant: v1` is pinned: DSE has no Paxos v2, so v1 is required for the whole mixed phase (`DSE_6` refuses the
+  v2 variants; use exactly `v1`, not `v1_without_linearizable_reads_or_rejected_writes`), and it stays at least until
+  the largest `gc_grace_seconds` (at the time of the upgrade) of the tables that used LWTs has passed since the last
+  DSE node was upgraded: DSE's Paxos state in `system.paxos` expires then. Before that, under v2 a Paxos repair loses
+  a proposal a DSE coordinator got accepted but not committed. After the flag drop nothing enforces the pin: it is
+  this procedure's rule.
 - Schema changes and topology operations are allowed again.
 
 ## 6. Troubleshooting
