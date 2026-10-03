@@ -573,8 +573,22 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    (upgraded nodes and DSE nodes alike), so the writes a node missed while it was down for its switch arrive within
    minutes instead of at the repair after the flag drop. Hints for an endpoint no longer in the ring, for a table that
    no longer exists, or past their TTL are dropped and counted; the DSE files are deleted only after their hints are
-   converted (a failure keeps the file and refuses nothing). The lab stops deleting them after the switch. Queued
-   after the stage 8 gossip/SAI investigation (stage 10 follow-up).
+   converted (a failure keeps the file and refuses nothing). The lab stops deleting them after the switch.
+   *Delivered* in stage 10 `ed736e0955..d1ee5394d6` (`DseHintsConverter`, umbrella `9eb2063496`): at the hints dispatch
+   start in `DSE_6`, each DSE file is decoded at the DSE 6.8 layout (both record CRCs checked); live hints for a peer
+   in the ring and a known table go into one fsynced `-2.hints` file for the same host, handed to the dispatch after
+   the DSE file (the commit point) and its companions are deleted; any failure keeps the DSE file, WARNs and retries at
+   the next start (disk errors kept away from the disk failure policy). NONE unchanged; the stage 10 "left in place
+   unread" WARN is gone. A file with a corrupt record is kept whole (owner's call; the reviewer suggested converting
+   the records before a cut). Tests: `DseHintsConversionTest` (45), in-JVM `Dse6HintsConversionTest` (206 fixture hints
+   delivered to the HCD 1.2 peer at 11). Rollback consequence: converted hints pending at a rollback are lost with
+   `*-2.hints`, so the runbook drains hints before a rollback. **Lab 6.8.65 (2026-10-03, lab `ed17343`):** DSE node 1
+   held hints for upgraded node 3 and for DSE node 2 (down); at its switch it converted both files (582 hints, 0
+   dropped, 0 left in place) and delivered them 11 s later, 600 rows through every node at ONE; a rollback of node 1
+   refused while hints were pending for a down node, then drained and completed; a further regression converted 880
+   hints, 0 dropped. Lab playbooks: `upgrade-cluster.yml` keeps DSE hints files and checks their conversion (refuses
+   hints dropped for a host not in the ring or an unknown table unless `-e lab_accept_dropped_hints=true`);
+   `rollback-node.yml` drains hints first and refuses unsafe states.
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with

@@ -165,10 +165,18 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    `/etc/systemd/system`, as with tarball installs; the drop-in works for any install.) Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
    format with numeric sstable generations, the node's data, commit log, hints and metadata directories; add the
    SAI pin (section 2).
-3b. With DSE stopped, delete the DSE hints files for upgraded nodes (`<hostid>-<ts>-v<n>.hints` with their `.crc32`
-   and `-Statistics.hints`): DSE never delivers them while the cluster is mixed. Record names and sizes; the full
-   repair after the flag drop brings those writes. A remaining file for a DSE peer is a stop condition.
-4. Start it. Expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
+3b. Do not delete DSE's hints files: HCD 2.0 converts them at its first start (step 4) and delivers them, to upgraded
+   and DSE nodes alike. Hints for a host id no longer in the ring, for a table that no longer exists or past their
+   expiry are dropped and counted.
+4. Start it. If it held DSE hints files, expect `DSE 6 compatibility mode: converting N hints file(s) written by
+   DataStax Enterprise 6 ...`, one `converted the hints file ...` line per file and a summary ending `0 left in place
+   after a failure; H hint(s) converted, D dropped (0 for a host not in the ring, 0 for an unknown table, E expired)`,
+   and no WARN or ERROR of `DseHintsConverter` (read `system.log` and any `system.log.*.zip` rotated since the upgrade
+   started; HCD 2.0 logs in UTC). No `<host id>-<ts>-v<N>.hints` file may be left (`-Statistics.hints` companions hold
+   no hint). An `unable to convert the hints file` WARN keeps that file and retries at the next start (P7 then fails
+   until it is resolved). Hints dropped for a host not in the ring or an unknown table are lost writes: repair the
+   affected tables. Within about a minute the node logs `Finished hinted handoff of file <host id>-<ts>-2.hints to
+   endpoint /<peer>` for each target that is up. Then expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
    connecting to them with the pre-4.0 handshake at version 11`, then `Identified /<ip> as a DSE 6 node`. Check
    `nodetool status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (DSE peers at 11).
 5. Expected on DSE nodes, once per reconnection: `WARN ... Seed gossip version is 11; will not connect with that
@@ -198,7 +206,8 @@ answer with no schema and count it in `nodetool compatstatus` (`schema pull (ans
 asks far more often than 6.8 (thousands per hour in the lab: DSE 6.9 schedules a new pull at every gossip event
 for a peer with another schema version); each pull is cheap and logged at DEBUG only, but the total grows with the
 number of DSE nodes times the number of upgraded nodes. Upgrade large clusters without long pauses between nodes. DSE also keeps the hints it holds
-for upgraded nodes until the flag drop (it sends hints only to peers with its own schema version).
+for upgraded nodes (it sends hints only to peers with its own schema version) until that DSE node is itself
+upgraded: its first HCD 2.0 start converts and delivers them.
 
 **Hints to DSE nodes.** On each upgraded node, watch `system.log` for `DSE 6 compatibility mode: hints not
 acknowledged by DSE 6 node <node>: <n> in file <file>`. Once, after a DSE node restart or overload, it is harmless:
@@ -213,6 +222,20 @@ them; `=` on map entries works.
 matching values were written to different replicas by separate partial updates, as on DSE itself.
 
 ## 4. Rolling a node back to DSE
+
+**First drain this node's hints.** The rollback deletes HCD 2.0's hints files, which DSE cannot read; they include
+the hints converted from DSE's own files at the upgrade, so any left would be lost.
+1. `nodetool disablebinary`, then wait 15 s for the hint buffers to be flushed.
+2. Repeat every 10 s, for up to 10 minutes, until `nodetool listpendinghints` prints `This node does not have any
+   pending hints` **and** no `<host id>-<ts>-<n>.hints` file (numeric version, `-2` with `HCD_1`) is left in the hints
+   directory. `listpendinghints` does not count the file HCD 2.0 keeps open for a node that is down, so count the files.
+3. If files remain: for a target that is down, start it; for a DSE target that is up, look for the WARN `hints not
+   acknowledged by DSE 6 node` (`nodetool truncatehints <address>` gives up its hints, a repair of the affected tables
+   brings their writes); a dispatch paused with `nodetool pausehandoff` is not shown by nodetool: run `nodetool
+   resumehandoff`. To give up every hint left (targets down for good, host ids not in the ring), accept that their
+   writes return only with a repair, then continue.
+4. Then drain, check the drain succeeded, and stop HCD 2.0. If a hints file appears after the stop, start HCD 2.0
+   again and repeat from step 1.
 
 Stop HCD 2.0; restore `system` and `system_schema` from the `pre-cc5-<timestamp>` snapshot (HCD 2.0 writes and
 compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
@@ -238,7 +261,7 @@ rolled-back node: its restored `cassandra.yaml` is the backup taken before those
   right at ALL, monitoring green. If the start fails: restore `cassandra.yaml` and the JVM options, recreate the
   marker and start with `DSE_6`.
 - F3. Every node on `NONE`: run `nodetool repair -full -pr` on each node in turn. Mandatory: DSE held back its hints
-  for upgraded nodes, the DSE hints deleted in 3b never reached them, and hints that DSE nodes dropped, or that
+  for upgraded nodes, and hints that DSE nodes dropped, or that
   expired or were truncated before DSE acknowledged them, never reached them.
 - F4. For every row of `SELECT role, resource FROM system_auth.role_permissions`, run
   `INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES (...)` at QUORUM, then check that
