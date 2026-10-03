@@ -595,6 +595,27 @@ public final class DseFixtures
         }
     }
 
+    /**
+     * The application states of the first node of the given version, in the order {@code nodetool gossipinfo}
+     * printed them ({@code gossip/<version>/gossipinfo.txt}); {@code TOKENS} is {@code <hidden>} in that output.
+     */
+    public static List<GossipState> gossipStates(DseVersion version) throws IOException
+    {
+        Path file = existing(ROOT.resolve("gossip").resolve(version.dir).resolve("gossipinfo.txt"));
+        List<GossipState> states = new ArrayList<>();
+        for (String line : Files.readAllLines(file))
+        {
+            if (!line.startsWith("  "))
+                continue; // the endpoint line
+            String[] parts = line.trim().split(":", 3);
+            if (parts.length < 3)
+                continue; // generation and heartbeat
+            states.add(new GossipState(parts[0], Integer.parseInt(parts[1]), parts[2]));
+        }
+        assertFalse("no application state in " + file, states.isEmpty());
+        return states;
+    }
+
     /** The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.8.65 lab cluster of {@link #paxosRows()}. */
     public static final UUID PAXOS_LWT_TABLE_ID = UUID.fromString("a77c0571-b80b-11f1-acb3-9d12a1a4d70a");
 
@@ -787,27 +808,6 @@ public final class DseFixtures
                                  Ballot.fromUuid(mostRecentCommitAt).unixMicros(), PAXOS_DSE_TTL_SECONDS, mostRecentCommitAt,
                                  mostRecentCommitAt, mostRecentCommit, storedVersion, rowKey, cfId);
         }
-    }
-
-    /**
-     * The application states of the first node of the given version, in the order {@code nodetool gossipinfo}
-     * printed them ({@code gossip/<version>/gossipinfo.txt}); {@code TOKENS} is {@code <hidden>} in that output.
-     */
-    public static List<GossipState> gossipStates(DseVersion version) throws IOException
-    {
-        Path file = existing(ROOT.resolve("gossip").resolve(version.dir).resolve("gossipinfo.txt"));
-        List<GossipState> states = new ArrayList<>();
-        for (String line : Files.readAllLines(file))
-        {
-            if (!line.startsWith("  "))
-                continue; // the endpoint line
-            String[] parts = line.trim().split(":", 3);
-            if (parts.length < 3)
-                continue; // generation and heartbeat
-            states.add(new GossipState(parts[0], Integer.parseInt(parts[1]), parts[2]));
-        }
-        assertFalse("no application state in " + file, states.isEmpty());
-        return states;
     }
 
     /**
