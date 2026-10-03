@@ -188,8 +188,9 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    start on a node that runs HCD 2.0: it refuses HCD 2.0's commit log (`Unsupported commit log version 7`) and the
    two processes would share the data directories. (`systemctl mask dse` fails when the unit file lives in
    `/etc/systemd/system`, as with tarball installs; the drop-in works for any install.) Install HCD 2.0; carry the node's settings; set `internode_compatibility_mode: DSE_6`, the trie `bb` sstable
-   format with numeric sstable generations, the node's data, commit log, hints and metadata directories; add the
-   SAI pin (section 2).
+   format with numeric sstable generations, the node's data, commit log, hints and metadata directories; keep
+   `paxos_variant: v1` (the default; in `DSE_6` the node refuses any other variant, section 6); add the SAI pin (section
+   2).
 3b. Do not delete DSE's hints files: HCD 2.0 converts them at its first start (step 4) and delivers them, to upgraded
    and DSE nodes alike. Hints for a host id no longer in the ring, for a table that no longer exists or past their
    expiry are dropped and counted.
@@ -336,12 +337,13 @@ node: its restored `cassandra.yaml` is the backup taken before those settings, i
   `-Dcassandra.trie_index_format_version=bb`, `storage_compatibility_mode: HCD_1` (the CIDR and identity tables appear
   only with the 5.0 storage mode), `paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`; the
   `metadata/nodes.migrated` directory stays.
-- `paxos_variant: v1` is pinned: DSE has no Paxos v2, so v1 is required for the whole mixed phase (`DSE_6` refuses the
-  v2 variants; use exactly `v1`, not `v1_without_linearizable_reads_or_rejected_writes`), and it stays at least until
-  the largest `gc_grace_seconds` (at the time of the upgrade) of the tables that used LWTs has passed since the last
-  DSE node was upgraded: DSE's Paxos state in `system.paxos` expires then. Before that, under v2 a Paxos repair loses
-  a proposal a DSE coordinator got accepted but not committed. After the flag drop nothing enforces the pin: it is
-  this procedure's rule.
+- `paxos_variant: v1` is pinned: DSE has no Paxos v2, so exactly `v1` is required for the whole mixed phase (in
+  `DSE_6` the node refuses to start, and refuses a runtime change, with any other variant, including
+  `v1_without_linearizable_reads_or_rejected_writes`, which would make LWTs non-linearizable against DSE), and it
+  stays at least until the largest `gc_grace_seconds` (at the time of the upgrade) of the tables that used LWTs has
+  passed since the last DSE node was upgraded: DSE's Paxos state in `system.paxos` expires then. Before that, under v2
+  a Paxos repair loses a proposal a DSE coordinator got accepted but not committed. After the flag drop nothing
+  enforces the pin: it is this procedure's rule (see also section 3b step 3).
 - Schema changes and topology operations are allowed again.
 
 ## 6. Troubleshooting
@@ -365,3 +367,14 @@ each node):
 
 Each failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`; it is a known side
 effect of the failure (a double close), not a separate problem.
+
+### `internode_compatibility_mode DSE_6 requires paxos_variant v1, found <variant>`
+
+In `DSE_6` the node starts only with exactly `paxos_variant: v1`. The texts are
+`internode_compatibility_mode DSE_6 requires paxos_variant v1, found <variant>: DSE 6 has no Paxos v2` for a v2
+variant, and `internode_compatibility_mode DSE_6 requires paxos_variant v1, found
+v1_without_linearizable_reads_or_rejected_writes: with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks
+the linearizability of LWTs against the DSE nodes`. Set `paxos_variant: v1` (or remove the line: `v1` is the default)
+and start again. A change at runtime (JMX) is refused with `changing paxos_variant to <variant> is refused while the
+DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6 …)` and counted by `nodetool compatstatus`; in `NONE`
+the same refusal applies to a v2 variant while DSE nodes are still in gossip.

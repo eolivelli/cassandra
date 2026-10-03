@@ -332,8 +332,11 @@ Content:
 * `service/StorageService.java`: in `DSE_6`, or while any peer is stored at 11, refuse
   bootstrap/replace/decommission/removenode/rebuild/move/`upgradesstables`/`import`/repair
   (`repair` also through `RepairMessage`/`PrepareMessage`, which already refuse other versions,
-  now with a clear message); refuse `paxos_variant` changes; refuse the `NONE` restart while a
-  peer is stored at 11 (stage 2's check gains the gossip source).
+  now with a clear message); refuse the `NONE` restart while a peer is stored at 11 (stage 2's
+  check gains the gossip source).
+* `paxos_variant` (`DatabaseDescriptor.checkPaxosVariantAllowed`, called by `Paxos.setPaxosVariant`, and
+  `StorageProxy.setPaxosVariant`): in `DSE_6` exactly `v1` at startup and at runtime; in `NONE` with DSE peers a
+  runtime change to a v2 variant is refused (decision 3o).
 * DDL freeze (decision 2026-09-25: refuse, not warn): `cql3/statements/schema/*`
   (`AlterSchemaStatement` base) refuse in `DSE_6` with "schema changes are frozen during the DSE 6
   upgrade; run them after the flag is dropped", unless
@@ -665,13 +668,15 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    include hints dropped for an unknown (dropped) table or for a host not in the ring (`-e lab_accept_dropped_hints=true`
    overrides); expired hints are accepted. In production the same hints are lost writes that a repair of the affected
    tables restores (runbook §3b step 4).
-3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every upgraded node runs exactly
-   `v1` for the whole mixed phase (`DSE_6` refuses the v2 variants at startup and at runtime, but also accepts
-   `v1_without_linearizable_reads_or_rejected_writes`), and after the flag drop until DSE's Paxos state has expired
-   (runbook §5; a rule of the runbook, not enforced in `NONE`). Repair is not changed to treat DSE's proposals as
-   serial rounds.
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
+3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every upgraded node runs exactly
+   `v1` for the whole mixed phase, and after the flag drop until DSE's Paxos state has expired (runbook §5; a rule of
+   the runbook, not enforced in `NONE`). `DSE_6` refuses every other variant at startup and at runtime, including
+   `v1_without_linearizable_reads_or_rejected_writes` (owner, same day; stage 9 `50512c56c3`): with it a SERIAL read
+   still completes the rounds its quorum sees but proposes nothing, so it does not fence a proposal accepted by a
+   minority it did not hear from, and LWTs are not linearizable against DSE. Repair is not changed to treat DSE's
+   proposals as serial rounds.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

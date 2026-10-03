@@ -107,8 +107,8 @@ Scope, by traffic class, in this order (each is a milestone of its own):
    `PagingState`, `ReadResponse` (no repaired-data digest at v11), digest computation identical to
    DSE's (Q03.08). DS-only extensions (ANN options, index hints, `MultiRangeReadCommand`) must be
    rejected or degraded before choosing a DSE replica.
-4. **LWT**: Paxos v1 messages at v11; force `paxos_variant: v1` while the flag is on; refuse to
-   start with v2 configured in compat mode (Q03.09, Q10.07).
+4. **LWT**: Paxos v1 messages at v11; require exactly `paxos_variant: v1` while the flag is on; refuse
+   any other variant at startup and at runtime in compat mode (Q03.09, Q10.07; decision 3o).
 5. **Hints, batchlog**: `HintMessage` at v11, re-serialization of stored hints for v11 peers,
    `Batch` at v11 (Q03.10, Q03.11, Q07.05, Q07.06).
 6. **Schema**: see WP6.
@@ -217,7 +217,7 @@ Scope (all in `service/StartupChecks.java` and `MessagingService`/`Gossiper` run
 * Refuse to drop the flag (at restart) while any DSE peer is still in gossip.
 * Warn loudly, periodically, while in compat mode; expose `internode_compatibility_mode`,
   per-peer messaging version and "DSE peers seen" over JMX and `nodetool compatstatus`.
-* Refuse Paxos v2, SAI version bumps, `UPGRADING`/`NONE` storage modes while in compat mode.
+* Refuse any `paxos_variant` other than `v1` (decision 3o), SAI version bumps, `UPGRADING`/`NONE` storage modes while in compat mode.
 
 Depends on: WP1, Q01.04. Acceptance: unit tests for each check; documented error texts.
 

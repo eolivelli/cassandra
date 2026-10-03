@@ -825,3 +825,13 @@ rollback and overwrote a newer committed value, once a quorum formed from that n
 later commits. A SERIAL read of the affected partitions through a DSE node, after HCD 2.0 stops and before DSE starts,
 prevented both. The runbook's rollback gets that step (section 4, steps 5–6); capture
 `collect/answers/captures/m5-6865-paxos/`. Owner decision the same day: `paxos_variant` pinned to v1 (decision 3o).
+
+## 2026-10-03 — Exactly `paxos_variant: v1` in `DSE_6`
+
+Following decision 3o, `DSE_6` now accepts exactly `paxos_variant: v1`:
+`v1_without_linearizable_reads_or_rejected_writes` and the v2 variants are refused at startup and at runtime (the JMX
+refusal is counted in `compatstatus`). With the non-linearizable v1 variant a SERIAL read still completes the rounds
+its quorum reports but proposes nothing, so it does not fence a proposal accepted by a minority it did not hear from,
+and LWTs would not be linearizable against DSE. `NONE` is unchanged. Stage 9 `50512c56c3`, merged into stage 12b
+(`dfc6534acb`, the preflight test checks `v1`) and the umbrella (`07d065b01a`). The runbook quotes the refusal texts
+(section 6).
