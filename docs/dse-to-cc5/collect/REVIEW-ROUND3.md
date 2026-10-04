@@ -91,55 +91,55 @@ writes of both runs (2 × 203 mutations) and six batchlog updates.
 | Q38.02 SAI uses `MULTI_RANGE_READ` only while `ENDPOINT_GROUPING` is supported, i.e. every live endpoint gossips a DSE version (`DSE_GOSSIP_STATE`); otherwise plain `RANGE_READ`; override `-Ddse.disable_endpoint_group_range_reads=true` | **IMPORTANT** | Our node gossips no DSE version, yet the lab DSE used `MULTI_RANGE_READ`: DSE believes node 3 is DSE. Stage 8 investigation (with the topology churn). Fallback: the JVM property on DSE nodes (runbook). |
 | Q38.03 `handleStateNormal` runs on every `onChange(STATUS)`, no deduplication; the repeating trigger is UNANSWERED (candidates: ordinal 17 mismatch, relayed DSE state) | PARTLY ANSWERED | Stage 8 investigation in progress. |
 
-
 ## A39 — M2, M3 and M5 on DSE 6.9.26 (received 2026-10-04)
 
-**Verdict: M3 reached on DSE 6.9.26; M5 reached with caveats; M2 not reached** (the cross-product writer/reader
-pairs and static-column checks of sections 1/1b never ran through HCD 2.0). Build `51d504d9c7` (Paxos fix and
+**Verdict: M3 reached on DSE 6.9.26; M5 reached with caveats; M2 not reached** (the cross-product writer/reader pairs
+and static-column checks of sections 1/1b never ran through HCD 2.0). Build `51d504d9c7` (Paxos fix and
 `--paxos-rollback` in), lab `c4d7311`. Reviewed against the commit's preflight JSONs and the 6.9.26 `system.paxos`
-sstable (from node 1: its `Statistics.db` names host id `1e7863b1…`); the other captures the answer cites (`captures/m2-6926/m2-checks.txt`, `upgrade-dse-node-3.lab.log`,
-`canary-preflight.txt`, `captures/m3-6926/`, `captures/m5-6926/`, the aggregate preflight output) are **not in the
-commit**, so the RESULT lines below are the collector's quotes only.
+sstable (from node 1: its `Statistics.db` names host id `1e7863b1…`); the other captures the answer cites
+(`captures/m2-6926/m2-checks.txt`, `upgrade-dse-node-3.lab.log`, `canary-preflight.txt`, `captures/m3-6926/`,
+`captures/m5-6926/`, the aggregate preflight output) are **not in the commit**, so the RESULT lines below are the
+collector's quotes only.
 
 | Item | Verdict | Notes |
 |---|---|---|
-| Q39.01 build, cluster, `m1-prepare`, `verify` | CONFIRMED, ONE CLAIM WRONG | sha256 recorded, 3 nodes UN on 6.9.26. **The explanation of the counter failure (`100 6`) is wrong**: `m3-hints.yml` never writes `lab.counters`, and `m3-checks.yml` increments partitions of its own (ids ≥ 1.6e9) and deletes them. Every counter at exactly twice the data set's 3 increments points at a second load of the data set (likely `dataset.yml` re-run when `lab.canary` was added to it on 2026-10-02; counter increments are not idempotent), **but** on the node of the Q39.08 capture `in_progress_ballot` equals `most_recent_commit_at` on all 100 `lab.lwt` rows of the 2026-09-28 load, which a second load's LWT prepares would have moved (unless the node held another `system.paxos` at the time, e.g. node 3 restored by a rollback). Not proven either way: a lost or doubled counter update in a mixed run must be excluded (Q40.02). Lab fix below. |
+| Q39.01 build, cluster, `m1-prepare`, `verify` | CONFIRMED, ONE CLAIM WRONG | sha256 recorded, 3 nodes UN on 6.9.26. **The explanation of the counter failure (`100 6`) is wrong**: `m3-hints.yml` never writes `lab.counters`, and `m3-checks.yml` increments partitions of its own (ids ≥ 1.6e9) and deletes them. Every counter at exactly twice the data set's 3 increments points at a second load of the data set (likely `dataset.yml` re-run when `lab.canary` was added to it on 2026-10-02; counter increments are not idempotent), **but** on the node of the Q39.08 capture `in_progress_ballot` equals `most_recent_commit_at` on all 100 `lab.lwt` rows of the 2026-09-28 load, which a second load's LWT prepares would have moved (unless node 1 missed the second load, being down at the time). Not proven either way: a lost or doubled counter update in a mixed run must be excluded (Q40.02). Lab fix below. |
 | Q39.01b preflight | CONFIRMED, see §2f below | READY ×3, SAI `ca`, one schema version `e3cc4c7c`; aggregate READY quoted, output not committed. |
 | Q39.02 upgrade of node 3 | CONFIRMED | Canary GREEN at the gate, recap clean; `upgrade-cluster.yml` rc 2 from the counter check only; "no DSE hints file to convert". |
 | Q39.03 M2 | **NOT REACHED** | Sections 2, 2b, 3 pass (data set and SAI through both products at ALL, DSE-coordinated SAI at ONE/QUORUM 10×, paging alternating products), `to legacy node` 0 on both DSE nodes, the two SAI outputs through a DSE coordinator are right (row 42). Sections 1/1b failed on the missing scratch table `bbtest.t` (a lab default only our 6.8.65 cluster has: lab issue). **The workaround broke the procedure**: `CREATE TABLE lab.scratch_m2` through a DSE node during the mixed phase (runbook §1 item 5 forbids DDL) changed the DSE schema version (`e3cc4c7c` → `779d3038`), aborted the canary (as designed, A15), and never reached node 3 (frozen schema, logged as designed). Through node 3 sections 1/1b were not exercised at all; M2 must be re-run (Q40.01). Since node 3 was rolled back and re-upgraded after the DDL, it now holds `lab.scratch_m2` (its schema version moved `ffd43571` → `a77bfb61`), so the re-run can use it if its columns fit. |
 | Q39.04 M3 | CONFIRMED | 30/30 with `lab.canary` as scratch (disjoint ids). Hints HCD 2.0 → DSE 200/200 delivered (as on 6.8.65). DSE → HCD 2.0 withheld (0/200): expected and documented, see §2a. LWT checks pass with the fix, but on fresh partitions only: **no LWT touched the 1536-tagged rows DSE left on node 3** (ids 0–99 and 9001–9003 of `lab.lwt`); the offline decoding is now verified (§3) but the live path is not (Q40.03, deadline 2026-10-08 07:35 UTC, when the ids 0–99 rows expire). |
-| Q39.05 M5 | CONFIRMED WITH CAVEATS | 63 min mixed, 71 683 writes/reads before, 0 failures and 0 wrong reads at every report; rollback restored 30 table directories, DSE rejoined with the cluster's schema; re-upgrade clean; `m1-logs` clean. Caveats: the canary was reset before the re-upgrade (totals since then only); the rollback did not run `dsepreflight --paxos-rollback` (runbook §4 steps 5–6; the lab playbook does not call it yet), so the 6.9 Paxos rollback steps were rehearsed offline only (§3); no ERROR/WARN summary of node 3 beyond the four `m1-logs` counters (Q40.04). |
+| Q39.05 M5 | CONFIRMED WITH CAVEATS | 63 min mixed, 71 683 writes/reads before, 0 failures and 0 wrong reads at every report (every report RED on `coordinator_unavailable` 2/3/1, the m3-hints stops and the drain; this M5 counts toward the stage 11 gate only once a run reports GREEN apart from the planned stops); rollback restored 30 table directories, DSE rejoined with the cluster's schema; re-upgrade clean; `m1-logs` clean. Caveats: the canary was reset before the re-upgrade (totals since then only); the rollback did not run `dsepreflight --paxos-rollback` (runbook §4 steps 5–6; the lab playbook does not call it yet), so the 6.9 Paxos rollback steps were rehearsed offline only (§3); no ERROR/WARN summary of node 3 beyond the four `m1-logs` counters (Q40.04). |
 | Q39.06 | CONFIRMED | Canary rows deleted; node 3 stays on HCD 2.0. |
 | Q39.07.1 fallback `dse_version` | ACCEPTED | DSE falls back to `Nodes.nodes()` (`metadata/nodes/peers`, `NodeInfo.dseVersion`), not to the `system.peers` table: corrects the "`system.peers`" wording of our stage 8 javadoc (`DseGossipStates.publishedDseState`), same mechanism. |
 | Q39.07.2 version-gated features | CONFIRMED (matches decision 3k and runbook §3b 6b) | Only `EndpointGroupingRangeRead` (min 6.8.2) switches at 6.8.1; `CassandraAuthorizer` (6.0.0) and `CassandraAuditWriter` (5.1.0) stay on; nothing rewrites data. The log shows the toggle three times (off at the upgrade, on at the rollback 07:36:58, off at the re-upgrade). Two oddities to explain (Q40.05): on node 1 the first "disabled" came 3 min 25 s after the downgrade WARN (06:23:23 → 06:26:48), at the re-upgrade within 1 ms; node 2 logged no "enabled" at the rollback and no "disabled" at the re-upgrade. |
 | Q39.07.3 readers of `active`/`health`/`server_id`/`workloads` | PARTLY ANSWERED, ONE INFERENCE UNSUPPORTED | Readers listed; "health 0 makes the node look unhealthy for load-based decisions" names no load-based reader. See §2c. |
 | Q39.07.4 log lines | CONFIRMED | The one downgrade WARN per DSE node per switch the runbook expects. |
-| Q39.08 DSE 6.9 Paxos state | **CONFIRMED by our decoding of the sstable** (§3) | 1536 in both version columns on all 103 rows, commits in DSE_68 layout, as `1c3056b3ae` assumes. The SELECT outputs "captured previously" are not in the commit; the sstable is node 1's (host id in `Statistics.db`) and may be a compaction, not a single flush (its replay positions cover segments of 09-28 and 10-03). The side remark "`system.batches` stores 1536" led to a new product bug (§4). `system.paxos_repair_history` absent in 6.9.26: fine. |
+| Q39.08 DSE 6.9 Paxos state | **CONFIRMED by our decoding of the sstable** (§3) | 1536 in both version columns on all 103 rows, commits in DSE_68 layout, as `1c3056b3ae` assumes. The SELECT outputs "captured previously" are not in the commit; the sstable is node 1's (host id in `Statistics.db`) and is a compaction output, not a single flush (its replay positions cover segments of 09-28 and 10-03). The side remark "`system.batches` stores 1536" led to a new product bug (§4). `system.paxos_repair_history` absent in 6.9.26: fine. |
 
 ### §2a. DSE → HCD 2.0 hints withheld for the whole mixed phase
 
 **Expected, inherent to the design, documented.** The two products never share a schema version: an upgraded node
 digests its own `system_schema` tables and freezes its schema at its switch, and does not exchange schemas with DSE
-(`MigrationCoordinator.exchangesSchemaWith`, stage 9). The lab shows it before any DDL: DSE `e3cc4c7c` (preflight) vs
-node 3 `ffd43571` (from its switch at 06:22; the DDL came at 06:27). Runbook §3a P2 expects exactly two versions, and
-`verify.yml` too. The collector's DDL only moved DSE's version once more. The 6.8.65 lab showed the same (m3-hints
-playbook header, `plan/stages.md` stage 7 follow-up "DSE holds back its hints for upgraded nodes"). Decision 3l covers
-delivery: the holder's hints are converted and delivered at the holder's own switch; runbook "Expected load" and §5 F3
-say so.
+(`MigrationCoordinator.exchangesSchemaWith`, stage 9). Before any DDL DSE was at `e3cc4c7c` (preflight); node 3's
+`ffd43571` was observed after the DDL (m3-hints) and, its schema being frozen at the switch at 06:22, inferred before.
+Runbook §3a P2 expects exactly two versions, and `verify.yml` too. The collector's DDL only moved DSE's version once
+more. The 6.8.65 lab showed the same (m3-hints playbook header, `plan/stages.md` stage 7 follow-up "DSE holds back its
+hints for upgraded nodes"). Decision 3l covers delivery: the holder's hints are converted and delivered at the
+holder's own switch; runbook "Expected load" and §5 F3 say so.
 
 Consequences, quantified: the writes a node misses while down for its switch (about RF/N of the write rate × a few
-minutes, per coordinator) stay only on the other replicas and in the coordinators' DSE hints until each coordinator
-is itself upgraded, at worst until the last node (the whole mixed phase). (1) QUORUM reads stay correct and
-read-repair the upgraded replica (blocking read repair works across products, M2/M3); reads at ONE/LOCAL_ONE served
-by it can be stale for the whole window. (2) Durability margin: for those rows one replica fewer until the holder
-switches; repair is refused in `DSE_6`, so a further replica loss in the window has no remedy before the flag drop.
-(3) **Docs gap, the real risk:** DSE hints carry a TTL of the tables' `gc_grace_seconds`; if the mixed phase plus the
-flag-drop repair (F3) outlasts the smallest `gc_grace_seconds`, the held hints expire (dropped at conversion) and
-missed tombstones can be resurrected once the other replicas purge theirs, with repair refused all along. The runbook
-says nowhere that the whole mixed phase must end, F3 included, within the smallest `gc_grace_seconds` of the tables
-that take deletes (the feasibility report did); nor that a full repair should complete on DSE right before the first
-upgrade. **Recommendation:** accept the behaviour; runbook change (bound the mixed phase by `gc_grace_seconds`, repair
-before the first node, QUORUM reads advised, stale ONE reads noted); the preflight tool can print the smallest
+minutes, per coordinator) stay only on the other replicas and in the coordinators' DSE hints until each coordinator is
+itself upgraded, at worst until the last node (the whole mixed phase). (1) QUORUM reads stay correct and read-repair
+the upgraded replica (blocking read repair works across products, M2/M3); reads at ONE/LOCAL_ONE served by it can be
+stale for the whole window. (2) Durability margin: for those rows one replica fewer until the holder switches; repair
+is refused in `DSE_6`, so a further replica loss in the window has no remedy before the flag drop. (3) **Docs gap, the
+real risk:** DSE hints carry a TTL of the tables' `gc_grace_seconds`; if the mixed phase plus the flag-drop repair
+(F3) outlasts the smallest `gc_grace_seconds`, the held hints expire (dropped at conversion) and missed tombstones can
+be resurrected once the other replicas purge theirs, with repair refused all along. The runbook says nowhere that the
+whole mixed phase must end, F3 included, within the smallest `gc_grace_seconds` of the tables that take deletes (the
+feasibility report did); nor that a full repair should complete on DSE right before the first upgrade.
+**Recommendation:** accept the behaviour; runbook change (bound the mixed phase by `gc_grace_seconds`, repair before
+the first node, QUORUM reads advised, stale ONE reads noted); the preflight tool can print the smallest
 `gc_grace_seconds`. A code change to publish DSE's schema version from upgraded nodes would let DSE deliver hints, but
 also opens schema pulls/pushes and agreement with DSE, makes DSE send its HINT verb to HCD 2.0 (an untested direction,
 stage 7 `@Ignore`), and hides DDL divergence from every watch: not recommended (same conclusion as A35 Q35.02).
@@ -161,17 +161,20 @@ a change.
 ### §2c. `health` absent from the DSE state upgraded nodes gossip
 
 Stage 8 publishes `cluster_name`, `dse_version` (6.8.1), `graph` false, `workload`/`workloads` `Cassandra`, `active`
-`"true"` (a string, as DSE wrote it for node 3 in the A27-era capture) and `partitioner_name`; `server_id` and `health`
-are left out on purpose (`DseGossipStates.publishedDseState`). Facts: DSE's `DseState.getNodeHealth` reads a missing
-`health` as 0.0; DSE's own health ramps up from 0 after a start (A27: `dsetool status` Health 0.60 on a young node), so
-a low health is a state DSE meets at every restart; the preflight `gossipinfo` (Q39.01b) shows the long-running DSE
-nodes 1 and 2 gossiping **`"active":false`** and `"health":1.0`, so `active` gates no core request routing either.
-Core reads choose replicas with the dynamic snitch (latencies), which does not read `health`; DSE's documented health
-consumer is DSE Search's replica selection, out of scope (decision 3j); A10's "continuous reads use health scores" was
-never sourced. **Recommendation (low): no stage 8 change now.** Adding `"health": 1.0` would claim a fitness the node
-does not compute and only changes `dsetool status`; reconsider only if Q40.08 finds a core-path reader of
-`getNodeHealth`/`isActive` (leases, Insights, load balancing). Runbook note: DSE tools show upgraded nodes with health
-0.
+`"true"` (a string) and `partitioner_name`; `server_id` and `health` are left out on purpose
+(`DseGossipStates.publishedDseState`). Facts: DSE's `DseState.getNodeHealth` reads a missing `health` as 0.0; DSE's
+own health ramps up from 0 after a start (A27: `dsetool status` Health 0.60 on a young node), so a low health is a
+state DSE meets at every restart. In every preflight `gossipinfo` (Q39.01b), each of the three nodes shows itself with
+`"active":"true"` (a string, value version about 15.5k) and its two peers with `"active":false` (a boolean, version
+about 42.5k–43k), all with generation 1791026791; the A27-era capture is a single node's view of itself. So stage 8's
+`"active":"true"` copies DSE's local self-view, while what DSE sends to its peers is the boolean `false`; and since
+every running DSE node is seen by its peers as `active` false, `active` gates no core request routing. Core reads
+choose replicas with the dynamic snitch (latencies), which does not read `health`; DSE's documented health consumer is
+DSE Search's replica selection, out of scope (decision 3j); A10's "continuous reads use health scores" was never
+sourced. **Recommendation (low): no stage 8 change now.** Adding `"health": 1.0` would claim a fitness the node does
+not compute and only changes `dsetool status`. Q40.08 asks which of the two `active` values DSE reads and every caller
+of the health; then decide whether stage 8 should publish `active` as DSE sends it (`false`, boolean) and whether
+`health` is needed. Runbook note: DSE tools show upgraded nodes with health 0.
 
 ### §2d. EndpointGroupingRangeRead toggling
 
@@ -181,10 +184,10 @@ for node 1 in it, DSE could have sent `MULTI_RANGE_READ` to it; `to legacy node`
 
 ### §2e. Lab issues and fixes (lab repository, local branch `a39-scratch-table-counters`, `f499c6a`, not pushed)
 
-* `bbtest.t` scratch default: the data set now creates `lab.scratch (id int, ck text, s int static, v text, n bigint)`,
-  the default of `m2-checks.yml`, `m3-checks.yml`, `m3-hints.yml`; the scripts first read every coordinator's own
-  `system_schema` and stop, writing nothing, when one lacks the table or a column (the message says to create it on
-  DSE before the first upgrade).
+* `bbtest.t` scratch default: the data set now creates `lab.scratch (id int, ck text, s int static, v text, n
+  bigint)`, the default of `m2-checks.yml`, `m3-checks.yml`, `m3-hints.yml`; the scripts first read every
+  coordinator's own `system_schema` and stop, writing nothing, when one lacks the table or a column (the message says
+  to create it on DSE before the first upgrade).
 * `100 6`: `dataset.yml` leaves the counters alone when `lab.counters` already holds rows, refuses while any node runs
   HCD 2.0 (`-e dataset_allow_mixed=true` overrides), and `verify.yml`'s counter failure explains how to tell a
   repeated load from a lost or doubled update. The strict check stays: a counter over-count is exactly what it must
@@ -194,59 +197,67 @@ for node 1 in it, DSE could have sent `MULTI_RANGE_READ` to it; `to legacy node`
 
 Nothing blocking or unexpected: `AUTH_CONFIG_CHANGE` (internal-scheme `DseAuthenticator`/`DseRoleManager`/
 `DseAuthorizer` → the Cassandra classes, expected) and `PROXY_GRANT` (DSE's automatic grant to `cassandra` on
-`roles/dseadmin`, decision 3m) on all three; `LIVE_COMMAND_UNKNOWN` (`listpendinghints` absent in DSE 6.9.26's nodetool;
-hints checked on disk). Node 3: `COMMITLOG` lists `CommitLog-680-1790581207790.log.replayed` and
+`roles/dseadmin`, decision 3m) on all three; `LIVE_COMMAND_UNKNOWN` (`listpendinghints` absent in DSE 6.9.26's
+nodetool; hints checked on disk). Node 3: `COMMITLOG` lists `CommitLog-680-1790581207790.log.replayed` and
 `…1790595808953.log.replayed` (segments of 2026-09-28 07:40 and 11:43 UTC, the A34/A35 runs) and `NODE_RAN_HCD` (an
-import marker or `dse-peers-seen` left): the current `rollback-node.yml` deletes both, so node 3's last rollback before
-Q39 was done by an older playbook or by hand (lab issue). Harmless: DSE ignores `*.log.replayed`, and the import marker
-is fingerprinted, so the later switch re-imported DSE's changed nodes files. **Product bug (low), still on stage 12b:**
-the `SSTABLES_ONLY` note says `run nodetool flush system_schema system_auth`, which nodetool reads as one keyspace and
-one table (runbook §1 item 0 already says one keyspace per command); fix the text and `DsePreflightTest:211,926`.
+import marker or `dse-peers-seen` left): the current `rollback-node.yml` deletes both, so node 3's last rollback
+before Q39 was done by an older playbook or by hand (lab issue). Harmless: DSE ignores `*.log.replayed`, and the
+import marker is fingerprinted, so the later switch re-imported DSE's changed nodes files. **Product bug (low), still
+on stage 12b:** the `SSTABLES_ONLY` note says `run nodetool flush system_schema system_auth`, which nodetool reads as
+one keyspace and one table (runbook §1 item 0 already says one keyspace per command); fix the text and
+`DsePreflightTest:211,926`.
 
 ### §3. The DSE 6.9.26 `system.paxos` sstable
 
-* `tools/bin/sstabledump -d` of `wt-int` (umbrella `51d504d9c7`) reads it (one WARN, `Ignoring incremental node sync
-  metadata`: DSE's NodeSync component in `Statistics.db`): **103 rows** of table `1fab9c81-bb0f-11f1-91d0-b3b5fc586fca`
-  (`lab.lwt` of that cluster, created 2026-09-28 07:35:05 UTC): ids 0–99 committed at 07:35:22–23 that day (the data
-  set's `UPDATE … SET v = 2 … IF v = 1`), 9001–9003 committed 2026-10-03 11:32:03 UTC with v = 1, 2, 3. Every row:
-  `proposal_version` = `most_recent_commit_version` = **1536**, no `proposal`, no `proposal_ballot`, `in_progress_ballot`
-  = `most_recent_commit_at`, ballot digit 0, TTL 864000 counted from DSE's clock at the write (the ballot's second or
-  the next; expiry 2026-10-08 07:35 to 10-13 11:32 UTC). `Digest.crc32` matches `Data.db`. Originating host id
-  `1e7863b1…` (node 1); replay positions of 2026-09-28 07:31 and 2026-10-03 11:26 UTC, so possibly a compaction. (The answer's "rows deleted afterwards" happened after this flush.)
+* `tools/bin/sstabledump -d` of a build of the umbrella `51d504d9c7` reads it (one WARN, `Ignoring incremental node
+  sync metadata`: DSE's NodeSync component in `Statistics.db`): **103 rows** of table
+  `1fab9c81-bb0f-11f1-91d0-b3b5fc586fca` (`lab.lwt` of that cluster, created 2026-09-28 07:35:05 UTC): ids 0–99
+  committed at 07:35:22–23 that day (the data set's `UPDATE … SET v = 2 … IF v = 1`), 9001–9003 committed 2026-10-03
+  11:32:03 UTC with v = 1, 2, 3. Every row: `proposal_version` = `most_recent_commit_version` = **1536**, no
+  `proposal`, no `proposal_ballot`, `in_progress_ballot` = `most_recent_commit_at`, ballot digit 0, TTL 864000 counted
+  from DSE's clock at the write (the ballot's second or the next; expiry 2026-10-08 07:35 to 10-13 11:32 UTC).
+  `Digest.crc32` matches `Data.db`. Originating host id `1e7863b1…` (node 1); replay positions of 2026-09-28 07:31 and
+  2026-10-03 11:26 UTC, so a compaction output. (The answer's "rows deleted afterwards" happened after this flush.)
 * Imported into a unit-test node's `system.paxos` and read through `SystemKeyspace.loadPaxosState` and
   `PaxosRows.getCommitState` at fixed times: every commit decodes with `VERSION_DSE_68` (`decodingVersion(1536)`), the
-  right value per key, nothing in progress (this software derives a commit's expiry from the table's `gc_grace_seconds`,
-  not from DSE's cell TTL). Mapping 1536 to `VERSION_40`
-  instead fails with `Unknown column  during deserialization`, so the fixture discriminates.
-* `dsepreflight --paxos-rollback` on a synthetic node (the 6.8.65 fixture node, `lab.lwt` re-pointed to the 6.9.26 table
-  id, the sstable in the data directory and in a `pre-cc5-20261004T062234Z` snapshot): first run exit 1, "system looks
-  already restored" (as designed for identical sstables); with `--not-restored` exit 0, `NOTHING_TO_READ`, 103 rows read
-  from each copy, 0 open (DSE nulls the proposal at commit, so the capture holds no open round). The decoding of an open
-  DSE 6.9 proposal by the tool is covered by the new test below with DSE's own commit bytes and an empty DSE_68 update.
+  right value per key, nothing in progress (this software derives a commit's expiry from the table's
+  `gc_grace_seconds`, not from DSE's cell TTL). Mapping 1536 to `VERSION_40` instead fails with `Unknown column during
+  deserialization`, so the fixture discriminates.
+* `dsepreflight --paxos-rollback` on a synthetic node (the 6.8.65 fixture node, `lab.lwt` re-pointed to the 6.9.26
+  table id, the sstable in the data directory and in a `pre-cc5-20261004T062234Z` snapshot): first run exit 1, "system
+  looks already restored" (as designed for identical sstables); with `--not-restored` exit 0, `NOTHING_TO_READ`, 103
+  rows read from each copy, 0 open (DSE nulls the proposal at commit, so the capture holds no open round). The
+  decoding of an open DSE 6.9 proposal by the tool is covered by the new test below with DSE's own commit bytes and an
+  empty DSE_68 update.
 * Local commits, not pushed, reviewed twice and every finding fixed: stage 7 `dse-to-cc5-s7-paxos-dse69-fixture`
   `bf215d910a` (fixture `test/data/dse-compat/paxos/dse-6.9.26/`, README section, `DseFixturesTest` 11/11,
   `DsePaxosRowsTest` 16/16), stage 12b `dse-to-cc5-s12b-paxos-dse69-fixture` `9c2a132c3b` (same fixture,
-  `DseFixturesTest` 12/12, `PaxosRollbackTest` 20/20). Both fail when 1536 is mapped to another layout. Merging
-  stage 7 forward conflicts trivially in the fixture README (keep the 6.9.26 section before `dse-6.8.65-m5`).
-* Found on the way, upstream (CASSANDRA-19617, in apache 4.1/5.0/trunk and `main-5.0`): `SystemKeyspace.loadPaxosState`
-  and `PaxosRows` compare `Ballot.uuidTimestamp()` (100-ns units since 1582) with a purge bound in Unix microseconds,
-  so the `legacy`/`gc_grace` purge never fires (no production impact: the production caller passes `nowInSec` 0) and
-  the `repaired` grace is a tenth of `paxos_purge_grace_period`. Worth an ASF JIRA, outside this project.
+  `DseFixturesTest` 12/12, `PaxosRollbackTest` 20/20). Both fail when 1536 is mapped to another layout. Merging stage
+  7 forward conflicts trivially in the fixture README (keep the 6.9.26 section before `dse-6.8.65-m5`).
+* Found on the way, upstream (CASSANDRA-19617, in apache 4.1/5.0/trunk and `main-5.0`):
+  `SystemKeyspace.loadPaxosState` and `PaxosRows` compare `Ballot.uuidTimestamp()` (100-ns units since 1582) with a
+  purge bound in Unix microseconds, so the `legacy`/`gc_grace` purge never fires (no production impact there: the
+  production caller passes `nowInSec` 0); in `repaired` mode the grace is a tenth of `paxos_purge_grace_period`, which
+  does affect production. Worth an ASF JIRA, outside this project.
 
 ### §4. New product bug: DSE's rows in `system.batches` stop the batchlog replay (HIGH, to fix on stage 7)
 
-DSE stores its messaging version next to each batch (A39 Q39.08: 1536 on 6.9.26, 1024 on 6.8; A03 Q03.11), with the
-mutations in DSE_68 layout, as in `system.paxos`. `BatchlogManager.replayFailedBatches` deserializes each batch with
-the stored version as is: verified with a throwaway unit test on `51d504d9c7`, a row tagged 1536 or 1024 holding a
-DSE_68 mutation (a commit of the 6.9.26 capture) throws `RuntimeException: Unknown column  during deserialization`,
-which escapes the loop's `IOException` handler: the whole replay cycle aborts (ERROR through `JVMStabilityInspector`),
-the batch stays, and the next cycle fails the same way. Batches have no TTL, and the oldest (DSE's) come first, so
-**every later batch of that node is never replayed**: logged-batch atomicity is lost for batches whose batchlog
-endpoint is that node, in `DSE_6` and after the flag drop. The same row tagged 168 replays. Exposure: any batchlog row
-a DSE node holds at its drain (a batch in flight from another coordinator, or awaiting replay) reaches HCD 2.0 through
-the sstables or the replay of DSE's commit log. Fix like `3d2a40db90`: decode stored DSE versions with
-`PaxosRows.decodingVersion`'s mapping, and keep one bad batch from aborting the cycle (WARN, keep it, go on); test with
-a DSE_68 batch; interim runbook check: on each upgraded node, `system.log` must show no `BatchlogTasks` ERROR.
+DSE stores its messaging version next to each batch (A39 Q39.08: 1536 on 6.9.26; 1024 on 6.8 inferred from the Paxos
+rows, as is the DSE_68 layout of the mutations; Q40.09 asks to confirm). `BatchlogManager.replayFailedBatches`
+deserializes each batch with the stored version as is: verified with a throwaway unit test on `51d504d9c7`, a row
+tagged 1536 or 1024 holding a DSE_68 mutation (a commit of the 6.9.26 capture) throws `RuntimeException: Unknown
+column during deserialization`, which escapes the loop's `IOException` handler: the whole replay cycle aborts (ERROR
+through `JVMStabilityInspector`), the batch stays, and the next cycle fails the same way; batches before the bad row
+in the same page are sent but never finished or deleted, so they are re-sent every cycle. Batches have no TTL, and the
+oldest (DSE's) come first, so **every later batch of that node is never replayed**: logged-batch atomicity is lost for
+batches whose batchlog endpoint is that node, in `DSE_6` and after the flag drop. The same row tagged 168 replays.
+Exposure: any batchlog row a DSE node holds at its drain (a batch in flight from another coordinator, or awaiting
+replay) reaches HCD 2.0 through the sstables or the replay of DSE's commit log. Fix like `3d2a40db90`: decode stored
+DSE versions with `PaxosRows.decodingVersion`'s mapping, and keep one bad batch from aborting the cycle (WARN, keep
+it, go on); test with a DSE_68 batch; interim runbook steps: before `nodetool drain` on each DSE node, `SELECT id,
+version FROM system.batches` with cqlsh connected to that node, and wait until it is empty (in-flight batches finish
+or are replayed within a minute or two); after the switch, `system.log` must show no `BatchlogTasks` ERROR; if it does, the
+remedy waits for the fix (do not delete batches by hand: their writes are lost unless applied).
 
 ### Errata
 
@@ -255,58 +266,30 @@ a DSE_68 batch; interim runbook check: on each upgraded node, `system.log` must 
 * A39 Q39.08: the SELECT outputs are missing; the sstable is node 1's; the inserts ran at 2026-10-03 11:32 UTC.
 * Our docs and code: `DseGossipStates.publishedDseState` javadoc — DSE's fallback is `nodes/peers` (Q39.07.1), and
   "not run on DSE 6.9 yet" is now run (only `EndpointGroupingRangeRead` toggles); `plan/stages.md` stage 12b "Pending:
-  a `system.paxos` sstable written by DSE (Q39.08)" and stage 10 "M5 again on DSE 6.9.26 … with the 6.9 Paxos
-  capture" are now received (fixture on the two local branches); `test/data/dse-compat/README.md` and
-  `DsePaxosRowsTest` said no DSE 6.9 row had been captured (fixed on the local branches).
+  a `system.paxos` sstable written by DSE (Q39.08)" and stage 10 "M5 again on DSE 6.9.26 … with the 6.9 Paxos capture"
+  are now received (fixture on the two local branches); `test/data/dse-compat/README.md` and `DsePaxosRowsTest` said
+  no DSE 6.9 row had been captured (fixed on the local branches).
 
 ### Follow-ups, by severity
 
 1. **HIGH** — stage 7: DSE-versioned `system.batches` rows (§4): fix, test, merge forward; interim runbook check.
 2. **HIGH** — runbook §1/§5: the mixed phase, F3 repair included, must end within the smallest `gc_grace_seconds` of
    the tables that take deletes; a full repair on DSE right before the first node; ONE reads can be stale (§2a).
-3. **HIGH (lab, deadline 2026-10-08 07:35 UTC)** — Q40.03: LWTs through node 3 on the 1536 rows DSE left on it.
+3. **HIGH (lab, by 2026-10-07; rows expire from 2026-10-08 07:35 UTC on node 1)** — Q40.03: LWTs through node 3 on the
+   1536 rows DSE left on it.
 4. **MEDIUM** — M2 on 6.9.26 again (Q40.01); counter over-count excluded (Q40.02) before the stage 11 gate.
 5. **MEDIUM** — DDL-on-DSE detection (§2b): runbook baseline, stage 9 WARN + `compatstatus`, preflight `--baseline`.
-6. **MEDIUM** — next M5 on 6.9.26 runs `dsepreflight --paxos-rollback` during the rollback hold (lab playbook step).
-7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools (§2c).
-8. **LOW** — lab: push `f499c6a` (scratch table, counter guard), then move the submodule pointer; collector reloads the
-   data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
-9. **LOW** — after the fixture commits are pushed: `plan/stages.md` stage 10 Paxos bullet and the `PaxosRows.decodingVersion`
-   javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26` (1536 now shown by DSE's own bytes). Upstream JIRA for
-   the purge-unit mismatch above.
+6. **MEDIUM** — next M5 on 6.9.26 runs `dsepreflight --paxos-rollback` during the rollback hold (lab playbook step);
+   the DSE-written rows of ids 0–99 expire from 2026-10-08, so a later rehearsal sees only fresh rows.
+7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools
+   (§2c).
+8. **LOW** — lab: push `f499c6a` (scratch table, counter guard), then move the submodule pointer; collector reloads
+   the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
+9. **LOW** — §2c: decide on stage 8's `active` (boolean `false` as DSE sends it) after Q40.08.
+10. **LOW** — after the fixture commits are pushed: `plan/stages.md` stage 10 Paxos bullet and the
+    `PaxosRows.decodingVersion` javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26` (1536 now shown by DSE's
+    own bytes). Upstream JIRA for the purge-unit mismatch above.
 
-### Draft Q40 (collector)
+### Q40
 
-* **Q40.01 — M2 again.** With node 3 on HCD 2.0: `DESCRIBE TABLE lab.scratch_m2` through node 1 and through node 3
-  (must have `id int, ck text, s int static, v text, n bigint`, PK `(id, ck)`); if both match,
-  `m2-checks.yml -e m2_scratch_table=lab.scratch_m2 -e capture_tag=m2-6926b` (canary on, `canary_reset=true`). Commit
-  `m2-checks.txt` and the canary report. No DDL of any kind.
-* **Q40.02 — the counters.** On each node, `nodetool flush lab counters`, then `tools/bin/sstabledump -d` of HCD 2.0's
-  tarball on every `lab/counters-*` sstable (DSE's on nodes 1–2, node 3's own): paste the cells of ids 0, 1, 99 (counter
-  shards: id, clock, count). Also: every date `dataset.yml` ran on this cluster (shell/Ansible history, mtime of
-  `/opt/cluster-tools/dataset/dataset.cql`), and `SELECT table_name, id FROM system_schema.tables WHERE
-  keyspace_name = 'lab'`.
-* **Q40.03 — before 2026-10-08 07:35 UTC.** Node 3's `system.paxos` holds the rows DSE wrote with 1536 (restored at the
-  rollback from the snapshot of 10-04 06:22): through node 3 (HCD 2.0), `CONSISTENCY QUORUM; SERIAL CONSISTENCY SERIAL;`
-  then `SELECT * FROM lab.lwt WHERE id = 0` at `CONSISTENCY SERIAL`, `UPDATE lab.lwt SET v = 3 WHERE id = 0 IF v = 2`,
-  `UPDATE lab.lwt SET v = 2 WHERE id = 0 IF v = 3` (puts the data set back), and `INSERT INTO lab.lwt (id, v) VALUES
-  (9001, 10) IF NOT EXISTS` then `DELETE FROM lab.lwt WHERE id = 9001 IF EXISTS`; paste the results, and
-  `grep -cE 'Cannot decode system.paxos|AssertionError|Unknown column'` on node 3's `system.log` since 10-04 06:22.
-* **Q40.04 — node 3's log.** Counts of ERROR and WARN by logger in node 3's `system.log` (and rotated files) since
-  2026-10-04 06:22 UTC, with one sample line each; `SELECT id, version FROM system.batches` on node 3 (cqlsh to node 3,
-  local table) and any `BatchlogTasks` line.
-* **Q40.05 — endpoint grouping.** When did node 1 first see node 3 UP after 06:22 (`nodetool` history or log lines
-  `is now UP`/`state jump to NORMAL`)? Why could node 2 log no "enabled" at 07:36 and no "disabled" at 07:42 (DSE source:
-  `VersionDependentFeature` logging rules)?
-* **Q40.06 — Paxos capture.** The SELECT outputs of the three nodes, if kept; whether the copied `bb-4` came straight
-  from the flush or after a compaction (`ls -l` of `system/paxos-*` before and after the flush, if remembered).
-* **Q40.07 — accidental DDL (source).** In DSE 6.9.26, does dropping a table restore the previous schema version
-  (does `SchemaKeyspace`'s digest include tombstones)? What does a DSE node do with a peer whose version it pulled from
-  and found different, after a drop?
-* **Q40.08 — health and active (source).** Every caller of `DseState.getNodeHealth`/`DseEndpointState` health and of
-  `EndpointStateTrackerBase.isActive` in `dse-db` and `dse-core`, with what each decides (Search, leases, Insights,
-  load balancing, snitch?); what sets `active` false on a running DSE 6.9.26 node (nodes 1 and 2 in the Q39.01b
-  `gossipinfo`).
-* **Q40.09 — batchlog (source).** Confirm the `version` DSE 6.8/6.9 writes in `system.batches` and the layout of
-  `mutations` (DSE_68 encoding of the local messaging version, also for a batch received from an OSS peer?), file and
-  line; whether DSE replays a batch whose `version` differs from its own.
+The follow-up questions are in `round2/Q40-a39-follow-ups.md` (Q40.03 first, by 2026-10-07).

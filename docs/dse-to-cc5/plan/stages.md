@@ -972,6 +972,12 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `3d2a40db90`, 2026-10-03 13:34–13:40 UTC): LWTs through every node and every repair form succeed,
   zero ERRORs since the restarts (capture `m4-6865-paxos/after-fix/`). Lab reset next.
   The deferred system-keyspace additions could not be checked (DSE had merged them in M1 from an older build).
+* **Collector's milestones on DSE 6.9.26 (A39, 2026-10-04, umbrella `51d504d9c7`):** preflight READY ×3; M3 reached;
+  M5 reached with caveats (canary RED only on planned stops; `--paxos-rollback` not yet used); M2 not reached
+  (sections 1/1b unrun through HCD 2.0, Q40.01). New HIGH bug on stage 7: DSE's rows in `system.batches` stop the
+  batchlog replay (fix in progress). Open: runbook bound of the mixed phase by `gc_grace_seconds` and a repair on DSE
+  before the first node; DDL-on-DSE detection (owner decision pending); Q40 (live LWTs on DSE's 6.9 Paxos rows by
+  2026-10-07).
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,

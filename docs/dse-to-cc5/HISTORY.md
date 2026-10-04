@@ -848,3 +848,17 @@ went (`--paxos-dir`) or that `system` was not restored (`--not-restored`). Stage
 of them on the M5 lab sstables), umbrella `51d504d9c7`, which the runbook now requires. Not yet run on the lab, and no
 sstable of `system.paxos` written by DSE is among the test data yet; the collector's Q39.08 capture should provide
 one.
+
+## 2026-10-04 — Collector's milestones on DSE 6.9.26 (A39); a batchlog bug found
+
+On the collector's DSE 6.9.26 cluster, with umbrella `51d504d9c7`, the preflight tool reported READY on the three
+nodes, node 3 was upgraded under the canary, DSE-coordinated SAI queries returned the right rows at ALL and QUORUM, M3
+passed (30/30, LWTs included) and the rollback rehearsal and re-upgrade ran without a failed or wrong read: M3 is
+reached on 6.9.26 and M5 with caveats. M2 is not reached: a missing lab scratch table, then a table created through a
+DSE node during the mixed phase (which the runbook forbids), left its cross-product sections unrun. DSE 6.9 stores
+version 1536 with the DSE 6.8 layout in `system.paxos`, as the Paxos fix assumed; our build decodes the collector's
+real sstables. Following up a remark of the answer found a new bug: a batch DSE leaves in `system.batches` (same
+version tags) stops the batchlog replay of an upgraded node for good; a stage 7 fix is in progress. The review
+(`collect/REVIEW-ROUND3.md`, A39) also asks the runbook to bound the mixed phase by the smallest `gc_grace_seconds`
+(DSE holds its hints for upgraded nodes until it is upgraded itself, and repair is refused meanwhile). Q40 asks the
+collector for the remaining facts, first a live LWT check on DSE's 6.9 Paxos rows before they expire.
