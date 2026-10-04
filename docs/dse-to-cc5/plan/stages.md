@@ -315,8 +315,45 @@ Content:
 * Rollback cleanup list confirmed by tests on a data directory produced by an in-JVM `DSE_6`
   node: only `CommitLog-7-*.log` and hints of version 2 are CC5-only artefacts; `nodes/` untouched;
   sstables `bb` with numeric ids. `rollback-node.yml` stays as written.
+* DSE's Paxos state in `system.paxos` (found at M4, fixed on stage 7): the rows DSE wrote carry its
+  messaging version (1024 on 6.8.1+, 1536 on 6.9.7+) and the update at DSE's WRITES version DSE_68;
+  `PaxosRows` decodes them in every mode until they expire with the TTL DSE gave them from the tables'
+  `gc_grace_seconds` (fixture `paxos/dse-6.8.65`). A node that ran this software without the fix took
+  the empty proposals this software's serial reads left on DSE replicas for uncommitted ones; with the
+  fix their Paxos repair finds them committed. Runbook facts:
+  - Paxos repair only completes a round whose ballot carries a serial consistency in its last digit
+    (tenths of a microsecond). This software writes it there; DSE writes 0: every ballot of a DSE
+    coordinator in the fixture ends in 0, the ones ending in 2 come from the node already upgraded at
+    M3 (`DsePaxosRowsTest.ballotFlagsOfTheFixture`). So Paxos repair skips a proposal a DSE coordinator
+    got accepted but not committed, and only the next lightweight transaction of the partition
+    completes it. Under `paxos_variant: v2` a Paxos repair makes such a proposal obsolete, the prepare
+    ignores it: the round is lost. Keep
+    `paxos_variant: v1` (required by `DSE_6` anyway) until `gc_grace_seconds` after the last DSE node
+    was upgraded, when DSE's rows have expired (`DsePaxosStateTest` asserts both outcomes).
+  - A row of a DSE version this software does not know fails the lightweight transactions of its
+    partition with `Cannot decode system.paxos…`, and its Paxos repair too when its ballot carries a
+    serial consistency, until its TTL expires or a superuser deletes it, connected to each replica in
+    turn (the table is local): read `writetime` of its `in_progress_ballot`, `in_progress_read_ballot`,
+    `proposal_ballot`, `proposal_version` and `most_recent_commit_at`, then `DELETE FROM system.paxos
+    USING TIMESTAMP <largest + 1> WHERE row_key = <key> AND cf_id = <table id>`, one row per
+    statement, never a range of `cf_id` (a range deletion is not supported and not tested); then,
+    after the flag drop, a Paxos-only repair of the table (`nodetool repair --paxos-only <keyspace>
+    <table>`); in `DSE_6` repair is refused and the next serial read or CAS of the partition completes
+    the round (runbook section 6). Without the
+    same fix a deleted row failed the next flush of `system.paxos` (a `NullPointerException` in
+    `PaxosKeyState`), which stopped a node at its next start on the lab.
+  - Every failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`
+    (a double close in `PaxosState.maybeLoad`, not specific to DSE rows).
 
-Tests: the two fixture tests plus a directory-content assertion test.
+  Open, to check at M5: the rollback restores `system` from the pre-upgrade snapshot, so the
+  rolled-back replica forgets the Paxos promises and accepted proposals it made while it ran this
+  software. Does that break an LWT accepted by a quorum that included it and not yet committed, and
+  is a serial read of the affected partitions before the rollback enough? If some `system.paxos` rows
+  written by this software (version 12 in `HCD_1`, which DSE maps to OSS_40, A19 Q19.03) survive the
+  restore, can DSE read them?
+
+Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
+in-JVM `DsePaxosStateTest` for the Paxos state.
 Gate: green; the lab rollback rehearsal (stage 11) uses exactly this list.
 
 ### Stage 11 — Lab milestones M2–M5 and the automation (5 days + lab time) — WP10 level 3, WP11

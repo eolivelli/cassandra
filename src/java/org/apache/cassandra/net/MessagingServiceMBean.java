@@ -163,6 +163,9 @@ public interface MessagingServiceMBean
     /** The raw messaging version recorded for every known peer, keyed by address with port. */
     public Map<String, Integer> getEndpointMessagingVersions();
 
+    /** The requests refused because of the DSE 6 compatibility mode, by reason (see {@code DseCompatRefusals}). */
+    public Map<String, Long> getDseCompatRefusals();
+
     /**
      * The grants of DataStax Enterprise's {@code UPDATE} or {@code TRUNCATE} alone on data resources in
      * {@code system_auth.role_permissions}, which {@code CassandraAuthorizer} drops (the two together are read as

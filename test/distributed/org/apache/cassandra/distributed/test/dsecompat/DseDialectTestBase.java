@@ -16,11 +16,16 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -30,14 +35,18 @@ import org.junit.BeforeClass;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.distributed.Constants;
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
+import org.apache.cassandra.distributed.shared.AssertUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableId;
 
 /**
  * In-JVM harness for the DSE 6 compatibility mode without any DSE binary.
@@ -60,6 +69,14 @@ import org.apache.cassandra.net.MessagingService;
  * Without the HCD 1.2 jar the tests are skipped; without the jar of this build they fail with "No … versions found".
  * The old nodes run the highest 4.0 dtest jar in {@code build/}: when an upstream 4.0 dtest jar (from the
  * {@code jvm-dtest-upgrade} flow) outranks the HCD 1.2 one, the instance initializer refuses to start it.
+ * <p>
+ * Where this software follows DSE rather than HCD 1.2 at version 11, HCD 1.2 is not an oracle and the tests must not
+ * exercise the difference: GROUP BY reads (DSE writes its own DataLimits kind ordinals at 11, 2 and 3 for GROUP BY,
+ * which HCD 1.2 writes only at 10), the FETCH_ALL_STATICS bit of the column filter (sent by HCD 1.2 at 11, absent
+ * from the 3.0.14 layout DSE reads) and the hidden column DSE keeps in its materialized views (which HCD 1.2 does not
+ * have: before a node is upgraded, the harness gives its data directories the empty directory of DSE's
+ * {@code system_schema.hidden_columns}, as a DSE node whose table lists no view has, so the views are exchanged as they
+ * are). The lab with real DSE nodes checks those.
  */
 public abstract class DseDialectTestBase extends UpgradeTestBase
 {
@@ -82,6 +99,11 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * target overrides. When it is overridden by hand, this check still looks in build/.
      */
     private static final String DTEST_JAR_DIRECTORY = "build";
+
+    private static final String HCD12_BATCH = "org.apache.cassandra.batchlog.Batch";
+
+    /** The class loader of the current incarnation of every instance, by node number, recorded by the instance initializer. */
+    private static final Map<Integer, ClassLoader> INSTANCE_CLASS_LOADERS = new ConcurrentHashMap<>();
 
     /**
      * The native-library classes are shared between the instance class loaders of this build (one JNA registration
@@ -117,6 +139,16 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /**
+     * As {@link #dse6TestCase(int)}, with extra configuration applied to every node after the harness configuration,
+     * whichever version it runs. Keys must be understood by both versions (the 4.0 names, which this software still
+     * accepts), or be ignored by HCD 1.2.
+     */
+    protected static TestCase dse6TestCase(int nodes, Consumer<IInstanceConfig> extraConfig)
+    {
+        return dse6TestCase(nodes).withConfig(extraConfig);
+    }
+
+    /**
      * The in-JVM defaults of this build include keys HCD 1.2 does not know; its yaml loader must ignore them (with the
      * check on, the node exits with the "wrong configuration" code before logging anything). The check stays off after
      * the upgrade too, so a misspelt key in {@link #configureDse6} is not rejected at startup: only the compatstatus
@@ -138,11 +170,42 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     private static void harnessBeforeNodeRestart(UpgradeableCluster cluster, int node)
     {
         configureDse6(cluster.get(node).config());
+        createDseHiddenColumnsDirectory(cluster.get(node).config());
     }
 
-    /** {@link TestCase} keeps one consumer of each kind: this one chains the ones a test adds after the harness ones. */
+    /**
+     * The directory of DSE's {@code system_schema.hidden_columns} in the first data directory of an HCD 1.2 node, empty:
+     * what a DSE node holds when that table lists no view (views taken to be of DSE's old format, which the lab has still
+     * to confirm), and what this software in {@code DSE_6} mode reads to know which views DSE keeps a hidden column for
+     * (without it, an upgraded node with materialized views refuses to start).
+     */
+    private static void createDseHiddenColumnsDirectory(IInstanceConfig config)
+    {
+        String[] dataDirectories = (String[]) config.get("data_file_directories");
+        Path directory = Paths.get(dataDirectories[0], SchemaConstants.SCHEMA_KEYSPACE_NAME,
+                                   DseViewHiddenColumnCatalog.HIDDEN_COLUMNS + '-' + TableId.forSystemTable(SchemaConstants.SCHEMA_KEYSPACE_NAME,
+                                                                                                            DseViewHiddenColumnCatalog.HIDDEN_COLUMNS).toHexString());
+        try
+        {
+            Files.createDirectories(directory);
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * {@link TestCase} keeps one consumer of each kind: this one chains the one a test adds after the harness one. A test
+     * adds at most one of each kind (a second one would silently replace the first, so it is refused): combine them in a
+     * single consumer. The instance class loaders recorded for the cluster are forgotten once it is closed.
+     */
     private static final class Dse6TestCase extends TestCase
     {
+        private boolean hasConfig;
+        private boolean hasBuilder;
+        private boolean hasBeforeNodeRestart;
+
         private Dse6TestCase()
         {
             super.withConfig(DseDialectTestBase::harnessConfig);
@@ -153,6 +216,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         @Override
         public TestCase withConfig(Consumer<IInstanceConfig> config)
         {
+            hasConfig = checkOnce(hasConfig, "withConfig");
             Consumer<IInstanceConfig> harness = DseDialectTestBase::harnessConfig;
             return super.withConfig(harness.andThen(config));
         }
@@ -160,6 +224,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         @Override
         public TestCase withBuilder(Consumer<UpgradeableCluster.Builder> builder)
         {
+            hasBuilder = checkOnce(hasBuilder, "withBuilder");
             Consumer<UpgradeableCluster.Builder> harness = DseDialectTestBase::harnessBuilder;
             return super.withBuilder(harness.andThen(builder));
         }
@@ -167,10 +232,34 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
         @Override
         public TestCase runBeforeNodeRestart(RunOnClusterAndNode hook)
         {
+            hasBeforeNodeRestart = checkOnce(hasBeforeNodeRestart, "runBeforeNodeRestart");
             return super.runBeforeNodeRestart((cluster, node) -> {
                 harnessBeforeNodeRestart(cluster, node);
                 hook.run(cluster, node);
             });
+        }
+
+        @Override
+        public void run() throws Throwable
+        {
+            INSTANCE_CLASS_LOADERS.clear();
+            try
+            {
+                super.run();
+            }
+            finally
+            {
+                // the cluster is closed: its class loaders must not be kept alive, nor used by the next test case
+                INSTANCE_CLASS_LOADERS.clear();
+            }
+        }
+
+        private static boolean checkOnce(boolean alreadySet, String method)
+        {
+            if (alreadySet)
+                throw new IllegalStateException(method + " was already called on this DSE 6 test case: it keeps a single consumer, "
+                                                + "so combine the two in one call");
+            return true;
         }
     }
 
@@ -199,6 +288,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      */
     static synchronized void initializeInstance(ClassLoader classLoader, int node)
     {
+        INSTANCE_CLASS_LOADERS.put(node, classLoader);
         try
         {
             if (isLoadable(THIS_SOFTWARE_MARKER_CLASS, classLoader))
@@ -211,6 +301,15 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
                 throw new IllegalStateException("build/ holds a 4.0 dtest jar that is not HCD 1.2 and outranks dtest-" + HCD12_DTEST_JAR_VERSION +
                                                 ".jar (instance " + node + " has no " + MESSAGING_SERVICE + '.' + HCD12_MARKER_FIELD +
                                                 "): remove the upstream 4.0 dtest jars from build/ before running the DSE 6 compatibility tests");
+            // HCD 1.2's in-JVM instance re-serializes every message it receives for the message filters, even with none
+            // installed, and for a batchlog write from a peer at 11 it does so without its 4.0 workaround for 'remote'
+            // batches: a received batch holds encoded mutations, and Batch.Serializer.serialize and serializedSize assert
+            // batch.isLocal() ("attempted to serialize a 'remote' batch"). The bytes only feed the filters; with the
+            // assertion off the batch is still received and stored as usual. The assertion status can only be set per
+            // top-level class, so it is off for the whole of Batch in HCD 1.2 instances, and nowhere else; those two
+            // assertions are the only ones of that class in hcd-1.2.3, so nothing else is switched off. It cannot be narrowed
+            // to the filters' re-serialization: that code is in HCD 1.2's dtest jar, which the harness does not change.
+            classLoader.setClassAssertionStatus(HCD12_BATCH, false);
             try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.DS_CURRENT_MESSAGING_VERSION, DSE_DIALECT)
                                                                  .set(CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION,
                                                                       InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
@@ -249,6 +348,88 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
             if (field.getName().equals(name))
                 return true;
         return false;
+    }
+
+    /**
+     * Asserts that a node of this software knows exactly {@code hcdPeers} peers at the dialect: every message it exchanges
+     * with them goes through the pre-4.0 codec, which is what the mixed-mode tests exercise.
+     */
+    protected static void assertPeersAtDialect(UpgradeableCluster cluster, int node, int hcdPeers)
+    {
+        String status = compatStatus(cluster, node);
+        if (!status.contains("(" + hcdPeers + " speaking the pre-4.0 dialect)"))
+            throw new AssertionError("node " + node + " should speak the pre-4.0 dialect with " + hcdPeers + " peers:\n" + status);
+    }
+
+    /** Waits (bounded) until the local query returns the expected rows on every node: writes at ONE reach the others asynchronously. */
+    protected static void assertOnEveryReplica(UpgradeableCluster cluster, String query, Object[]... expected)
+    {
+        for (int node = 1; node <= cluster.size(); node++)
+        {
+            int n = node;
+            awaitAsserted(() -> AssertUtils.assertRows(cluster.get(n).executeInternal(query), expected));
+        }
+    }
+
+    /** Runs the assertion until it passes, for up to 30 seconds. */
+    protected static void awaitAsserted(Runnable assertion)
+    {
+        awaitAsserted(30, assertion);
+    }
+
+    /** Runs the assertion until it passes, for up to the given number of seconds, then fails with its last error. */
+    protected static void awaitAsserted(int seconds, Runnable assertion)
+    {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (true)
+        {
+            try
+            {
+                assertion.run();
+                return;
+            }
+            catch (AssertionError e)
+            {
+                if (System.nanoTime() > deadline)
+                    throw e;
+                sleepMillis(100);
+            }
+        }
+    }
+
+    protected static void sleepMillis(long millis)
+    {
+        try
+        {
+            Thread.sleep(millis);
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * Starts the hints dispatcher of a node. The in-JVM instances run without gossip, and only the gossip startup path
+     * ({@code StorageService.initServer}) starts it. Test code cannot run inside an HCD 1.2 instance (its class loader
+     * has no test classes), so the call is made by reflection through the instance's class loader, for both versions.
+     */
+    protected static void startHintsDispatch(int node)
+    {
+        ClassLoader classLoader = INSTANCE_CLASS_LOADERS.get(node);
+        if (classLoader == null)
+            throw new IllegalStateException("no class loader recorded for node " + node);
+        try
+        {
+            Class<?> hintsService = Class.forName("org.apache.cassandra.hints.HintsService", true, classLoader);
+            Object instance = hintsService.getField("instance").get(null);
+            hintsService.getMethod("startDispatch").invoke(instance);
+        }
+        catch (ReflectiveOperationException e)
+        {
+            throw new AssertionError("cannot start the hints dispatch of node " + node, e);
+        }
     }
 
     /** {@code nodetool compatstatus} of a node of this software, asserted successful. */

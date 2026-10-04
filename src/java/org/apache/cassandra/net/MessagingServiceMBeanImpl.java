@@ -324,6 +324,12 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     }
 
     @Override
+    public Map<String, Long> getDseCompatRefusals()
+    {
+        return DseCompatRefusals.snapshot();
+    }
+
+    @Override
     public List<String> getDseLoneWriteGrants()
     {
         if (!(DatabaseDescriptor.getAuthorizer() instanceof CassandraAuthorizer))
