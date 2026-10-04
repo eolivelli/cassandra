@@ -779,9 +779,6 @@ public class PaxosRollbackTest
         assertThat(emptyRun.report.problems).containsExactly("--paxos-dir " + empty + " holds no system.paxos sstable (no *-Data.db file): nothing was read " +
                                                              "from it. --paxos-dir" + expected);
         Path otherQuarantine = node.root.resolve("other-quarantine");
-        String accept = "; it is laid out as one: check that it is the directory the restore moved the sstables of system.paxos to. The restore " +
-                        "moves all of them there, so it is empty only when the node had none at the drain (no LWT under HCD 2.0, and none of DSE's " +
-                        "left): then there is no Paxos state to read, and this problem, alone in the report, needs no other action";
         for (String name : List.of(PAXOS_DIRECTORY, "paxos"))
         {
             Path emptyTable = Files.createDirectories(otherQuarantine.resolve("system").resolve(name));
@@ -790,7 +787,8 @@ public class PaxosRollbackTest
             {
                 Run emptyTableRun = assertExit(run(node, "--paxos-dir", given.toString()), DsePreflight.EXIT_BLOCKED);
                 assertThat(emptyTableRun.report.problems).containsExactly("--paxos-dir " + given + " holds no system.paxos sstable (no *-Data.db file): " +
-                                                                          "nothing was read from it. --paxos-dir" + expected + accept);
+                                                                          "nothing was read from it. --paxos-dir" + expected +
+                                                                          EMPTY_PAXOS_DIRECTORY_ACCEPTED);
             }
         }
         // a quarantine whose table directories of system.paxos are all empty
@@ -810,7 +808,7 @@ public class PaxosRollbackTest
                                                               " (0 sstables): pass " + emptyQuarantineTable + " instead" + notDescended);
         assertThat(assertExit(run(node, "--paxos-dir", emptyQuarantineTable.toString()), DsePreflight.EXIT_BLOCKED).report.problems)
             .containsExactly("--paxos-dir " + emptyQuarantineTable + " holds no system.paxos sstable (no *-Data.db file): nothing was read from it. " +
-                             "--paxos-dir" + expected + accept);
+                             "--paxos-dir" + expected + EMPTY_PAXOS_DIRECTORY_ACCEPTED);
 
         // a system directory holding the table directory, with one sstable: passing it reads the sstable
         Path keyspaceLevel = node.root.resolve("keyspace-level").resolve("system");
@@ -1006,6 +1004,24 @@ public class PaxosRollbackTest
     /** What a --paxos-dir that holds no sstable of system.paxos was expected to be, in its problem. */
     private static final String PAXOS_DIRECTORY_EXPECTED = " takes the table directory of system.paxos the restore moved HCD 2.0's sstables to, laid out as " +
                                                            "<...>/system/paxos-<id> and holding their *-Data.db files, such as <quarantine>/system/paxos-<id>";
+    /**
+     * What the problem of an empty table directory of system.paxos given with --paxos-dir, laid out as one, says on a node
+     * with one data directory when no directory given holds an sstable of system.paxos.
+     */
+    private static final String EMPTY_PAXOS_DIRECTORY_ACCEPTED = "; it is laid out as one: check that it is the directory the restore moved the sstables " +
+                                                                 "of system.paxos to. The restore moves all of them there, so it is empty only when the " +
+                                                                 "node had none at the drain (no LWT under HCD 2.0, and none of DSE's left): then there is " +
+                                                                 "no Paxos state to read, and this problem needs no other action when it is the only " +
+                                                                 "problem in the report";
+    /** The same on a node with two data directories. */
+    private static final String EMPTY_PAXOS_DIRECTORY_ACCEPTED_OF_TWO = "; it is laid out as one: check that it is the directory the restore moved the " +
+                                                                        "sstables of system.paxos to. The restore moves there all those of its data " +
+                                                                        "directory, so it is empty only when that data directory had none at the drain. " +
+                                                                        "When none of the 2 data directories had any (no LWT under HCD 2.0, and none of " +
+                                                                        "DSE's left), there is no Paxos state to read: pass the quarantined " +
+                                                                        "system/paxos-<id> of each of them; then this problem needs no other action when " +
+                                                                        "the only other problem in the report is the same problem (an empty quarantined " +
+                                                                        "system/paxos-<id>) for the other data directory";
     private static final String RESTORED_PROBLEM = "every system.paxos sstable of the data directories is also in the snapshot " + TAG + " (by name and size; " +
                                                    "also when the data directories hold none): system looks already restored, so the system.paxos sstables HCD 2.0 " +
                                                    "wrote would not be read. If the restore ran, pass --paxos-dir with each directory they were moved to (such as " +
@@ -1109,6 +1125,144 @@ public class PaxosRollbackTest
         assertThat(notRestored.report.problems).isEmpty();
         assertThat(notRestored.report.sstables).extracting(s -> s.path).contains(hcd.baseFile().toString());
         assertThat(notRestored.report.partitions).hasSize(15);
+    }
+
+    /**
+     * The quarantined {@code system/paxos-<id>} of the data directories, given with {@code --paxos-dir}. All empty: each
+     * has the same problem, which needs no other action when the number passed is the number of data directories, and
+     * which names the number passed otherwise (one of two, two of three, three of two, two of one); the problems keep the
+     * order of the directories given before a problem found later in the scan. One empty and another holding sstables:
+     * the empty one is the wrong directory to pass (the runbook passes only the directories that hold {@code *-Data.db}
+     * files, or each one when none does), in whichever order they are given, also when its quarantine, the system
+     * directory of its quarantine or a symbolic link to its quarantine is given instead, and also when two directories
+     * given hold sstables.
+     */
+    @Test
+    public void reportsTheEmptyPaxosDirectoriesOfSeveralDataDirectories() throws IOException
+    {
+        DseNodeFixture node = node();
+        Map<String, List<PartitionUpdate>> sstables = m5SSTables();
+        // system restored in both data directories: DSE's bb-3 back in the first, nothing in the second
+        writeSSTable(paxosSnapshot(node), paxosMetadata(false), BtiFormat.getInstance(), sstables.get("bb-3"));
+        try (Stream<Path> files = Files.list(paxosSnapshot(node)))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+                Files.copy(file, paxosDirectory(node).resolve(file.getFileName()));
+        }
+        Path second = node.root.resolve("data2");
+        Files.createDirectories(second.resolve("system").resolve(PAXOS_DIRECTORY));
+        Path firstRoot = node.root.resolve("quarantine1");
+        Path firstQuarantine = Files.createDirectories(firstRoot.resolve("system").resolve(PAXOS_DIRECTORY));
+        Path secondQuarantine = Files.createDirectories(node.root.resolve("quarantine2").resolve("system").resolve(PAXOS_DIRECTORY));
+        List<String> dataDirectories = List.of("--data-dir", node.data.toString(), "--data-dir", second.toString());
+        String firstEmpty = "--paxos-dir " + firstQuarantine + " holds no system.paxos sstable (no *-Data.db file): nothing was read from it. --paxos-dir" +
+                            PAXOS_DIRECTORY_EXPECTED;
+        String secondEmpty = "--paxos-dir " + secondQuarantine + " holds no system.paxos sstable (no *-Data.db file): nothing was read from it. --paxos-dir" +
+                             PAXOS_DIRECTORY_EXPECTED;
+
+        // both empty: one problem for each, saying it needs no other action when the other one is the same problem
+        Run bothEmpty = assertExit(run(node, dataDirectories, firstQuarantine, secondQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(bothEmpty.report.problems).containsExactly(firstEmpty + EMPTY_PAXOS_DIRECTORY_ACCEPTED_OF_TWO,
+                                                              secondEmpty + EMPTY_PAXOS_DIRECTORY_ACCEPTED_OF_TWO);
+        assertThat(bothEmpty.report.partitions).extracting(p -> p.where).containsExactly("id = 10", "id = 11");
+        assertThat(bothEmpty.report.directories).extracting(d -> d.source + ' ' + d.sstables)
+                                                .containsExactly("data directory 1", "snapshot " + TAG + " 1", "data directory 0",
+                                                                 "--paxos-dir " + firstQuarantine + " 0", "--paxos-dir " + secondQuarantine + " 0");
+        // only one of them: too few for the data directories
+        Run onlyFirst = assertExit(run(node, dataDirectories, firstQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(onlyFirst.report.problems).containsExactly(firstEmpty + EMPTY_PAXOS_DIRECTORY_ACCEPTED_OF_TWO + "; 1 empty system/paxos-<id> is passed " +
+                                                              "for the 2 data directories: pass only that of each data directory");
+        // both of them on a node with three data directories: too few as well
+        Path third = node.root.resolve("data3");
+        Files.createDirectories(third.resolve("system").resolve(PAXOS_DIRECTORY));
+        String ofThree = "; it is laid out as one: check that it is the directory the restore moved the sstables of system.paxos to. The restore moves " +
+                         "there all those of its data directory, so it is empty only when that data directory had none at the drain. When none of the 3 " +
+                         "data directories had any (no LWT under HCD 2.0, and none of DSE's left), there is no Paxos state to read: pass the quarantined " +
+                         "system/paxos-<id> of each of them; then this problem needs no other action when the only other problems in the report are the " +
+                         "same problem (an empty quarantined system/paxos-<id>) for each of the other 2 data directories; 2 empty system/paxos-<id> are " +
+                         "passed for the 3 data directories: pass only that of each data directory";
+        List<String> threeDataDirectories = new ArrayList<>(dataDirectories);
+        threeDataDirectories.addAll(List.of("--data-dir", third.toString()));
+        Run ofThreeRun = assertExit(run(node, threeDataDirectories, firstQuarantine, secondQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(ofThreeRun.report.problems).containsExactly(firstEmpty + ofThree, secondEmpty + ofThree);
+        // three of them for two data directories, such as a stale quarantine of an earlier restore: too many
+        Path staleQuarantine = Files.createDirectories(node.root.resolve("quarantine-stale").resolve("system").resolve(PAXOS_DIRECTORY));
+        String staleEmpty = "--paxos-dir " + staleQuarantine + " holds no system.paxos sstable (no *-Data.db file): nothing was read from it. --paxos-dir" +
+                            PAXOS_DIRECTORY_EXPECTED;
+        String tooMany = EMPTY_PAXOS_DIRECTORY_ACCEPTED_OF_TWO + "; 3 empty system/paxos-<id> are passed for the 2 data directories: pass only that of " +
+                         "each data directory";
+        Run tooManyRun = assertExit(run(node, dataDirectories, firstQuarantine, secondQuarantine, staleQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(tooManyRun.report.problems).containsExactly(firstEmpty + tooMany, secondEmpty + tooMany, staleEmpty + tooMany);
+        // two of them on a node with one data directory: too many as well
+        String twoForOne = EMPTY_PAXOS_DIRECTORY_ACCEPTED + "; 2 empty system/paxos-<id> are passed for the 1 data directory: pass only that of the data " +
+                           "directory";
+        Run twoForOneRun = assertExit(run(node, List.of(), firstQuarantine, staleQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(twoForOneRun.report.problems).containsExactly(firstEmpty + twoForOne, staleEmpty + twoForOne);
+
+        // on a node with one data directory, the problem keeps its place before those found later in the scan: here those
+        // of a directory given after it that holds an sstable of another table
+        Path other = node.root.resolve("elsewhere").resolve("system").resolve("batches-919a4bc57a333573b03e13fc3f68b465");
+        Descriptor otherSSTable = writeSSTable(other, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-8"));
+        Run ordered = assertExit(run(node, List.of(), firstQuarantine, other), DsePreflight.EXIT_BLOCKED);
+        assertThat(ordered.report.problems).containsExactly(firstEmpty + EMPTY_PAXOS_DIRECTORY_ACCEPTED,
+                                                            otherSSTable.baseFile() + ": not an sstable of system.paxos: its directory names system.batches " +
+                                                            "(the directory of an sstable of system.paxos is laid out as <...>/system/paxos-<id>)",
+                                                            "--paxos-dir " + other + " holds no system.paxos sstable (1 sstable of another table): nothing " +
+                                                            "was read from it. --paxos-dir" + PAXOS_DIRECTORY_EXPECTED);
+
+        // HCD 2.0's sstables in the second only: the first is named as the one to drop, given before or after the second
+        writeSSTable(secondQuarantine, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-7"));
+        writeSSTable(secondQuarantine, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-8"));
+        String passOnly = " sstables of system.paxos: drop this --paxos-dir (pass only the directories that hold sstables of system.paxos)";
+        String drop = "; it is laid out as one but holds none, while --paxos-dir " + secondQuarantine + " holds" + passOnly;
+        for (List<Path> order : List.of(List.of(firstQuarantine, secondQuarantine), List.of(secondQuarantine, firstQuarantine)))
+        {
+            Run oneEmpty = assertExit(run(node, dataDirectories, order.toArray(new Path[0])), DsePreflight.EXIT_BLOCKED);
+            assertThat(oneEmpty.report.problems).containsExactly(firstEmpty + drop);
+            assertM5Partitions(oneEmpty, "--paxos-dir " + secondQuarantine, true);
+        }
+        // its quarantine instead: dropped too, not named as the one to pass
+        Run quarantineGiven = assertExit(run(node, dataDirectories, firstRoot, secondQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(quarantineGiven.report.problems).containsExactly("--paxos-dir " + firstRoot + " holds no system.paxos sstable (no *-Data.db file): " +
+                                                                    "nothing was read from it. --paxos-dir" + PAXOS_DIRECTORY_EXPECTED + "; it holds the " +
+                                                                    "directory " + firstQuarantine + " (0 sstables), none with an sstable, while --paxos-dir " +
+                                                                    secondQuarantine + " holds sstables of system.paxos: drop this --paxos-dir (the tool " +
+                                                                    "reads the directories given, not their subdirectories)");
+        // the system directory of its quarantine instead: dropped too
+        Path firstSystem = firstRoot.resolve("system");
+        Run systemGiven = assertExit(run(node, dataDirectories, firstSystem, secondQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(systemGiven.report.problems).containsExactly("--paxos-dir " + firstSystem + " holds no system.paxos sstable (no *-Data.db file): " +
+                                                                "nothing was read from it. --paxos-dir" + PAXOS_DIRECTORY_EXPECTED + "; it holds the " +
+                                                                "directory " + firstQuarantine + " (0 sstables), none with an sstable, while --paxos-dir " +
+                                                                secondQuarantine + " holds sstables of system.paxos: drop this --paxos-dir (the tool " +
+                                                                "reads the directories given, not their subdirectories)");
+        // reached through a symbolic link to its quarantine: dropped, with its real path
+        Path linked = Files.createSymbolicLink(node.root.resolve("quarantine1-link"), firstRoot).resolve("system").resolve(PAXOS_DIRECTORY);
+        Run linkGiven = assertExit(run(node, dataDirectories, linked, secondQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(linkGiven.report.problems).containsExactly("--paxos-dir " + linked + " holds no system.paxos sstable (no *-Data.db file): nothing was " +
+                                                              "read from it. --paxos-dir" + PAXOS_DIRECTORY_EXPECTED + drop + "; it is reached through a " +
+                                                              "symbolic link, and its real path is " + firstQuarantine.toRealPath() + ": the layout is " +
+                                                              "read from the path given");
+        // the second alone, as the runbook passes it: nothing left to decide
+        Run followed = assertExit(run(node, dataDirectories, secondQuarantine), DsePreflight.EXIT_READY);
+        assertThat(followed.report.problems).isEmpty();
+        assertM5Partitions(followed, "--paxos-dir " + secondQuarantine, true);
+
+        // a third one holding sstables of system.paxos too: both are named
+        Path thirdQuarantine = node.root.resolve("quarantine3").resolve("system").resolve(PAXOS_DIRECTORY);
+        writeSSTable(thirdQuarantine, paxosMetadata(true), BtiFormat.getInstance(), sstables.get("bb-8"));
+        Run twoHold = assertExit(run(node, dataDirectories, firstQuarantine, secondQuarantine, thirdQuarantine), DsePreflight.EXIT_BLOCKED);
+        assertThat(twoHold.report.problems).containsExactly(firstEmpty + "; it is laid out as one but holds none, while --paxos-dir " + secondQuarantine +
+                                                            ", --paxos-dir " + thirdQuarantine + " hold" + passOnly);
+    }
+
+    /** A run of the tool on {@code node} with these options, then a {@code --paxos-dir} for each of {@code paxosDirectories}. */
+    private Run run(DseNodeFixture node, List<String> options, Path... paxosDirectories) throws IOException
+    {
+        List<String> extra = new ArrayList<>(options);
+        for (Path directory : paxosDirectories)
+            extra.addAll(List.of("--paxos-dir", directory.toString()));
+        return run(node, extra.toArray(new String[0]));
     }
 
     /**

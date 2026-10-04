@@ -161,6 +161,26 @@ final class PaxosRollback
         }
     }
 
+    /**
+     * A directory given with {@code --paxos-dir} that holds no sstable of {@code system.paxos}, with the index of the
+     * problem reserved for it.
+     */
+    private static final class NoPaxosSSTable
+    {
+        /** the index of its problem in the problems of the report */
+        final int problem;
+        final Source source;
+        /** the number of sstables of other tables it holds */
+        final int others;
+
+        NoPaxosSSTable(int problem, Source source, int others)
+        {
+            this.problem = problem;
+            this.source = source;
+            this.others = others;
+        }
+    }
+
     /** A partition key column of a table. */
     private static final class KeyColumn
     {
@@ -230,6 +250,17 @@ final class PaxosRollback
     private final Map<String, PaxosRollbackReport.Partition> partitions = new TreeMap<>();
     /** every directory read for system.paxos sstables, by real path, with the label of its source */
     private final Map<Path, String> readDirectories = new HashMap<>();
+    /**
+     * The labels of the directories given with {@code --paxos-dir} that hold sstables of {@code system.paxos}, in the
+     * order given; complete once every directory is scanned.
+     */
+    private final List<String> givenWithPaxosSSTables = new ArrayList<>();
+    /**
+     * The directories given with {@code --paxos-dir} that hold no sstable of {@code system.paxos}: the problem of each is
+     * reserved at its place when it is scanned and built once every directory is scanned ({@link #noPaxosSSTable}, which
+     * may name the directories given that hold some), so that the problems keep the order of the directories read.
+     */
+    private final List<NoPaxosSSTable> noPaxosSSTables = new ArrayList<>();
     /** the number of nodes in each data center by the nodes files; null when they cannot tell */
     @Nullable
     private Map<String, Integer> nodesByDataCenter;
@@ -260,6 +291,9 @@ final class PaxosRollback
         checkSerialConsistencies();
         for (Source source : sources(snapshot))
             scan(source);
+        int emptyPaxosTables = (int) noPaxosSSTables.stream().filter(d -> isEmptyPaxosTable(d.source.directory)).count();
+        for (NoPaxosSSTable given : noPaxosSSTables)
+            report.problems.set(given.problem, noPaxosSSTable(given.source.label, given.source.directory, given.others, emptyPaxosTables));
         for (PaxosRollbackReport.Partition partition : partitions.values())
         {
             plan(partition);
@@ -660,7 +694,8 @@ final class PaxosRollback
     /**
      * Reads the sstables of a directory, each on its own, and records the directory in the report with the number of
      * sstables found in it, so that a directory that holds none is visible too. A directory given with
-     * {@code --paxos-dir} that holds no sstable of {@code system.paxos} is a problem ({@link #noPaxosSSTable}).
+     * {@code --paxos-dir} that holds no sstable of {@code system.paxos} is a problem ({@link #noPaxosSSTable}), reserved
+     * at its place here and built once every directory is scanned.
      */
     private void scan(Source source)
     {
@@ -728,8 +763,13 @@ final class PaxosRollback
             report.rowsRead += sstable.rows;
             directory.rows += sstable.rows;
         }
+        if (source.given && paxosSSTables != 0)
+            givenWithPaxosSSTables.add(source.label);
         if (source.given && paxosSSTables == 0)
-            report.problems.add(noPaxosSSTable(source.label, source.directory, directory.otherTableSSTables));
+        {
+            noPaxosSSTables.add(new NoPaxosSSTable(report.problems.size(), source, directory.otherTableSSTables));
+            report.problems.add(null);
+        }
     }
 
     /**
@@ -746,18 +786,23 @@ final class PaxosRollback
      * directory holds snapshots and backups that are not HCD 2.0's state). A table directory in a {@code system}
      * directory, of {@code system.paxos} without its sstables or of another table named {@code <table>-<id>}, names the
      * same way the table directories of {@code system.paxos} next to it that hold sstables (or whose sstables cannot be
-     * listed), read or not; a table directory of {@code system.paxos} with none such next to it is empty only when the
-     * node had no Paxos state at the drain, which the problem says. A directory named as a table directory of
+     * listed), read or not; a table directory of {@code system.paxos} with none such next to it
+     * ({@link #isEmptyPaxosTable}) names the directories given that hold sstables of {@code system.paxos} and says to drop
+     * this one, else says that it is empty only when its data directory held no Paxos state at the drain and when the
+     * problem then needs no other action ({@link #appendEmptyPaxosTable}). A directory named as a table directory of
      * {@code system.paxos} whose parent is not a {@code system} directory is not laid out as one, which the problem says
      * too. Real paths are compared to tell the directories already read and the directory itself among its neighbours;
      * when the directory is reached through a symbolic link, the problem gives its real path, the layout being read from
-     * the path given.
+     * the path given. Built once every directory is scanned, as the directories given that hold sstables of
+     * {@code system.paxos} are named.
      *
      * @param label {@code --paxos-dir} and the directory as given
      * @param directory the directory given with {@code --paxos-dir}, normalized and absolute
      * @param others the number of sstables of other tables it holds
+     * @param emptyPaxosTables the number of directories given that are empty table directories of {@code system.paxos}
+     *                         ({@link #isEmptyPaxosTable})
      */
-    private String noPaxosSSTable(String label, File directory, int others)
+    private String noPaxosSSTable(String label, File directory, int others, int emptyPaxosTables)
     {
         StringBuilder problem = new StringBuilder();
         problem.append(label).append(" holds no system.paxos sstable (")
@@ -765,14 +810,10 @@ final class PaxosRollback
                .append("): nothing was read from it. ").append(PAXOS_DIRECTORY_OPTION)
                .append(" takes the table directory of system.paxos the restore moved HCD 2.0's sstables to, laid out as ")
                .append("<...>/system/paxos-<id> and holding their *-Data.db files, such as <quarantine>/system/paxos-<id>");
-        File parent = directory.parent();
         Path real = realPath(directory);
         boolean inSystem = inSystemDirectory(directory);
         boolean paxosTable = isTableDirectory(directory, SystemKeyspace.PAXOS);
-        Map<File, Integer> candidates = new LinkedHashMap<>();
-        if (SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(nameOf(directory)))
-            tableDirectories(directory, SystemKeyspace.PAXOS).forEach(d -> candidates.put(d, sstableCount(d)));
-        tableDirectories(new File(directory, SchemaConstants.SYSTEM_KEYSPACE_NAME), SystemKeyspace.PAXOS).forEach(d -> candidates.put(d, sstableCount(d)));
+        Map<File, Integer> candidates = paxosTablesIn(directory);
         if (!candidates.isEmpty())
         {
             problem.append("; it holds ");
@@ -781,25 +822,22 @@ final class PaxosRollback
         }
         else if (inSystem && (paxosTable || DseTableReader.isTableDirectoryName(nameOf(directory))))
         {
-            Map<File, Integer> siblings = new LinkedHashMap<>();
-            for (File sibling : tableDirectories(parent, SystemKeyspace.PAXOS))
-            {
-                int sstables = realPath(sibling).equals(real) ? 0 : sstableCount(sibling);
-                if (sstables != 0)
-                    siblings.put(sibling, sstables);
-            }
+            Map<File, Integer> siblings = paxosTablesNextTo(directory);
             if (!siblings.isEmpty())
             {
                 problem.append(paxosTable ? "; it is laid out as one but holds none, and next to it " : "; it is the table directory of another table, and next to it ")
                        .append(siblings.size() == 1 ? "is " : "are ");
                 appendCandidates(problem, siblings);
             }
+            else if (paxosTable && !givenWithPaxosSSTables.isEmpty())
+            {
+                problem.append("; it is laid out as one but holds none, while ").append(givenWithPaxosSSTables())
+                       .append(" sstables of system.paxos: drop this ").append(PAXOS_DIRECTORY_OPTION)
+                       .append(" (pass only the directories that hold sstables of system.paxos)");
+            }
             else if (paxosTable)
             {
-                problem.append("; it is laid out as one: check that it is the directory the restore moved the sstables of system.paxos to. The ")
-                       .append("restore moves all of them there, so it is empty only when the node had none at the drain (no LWT under HCD 2.0, ")
-                       .append("and none of DSE's left): then there is no Paxos state to read, and this problem, alone in the report, needs ")
-                       .append("no other action");
+                appendEmptyPaxosTable(problem, emptyPaxosTables);
             }
         }
         else if (paxosTable)
@@ -813,11 +851,97 @@ final class PaxosRollback
     }
 
     /**
+     * The table directories of {@code system.paxos} the problem of a directory given with {@code --paxos-dir} names as in
+     * it: those of its {@code system} subdirectory, and its own when it is itself named {@code system}, each with its
+     * sstables as {@link #sstableCount} counts them.
+     */
+    private static Map<File, Integer> paxosTablesIn(File directory)
+    {
+        Map<File, Integer> candidates = new LinkedHashMap<>();
+        if (SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(nameOf(directory)))
+            tableDirectories(directory, SystemKeyspace.PAXOS).forEach(d -> candidates.put(d, sstableCount(d)));
+        tableDirectories(new File(directory, SchemaConstants.SYSTEM_KEYSPACE_NAME), SystemKeyspace.PAXOS).forEach(d -> candidates.put(d, sstableCount(d)));
+        return candidates;
+    }
+
+    /**
+     * The table directories of {@code system.paxos} next to a directory, itself excluded by real path, that hold sstables
+     * or whose sstables cannot be listed, each with its sstables as {@link #sstableCount} counts them.
+     */
+    private static Map<File, Integer> paxosTablesNextTo(File directory)
+    {
+        Path real = realPath(directory);
+        Map<File, Integer> siblings = new LinkedHashMap<>();
+        for (File sibling : tableDirectories(directory.parent(), SystemKeyspace.PAXOS))
+        {
+            int sstables = realPath(sibling).equals(real) ? 0 : sstableCount(sibling);
+            if (sstables != 0)
+                siblings.put(sibling, sstables);
+        }
+        return siblings;
+    }
+
+    /**
+     * Whether a directory given with {@code --paxos-dir} that holds no sstable of {@code system.paxos} is an empty table
+     * directory of {@code system.paxos} laid out as one, such as an empty {@code <quarantine>/system/paxos-<id>}, with no
+     * table directory of {@code system.paxos} in it or next to it that holds sstables (or whose sstables cannot be listed).
+     */
+    private static boolean isEmptyPaxosTable(File directory)
+    {
+        return paxosTablesIn(directory).isEmpty() && inSystemDirectory(directory) && isTableDirectory(directory, SystemKeyspace.PAXOS) &&
+               paxosTablesNextTo(directory).isEmpty();
+    }
+
+    /** The directories given that hold sstables of {@code system.paxos}, then "holds" or "hold". */
+    private String givenWithPaxosSSTables()
+    {
+        return String.join(", ", givenWithPaxosSSTables) + (givenWithPaxosSSTables.size() == 1 ? " holds" : " hold");
+    }
+
+    /**
+     * Appends, when no directory given holds sstables of {@code system.paxos}, when an empty table directory of
+     * {@code system.paxos} ({@link #isEmptyPaxosTable}) is right: the restore moves there all the sstables of
+     * {@code system.paxos} of its data directory, so it is empty only when that data directory held none at the drain.
+     * When the node held none, the operator passes the one of each data directory, and the problem needs no other action
+     * when the only other problems are the same problem for each other data directory: with one data directory, when it
+     * is the only problem. The number of empty table directories of {@code system.paxos} given is named when it is not the
+     * number of data directories, with only the one of each data directory to pass.
+     *
+     * @param emptyPaxosTables the number of directories given that are empty table directories of {@code system.paxos}
+     */
+    private void appendEmptyPaxosTable(StringBuilder problem, int emptyPaxosTables)
+    {
+        int dataDirectories = options.dataDirectories.size();
+        problem.append("; it is laid out as one: check that it is the directory the restore moved the sstables of system.paxos to. ");
+        if (dataDirectories == 1)
+        {
+            problem.append("The restore moves all of them there, so it is empty only when the node had none at the drain (no LWT under HCD 2.0, ")
+                   .append("and none of DSE's left): then there is no Paxos state to read, and this problem needs no other action when it is ")
+                   .append("the only problem in the report");
+        }
+        else
+        {
+                problem.append("The restore moves there all those of its data directory, so it is empty only when that data directory had none at ")
+                   .append("the drain. When none of the ").append(dataDirectories).append(" data directories had any (no LWT under HCD 2.0, and ")
+                   .append("none of DSE's left), there is no Paxos state to read: pass the quarantined system/paxos-<id> of each of them; then ")
+                   .append("this problem needs no other action when ")
+                   .append(dataDirectories == 2 ? "the only other problem in the report is" : "the only other problems in the report are")
+                   .append(" the same problem (an empty quarantined system/paxos-<id>) for ")
+                   .append(dataDirectories == 2 ? "the other data directory" : "each of the other " + (dataDirectories - 1) + " data directories");
+        }
+        if (emptyPaxosTables != dataDirectories)
+            problem.append("; ").append(emptyPaxosTables).append(emptyPaxosTables == 1 ? " empty system/paxos-<id> is" : " empty system/paxos-<id> are")
+                   .append(" passed for the ").append(dataDirectories).append(dataDirectories == 1 ? " data directory" : " data directories")
+                   .append(": pass only that of ").append(dataDirectories == 1 ? "the data directory" : "each data directory");
+    }
+
+    /**
      * Appends the table directories of {@code system.paxos} named by {@link #noPaxosSSTable}, each with its sstables and
      * the source it is already read as, then what to do: pass those that hold sstables (or whose sstables cannot be listed,
      * so that the listing problem is reported) and are not read yet, or the only one when it is empty and not read yet
-     * (its problem then says when an empty table directory is right), else drop the {@code --paxos-dir} when some are
-     * already read, else, none holding an sstable, check where the restore moved HCD 2.0's sstables.
+     * and no directory given holds sstables of {@code system.paxos} (its problem then says when an empty table directory
+     * is right), else drop the {@code --paxos-dir} when some are already read or when a directory given holds sstables of
+     * {@code system.paxos}, else, none holding an sstable, check where the restore moved HCD 2.0's sstables.
      *
      * @param candidates the directories, with their sstables as {@link #sstableCount} counts them
      */
@@ -836,7 +960,7 @@ final class PaxosRollback
             described.add(candidate.getKey() + " (" + (sstables < 0 ? "its sstables cannot be listed" : count(sstables, "sstable", "sstables")) +
                           (readAs == null ? "" : (sstables < 0 ? ", already named as " : ", already read as ") + readAs) + ')');
         }
-        if (toPass.isEmpty() && !anyRead && candidates.size() == 1)
+        if (toPass.isEmpty() && !anyRead && candidates.size() == 1 && givenWithPaxosSSTables.isEmpty())
             toPass.addAll(candidates.keySet());
         problem.append(candidates.size() == 1 ? "the directory " : "the directories ").append(String.join(", ", described));
         if (toPass.size() == 1)
@@ -846,6 +970,9 @@ final class PaxosRollback
                    .append(" the restore moved HCD 2.0's sstables to");
         else if (anyRead)
             problem.append(": drop this ").append(PAXOS_DIRECTORY_OPTION);
+        else if (!givenWithPaxosSSTables.isEmpty())
+            problem.append(", none with an sstable, while ").append(givenWithPaxosSSTables()).append(" sstables of system.paxos: drop this ")
+                   .append(PAXOS_DIRECTORY_OPTION);
         else
             problem.append(", none with an sstable: check where the restore moved HCD 2.0's sstables");
     }
