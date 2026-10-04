@@ -236,8 +236,8 @@ The update bytes carry the maximum timestamp of the update after the table id: t
 WRITES version DSE_68, which this software reads as `MessagingService.VERSION_DSE_68`, as in DSE's
 commit log. That DSE uses the WRITES version of its current messaging version for every DSE 6 release
 (OSS_30, without the timestamp, for 6.0 and 6.0.3; DSE_68 from 6.8.0 on, so also for the 1280 and
-1536 of 6.9) follows from DSE's version matrix (collection answer A13 Q13.02); only the 6.8.65 rows
-here show it, no row DSE 6.9 wrote has been captured yet.
+1536 of 6.9) follows from DSE's version matrix (collection answer A13 Q13.02); the 6.8.65 rows here
+show it for 1024, the sstable of `paxos/dse-6.9.26/` for 1536.
 
 Extracted from `docs/dse-to-cc5/collect/answers/captures/m4-6865-paxos/system-paxos-blobs-all-nodes.txt`,
 the output of the three nodes as the lab's ad-hoc Ansible command printed it (no playbook): `cqlsh`
@@ -245,6 +245,44 @@ on each node, `PAGING OFF; SELECT row_key, cf_id, in_progress_ballot,
 in_progress_read_ballot, proposal_ballot, proposal, proposal_version, most_recent_commit_at,
 most_recent_commit, most_recent_commit_version, writetime(most_recent_commit_at),
 ttl(most_recent_commit_at) FROM system.paxos;`, the first node's rows tagged 1024 kept.
+
+## `paxos/dse-6.9.26/`
+
+A `system.paxos` sstable as DSE 6.9.26 left it on disk (`bb-4-bti-*`, the eight components of one trie
+`bb` sstable, generation 4, copied unchanged) on the first node of the three-node lab cluster `dse-lab`
+at 192.168.57.11–13 running 6.9.26 (collection answer A39 Q39.08): `Statistics.db` names the
+originating host id `1e7863b1-6b66-4b70-949a-dd3dd4c8ebba`, 192.168.57.11 (`dse-node-1.lab`). It was
+copied after `nodetool flush system paxos`, later than the last commit it holds (2026-10-03 11:32:03 UTC),
+while every node ran DSE. Its metadata covers commit log segments of 2026-09-28 07:31 and 2026-10-03
+11:26 UTC (replay positions), so it may be a compaction of earlier flushes, which would explain why it
+holds no tombstone for the proposals DSE nulled at commit (`system` tables have a `gc_grace_seconds` of
+0). 103 rows, all of `lab.lwt` (`id int PRIMARY KEY, v int`, id `1fab9c81-bb0f-11f1-91d0-b3b5fc586fca`
+on that cluster, not the 6.8.65 lab's):
+
+* ids 0 to 99: the commits of the lab data set's `UPDATE lab.lwt SET v = 2 WHERE id = <id> IF v = 1`
+  (lab role `dataset`), 2026-09-28 07:35:22–23 UTC;
+* ids 9001, 9002 and 9003: the commits of the capture's `CONSISTENCY QUORUM; INSERT INTO lab.lwt (id, v)
+  VALUES (...) IF NOT EXISTS` through the same node, 2026-10-03 11:32:03 UTC, with `v` = 1, 2 and 3 (read
+  from the commits; the answer does not list the values). The keys were deleted afterwards with
+  `DELETE ... IF EXISTS`, after this flush.
+
+Every row has `proposal_version` and `most_recent_commit_version` 1536, the messaging version of DSE
+6.9.7 and later; no `proposal` and no `proposal_ballot` (DSE nulls the proposal at commit and leaves its
+version); `in_progress_ballot` equal to `most_recent_commit_at`, a ballot whose last digit in tenths of a
+microsecond is 0, as for every DSE coordinator. The commits are in the layout of DSE's WRITES version
+DSE_68 (the maximum timestamp after the table id), as the 6.8.65 rows above. Every cell has the
+timestamp of its ballot and a TTL of 864000 seconds counted from DSE's clock at the write (the ballot's
+second or the next), so the cells expire between 2026-10-08 07:35:22 UTC and 2026-10-13 11:32:03 UTC
+(`DseFixtures.PAXOS_DSE_6_9_26_FIRST_EXPIRY` and `LAST_EXPIRY`, the local deletion times in
+`Statistics.db`): the decoding tests read the sstable at fixed times, before and just after that; the
+rollback tool reads it at the real clock, and its test expects every row before the first expiry and
+none after the last. The
+`Statistics.db` component holds DSE's incremental NodeSync metadata, which this software skips with
+the WARN `Ignoring incremental node sync metadata`; `Rows.db` is empty (no partition is large enough
+for a row index); `Digest.crc32` (1808493471) is the CRC32 of `Data.db` (`DseFixturesTest`).
+
+Copied from `docs/dse-to-cc5/collect/answers/captures/dse-6.9.26-0c77b67/paxos/` of the project's
+documentation branch `dse-to-cc5` (commit `78cc52d1c9`).
 
 ## `schema/<version>/describe-schema.txt`
 
