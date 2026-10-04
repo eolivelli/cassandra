@@ -291,8 +291,9 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
    the DSE-written rows of ids 0–99 expire from 2026-10-08, so a later rehearsal sees only fresh rows.
 7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools
    (§2c).
-8. **LOW** — lab: push `f499c6a` (scratch table, counter guard), then move the submodule pointer; collector reloads
-   the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
+8. **DONE** — lab: scratch table `lab.scratch` in the data set, counter guard, mixed-cluster refusal of `dataset.yml`,
+   column checks before any write (lab `6d9b552`, reviewed, refusals verified on the mixed 6.8.65 lab); the collector
+   reloads the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
 9. **LOW** — §2c: decide on stage 8's `active` (boolean `false` as DSE sends it) after Q40.08.
 10. **LOW** — the fixture commits are merged (umbrella `c47d5594b0`); still to do: `plan/stages.md` stage 10 Paxos
     bullet and the `PaxosRows`/`DseCompat` javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26`. The upstream
