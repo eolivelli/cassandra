@@ -18,6 +18,7 @@
 package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -38,6 +39,10 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.InternodeOutboundMetrics;
 import org.apache.cassandra.metrics.MessagingMetrics;
 import org.apache.cassandra.security.SSLFactory;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
+import org.apache.cassandra.service.Dse6SaiVersionPin;
+import org.apache.cassandra.service.DsePeersRecord;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MBeanWrapper;
 
@@ -345,21 +350,10 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
         {
             // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
-            if (e.getKey().equals(self) || Gossiper.instance.isDeadState(e.getValue()))
+            if (e.getKey().equals(self) || DsePeers.hasLeftTheRing(e.getValue()))
                 continue;
-            VersionedValue netVersion = e.getValue().getApplicationState(ApplicationState.NET_VERSION);
-            if (netVersion == null)
-                continue;
-            int version;
-            try
-            {
-                version = Integer.parseInt(netVersion.value);
-            }
-            catch (NumberFormatException ignored)
-            {
-                continue;
-            }
-            if (version < DseCompat.DSE_HANDSHAKE_MIN)
+            int version = DsePeers.gossipedDseVersion(e.getValue());
+            if (version < 0)
                 continue;
             VersionedValue release = e.getValue().getApplicationState(ApplicationState.RELEASE_VERSION);
             StringBuilder description = new StringBuilder("release ").append(release == null ? "unknown" : release.value)
@@ -380,7 +374,7 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         {
             String key = e.getKey().getHostAddressAndPort();
             EndpointState state = Gossiper.instance.endpointStateMap.get(e.getKey());
-            if (e.getKey().equals(self) || result.containsKey(key) || (state != null && Gossiper.instance.isDeadState(state)))
+            if (e.getKey().equals(self) || result.containsKey(key) || DsePeers.hasLeftTheRing(state))
                 continue;
             VersionedValue netVersion = state == null ? null : state.getApplicationState(ApplicationState.NET_VERSION);
             result.put(key, "NET_VERSION " + (netVersion == null ? "unknown" : netVersion.value) + ", " + ordinals(e.getValue()));
@@ -398,6 +392,37 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     public Map<String, Long> getDseCompatRefusals()
     {
         return DseCompatRefusals.snapshot();
+    }
+
+    @Override
+    public Map<String, List<String>> getDseAccessControlCheck()
+    {
+        Map<String, List<String>> result = new HashMap<>();
+        Dse6AccessControlCheck.LastCheck check = Dse6AccessControlCheck.lastCheck();
+        if (check != null)
+            result.put(check.source, new ArrayList<>(check.findings));
+        return result;
+    }
+
+    @Override
+    public String getDseSaiVersionPin()
+    {
+        return DatabaseDescriptor.isDse6CompatibilityMode() ? Dse6SaiVersionPin.status() : null;
+    }
+
+    @Override
+    public String getDseNonCoreTraces()
+    {
+        return DatabaseDescriptor.isDse6CompatibilityMode() ? Dse6NonCoreTraces.status() : null;
+    }
+
+    @Override
+    public List<String> getDsePeersOnRecord()
+    {
+        List<String> result = new ArrayList<>();
+        for (InetAddressAndPort peer : DsePeersRecord.peers())
+            result.add(peer.getHostAddressAndPort());
+        return result;
     }
 
     @Override

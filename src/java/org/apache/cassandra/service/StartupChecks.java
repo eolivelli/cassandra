@@ -21,6 +21,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.RuntimeMXBean;
+import java.net.UnknownHostException;
 import java.nio.file.FileStore;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
@@ -30,6 +31,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -84,6 +86,7 @@ import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -164,10 +167,12 @@ public class StartupChecks
                                                                       checkReadAheadKbSetting,
                                                                       checkDataDirs,
                                                                       checkDsePeersWithoutFlag,
+                                                                      loadDsePeersRecord,
                                                                       checkDse6Artefacts,
                                                                       checkDse6GossipedDseVersion,
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
+                                                                      checkDse6SaiVersionPin,
                                                                       checkDatacenter,
                                                                       checkRack,
                                                                       checkLegacyAuthTables,
@@ -890,32 +895,121 @@ public class StartupChecks
     };
 
     /**
-     * With {@code internode_compatibility_mode: NONE}, refuses to start while the DSE 6 upgrade marker is present:
-     * DSE peers may still be in the cluster, and a node without the mode cannot talk to them. The marker is the only
-     * source of truth here; no guess is made from release versions.
+     * With {@code internode_compatibility_mode: NONE}, refuses to start while the DSE 6 upgrade marker is present or
+     * while the node's own record of DSE 6 peers ({@link DsePeersRecord}) is not empty: DSE peers may still be in the
+     * cluster, and a node without the mode cannot talk to them. These two files are the only sources of truth here;
+     * no guess is made from release versions. The record is what this node persisted the last time it ran: the
+     * startup checks run before gossip and before any connection, so no live messaging version is known yet.
      */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
         @Override
         public void execute(StartupChecksOptions options) throws StartupException
         {
-            if (DatabaseDescriptor.isDse6CompatibilityMode() || !DseUpgradeMarker.exists())
+            if (DatabaseDescriptor.isDse6CompatibilityMode())
                 return;
+            boolean marker = DseUpgradeMarker.exists();
+            List<String> dsePeers = Collections.emptyList();
+            String recordProblem = null;
+            try
+            {
+                dsePeers = DsePeersRecord.persistedPeers();
+            }
+            catch (IOException | RuntimeException e)
+            {
+                // a record that cannot be read may list DSE peers: fail closed, and say so
+                recordProblem = String.valueOf(e);
+            }
+            boolean record = !dsePeers.isEmpty() || recordProblem != null;
+            if (!marker && !record)
+                return;
+            // DseUpgradeMarker.exists() counts a marker whose presence cannot be checked as present: say so rather than claim it is there
+            boolean markerChecked = !marker || Files.exists(DseUpgradeMarker.path());
+            List<String> evidence = new ArrayList<>(2);
+            if (marker)
+                evidence.add("the DSE 6 upgrade marker " + DseUpgradeMarker.path() + (markerChecked ? " is present" : " may be present (its presence cannot be checked)"));
+            if (record)
+                evidence.add("the record of DSE 6 peers " + DsePeersRecord.path() +
+                             (recordProblem == null ? " listing " + dsePeers + " is present" : " cannot be read (" + recordProblem + ')'));
+            String found = String.join(" and ", evidence);
             if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
-                logger.warn("The DSE 6 upgrade marker {} is present (or its presence cannot be checked) but ignored ({}=true); " +
-                            "DSE 6 peers, if any, will be unreachable",
-                            DseUpgradeMarker.path(), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
+                String warned = marker && !record ? "The DSE 6 upgrade marker " + DseUpgradeMarker.path() + " is present (or its presence cannot be checked)"
+                                                  : Character.toUpperCase(found.charAt(0)) + found.substring(1);
+                logger.warn("{} but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
+                            warned, CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
                 return;
             }
-            // exists() counts a marker whose presence cannot be checked as present; say so rather than claim it is there
-            String presence = Files.exists(DseUpgradeMarker.path()) ? "is present" : "may be present (its presence cannot be checked)";
+            StringBuilder remedy = new StringBuilder();
+            if (marker)
+                remedy.append("once every node runs this software, delete the marker (the upgrade automation does it in its drop-compat step)");
+            if (recordProblem != null)
+                remedy.append(marker ? "; " : "").append("make the record readable");
+            else if (!dsePeers.isEmpty())
+            {
+                remedy.append(marker ? "; " : "")
+                      .append("the record empties itself once this node has seen every listed peer at messaging version 4.0 or later ")
+                      .append("(run once more with DSE_6 after the last upgrade); delete it by hand only after checking that the listed ")
+                      .append("peers have left the cluster");
+                List<String> notAddresses = new ArrayList<>();
+                for (String entry : dsePeers)
+                {
+                    try
+                    {
+                        InetAddressAndPort.getByName(entry);
+                    }
+                    catch (UnknownHostException | RuntimeException e)
+                    {
+                        notAddresses.add(entry);
+                    }
+                }
+                // such lines never leave the record by themselves
+                if (!notAddresses.isEmpty())
+                    remedy.append("; the entries ").append(notAddresses).append(" are not addresses and must be removed from it by hand");
+            }
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       String.format("internode_compatibility_mode is NONE but the DSE 6 upgrade marker %s %s: " +
-                                                     "DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or, " +
-                                                     "once every node runs this software, delete the marker (the upgrade automation does it " +
-                                                     "in its drop-compat step) or start with -D%s=true",
-                                                     DseUpgradeMarker.path(), presence, CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+                                       String.format("internode_compatibility_mode is NONE but %s: " +
+                                                     "DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or %s, " +
+                                                     "or start with -D%s=true",
+                                                     found, remedy,
+                                                     CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey()));
+        }
+    };
+
+    /**
+     * In {@code DSE_6} mode, refuses to start unless the SAI on-disk version is pinned to the one the cluster's DSE
+     * release writes ({@link Dse6SaiVersionPin}). It reads the node metadata, so it runs after
+     * {@link #checkSystemKeyspaceState}, which initialises it: on the first start in the mode the refusal therefore comes
+     * after the import of DSE's node metadata and the scrub of the system keyspace, both of which leave DSE's files as
+     * they are and are repeated harmlessly by the next start. Not configurable from the yaml, like the other checks of
+     * the mode; its own override property is logged at WARN on every start.
+     */
+    public static final StartupCheck checkDse6SaiVersionPin = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            Dse6SaiVersionPin.verifyAtStartup();
+        }
+    };
+
+    /**
+     * In {@code DSE_6} mode, loads the record of DSE 6 peers persisted by the previous run ({@link DsePeersRecord})
+     * before any connection is made, so that a DSE peer that stays down during this run is not forgotten.
+     */
+    public static final StartupCheck loadDsePeersRecord = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            try
+            {
+                DsePeersRecord.loadAtStartup();
+            }
+            catch (IOException | RuntimeException e)
+            {
+                throw new StartupException(StartupException.ERR_WRONG_DISK_STATE, "Unable to read the record of DSE 6 peers " + DsePeersRecord.path(), e);
+            }
         }
     };
 

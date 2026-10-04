@@ -51,7 +51,8 @@ import org.apache.cassandra.utils.Pair;
 
 /**
  * Dummy index used when an unknown index is found in system_schema.index and INDEX_UNKNOWN_IGNORE=true, or while
- * the DSE 6 compatibility mode is on (the DataStax Enterprise index types, such as Solr, left by an in-place upgrade)
+ * the DSE 6 compatibility mode is on (an index type this software does not have, left by an in-place upgrade; the
+ * DataStax Enterprise Search indexes are refused in that mode instead, see Dse6NonCoreTraces)
  *
  * This is just a mock implementation to prevent problems with old schemas containing unknown indexes.
  * It ignores writes, declares that it supports no expressions, and throws an exception when asked to search.
@@ -87,7 +88,7 @@ public final class NoopIndex implements Index, INotificationConsumer
         dse6Compatibility = !CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.getBoolean() && DatabaseDescriptor.isDse6CompatibilityMode();
         if (DatabaseDescriptor.isDse6CompatibilityMode())
         {
-            // a DataStax Enterprise search index targets the solr_query pseudo-column, which is not a column here
+            // the target may not be a column here, as for the solr_query pseudo-column of a DataStax Enterprise search index
             // (keyed on the mode alone, so that setting the ignore property as well does not make the load fail)
             String target = config.options.get(IndexTarget.TARGET_OPTION_NAME);
             Pair<ColumnMetadata, IndexTarget.Type> parsed = target == null ? null : TargetParser.parse(baseCfs.metadata(), target);

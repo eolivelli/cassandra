@@ -27,9 +27,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import com.google.common.collect.ImmutableMap;
@@ -143,6 +147,88 @@ final class CC4NodesFileReader
      */
     static UUID readLocalHostId()
     {
+        return readLocalFieldWithoutRecovery("host id", cc4Local -> cc4Local.hostId);
+    }
+
+    /**
+     * Reads only the release version of {@code nodes/local}, without the transaction recovery of
+     * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and their release
+     * names the DSE version this node ran.
+     *
+     * @return the release version, or null if the nodes directory, the local file or its release version is absent
+     * @throws RuntimeException if the local file exists but cannot be read or parsed
+     */
+    static CassandraVersion readLocalReleaseVersion()
+    {
+        return readLocalFieldWithoutRecovery("release version", cc4Local -> cc4Local.releaseVersion);
+    }
+
+    /**
+     * Reads only the DSE workload fields of {@code nodes/local}, without the transaction recovery of
+     * {@link #tryReadLocalInfo()}: in DSE 6 compatibility mode DSE's own files stay in place, and they name the DSE
+     * workloads this node ran.
+     *
+     * @return the fields, or null if the nodes directory or the local file is absent
+     * @throws RuntimeException if the local file exists but cannot be read or parsed
+     */
+    static DseNodeWorkloads readLocalWorkloads()
+    {
+        Path nodesDir = getCC4NodesDirectory();
+        if (nodesDir == null)
+            return null;
+        Path localPath = nodesDir.resolve("local");
+        if (!Files.exists(localPath))
+            return null;
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
+        {
+            DseWorkloadFields fields = createCC4ObjectMapper().readerFor(DseWorkloadFields.class).readValue(in);
+            return fields.toWorkloads();
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Failed to read the DSE workloads from CC4 local metadata " + localPath, e);
+        }
+    }
+
+    /**
+     * Reads only the addresses and the DSE workload fields of the entries of {@code nodes/peers}, without the
+     * transaction recovery of {@link #tryReadPeers()}.
+     *
+     * @return the fields of every entry, empty if the nodes directory or the peers file is absent or holds no peer
+     * @throws RuntimeException if the peers file exists but cannot be read or parsed
+     */
+    static List<DseNodeWorkloads> readPeerWorkloads()
+    {
+        Path nodesDir = getCC4NodesDirectory();
+        if (nodesDir == null)
+            return Collections.emptyList();
+        Path peersPath = nodesDir.resolve("peers");
+        if (!Files.exists(peersPath))
+            return Collections.emptyList();
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(peersPath, StandardOpenOption.READ)))
+        {
+            if (holdsNoPeer(in))
+                return Collections.emptyList();
+            Collection<DseWorkloadFields> entries = createCC4ObjectMapper().readerFor(new TypeReference<Collection<DseWorkloadFields>>() {}).readValue(in);
+            List<DseNodeWorkloads> workloads = new ArrayList<>(entries.size());
+            for (DseWorkloadFields entry : entries)
+                workloads.add(entry.toWorkloads());
+            return workloads;
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Failed to read the DSE workloads from CC4 peers metadata " + peersPath, e);
+        }
+    }
+
+    /**
+     * One field of {@code nodes/local}, read without the transaction recovery of {@link #tryReadLocalInfo()}; null if
+     * the nodes directory or the local file is absent.
+     *
+     * @throws RuntimeException if the local file exists but cannot be read or parsed; the message names {@code what}
+     */
+    private static <T> T readLocalFieldWithoutRecovery(String what, Function<CC4LocalInfo, T> field)
+    {
         Path nodesDir = getCC4NodesDirectory();
         if (nodesDir == null)
             return null;
@@ -152,11 +238,11 @@ final class CC4NodesFileReader
         try (InputStream in = new BufferedInputStream(Files.newInputStream(localPath, StandardOpenOption.READ)))
         {
             CC4LocalInfo cc4Local = createCC4ObjectMapper().readerFor(CC4LocalInfo.class).readValue(in);
-            return cc4Local.hostId;
+            return field.apply(cc4Local);
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Failed to read the host id from CC4 local metadata " + localPath, e);
+            throw new RuntimeException("Failed to read the " + what + " from CC4 local metadata " + localPath, e);
         }
     }
 
@@ -192,17 +278,11 @@ final class CC4NodesFileReader
             Collection<CC4PeerInfo> cc4Peers;
             try (InputStream in = new BufferedInputStream(Files.newInputStream(peersPath, StandardOpenOption.READ)))
             {
-                in.mark(1);
-                int first = in.read();
-                in.reset();
-                if (first == MSGPACK_EMPTY_FIXMAP)
+                if (holdsNoPeer(in))
                 {
-                    // DSE 6.9 writes an empty map, not an empty array, before the node has any peer (A27)
                     logger.info("CC4 peers metadata file {} holds an empty map: no peers to migrate", peersPath);
                     return Stream.empty();
                 }
-                if (isMsgpackMap(first))
-                    throw new IllegalStateException("unexpected layout: a msgpack map with entries; an array of peer entries was expected");
                 cc4Peers = reader.readValue(in);
             }
 
@@ -424,6 +504,25 @@ final class CC4NodesFileReader
 
     private static final int MSGPACK_EMPTY_FIXMAP = 0x80;
 
+    /**
+     * Whether the peers file read by {@code in}, positioned at its start and supporting mark, holds DSE 6.9's empty
+     * map, which it writes instead of an empty array before the node has any peer (A27); the stream is left at its
+     * start.
+     *
+     * @throws IllegalStateException if the file holds a map with entries: an array of peer entries is expected
+     */
+    private static boolean holdsNoPeer(InputStream in) throws IOException
+    {
+        in.mark(1);
+        int first = in.read();
+        in.reset();
+        if (first == MSGPACK_EMPTY_FIXMAP)
+            return true;
+        if (isMsgpackMap(first))
+            throw new IllegalStateException("unexpected layout: a msgpack map with entries; an array of peer entries was expected");
+        return false;
+    }
+
     private static boolean isMsgpackMap(int firstByte)
     {
         return (firstByte >= 0x80 && firstByte <= 0x8f) || firstByte == 0xde || firstByte == 0xdf;
@@ -474,6 +573,7 @@ final class CC4NodesFileReader
         // key, native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version, graph, server_id,
         // workload, workloads, cql_version, gossip_generation, native_protocol_version,
         // last_nodesync_checkpoint_time. rpc_address is read only as the last fallback for the native address.
+        // graph, workload and workloads are not imported; the DSE 6 mode only checks them (readLocalWorkloads).
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")
@@ -516,6 +616,7 @@ final class CC4NodesFileReader
         // DSE 6 keys (A28): peer and preferred_ip are plain addresses, their port is storage_port.
         // DSE keys deliberately ignored: native_transport_port_ssl, storage_port_ssl, jmx_port, dse_version,
         // graph, server_id, workload, workloads. rpc_address is read only as the last fallback for the native address.
+        // graph, workload and workloads are not imported; the DSE 6 mode only checks them (readPeerWorkloads).
         @JsonProperty("native_transport_address")
         InetAddress nativeTransportAddress;
         @JsonProperty("rpc_address")
@@ -542,6 +643,28 @@ final class CC4NodesFileReader
         boolean isDseLayout()
         {
             return storagePort != null || nativeTransportAddress != null || rpcAddress != null;
+        }
+    }
+
+    /**
+     * The DSE workload keys of an entry of {@code nodes/local} or {@code nodes/peers} (A36), and the address of a
+     * peer entry; a CC4 file has none of the workload keys.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    static class DseWorkloadFields
+    {
+        @JsonProperty("peer")
+        InetAddressAndPort peer;
+        @JsonProperty("workloads")
+        List<String> workloads;
+        @JsonProperty("graph")
+        Boolean graph;
+        @JsonProperty("workload")
+        String workload;
+
+        DseNodeWorkloads toWorkloads()
+        {
+            return new DseNodeWorkloads(peer == null ? null : peer.getAddress(), workloads, graph, workload);
         }
     }
 

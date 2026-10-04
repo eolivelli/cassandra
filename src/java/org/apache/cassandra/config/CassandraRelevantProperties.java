@@ -563,6 +563,27 @@ public enum CassandraRelevantProperties
      */
     INTERNODE_COMPATIBILITY_MODE("cassandra.internode_compatibility_mode"),
     /**
+     * Lifts the schema freeze of {@code internode_compatibility_mode: DSE_6}: schema changes are refused while
+     * the mode is on unless this is set (DSE 6 peers would not understand the schema this software writes).
+     */
+    INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.internode_compatibility_mode.allow_ddl", "false"),
+    /**
+     * How long, in seconds, a node in {@code internode_compatibility_mode: DSE_6} retries the cluster-wide read of
+     * {@code system_auth.role_permissions} of its second startup check while it fails on the request (replicas not
+     * alive yet, a timeout, a read failure): the connections to the other replicas may still be coming up. When the read
+     * still fails after that time the start is refused. With {@code dse_restrictions_local_check_only} or
+     * {@code ignore_dse_restrictions} set, the read is made once and not retried, and those properties decide what
+     * happens when it fails. The value is a decimal number of seconds; any other value refuses the start, whatever the
+     * fallback properties say. 0 or less makes a single attempt.
+     */
+    INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS("cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds", "120"),
+    /**
+     * Lets a node in {@code internode_compatibility_mode: DSE_6} start when the cluster-wide read of
+     * {@code system_auth.role_permissions} cannot be made (replicas unreachable): the check of the node's own replica
+     * is then the only one, and still refuses the DSE access controls it finds. Logged at WARN.
+     */
+    INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY("cassandra.internode_compatibility_mode.dse_restrictions_local_check_only", "false"),
+    /**
      * The DSE version a node in {@code internode_compatibility_mode: DSE_6} gossips to DSE nodes as its
      * {@code dse_version}: 6.8.0 or 6.8.1, below 6.8.2, so that the DSE nodes send it the range reads of index queries
      * with a verb this software understands, or {@code none} to gossip none. Read only in that mode; any other value
@@ -571,9 +592,33 @@ public enum CassandraRelevantProperties
     INTERNODE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.internode_compatibility_mode.dse_version", "6.8.1"),
     /**
      * Lets a node start with {@code internode_compatibility_mode: NONE} although the DSE 6 upgrade marker file
-     * is still present in its metadata directory (for example after a lost or never-cleaned marker).
+     * or the record of DSE 6 peers is still present in its metadata directory (for example after a lost or
+     * never-cleaned marker, or a DSE 6 peer that was removed while this node was down).
      */
     INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS("cassandra.internode_compatibility_mode.ignore_dse_peers", "false"),
+    /**
+     * Lets a node start in {@code internode_compatibility_mode: DSE_6} although DSE's {@code nodes/peers} file records a
+     * peer with a DSE workload other than Cassandra (Search, Analytics, Graph): for a stale entry of a node since
+     * restarted as a Cassandra-only node, or since removed, which this software cannot refresh since it never rewrites
+     * DSE's file; it also lets the node start when {@code nodes/peers} cannot be read, leaving it unchecked. Only
+     * {@code nodes/peers} is ignored: the other traces of DSE Search, Graph, Analytics, DSEFS, CFS and Advanced
+     * Replication still refuse the start. Logged at WARN on every start.
+     */
+    INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS("cassandra.internode_compatibility_mode.ignore_dse_peer_workloads", "false"),
+    /**
+     * Lets a node start in {@code internode_compatibility_mode: DSE_6} although {@code system_auth.role_permissions}
+     * still holds DSE access controls this software does not enforce (RESTRICT, row-level grants), which are then
+     * dropped: the operator has reviewed the list the refusal printed and accepts that access opens up. Logged at
+     * WARN on every start (docs/dse-to-cc5/SECURITY.md).
+     */
+    INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_RESTRICTIONS("cassandra.internode_compatibility_mode.ignore_dse_restrictions", "false"),
+    /**
+     * Lets a node start in {@code internode_compatibility_mode: DSE_6} although the SAI on-disk version it writes
+     * ({@link #SAI_CURRENT_VERSION}) is not pinned to the one the cluster's DSE release writes ({@code aa} for DSE 6.8,
+     * {@code ca} for DSE 6.9): a node rolled back to DSE then rebuilds the SAI indexes of the sstables this node wrote.
+     * Logged at WARN on every start.
+     */
+    INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN("cassandra.internode_compatibility_mode.ignore_sai_version_pin", "false"),
     INTERNODE_EVENT_THREADS("cassandra.internode-event-threads"),
     IO_NETTY_EVENTLOOP_THREADS("io.netty.eventLoopThreads"),
     IO_NETTY_TRANSPORT_ESTIMATE_SIZE_ON_SUBMIT("io.netty.transport.estimateSizeOnSubmit"),

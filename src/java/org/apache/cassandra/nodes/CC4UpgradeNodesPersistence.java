@@ -45,6 +45,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.SyncUtil;
 import org.apache.cassandra.utils.concurrent.Future;
@@ -274,6 +275,43 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
             return;
         FBUtilities.waitOnFuture(pending);
         pendingCompletion.compareAndSet(pending, null);
+    }
+
+    /**
+     * The release version in {@code nodes/local} of the metadata directory: in {@code DSE_6} the file DSE wrote, which
+     * stays in place after the import, so it still names the DSE release this node ran once the system tables hold
+     * the release of this software. Read without recovering an interrupted DSE write.
+     *
+     * @return the release version, or null if there is no {@code nodes/local} or it has no release version
+     * @throws RuntimeException if the file exists but cannot be read or parsed
+     */
+    public static CassandraVersion localReleaseVersionInNodesDirectory()
+    {
+        return CC4NodesFileReader.readLocalReleaseVersion();
+    }
+
+    /**
+     * The DSE workload fields of {@code nodes/local} in the metadata directory: in {@code DSE_6} the file DSE wrote,
+     * which stays in place after the import. Read without recovering an interrupted DSE write.
+     *
+     * @return the fields, or null if there is no {@code nodes/local}
+     * @throws RuntimeException if the file exists but cannot be read or parsed
+     */
+    public static DseNodeWorkloads localWorkloadsInNodesDirectory()
+    {
+        return CC4NodesFileReader.readLocalWorkloads();
+    }
+
+    /**
+     * The DSE workload fields of every entry of {@code nodes/peers} in the metadata directory, as DSE last wrote them:
+     * this software never rewrites that file. Read without recovering an interrupted DSE write.
+     *
+     * @return the fields of every entry, empty if there is no {@code nodes/peers} or it holds no peer
+     * @throws RuntimeException if the file exists but cannot be read or parsed
+     */
+    public static List<DseNodeWorkloads> peerWorkloadsInNodesDirectory()
+    {
+        return CC4NodesFileReader.readPeerWorkloads();
     }
 
     /** Forgets a pending completion, failed or not, without waiting for it. */

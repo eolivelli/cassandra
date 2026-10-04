@@ -1733,10 +1733,11 @@ public class DatabaseDescriptor
 
     /**
      * Reads {@code internode_compatibility_mode} (the {@code cassandra.internode_compatibility_mode} property wins
-     * over the yaml) and, for {@link InternodeCompatibilityMode#DSE_6}, checks and forces the settings a DSE peer
-     * needs to read what this node writes: {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable
-     * format at trie version {@code bb}, numeric sstable generations and Paxos v1. Must run before the sstable
-     * formats are loaded, because the trie version is read once when {@code BtiFormat} initialises.
+     * over the yaml) and, for {@link InternodeCompatibilityMode#DSE_6}, checks (and for the sstable settings
+     * forces) the settings a DSE peer needs to read what this node writes: {@code storage_compatibility_mode: HCD_1},
+     * the {@code bti} sstable format at trie version {@code bb}, numeric sstable generations and
+     * {@code paxos_variant: v1}. Must run before the sstable formats are loaded, because the trie version is read
+     * once when {@code BtiFormat} initialises.
      * <p>
      * Tools and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still
      * inherit its on-disk half (trie version {@code bb}, numeric generations), because what an offline tool such
@@ -1762,7 +1763,7 @@ public class DatabaseDescriptor
                 throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found %s: " +
                                                                "DSE 6 cannot read data written in a newer storage format", storageCompatibilityMode), false);
             Config.PaxosVariant paxosVariant = conf == null ? Config.PaxosVariant.v1 : conf.paxos_variant;
-            if (!isPaxosV1Variant(paxosVariant))
+            if (!isDse6PaxosVariant(paxosVariant))
                 throw new ConfigurationException(dse6PaxosVariantRefusal(paxosVariant), false);
             applyDse6SSTableOutput(conf);
         }
@@ -1791,35 +1792,36 @@ public class DatabaseDescriptor
     }
 
     /**
-     * The variants that run the Paxos v1 protocol, the only one DSE 6 speaks. Kept here rather than calling
-     * {@code Paxos.useV2()} so that clients and tools do not load {@code Paxos}.
+     * Whether {@code variant} is the Paxos variant the {@code DSE_6} mode accepts: exactly {@code v1}. DSE 6 has no
+     * Paxos v2, and with {@code v1_without_linearizable_reads_or_rejected_writes} a SERIAL or LOCAL_SERIAL read
+     * proposes nothing: it still completes the in-progress round its quorum sees, but does not fence a proposal
+     * accepted only by replicas it did not hear from, which can reappear later, so the LWTs are not linearizable
+     * against the DSE nodes.
      */
-    private static boolean isPaxosV1Variant(Config.PaxosVariant variant)
+    public static boolean isDse6PaxosVariant(Config.PaxosVariant variant)
     {
-        switch (variant)
-        {
-            case v1:
-            case v1_without_linearizable_reads_or_rejected_writes:
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    /** The refusal of a Paxos v2 variant in DSE_6 mode, at startup and at runtime alike. */
-    private static String dse6PaxosVariantRefusal(Config.PaxosVariant variant)
-    {
-        return String.format("internode_compatibility_mode DSE_6 requires a Paxos v1 variant for paxos_variant (v1 or " +
-                             "v1_without_linearizable_reads_or_rejected_writes), found %s: DSE 6 only speaks Paxos v1", variant);
+        return variant == Config.PaxosVariant.v1;
     }
 
     /**
-     * Refuses a runtime change of the Paxos variant to a v2 variant while in DSE_6 mode, with the text of the
+     * The refusal of a Paxos variant other than v1 in DSE_6 mode, at startup and at runtime alike, with the reason
+     * that applies to the variant.
+     */
+    private static String dse6PaxosVariantRefusal(Config.PaxosVariant variant)
+    {
+        String reason = variant == Config.PaxosVariant.v1_without_linearizable_reads_or_rejected_writes
+                        ? "with it SERIAL and LOCAL_SERIAL reads propose nothing, which breaks the linearizability of LWTs against the DSE nodes"
+                        : "DSE 6 has no Paxos v2";
+        return String.format("internode_compatibility_mode DSE_6 requires paxos_variant v1, found %s: %s", variant, reason);
+    }
+
+    /**
+     * Refuses a runtime change of the Paxos variant to anything but v1 while in DSE_6 mode, with the text of the
      * startup refusal.
      */
     public static void checkPaxosVariantAllowed(Config.PaxosVariant variant)
     {
-        if (isDse6CompatibilityMode() && !isPaxosV1Variant(variant))
+        if (isDse6CompatibilityMode() && !isDse6PaxosVariant(variant))
             throw new IllegalArgumentException(dse6PaxosVariantRefusal(variant));
     }
 
@@ -1878,7 +1880,7 @@ public class DatabaseDescriptor
         // logged once the version is known to be the one written
         if (internodeCompatibilityMode.isDse6())
             logger.warn("Running in internode_compatibility_mode DSE_6: the node writes trie {} sstables with numeric generations " +
-                        "and requires a Paxos v1 variant; the internode behaviour of the mode is enabled by the following stages of the upgrade support",
+                        "and requires paxos_variant v1; the internode behaviour of the mode is enabled by the following stages of the upgrade support",
                         effective);
     }
 

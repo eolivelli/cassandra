@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
@@ -42,10 +43,13 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.IEndpointStateChangeSubscriber;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.SchemaTransformation.SchemaTransformationResult;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Awaitable;
@@ -55,6 +59,12 @@ import static org.apache.cassandra.schema.MigrationCoordinator.MAX_OUTSTANDING_V
 public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpointStateChangeSubscriber
 {
     private static final Logger logger = LoggerFactory.getLogger(DefaultSchemaUpdateHandler.class);
+
+    /** The reason under which, in the DSE 6 compatibility mode, the schema pulls answered with no schema are counted. */
+    public static final String SCHEMA_PULL_WITHOUT_SCHEMA = "schema pull (answered with no schema)";
+
+    /** The reason under which, in the DSE 6 compatibility mode, the ignored schema pushes are counted. */
+    public static final String SCHEMA_PUSH_IGNORED = "schema push (ignored)";
 
     @VisibleForTesting
     final MigrationCoordinator migrationCoordinator;
@@ -91,6 +101,11 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
         this.migrationCoordinator = migrationCoordinator == null ? createMigrationCoordinator(messagingService) : migrationCoordinator;
         Gossiper.instance.register(this);
         SchemaPushVerbHandler.instance.register(msg -> {
+            if (DseCompat.enabled() && !this.migrationCoordinator.exchangesSchemaWith(msg.from()))
+            {
+                ignoreSchemaPush(msg.from());
+                return;
+            }
             synchronized (this)
             {
                 if (requestedReset == null)
@@ -100,7 +115,7 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
         SchemaPullVerbHandler.instance.register(msg -> {
             try
             {
-                messagingService.send(msg.responseWith(getSchemaMutations()), msg.from());
+                messagingService.send(msg.responseWith(schemaMutationsForPull(msg.from())), msg.from());
             }
             catch (RuntimeException ex)
             {
@@ -340,6 +355,41 @@ public class DefaultSchemaUpdateHandler implements SchemaUpdateHandler, IEndpoin
             requestedReset = null;
         }
         applyMutations(mutations);
+    }
+
+    /**
+     * The answer to a schema pull from the peer: this node's schema, or, in the DSE 6 compatibility mode, no schema for
+     * a peer this node does not exchange its schema with ({@link MigrationCoordinator#exchangesSchemaWith}), counted in
+     * {@code nodetool compatstatus} and logged at most once every ten minutes.
+     */
+    @VisibleForTesting
+    Collection<Mutation> schemaMutationsForPull(InetAddressAndPort from)
+    {
+        if (DseCompat.enabled() && !migrationCoordinator.exchangesSchemaWith(from))
+        {
+            DseCompatRefusals.refused(SCHEMA_PULL_WITHOUT_SCHEMA);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 10, TimeUnit.MINUTES,
+                             "Answering with no schema the schema pulls of peers that do not speak this node's messaging version, " +
+                             "DSE 6 nodes in the first place (for example {}): in internode_compatibility_mode DSE_6 the schema is " +
+                             "frozen and this node's schema must not reach the DSE 6 nodes", from);
+            return Collections.emptyList();
+        }
+        return getSchemaMutations();
+    }
+
+    /**
+     * In the DSE 6 compatibility mode, drops a schema push from a peer this node does not exchange its schema with
+     * ({@link MigrationCoordinator#exchangesSchemaWith}): the schema is frozen during the upgrade, so a schema change
+     * made on a DSE 6 node does not reach this node. Counted in {@code nodetool compatstatus} and logged at most once
+     * every ten minutes.
+     */
+    private static void ignoreSchemaPush(InetAddressAndPort from)
+    {
+        DseCompatRefusals.refused(SCHEMA_PUSH_IGNORED);
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 10, TimeUnit.MINUTES,
+                         "Ignoring the schema pushes of peers that do not speak this node's messaging version, DSE 6 nodes in the " +
+                         "first place (for example {}): in internode_compatibility_mode DSE_6 the schema is frozen, and a schema " +
+                         "change made on a DSE 6 node during the upgrade does not reach this node", from);
     }
 
     private synchronized Collection<Mutation> getSchemaMutations()

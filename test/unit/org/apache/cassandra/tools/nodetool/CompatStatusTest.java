@@ -36,7 +36,9 @@ import org.apache.cassandra.auth.CassandraAuthorizer;
 import org.apache.cassandra.auth.IAuthorizer;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -47,11 +49,21 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
+import org.apache.cassandra.service.Dse6SaiVersionPin;
+import org.apache.cassandra.service.DsePeersRecord;
+import org.apache.cassandra.service.StartupChecks;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.tools.NodeProbe;
+import org.apache.cassandra.tools.Output;
 import org.apache.cassandra.tools.ToolRunner;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL;
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -99,7 +111,13 @@ public class CompatStatusTest extends CQLTester
             assertThat(lines).contains(String.format("  %-45s %d", "127.0.0.42:7000", MessagingService.current_version));
             assertThat(lines).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.43:7000", MessagingService.VERSION_3014));
             assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
-            assertThat(out).contains("DSE peers                    : 0");
+            // NONE: the DSE peers, their record and the access-control check are not kept, and nothing was refused
+            assertThat(out).contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("SAI version pinned           : not checked (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("Non-core DSE traces          : not checked (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)\n");
+            assertThat(out).contains("Requests refused (upgrade)   : 0\n");
         }
         finally
         {
@@ -128,17 +146,145 @@ public class CompatStatusTest extends CQLTester
             tool.assertOnCleanExit();
             List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
             assertThat(lines).contains("Requests refused (upgrade)   : 3");
-            // the peer versions, then the DSE peers, then the refusals
+            // the peer versions, the DSE peers, the record of DSE peers, the SAI pin, the non-core DSE traces, the access controls,
+            // the lone DSE write grants, then the refusals
             String out = tool.getStdout();
             assertThat(out.indexOf("Peers with a known version")).isNotNegative()
                                                                   .isLessThan(out.indexOf("DSE peers                    :"));
-            assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
+            assertThat(out.indexOf("DSE peers                    :")).isLessThan(out.indexOf("DSE 6 peers on record        :"));
+            assertThat(out.indexOf("DSE 6 peers on record        :")).isLessThan(out.indexOf("SAI version pinned           :"));
+            assertThat(out.indexOf("SAI version pinned           :")).isLessThan(out.indexOf("Non-core DSE traces          :"));
+            assertThat(out.indexOf("Non-core DSE traces          :")).isLessThan(out.indexOf("DSE access controls ignored  :"));
+            assertThat(out.indexOf("DSE access controls ignored  :")).isLessThan(out.indexOf("DSE UPDATE/TRUNCATE alone    :"));
+            assertThat(out.indexOf("DSE UPDATE/TRUNCATE alone    :")).isLessThan(out.indexOf("Requests refused (upgrade)"));
             assertThat(lines).contains(String.format("  %-45s %d", "read with an index hint", 1));
             assertThat(lines).contains(String.format("  %-45s %d", "verb PING_REQ to a DSE 6 peer", 2));
         }
         finally
         {
             DseCompatRefusals.reset();
+        }
+    }
+
+    @Test
+    public void printsTheRecordAndTheRefusalsInDse6Mode() throws Exception
+    {
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.44:7000");
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        try
+        {
+            // before any check of the DSE access controls: unknown, not 0
+            Dse6AccessControlCheck.resetLastCheck();
+            Dse6SaiVersionPin.resetStatus();
+            Dse6NonCoreTraces.resetStatus();
+            String beforeChecks = ToolRunner.invokeNodetool("compatstatus").getStdout();
+            assertThat(beforeChecks).contains("DSE access controls ignored  : unknown (not checked yet)\n");
+            assertThat(beforeChecks).contains("SAI version pinned           : unknown (not checked yet)\n");
+            assertThat(beforeChecks).contains("Non-core DSE traces          : unknown (not checked yet)\n");
+
+            // the startup check of the non-core DSE traces: this node has none
+            Dse6NonCoreTraces.verifyAtStartup();
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout()).contains("Non-core DSE traces          : none\n");
+            // the override is shown even when it ignores nothing
+            try (WithProperties override = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS, true))
+            {
+                Dse6NonCoreTraces.verifyAtStartup();
+            }
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+            .contains("Non-core DSE traces          : none (" + INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS.getKey() + "=true is set)\n");
+
+            // the startup check of the SAI pin: no DSE release is stored in this JVM, the pin is taken as set
+            try (WithProperties pin = new WithProperties().set(SAI_CURRENT_VERSION, "aa").clear(INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN))
+            {
+                StartupChecks.checkDse6SaiVersionPin.execute(new StartupChecksOptions());
+            }
+            assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+            .contains("SAI version pinned           : aa, set explicitly; the DSE release the cluster ran cannot be determined: " +
+                      "no DSE 6 release (4.0.0.<build>) is stored for this node or its saved peers\n");
+
+            // in DSE_6 mode a DSE peer is stored at the dialect, by the handshake and by gossip alike
+            MessagingService.instance().versions.set(dsePeer, MessagingService.VERSION_3014);
+            DsePeersRecord.awaitPersisted();
+            DseCompatRefusals.refused("repair");
+            DseCompatRefusals.refused("repair");
+            DseCompatRefusals.refused("schema change");
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            String out = tool.getStdout();
+            assertThat(out).contains("Internode compatibility mode : DSE_6");
+            assertThat(Arrays.asList(out.split("\\R"))).contains(String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.44:7000", MessagingService.VERSION_3014));
+            assertThat(out).contains("(1 speaking the pre-4.0 dialect)");
+            assertThat(out).contains("DSE 6 peers on record        : 1 [127.0.0.44:7000]");
+            assertThat(out).contains("Requests refused (upgrade)   : 3");
+            assertThat(out).containsPattern("repair +2");
+            assertThat(out).containsPattern("schema change +1");
+
+            // a check that found a DSE control: the count, how it was found, one line per control
+            execute("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('analyst', 'rows/top_secret/data/ks1/table1', {'SELECT'})");
+            // and a table DSE restricts to rows (RESTRICT ROWS ... USING tenant); the schema is frozen in DSE_6 mode
+            String table;
+            try (WithProperties ddl = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+            {
+                table = createTable("CREATE TABLE %s (tenant text PRIMARY KEY, v int) WITH extensions = {'DSE_RLACA': 0x74656e616e74}");
+            }
+            try
+            {
+                Dse6AccessControlCheck.recheck();
+                String found = ToolRunner.invokeNodetool("compatstatus").getStdout();
+                assertThat(found).contains("DSE access controls ignored  : 2 (found by ");
+                assertThat(found).contains("\n  row-level grant role 'analyst' on rows/top_secret/data/ks1/table1: [SELECT]\n" +
+                                           "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
+
+                // a check that could read no permissions: unknown, with the tables of the schema listed all the same
+                RuntimeException broken = new IllegalStateException("broken read");
+                assertThatThrownBy(() -> Dse6AccessControlCheck.recheck(consistency -> { throw broken; })).isSameAs(broken);
+                assertThat(ToolRunner.invokeNodetool("compatstatus").getStdout())
+                .contains("DSE access controls ignored  : unknown (not checked: the cluster-wide read failed (broken read) and so did the read " +
+                          "of this node's replica (broken read))\n" +
+                          "  row-level restricted table in the schema " + KEYSPACE + '.' + table + " (tenant column tenant)\n");
+            }
+            finally
+            {
+                execute("DELETE FROM system_auth.role_permissions WHERE role = 'analyst'");
+            }
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dsePeer);
+            DseCompatRefusals.reset();
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+            DsePeersRecord.clear();
+            Dse6AccessControlCheck.resetLastCheck();
+            Dse6SaiVersionPin.resetStatus();
+            Dse6NonCoreTraces.resetStatus();
+        }
+    }
+
+    @Test
+    public void aDseNodeKnownFromGossipOnlyWithoutTheMode() throws Exception
+    {
+        InetAddressAndPort dseNode = InetAddressAndPort.getByName("127.0.0.46:7000");
+        InternodeCompatibilityMode modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        try
+        {
+            // without the mode, DSE's own gossip value of a DSE node gossiped by an upgraded peer is stored as it is
+            MessagingService.instance().versions.set(dseNode, 1536);
+            ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
+            tool.assertOnCleanExit();
+            List<String> lines = Arrays.asList(tool.getStdout().split("\\R"));
+            assertThat(lines).anyMatch(line -> line.matches("Peers with a known version   : \\d+ \\(0 speaking the pre-4.0 dialect, 1 DSE 6 node\\(s\\) known from gossip only\\)"))
+                             .contains(String.format("  %-45s %d  (DSE 6 node known from gossip only; reachable in DSE_6 mode only)", "127.0.0.46:7000", 1536))
+                             .contains("DSE peers                    : not tracked (internode_compatibility_mode NONE)")
+                             .contains("DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)")
+                             .contains("DSE access controls ignored  : not checked (internode_compatibility_mode NONE)");
+            assertThat(DsePeersRecord.peers()).isEmpty();
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(dseNode);
+            DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         }
     }
 
@@ -162,22 +308,45 @@ public class CompatStatusTest extends CQLTester
     }
 
     @Test
-    public void refusalsOfAServerWithoutTheAttributeAreUnknown()
+    public void attributesOfAnEarlierServerBuildAreUnknown()
     {
         NodeProbe probe = Mockito.mock(NodeProbe.class);
-        Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8))
-        {
-            CompatStatus.printDseCompatRefusals(probe, out);
-        }
-        assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo(String.format("Requests refused (upgrade)   : unknown (this node does not report them)%n"));
+        PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        Mockito.when(probe.output()).thenReturn(new Output(out, out));
+        Mockito.when(probe.getInternodeCompatibilityMode()).thenReturn("DSE_6");
+        Mockito.when(probe.getStorageCompatibilityMode()).thenReturn("NONE");
+        Mockito.when(probe.getSSTableFormatVersion()).thenReturn("bti-da");
+        Mockito.when(probe.getEndpointMessagingVersions()).thenReturn(Map.of("127.0.0.45:7000", MessagingService.VERSION_3014));
+        Mockito.when(probe.getDsePeers()).thenReturn(Map.of("127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"));
+        Mockito.when(probe.getDsePeersOnRecord()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DsePeersOnRecord")));
+        Mockito.when(probe.getDseSaiVersionPin()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseSaiVersionPin")));
+        Mockito.when(probe.getDseNonCoreTraces()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseNonCoreTraces")));
+        Mockito.when(probe.getDseAccessControlCheck()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseAccessControlCheck")));
+        Mockito.when(probe.getDseLoneWriteGrantsSource()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseLoneWriteGrantsSource")));
+        Mockito.when(probe.getDseCompatRefusals()).thenThrow(new UndeclaredThrowableException(new AttributeNotFoundException("DseCompatRefusals")));
+
+        new CompatStatus().execute(probe);
+
+        assertThat(Arrays.asList(bytes.toString(StandardCharsets.UTF_8).split("\\R")))
+        .containsExactly("Internode compatibility mode : DSE_6",
+                         "Storage compatibility mode   : NONE",
+                         "SSTable format written       : bti-da",
+                         "Peers with a known version   : 1 (1 speaking the pre-4.0 dialect)",
+                         String.format("  %-45s %d  (pre-4.0 dialect)", "127.0.0.45:7000", MessagingService.VERSION_3014),
+                         "DSE peers                    : 1",
+                         String.format("  %-45s %s", "127.0.0.45:7000", "release 4.0.0.6865, NET_VERSION 1024"),
+                         "DSE 6 peers on record        : unknown (this node does not report them)",
+                         "SAI version pinned           : unknown (this node does not report it)",
+                         "Non-core DSE traces          : unknown (this node does not report them)",
+                         "DSE access controls ignored  : unknown (this node does not report them)",
+                         "DSE UPDATE/TRUNCATE alone    : unknown (this node does not report them)",
+                         "Requests refused (upgrade)   : unknown (this node does not report them)");
 
         // any other failure is not hidden
         UndeclaredThrowableException other = new UndeclaredThrowableException(new IOException("connection lost"));
-        Mockito.doThrow(other).when(probe).getDseCompatRefusals();
-        assertThatThrownBy(() -> CompatStatus.printDseCompatRefusals(probe, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)))
-        .isSameAs(other);
+        Mockito.doThrow(other).when(probe).getDsePeersOnRecord();
+        assertThatThrownBy(() -> new CompatStatus().execute(probe)).isSameAs(other);
     }
 
     @Test
@@ -238,13 +407,13 @@ public class CompatStatusTest extends CQLTester
         // what DSE leaves for a role granted UPDATE alone, and for one granted MODIFY (the pair, read as MODIFY: not listed)
         execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_lone', '%s', {'SELECT', 'UPDATE'})", resource));
         execute(String.format("INSERT INTO system_auth.role_permissions (role, resource, permissions) VALUES ('compat_pair', '%s', {'UPDATE', 'TRUNCATE'})", resource));
-        String source = "(the rows read since startup; no startup scan with internode_compatibility_mode NONE)";
+        String source = "(the rows read since startup; no startup check with internode_compatibility_mode NONE)";
         CassandraAuthorizer.resetLoneDseWriteGrants();
         ToolRunner.ToolResult tool = ToolRunner.invokeNodetool("compatstatus");
         tool.assertOnCleanExit();
         assertThat(tool.getStdout().split("\\R")).contains("DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node " + source);
 
-        // the cache warm-up reads every row; without the mode there is no startup scan
+        // the cache warm-up reads every row; without the mode there is no startup check
         ((CassandraAuthorizer) DatabaseDescriptor.getAuthorizer()).bulkLoader().get();
         tool = ToolRunner.invokeNodetool("compatstatus");
         tool.assertOnCleanExit();

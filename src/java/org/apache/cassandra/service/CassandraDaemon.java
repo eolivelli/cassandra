@@ -288,6 +288,17 @@ public class CassandraDaemon
             throw e;
         }
 
+        // DSE 6 compatibility: refuse to start on any trace of the DSE features this software does not support (Search,
+        // Graph, Analytics, DSEFS/CFS, Advanced Replication), once the schema is loaded and before any keyspace is opened
+        try
+        {
+            Dse6NonCoreTraces.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         setupVirtualKeyspaces();
 
         try
@@ -388,6 +399,18 @@ public class CassandraDaemon
         // Prepared statements
         QueryProcessor.instance.preloadPreparedStatements();
 
+        // DSE 6 compatibility: refuse to start while DSE access controls this software does not enforce would grant
+        // access if dropped (docs/dse-to-cc5/SECURITY.md). First pass on this node's replica, here because it reads
+        // system_auth: after the schema is loaded and the commit log replayed, before the node joins the ring.
+        try
+        {
+            Dse6AccessControlCheck.verifyAtStartup();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
+
         // start server internals
         StorageService.instance.registerDaemon(this);
         try
@@ -441,6 +464,17 @@ public class CassandraDaemon
         }
 
         AuditLogManager.instance.initialize();
+
+        // DSE 6 compatibility, second pass: the same check on a cluster-wide read, now that the node has joined and can reach
+        // the other replicas of system_auth, before any client is served
+        try
+        {
+            Dse6AccessControlCheck.verifyAfterJoin();
+        }
+        catch (StartupException e)
+        {
+            exitOrFail(e.returnCode, e.getMessage(), e.getCause());
+        }
 
         // schedule periodic background compaction task submission. this is simply a backstop against compactions stalling
         // due to scheduling errors or race conditions
