@@ -260,7 +260,8 @@ public class DseBatchlogReplayTest extends CQLTester
                          "each mutation). The batch is tried again at the next start of this node; if it is older than the " +
                          "gc_grace_seconds of its tables, it would not be replayed even if it could be decoded. To drop it, save it " +
                          "(SELECT mutations, version FROM system.batches WHERE id = " + unknownVersion + "), delete it on this node " +
-                         "(DELETE FROM system.batches WHERE id = " + unknownVersion + ") and repair the tables it writes to",
+                         "(DELETE FROM system.batches WHERE id = " + unknownVersion + ") and repair the tables it writes to (once " +
+                         "the DSE 6 upgrade is finished: repair is refused while it is in progress)",
                          errors.get(0).getFormattedMessage());
             // no stack trace for an unknown version, the decoding failure for the others, once per exception class
             assertNull(errors.get(0).getThrowableProxy());
@@ -487,7 +488,8 @@ public class DseBatchlogReplayTest extends CQLTester
                                                ", cannot be decoded: " + reason));
         assertTrue(message, message.contains(". Its mutations may be missing on some of their replicas; they write to " + tables +
                                              " (the first table of each mutation). "));
-        assertTrue(message, message.endsWith("(DELETE FROM system.batches WHERE id = " + id + ") and repair the tables it writes to"));
+        assertTrue(message, message.endsWith("(DELETE FROM system.batches WHERE id = " + id + ") and repair the tables it writes to " +
+                                             "(once the DSE 6 upgrade is finished: repair is refused while it is in progress)"));
         assertEquals("the stack trace of the decoding failure of " + id, traced, error.getThrowableProxy() != null);
     }
 
