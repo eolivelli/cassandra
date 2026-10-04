@@ -423,6 +423,77 @@ public final class DseFixtures
     }
 
     /**
+     * Writes a hints file as DataStax Enterprise 6 writes one, {@code <host id>-<timestamp>-v1.hints} in the directory:
+     * DSE's header (version -1, the timestamp, the host id, the parameters {@code {}}, each part followed by the CRC32
+     * Cassandra's {@code HintsDescriptor} computes, every long fed low half first), then the hints of the fixture file of
+     * a version, framed as there, each with its creation time replaced by the given one (its gc grace seconds and its
+     * mutation unchanged). Tests use it to send the fixture hints to a host of their own, and to keep them live: the
+     * hints of the fixture files expire ten days after the playbook ran.
+     */
+    public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime) throws IOException
+    {
+        return writeDseHintsFile(version, directory, hostId, timestamp, creationTime, -1, "{}");
+    }
+
+    /**
+     * As {@link #writeDseHintsFile(DseVersion, Path, UUID, long, long)}, with the given descriptor version and parameters
+     * (JSON) in the header instead of DSE's -1 and {@code {}}: a file named as DSE names its files that DSE did not write.
+     */
+    public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime,
+                                         int descriptorVersion, String parametersJson) throws IOException
+    {
+        byte[] parameters = parametersJson.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(Files.size(hintsFile(version))) + parameters.length);
+        CRC32 crc = new CRC32();
+        out.putInt(descriptorVersion);
+        updateChecksumInt(crc, descriptorVersion);
+        out.putLong(timestamp);
+        updateChecksumLong(crc, timestamp);
+        out.putLong(hostId.getMostSignificantBits());
+        updateChecksumLong(crc, hostId.getMostSignificantBits());
+        out.putLong(hostId.getLeastSignificantBits());
+        updateChecksumLong(crc, hostId.getLeastSignificantBits());
+        out.putInt(parameters.length);
+        updateChecksumInt(crc, parameters.length);
+        out.putInt((int) crc.getValue());
+        out.put(parameters);
+        crc.update(parameters);
+        out.putInt((int) crc.getValue());
+
+        for (byte[] record : hintsRecords(version))
+        {
+            byte[] hint = record.clone();
+            ByteBuffer.wrap(hint).putLong(0, creationTime);
+            crc.reset();
+            updateChecksumInt(crc, hint.length);
+            out.putInt(hint.length);
+            out.putInt((int) crc.getValue());
+            out.put(hint);
+            crc.update(hint);
+            out.putInt((int) crc.getValue());
+        }
+        Path file = Files.createDirectories(directory).resolve(hostId + "-" + timestamp + "-v1.hints");
+        Files.write(file, Arrays.copyOf(out.array(), out.position()));
+        return file;
+    }
+
+    // deliberately independent of FBUtilities and HintsDescriptor: DseFixturesTest checks the header these write against
+    // the bytes DSE wrote, so the fixture writer does not rely on the code under test
+    private static void updateChecksumInt(CRC32 crc, int value)
+    {
+        crc.update((value >>> 24) & 0xFF);
+        crc.update((value >>> 16) & 0xFF);
+        crc.update((value >>> 8) & 0xFF);
+        crc.update(value & 0xFF);
+    }
+
+    private static void updateChecksumLong(CRC32 crc, long value)
+    {
+        updateChecksumInt(crc, (int) (value & 0xFFFFFFFFL));
+        updateChecksumInt(crc, (int) (value >>> 32));
+    }
+
+    /**
      * The table id of the one partition update of a DSE hint, read ahead of the mutation: a hint is its creation time
      * (8 bytes), its gc grace seconds (unsigned vint), then the mutation, the number of partition updates (unsigned
      * vint, always 1 in the fixtures) followed by the id of the first update's table.

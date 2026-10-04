@@ -193,7 +193,12 @@ records that follow are framed as Cassandra frames its own: the size of the hint
 size, the hint (creation time, gc grace seconds, then the mutation), the CRC32 of the size and the
 hint. Both files hold hints of `test_ks_fixture.t` and of `system_auth.role_permissions` (the
 permissions DSE grants on the new keyspace and table); the 6.8.65 file also holds hints of DSE's
-`system_distributed.nodesync_status`.
+`system_distributed.nodesync_status`. The hints catalog never opens a DSE hints file, in either mode
+(`DseHintsFileTest`); in `DSE_6` the start of hints dispatch converts it into hints files of this
+software and delivers them (`DseHintsConversionTest`, `Dse6HintsConversionTest`). `DseHintsContentTest`
+shows what one holds: every hint of a table this software knows decodes with the mutation layout of
+the DSE 6.8 messaging version (and not with its own), and those of the fixture table, applied, give
+back the data set.
 
 ## `paxos/dse-6.8.65/system-paxos.tsv`
 
@@ -213,9 +218,8 @@ the 100 rows of `lab.lwt`.
 * 18 rows of `bbtest.t` (the collection table above, id `9f201230-b811-11f1-acb3-9d12a1a4d70a`)
   written by the lightweight transactions of milestone M3 on 2026-10-02, when the third node already
   ran this software (`m3-checks.txt` next to the capture), and stored by the two DSE nodes with DSE's
-  version: 9
-  committed conditional batches (`UPDATE … IF` of row `u1` and `INSERT` of row `u3`, both with
-  `v = 'cas-<coordinator>'`), 6 coordinated by the DSE nodes, whose ballots end in 0 (in tenths of a
+  version: 9 committed conditional batches (`UPDATE … IF` of row `u1` and `INSERT` of row `u3`, both
+  with `v = 'cas-<coordinator>'`), 6 coordinated by the DSE nodes, whose ballots end in 0 (in tenths of a
   microsecond), 3 by the third node, whose ballots end in 2, this software's digit for a round at
   `SERIAL`; and 9 rounds that changed nothing: an empty commit of a DSE coordinator, then the empty
   proposal a serial read of the third node leaves (CASSANDRA-12126).
