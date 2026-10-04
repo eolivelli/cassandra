@@ -488,8 +488,54 @@ public final class DseFixtures
     /** A messaging version of 256 or more that is not one of DSE 6, for the tests of the refusal and of its remedy. */
     public static final int PAXOS_UNKNOWN_DSE_VERSION = 2304;
 
-    /** The TTL DSE wrote the rows of {@link #paxosRows()} with: the gc_grace_seconds of their tables on the lab. */
+    /**
+     * The TTL DSE wrote the rows of {@link #paxosRows()} and of {@link #dse6926PaxosSSTableDirectory()} with: the
+     * gc_grace_seconds of their tables on the two labs.
+     */
     public static final int PAXOS_DSE_TTL_SECONDS = 864000;
+
+    /**
+     * The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.9.26 lab cluster of
+     * {@link #dse6926PaxosSSTableDirectory()}, another cluster than the one of {@link #paxosRows()}: not
+     * {@link #PAXOS_LWT_TABLE_ID}.
+     */
+    public static final UUID PAXOS_DSE_6_9_26_LWT_TABLE_ID = UUID.fromString("1fab9c81-bb0f-11f1-91d0-b3b5fc586fca");
+
+    /** The messaging version DSE 6.9.26 stores in {@code proposal_version} and {@code most_recent_commit_version}. */
+    public static final int PAXOS_DSE_6_9_26_VERSION = 1536;
+
+    /** The rows of the sstable of {@link #dse6926PaxosSSTableDirectory()}: 100 left by the lab's data set, 3 by the capture. */
+    public static final int PAXOS_DSE_6_9_26_ROWS = 103;
+
+    /** The earliest local deletion time of the cells of {@link #dse6926PaxosSSTableDirectory()} (its Statistics.db): 2026-10-08T07:35:22Z. */
+    public static final long PAXOS_DSE_6_9_26_FIRST_EXPIRY = 1791444922L;
+
+    /** The latest local deletion time of the cells of {@link #dse6926PaxosSSTableDirectory()} (its Statistics.db): 2026-10-13T11:32:03Z. */
+    public static final long PAXOS_DSE_6_9_26_LAST_EXPIRY = 1791891123L;
+
+    /**
+     * Directory holding the {@code system.paxos} sstable DSE 6.9.26 left on the first node of its lab cluster (README,
+     * {@code paxos/dse-6.9.26/}), as DSE wrote it: trie {@code bb}, generation 4, {@link #PAXOS_DSE_6_9_26_ROWS}
+     * committed rows of {@link #PAXOS_DSE_6_9_26_LWT_TABLE_ID} tagged {@link #PAXOS_DSE_6_9_26_VERSION}, every cell with
+     * the TTL {@link #PAXOS_DSE_TTL_SECONDS} from the second of its ballot (or the next), so that the cells expire between
+     * {@link #PAXOS_DSE_6_9_26_FIRST_EXPIRY} and {@link #PAXOS_DSE_6_9_26_LAST_EXPIRY}.
+     */
+    public static Path dse6926PaxosSSTableDirectory()
+    {
+        return existing(ROOT.resolve("paxos").resolve(DseVersion.DSE_6_9_26.dir));
+    }
+
+    /** Every component file of {@link #dse6926PaxosSSTableDirectory()}. */
+    public static List<Path> dse6926PaxosSSTableComponents() throws IOException
+    {
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> s = Files.list(dse6926PaxosSSTableDirectory()))
+        {
+            s.filter(p -> p.getFileName().toString().startsWith("bb-4-bti-")).sorted().forEach(files::add);
+        }
+        assertEquals("components under " + dse6926PaxosSSTableDirectory() + ": " + files, 8, files.size());
+        return files;
+    }
 
     /**
      * The CQL creating the two tables of {@link #paxosRows()} with their ids on the DSE lab cluster, keyspaces
