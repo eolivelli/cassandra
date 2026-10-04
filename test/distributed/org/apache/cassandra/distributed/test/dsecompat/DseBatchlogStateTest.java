@@ -26,9 +26,12 @@ import org.junit.After;
 import org.junit.Test;
 
 import org.apache.cassandra.batchlog.BatchlogManager;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -37,6 +40,7 @@ import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
@@ -49,7 +53,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Two nodes of this software, the first holding in {@code system.batches} the batches DSE 6 left there before the upgrade
  * (the mutations of the DSE 6.8.65 and 6.9.26 hints fixtures, tagged with DSE's messaging versions 1024 and 1536) behind
  * a batch that cannot be decoded: the batchlog replay of the first node applies DSE's batches on both replicas, removes
- * them, and keeps the undecodable one with its ERROR, in {@code DSE_6} and in {@code NONE}.
+ * them, and keeps the undecodable one with its ERROR, in {@code DSE_6} and in {@code NONE}. In {@code DSE_6} the nodes enter
+ * the mode on a restart, as on an upgrade, after the schema is created: the stage-9 checks refuse a fresh start in the
+ * mode, and the stage-9 guards refuse DDL.
  */
 public class DseBatchlogStateTest extends TestBaseImpl
 {
@@ -65,16 +71,17 @@ public class DseBatchlogStateTest extends TestBaseImpl
     @Test
     public void replayInDse6() throws Throwable
     {
-        replayDseBatches(c -> c.set("internode_compatibility_mode", "DSE_6").set("storage_compatibility_mode", "HCD_1"));
+        // the nodes enter the mode on a restart, as on an upgrade: the stage-9 checks refuse a fresh start in it
+        replayDseBatches(true, c -> c.set("storage_compatibility_mode", "HCD_1").set("uuid_sstable_identifiers_enabled", false));
     }
 
     @Test
     public void replayInNone() throws Throwable
     {
-        replayDseBatches(c -> {});
+        replayDseBatches(false, c -> {});
     }
 
-    private static void replayDseBatches(Consumer<IInstanceConfig> config) throws Throwable
+    private static void replayDseBatches(boolean dse6, Consumer<IInstanceConfig> config) throws Throwable
     {
         List<ByteBuffer> dse68 = DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65);
         List<ByteBuffer> dse69 = DseFixtures.fixtureHintMutations(DseVersion.DSE_6_9_26);
@@ -83,14 +90,44 @@ public class DseBatchlogStateTest extends TestBaseImpl
         UUID batch68 = atUnixMillis(hourAgo + 1, 0).asUUID();
         UUID batch69 = atUnixMillis(hourAgo + 2, 0).asUUID();
 
-        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
-             Cluster cluster = Cluster.build(2).withConfig(c -> config.accept(c.with(NETWORK, GOSSIP))).start())
+        WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+        if (dse6)
+            properties.set(SAI_CURRENT_VERSION, "aa"); // DSE_6 needs the SAI on-disk version pinned; these nodes store no DSE release
+        try (properties;
+             Cluster cluster = Cluster.build(2).withConfig(c -> config.accept(c.with(NETWORK, GOSSIP))).createWithoutStarting())
         {
+            if (dse6)
+            {
+                // first started on DSE-readable storage settings, as the DSE nodes the cluster comes from
+                try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+                {
+                    cluster.startup();
+                }
+            }
+            else
+            {
+                cluster.startup();
+            }
             for (String statement : DseFixtures.fixtureSchema(DseVersion.DSE_6_8_65))
                 cluster.schemaChange(statement.replace("'replication_factor': 1", "'replication_factor': 2"));
             cluster.schemaChange("CREATE TABLE " + KS + ".t69 (id int, ck text, fu frozen<addr>, l list<int>, m map<text, int>, " +
                                  "n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, PRIMARY KEY (id, ck)) WITH ID = " +
                                  DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26));
+            if (dse6)
+            {
+                // the schema is in place (the mode freezes it): every node enters the mode on a restart
+                for (IInvokableInstance node : cluster)
+                {
+                    node.shutdown().get();
+                    node.config().set("internode_compatibility_mode", "DSE_6");
+                    node.startup();
+                    assertThat(node.callOnInstance(() -> DatabaseDescriptor.isDse6CompatibilityMode())).describedAs("node " + node.config().num()).isTrue();
+                }
+                // a restart only waits for its own node's view of gossip to settle: every node must see the other up again, or
+                // the replay below would hint the mutations instead of delivering them to the second replica
+                for (IInvokableInstance node : cluster)
+                    ClusterUtils.awaitRingHealthy(node);
+            }
 
             IInvokableInstance first = cluster.get(1);
             stopBatchlogReplay(first);
