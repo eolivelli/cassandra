@@ -15,7 +15,10 @@
  */
 package org.apache.cassandra.batchlog;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -44,6 +47,7 @@ import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -397,6 +401,62 @@ public class BatchlogManagerInterceptorTest
         BatchlogManager.instance.startBatchlogReplay().get();
         assertEquals(3, StorageMetrics.totalHints.getCount() - initialHints);
         assertEquals(0, BatchlogManager.instance.countAllBatches());
+        assertEquals(0, BatchlogManager.instance.countBatchesAwaitingInterceptor());
+    }
+
+    /**
+     * A batch awaiting its interceptor whose row no longer decodes with a RuntimeException (a corrupt length) is kept and
+     * its read retried, as an error that cannot be classified always was; one that no longer decodes with an IOException
+     * (cut short) has its callbacks dropped and is deleted, as before, also when the row carries a DSE version; one whose
+     * row carries a version of DSE's range that is none of DSE 6 is kept and retried.
+     */
+    @Test
+    public void testBatchAwaitingInterceptorThatNoLongerDecodes() throws Exception
+    {
+        TableMetadata cfm = Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD1).metadata();
+        TimeUUID corrupt = storeReplayableBatch(cfm, 5678);
+        TimeUUID cut = storeReplayableBatch(cfm, 6789);
+        TimeUUID cutDse = storeReplayableBatch(cfm, 7890);
+        TimeUUID unknownDse = storeReplayableBatch(cfm, 8901);
+
+        TestInterceptor.failCallbacks = true;
+        BatchlogManager.instance.startBatchlogReplay().get();
+        assertEquals(4, BatchlogManager.instance.countBatchesAwaitingInterceptor());
+
+        // one partition update of the table, then its partition key length, a vint out of range of an int
+        ByteBuffer corruptBytes = ByteBuffer.allocate(1 + 16 + 12);
+        corruptBytes.put((byte) 1).putLong(cfm.id.asUUID().getMostSignificantBits()).putLong(cfm.id.asUUID().getLeastSignificantBits());
+        while (corruptBytes.hasRemaining())
+            corruptBytes.put((byte) 0xF7);
+        corruptBytes.flip();
+        // one partition update of the table, and nothing after its id
+        ByteBuffer cutBytes = ByteBuffer.wrap(Arrays.copyOf(corruptBytes.array(), 1 + 16));
+        String rewrite = "INSERT INTO system.batches (id, mutations, version) VALUES (?, ?, ?) USING TIMESTAMP ?";
+        int version = MessagingService.current_version;
+        executeInternal(rewrite, corrupt, Collections.singletonList(corruptBytes), version, FBUtilities.timestampMicros());
+        executeInternal(rewrite, cut, Collections.singletonList(cutBytes), version, FBUtilities.timestampMicros());
+        // DSE 6.8.1's messaging version, whose layout has an 8-byte timestamp after the table id: cut short too
+        executeInternal(rewrite, cutDse, Collections.singletonList(cutBytes), 4 << 8, FBUtilities.timestampMicros());
+        // in DSE's range but none of DSE 6's versions
+        executeInternal(rewrite, unknownDse, Collections.singletonList(cutBytes), 9 << 8, FBUtilities.timestampMicros());
+
+        TestInterceptor.failCallbacks = false;
+        BatchlogManager.instance.startBatchlogReplay().get();
+        String select = String.format("SELECT id FROM %s.%s WHERE id = ?", SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.BATCHES);
+        assertEquals(2, BatchlogManager.instance.countBatchesAwaitingInterceptor());
+        assertEquals(2, BatchlogManager.instance.countAllBatches());
+        assertEquals(1, executeInternal(select, corrupt).size());
+        assertEquals(1, executeInternal(select, unknownDse).size());
+
+        // still kept at the next cycle
+        BatchlogManager.instance.startBatchlogReplay().get();
+        assertEquals(2, BatchlogManager.instance.countBatchesAwaitingInterceptor());
+        assertEquals(2, BatchlogManager.instance.countAllBatches());
+
+        // the operator's removal of the rows lets the retry forget them
+        BatchlogManager.remove(corrupt);
+        BatchlogManager.remove(unknownDse);
+        BatchlogManager.instance.startBatchlogReplay().get();
         assertEquals(0, BatchlogManager.instance.countBatchesAwaitingInterceptor());
     }
 }

@@ -56,7 +56,6 @@ import org.apache.cassandra.schema.CQLTypeParser;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.Types;
-import org.apache.cassandra.service.paxos.uncommitted.PaxosRows;
 import org.apache.cassandra.tools.dsepreflight.PaxosRollbackReport.Action;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -654,7 +653,7 @@ final class PaxosRollback
         {
             notes.add("the proposal or its version is missing: listed conservatively, Paxos ignores such a proposal");
         }
-        else if (PaxosRows.isUnknownDseVersion(proposalVersion))
+        else if (DseCompat.isUnknownStoredDseVersion(proposalVersion))
         {
             notes.add("proposal_version " + proposalVersion + " is not a DSE 6 version: whether the proposal is empty is unknown");
         }
@@ -663,7 +662,7 @@ final class PaxosRollback
             try
             {
                 open.emptyProposal = PartitionUpdate.PartitionUpdateSerializer.isEmpty(update, DeserializationHelper.Flag.LOCAL, null,
-                                                                                      PaxosRows.decodingVersion(proposalVersion));
+                                                                                      DseCompat.storedDecodingVersion(proposalVersion));
             }
             catch (IOException | RuntimeException e)
             {
