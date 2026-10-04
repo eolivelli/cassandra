@@ -55,9 +55,13 @@ import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
+import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
+import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -65,6 +69,8 @@ import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.sstable.format.TOCComponent;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
@@ -89,9 +95,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * that nulls the proposal, each with the timestamp of its ballot) in HCD 2.0's layout in the data directory, and in
  * DSE's layout in the {@code pre-cc5-<timestamp>} snapshot: the rows DSE 6.8.65 left on the lab
  * ({@link DseFixtures#paxosRows()}), and the cells of the sstables of the M5 rollback
- * ({@link DseFixtures#paxosRollbackDump()}), written back cell by cell. No sstable of {@code system.paxos} written by
- * DSE itself is among the fixtures: the DSE rows are written back by this software, in the {@code bti} format version
- * {@code bb} DSE 6.8 writes.
+ * ({@link DseFixtures#paxosRollbackDump()}), written back cell by cell, in the {@code bti} format version {@code bb} DSE
+ * 6.8 writes; and the sstable of {@code system.paxos} DSE 6.9.26 wrote itself ({@link DseFixtures#dse6926PaxosSSTableDirectory()}).
  */
 public class PaxosRollbackTest
 {
@@ -109,6 +114,10 @@ public class PaxosRollbackTest
     private static final ObjectReader REPORT_READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(PaxosRollbackReport.class);
     private static final String SIMPLE = "org.apache.cassandra.locator.SimpleStrategy";
     private static final String NTS = "org.apache.cassandra.locator.NetworkTopologyStrategy";
+    /** The keyspace of the table of DSE 6.9.26's sstable of system.paxos ({@code lab.lwt} on its lab cluster). */
+    private static final String DSE_6_9_26_KEYSPACE = "lab_6926";
+    /** When DSE 6.9.26's sstable of system.paxos is read directly: 2026-10-03T12:00:00Z, before its cells expire. */
+    private static final long DSE_6_9_26_READ_AT = 1791028800L;
 
     /** {@code rf3.px}: the id of {@code m5.px} on the lab, so that the rows of the M5 capture belong to it. */
     private static final UUID RF3 = UUID.fromString("0f59f853-bf41-11f1-9b7d-b57cc343566d");
@@ -896,6 +905,142 @@ public class PaxosRollbackTest
         assertThat(eight.openRows).hasSize(1);
         assertThat(eight.openRows.get(0).emptyProposal).isFalse();
         assertThat(eight.openRows.get(0).mostRecentCommitAt).isNull();
+    }
+
+    /**
+     * The {@code system.paxos} sstable DSE 6.9.26 left on the first node of its lab cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}),
+     * in the snapshot as DSE left it: read as DSE's, it holds committed rows only, so no round of it is open (whether its
+     * cells, which expire in October 2026, are still live or not). Next to it in the snapshot, two rounds DSE 6.9 left open,
+     * tagged 1536 as DSE 6.9 tags them: a proposal accepted and never committed, made of the bytes of one of those commits,
+     * and an empty proposal (a round that changed nothing). Decoded with DSE's layout DSE_68, the first is not empty and the
+     * second is (read with this software's own layout, both look not empty); both are listed as DSE's and read at the
+     * table's serial consistency.
+     */
+    @Test
+    public void readsTheDse6926PaxosSSTableOfTheLabInTheSnapshot() throws IOException
+    {
+        // the sstables this test writes into the snapshot must not take DSE's generation 4
+        generation = 5;
+        DseNodeFixture node = node();
+        addKeyspace(node, DSE_6_9_26_KEYSPACE, Map.of("class", NTS, "dc1", "3"));
+        addTable(node, DSE_6_9_26_KEYSPACE, "lwt", DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID, List.of(column("id", "int")));
+        snapshotSchema(node);
+
+        Files.createDirectories(paxosSnapshot(node));
+        for (Path component : DseFixtures.dse6926PaxosSSTableComponents())
+            Files.copy(component, paxosSnapshot(node).resolve(component.getFileName()));
+        Map<Integer, ByteBuffer> commits = dse6926Commits(paxosSnapshot(node));
+        assertThat(commits).hasSize(DseFixtures.PAXOS_DSE_6_9_26_ROWS).containsKeys(0, 99, 9001, 9002, 9003);
+
+        // the open rounds, at later ballots than the commits: the commit of 9001 accepted again and not committed, and an
+        // empty proposal for 9002
+        TableMetadata dsePaxos = paxosMetadata(false);
+        UUID cfId = DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID;
+        UUID proposal = timeUuid(base);
+        UUID emptyProposal = timeUuid(base + 10);
+        // with the maximum timestamp Long.MIN_VALUE, as the first 6.8.65 lab node wrote its empty commits (README,
+        // paxos/dse-6.8.65): read with this software's own layout its bytes never look empty, whatever the date
+        ByteBuffer empty = dse68EmptyUpdate(cfId, intKey(9002), Long.MIN_VALUE);
+        // empty at DSE's layout; at this software's own, the bytes of the maximum timestamp would be read as the key and the flags
+        assertThat(PartitionUpdate.PartitionUpdateSerializer.isEmpty(empty.duplicate(), DeserializationHelper.Flag.LOCAL, null, MessagingService.VERSION_DSE_68)).isTrue();
+        assertThat(PartitionUpdate.PartitionUpdateSerializer.isEmpty(empty.duplicate(), DeserializationHelper.Flag.LOCAL, null, HCD_VERSION)).isFalse();
+        assertThat(PartitionUpdate.PartitionUpdateSerializer.isEmpty(commits.get(9001).duplicate(), DeserializationHelper.Flag.LOCAL, null, MessagingService.VERSION_DSE_68)).isFalse();
+        assertThat(PartitionUpdate.PartitionUpdateSerializer.isEmpty(commits.get(9001).duplicate(), DeserializationHelper.Flag.LOCAL, null, HCD_VERSION)).isFalse();
+        writeSSTable(paxosSnapshot(node), dsePaxos, BtiFormat.getInstance(),
+                     List.of(promise(dsePaxos, intKey(9001), cfId, proposal),
+                             accept(dsePaxos, intKey(9001), cfId, proposal, commits.get(9001), DseFixtures.PAXOS_DSE_6_9_26_VERSION),
+                             promise(dsePaxos, intKey(9002), cfId, emptyProposal),
+                             accept(dsePaxos, intKey(9002), cfId, emptyProposal, empty, DseFixtures.PAXOS_DSE_6_9_26_VERSION)));
+        // the data directory: HCD 2.0 committed a round of another table after the upgrade, so system is not restored yet
+        TableMetadata paxos = paxosMetadata(true);
+        writeSSTable(paxosDirectory(node), paxos, BtiFormat.getInstance(),
+                     List.of(commit(paxos, intKey(8), RF3, timeUuid(base + 10), update(8, 1, HCD_VERSION), HCD_VERSION)));
+
+        Map<String, String> before = node.fingerprint();
+        Run run = assertExit(run(node), DsePreflight.EXIT_READY);
+        assertThat(node.fingerprint()).as("the node's files after the run").isEqualTo(before);
+        assertThat(run.report.problems).isEmpty();
+        assertThat(run.report.sstables).extracting(s -> s.source).containsExactlyInAnyOrder("data directory", "snapshot " + TAG, "snapshot " + TAG);
+        PaxosRollbackReport.SSTable dse = run.report.sstables.stream().filter(s -> s.path.endsWith("bb-4-bti")).findFirst()
+                                                             .orElseThrow(() -> new AssertionError("DSE's sstable not read:\n" + run.out));
+        assertThat(dse.source).isEqualTo("snapshot " + TAG);
+        assertThat(dse.error).isNull();
+        assertThat(dse.openRows).isZero();
+        // the tool counts the rows live at the real clock: all of them before the first cell expires, none after the last
+        long now = FBUtilities.nowInSeconds();
+        if (now < DseFixtures.PAXOS_DSE_6_9_26_FIRST_EXPIRY - 60)
+            assertThat(dse.rows).isEqualTo(DseFixtures.PAXOS_DSE_6_9_26_ROWS);
+        else if (now > DseFixtures.PAXOS_DSE_6_9_26_LAST_EXPIRY + 60)
+            assertThat(dse.rows).isZero();
+        else
+            assertThat(dse.rows).isBetween(0L, (long) DseFixtures.PAXOS_DSE_6_9_26_ROWS);
+        assertThat(run.report.rowsRead).isEqualTo(3 + dse.rows);
+
+        assertThat(run.partitions(cfId)).extracting(p -> p.rowKey).containsExactlyInAnyOrder(hex(intKey(9001)), hex(intKey(9002)));
+        for (int id : new int[]{ 9001, 9002 })
+        {
+            PaxosRollbackReport.Partition open = run.partition(cfId, hex(intKey(id)));
+            assertThat(open.keyspace).isEqualTo(DSE_6_9_26_KEYSPACE);
+            assertThat(open.where).isEqualTo("id = " + id);
+            assertThat(open.notes).isEmpty();
+            assertThat(only(open).consistency).isEqualTo(PaxosRollback.SERIAL);
+            assertThat(only(open).action).isEqualTo(Action.READ);
+            assertThat(open.openRows).hasSize(1);
+            PaxosRollbackReport.OpenRow row = open.openRows.get(0);
+            assertThat(row.source).isEqualTo("snapshot " + TAG);
+            assertThat(row.writtenBy).isEqualTo("DSE");
+            assertThat(row.version).isEqualTo(DseFixtures.PAXOS_DSE_6_9_26_VERSION);
+            assertThat(row.emptyProposal).isEqualTo(id == 9002);
+            assertThat(row.note).isNull();
+        }
+        assertThat(run.partitions(RF3)).isEmpty();
+    }
+
+    /**
+     * An update of the table {@code cfId} with no row, in the layout of DSE's WRITES version DSE_68 that DSE 6.8 and 6.9
+     * store in system.paxos: this software's own layout of it (identical for an empty update) with DSE's maximum timestamp
+     * after the table id, which this software cannot write ({@code PartitionUpdate.serializer} refuses DSE_68).
+     */
+    private static ByteBuffer dse68EmptyUpdate(UUID cfId, ByteBuffer rowKey, long maxTimestamp)
+    {
+        ByteBuffer own = emptyUpdate(cfId, rowKey, HCD_VERSION);
+        ByteBuffer tableId = own.duplicate();
+        tableId.limit(tableId.position() + 16);
+        ByteBuffer rest = own.duplicate();
+        rest.position(rest.position() + 16);
+        ByteBuffer dse = ByteBuffer.allocate(own.remaining() + Long.BYTES);
+        dse.put(tableId).putLong(maxTimestamp).put(rest).flip();
+        return dse;
+    }
+
+    /**
+     * The {@code most_recent_commit} of each key of DSE 6.9.26's sstable of system.paxos in {@code directory}, read at
+     * {@link #DSE_6_9_26_READ_AT}, before its cells expire.
+     */
+    private static Map<Integer, ByteBuffer> dse6926Commits(Path directory) throws IOException
+    {
+        TableMetadata dsePaxos = paxosMetadata(false);
+        Descriptor descriptor = Descriptor.fromFileWithComponent(new File(directory.resolve("bb-4-bti-Data.db")), false).left;
+        SSTableReader reader = SSTableReader.open(null, descriptor, TOCComponent.loadTOC(descriptor, false), TableMetadataRef.forOfflineTools(dsePaxos), false, true);
+        Map<Integer, ByteBuffer> commits = new LinkedHashMap<>();
+        try (PartitionIterator partitions = UnfilteredPartitionIterators.filter(reader.getScanner(), DSE_6_9_26_READ_AT))
+        {
+            while (partitions.hasNext())
+            {
+                try (RowIterator partition = partitions.next())
+                {
+                    Row row = partition.next();
+                    assertThat(partition.hasNext()).isFalse();
+                    commits.put(ByteBufferUtil.toInt(partition.partitionKey().getKey()),
+                                row.getCell(dsePaxos.getColumn(ByteBufferUtil.bytes("most_recent_commit"))).buffer());
+                }
+            }
+        }
+        finally
+        {
+            reader.selfRef().release();
+        }
+        return commits;
     }
 
     @Test
