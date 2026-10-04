@@ -480,7 +480,8 @@ public class BatchlogManager implements BatchlogManagerMBean
                      "to {} (the first table of each mutation). The batch is tried again at the next start of this node; if it " +
                      "is older than the gc_grace_seconds of its tables, it would not be replayed even if it could be decoded. " +
                      "To drop it, save it (SELECT mutations, version FROM system.batches WHERE id = {}), delete it on this node " +
-                     "(DELETE FROM system.batches WHERE id = {}) and repair the tables it writes to",
+                     "(DELETE FROM system.batches WHERE id = {}) and repair the tables it writes to (once the DSE 6 upgrade is " +
+                     "finished: repair is refused while it is in progress)",
                      id, version == null ? "stored without a messaging version" : "stored with messaging version " + version,
                      e.getMessage(), describeTables(serializedMutations), id, id,
                      cause != null && tracedUndecodableCauses.add(cause.getClass()) ? cause : null);
