@@ -479,7 +479,9 @@ public final class DsePreflight
                                 .desc("with --paxos-rollback: the snapshot the rollback restores; default the only pre-cc5-* snapshot of the node").build());
         options.addOption(Option.builder().longOpt("paxos-dir").hasArg().argName("dir")
                                 .desc("with --paxos-rollback: one more directory of system.paxos sstables to read, laid out as <...>/system/paxos-<id>; " +
-                                      "required after the restore of system, with the directories HCD 2.0's sstables were moved to (repeat for each)").build());
+                                      "required after the restore of system, with the directories HCD 2.0's sstables were moved to (repeat for each). " +
+                                      "Only the directory given is read, not its subdirectories: one that holds no system.paxos sstable, such as " +
+                                      "<quarantine> or <quarantine>/system, is a problem of the report").build());
         options.addOption(Option.builder().longOpt("not-restored")
                                 .desc("with --paxos-rollback: state that system has not been restored from the snapshot yet, when the system.paxos " +
                                       "sstables of the data directories are all in the snapshot (HCD 2.0 wrote none on this node, and dropped none or only " +

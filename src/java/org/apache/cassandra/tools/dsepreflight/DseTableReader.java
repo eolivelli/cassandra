@@ -249,6 +249,12 @@ final class DseTableReader
         return name.length() == table.length() + 33 && name.startsWith(table + '-') && TABLE_ID.matcher(name.substring(table.length() + 1)).matches();
     }
 
+    /** Whether a directory named {@code name} is the directory of some table named with its id, {@code <table>-<table id>}. */
+    static boolean isTableDirectoryName(String name)
+    {
+        return name.length() > 33 && isDirectoryOf(name, name.substring(0, name.length() - 33));
+    }
+
     /**
      * The table as the serialization headers of its sstables describe it: the key and clustering types of the first,
      * and the static and regular columns of all of them (the first type met for a name), with the partitioner the
