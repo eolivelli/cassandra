@@ -38,6 +38,8 @@ import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.distributed.Constants;
 import org.apache.cassandra.distributed.UpgradeableCluster;
+import org.apache.cassandra.distributed.api.ICluster;
+import org.apache.cassandra.distributed.api.IInstance;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
@@ -55,8 +57,11 @@ import org.apache.cassandra.schema.TableId;
  * with non-DSE peers: started with {@code -Dds.current_messaging_version=11} it sends the plain pre-4.0
  * handshake at version 11 and serializes every message in the Cassandra 3.0.14 layout, and started with
  * {@code -Dcassandra.trie_index_format_version=bb} it writes DSE's own sstable version. A cluster of such
- * nodes is therefore a faithful stand-in for a DSE cluster for everything except DSE's own handshake
- * flags, gossip JSON and schema-compatibility rules, which only the lab with real DSE covers.
+ * nodes stands in for a DSE cluster for the handshake at version 11, the 3.0-layout messages and the on-disk
+ * formats. It does not stand in for DSE's gossip: HCD 1.2 exchanges its own 4.0 application-state ordinals at
+ * version 11 without translation (DSE's differ from ordinal 15 on), and it has none of DSE's handshake flags,
+ * gossip JSON or schema-compatibility rules. Those are covered by unit tests against captured DSE bytes and by the
+ * lab with real DSE.
  * <p>
  * Tests extend this class directly, declared as {@code public class <name> extends DseDialectTestBase}: that is how
  * {@code .build/run-tests.sh} keeps them out of the plain jvm-dtest split. They build a {@link TestCase} with
@@ -433,7 +438,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
     }
 
     /** {@code nodetool compatstatus} of a node of this software, asserted successful. */
-    protected static String compatStatus(UpgradeableCluster cluster, int node)
+    protected static String compatStatus(ICluster<? extends IInstance> cluster, int node)
     {
         NodeToolResult result = cluster.get(node).nodetoolResult("compatstatus");
         result.asserts().success();

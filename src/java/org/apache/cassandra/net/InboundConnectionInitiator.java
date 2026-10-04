@@ -544,6 +544,10 @@ public class InboundConnectionInitiator
                 failHandshake(ctx);
                 return;
             }
+            // the first message may have been one only DSE sends, which identifies the peer the third message names as a
+            // DSE node, for the ordinals of gossip (DsePeers); DSE 6.8.65 sends no third message after such a first
+            // message (it reconnects at 11, see isAbandonedByDse), so in practice this only sees plain requests at 10 or 11
+            DsePeers.fromPre40Initiate(confirmOutboundPre40.from, initiate.requestMessagingVersion);
             setupMessagingPipeline(confirmOutboundPre40.from, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT, ctx.pipeline());
         }
 
@@ -655,7 +659,11 @@ public class InboundConnectionInitiator
         {
             handshakeTimeout.cancel(true);
             // record the "true" endpoint, i.e. the one the peer is identified with, as opposed to the socket it connected over
-            instance().versions.set(from, maxMessagingVersion);
+            if (DseCompat.enabled())
+                // not lowered to the dialect for a peer gossiping 12..255, unless only DSE sends its first message
+                DseDialectVersions.recordHandshakeVersion(from, maxMessagingVersion, initiate.requestMessagingVersion);
+            else
+                instance().versions.set(from, maxMessagingVersion);
 
             BufferPools.forNetworking().setRecycleWhenFreeForCurrentThread(false);
             BufferPoolAllocator allocator = GlobalBufferPoolAllocator.instance;

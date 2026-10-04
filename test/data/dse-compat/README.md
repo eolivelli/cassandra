@@ -195,6 +195,13 @@ hint. Both files hold hints of `test_ks_fixture.t` and of `system_auth.role_perm
 permissions DSE grants on the new keyspace and table); the 6.8.65 file also holds hints of DSE's
 `system_distributed.nodesync_status`.
 
+## `gossip/<version>/gossipinfo.txt`
+
+`nodetool gossipinfo` of the first 6.9.26 node (A27): the application states DSE publishes, with the
+values a peer of this software receives at messaging version 11 (`DSE_GOSSIP_STATE` JSON,
+`NET_VERSION` 1536, `RELEASE_VERSION` 4.0.0.6926, the DSE-only port states). The names map to DSE's
+`ApplicationState` ordinals as listed in collection answer A14 Q14.01; `TOKENS` is printed hidden.
+
 ## `paxos/dse-6.8.65/system-paxos.tsv`
 
 Paxos state DSE 6.8.65 left in `system.paxos`: the 118 rows tagged with DSE's messaging version 1024

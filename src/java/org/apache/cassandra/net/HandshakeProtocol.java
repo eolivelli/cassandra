@@ -279,11 +279,22 @@ class HandshakeProtocol
 
         final int useMessagingVersion;
         final int maxMessagingVersion;
+        /**
+         * DSE 6 compatibility mode: the 4 bytes of a pre-4.0 reply as the peer sent them, before a DSE version is mapped
+         * to the dialect in {@link #maxMessagingVersion}; 0 for a 4.0-style reply.
+         */
+        final int pre40PeerVersion;
 
         Accept(int useMessagingVersion, int maxMessagingVersion)
         {
+            this(useMessagingVersion, maxMessagingVersion, 0);
+        }
+
+        private Accept(int useMessagingVersion, int maxMessagingVersion, int pre40PeerVersion)
+        {
             this.useMessagingVersion = useMessagingVersion;
             this.maxMessagingVersion = maxMessagingVersion;
+            this.pre40PeerVersion = pre40PeerVersion;
         }
 
         ByteBuf encode(ByteBufAllocator allocator)
@@ -333,7 +344,7 @@ class HandshakeProtocol
             {
                 // a pre-4.0 peer answers with its version only: a 3.x/HCD 1.2 value (10, 11), or a DSE version
                 // (relative << 8, at least 256) that means "speak the 3.0.14 dialect with me" (A12 Q12.03, A19 Q19.01)
-                return new Accept(useMessagingVersion, DseCompat.dialectFor(maxMessagingVersion));
+                return new Accept(useMessagingVersion, DseCompat.dialectFor(maxMessagingVersion), maxMessagingVersion);
             }
 
             // pre-4.0 not supported, close the connection

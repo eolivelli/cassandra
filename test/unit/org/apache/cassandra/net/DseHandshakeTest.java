@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.After;
 import org.junit.AfterClass;
@@ -78,6 +79,7 @@ import static org.apache.cassandra.net.ConnectionType.SMALL_MESSAGES;
 import static org.apache.cassandra.net.MessagingService.VERSION_30;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 import static org.apache.cassandra.net.MessagingService.current_version;
+import static org.apache.cassandra.net.NoPayload.noPayload;
 import static org.apache.cassandra.net.OutboundConnectionInitiator.initiateMessaging;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -102,6 +104,7 @@ public class DseHandshakeTest
     private static final byte[] DSE_FLAGGED_STREAMING = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 3, 0, (byte) 0xFF, 8 };
 
     private InternodeCompatibilityMode modeBefore;
+    private int minClusterVersionBefore;
 
     @BeforeClass
     public static void startup()
@@ -119,12 +122,16 @@ public class DseHandshakeTest
     public void saveMode()
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        // resetting a version does not recompute the minimum when the map becomes empty: restored after each test
+        minClusterVersionBefore = MessagingService.instance().versions.minClusterVersion;
     }
 
     @After
     public void restoreMode()
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        DsePeers.reset();
+        MessagingService.instance().versions.minClusterVersion = minClusterVersionBefore;
     }
 
     private static void dse6()
@@ -477,6 +484,101 @@ public class DseHandshakeTest
         }
     }
 
+    /** A pre-4.0 handshake with our inbound side: the given first message, our answer, then the third message naming {@code peer}. */
+    private static void pre40HandshakeFrom(InetAddressAndPort endpoint, byte[] firstMessage, InetAddressAndPort peer) throws Exception
+    {
+        try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+        {
+            socket.setSoTimeout(10_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.write(firstMessage);
+            out.flush();
+            assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
+            out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, peer).encode()));
+            out.flush();
+            awaitKnown(peer);
+        }
+        MessagingService.instance().versions.reset(peer);
+    }
+
+    private static byte[] plainFirstMessage(int version)
+    {
+        return new byte[]{ (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0, 0, (byte) version, 2 };
+    }
+
+    /**
+     * The first message tells a DSE node from HCD 1.2 at the dialect, for the ordinals of gossip: DSE's flagged one and a
+     * pre-4.0 one requesting 12 (DSE once it knows our NET_VERSION) identify the peer when a third message follows on the
+     * same socket, a plain one at 11 does not. A DSE node identified once stays identified when it reconnects with a plain
+     * message at 11, which it sends once it has stored 11 for us. DSE 6.8.65 never sends that third message after a
+     * request at 12 or 255 (it closes the socket and reconnects at 11, {@link #dseNodeReconnectingAt11IsIdentifiedByGossip}):
+     * this covers a DSE version that would.
+     */
+    @Test
+    public void inboundFirstMessageIdentifiesDseNodes() throws Exception
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort flagged = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.81").getAddress());
+        InetAddressAndPort requesting12 = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.82").getAddress());
+        InetAddressAndPort hcd = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.83").getAddress());
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            pre40HandshakeFrom(endpoint, DseFixtures.handshakes(DseVersion.DSE_6_9_26).get(0).msg1, flagged);
+            pre40HandshakeFrom(endpoint, plainFirstMessage(VERSION_40), requesting12);
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), hcd);
+            assertThat(DsePeers.isDse(flagged)).isTrue();
+            assertThat(DsePeers.isDse(requesting12)).isTrue();
+            assertThat(DsePeers.isDse(hcd)).isFalse();
+
+            // the DSE node reconnects with a plain first message at 11
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), flagged);
+            assertThat(DsePeers.isDse(flagged)).isTrue();
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * What DSE 6.8.65 does in the lab: its flagged first message, our answer 11, and the socket closed without a third
+     * message; then a new socket with a plain first message at 11, which completes. The handshakes identify nothing (the
+     * second looks exactly like HCD 1.2's); the DSE version the node gossips as its NET_VERSION identifies it, and the
+     * identification survives its next reconnection at 11.
+     */
+    @Test
+    public void dseNodeReconnectingAt11IsIdentifiedByGossip() throws Exception
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort dseNode = InetAddressAndPort.getByAddress(InetAddressAndPort.getByName("127.0.0.84").getAddress());
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+            {
+                socket.setSoTimeout(10_000);
+                socket.getOutputStream().write(flaggedMsg1(DseVersion.DSE_6_8_65));
+                socket.getOutputStream().flush();
+                assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
+            }
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
+            assertThat(DsePeers.snapshot()).as("identified by the handshakes").isEmpty();
+
+            DsePeers.fromGossipedNetVersion(dseNode, String.valueOf(DseVersion.DSE_6_8_65.relativeMessagingVersion << 8));
+            assertThat(DsePeers.isDse(dseNode)).as("identified by its gossiped NET_VERSION").isTrue();
+
+            pre40HandshakeFrom(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT), dseNode);
+            assertThat(DsePeers.isDse(dseNode)).as("still identified after reconnecting at 11").isTrue();
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
     /** A plain pre-4.0 first message at 10, 11 or 12 is answered with 11; with the mode off, 12 gets no answer. */
     @Test
     public void plainFirstMessagesUpTo12AreAnsweredWithTheDialect() throws Exception
@@ -713,6 +815,8 @@ public class DseHandshakeTest
         final List<byte[]> thirdMessages = new CopyOnWriteArrayList<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final Thread thread;
+        /** Run once the first connection's first message is read, before it is answered; null for nothing. */
+        volatile Runnable beforeFirstAnswer;
 
         FakeDse(int connections) throws IOException
         {
@@ -783,6 +887,9 @@ public class DseHandshakeTest
             firstMessages.add(first.toByteArray());
 
             int answer = fixedAnswer != null ? fixedAnswer : a19Answer(flags);
+            Runnable hook = beforeFirstAnswer;
+            if (hook != null && firstMessages.size() == 1)
+                hook.run();
             answers.add(answer);
             if (answer < 0)
                 return;
@@ -853,10 +960,29 @@ public class DseHandshakeTest
             assertThat(dse.firstMessages.get(1)).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS);
             assertThat(dse.answers.get(1)).isEqualTo(DseCompat.DSE_DIALECT);
             second.success().channel.close();
+            // the DSE version in the first answer identified the peer as a DSE node, for the ordinals of gossip
+            assertThat(DsePeers.isDse(settings.to)).isTrue();
             dse.thread.join(10_000);
             byte[] address = settings.from.getAddress().getAddress();
             assertThat(dse.thirdMessages).hasSize(1);
             assertThat(dse.thirdMessages.get(0)).containsExactly(concat(new byte[]{ 0, 0, 0, 11, 4 }, address));
+        }
+    }
+
+    /**
+     * A pre-4.0 peer that answers our 4.0-style first message with 11 (HCD 1.2 at the dialect) is retried at the dialect
+     * like DSE, but is not identified as a DSE node: gossip with it keeps this software's ordinals.
+     */
+    @Test
+    public void pre40AnswerWithoutADseVersionDoesNotIdentifyADseNode() throws Exception
+    {
+        dse6();
+        try (FakeDse hcd = new FakeDse(1, DseCompat.DSE_DIALECT))
+        {
+            Result<MessagingSuccess> result = connect(hcd.endpoint(), current_version).get(20, TimeUnit.SECONDS);
+            assertThat(result.outcome).isEqualTo(Result.Outcome.RETRY);
+            assertThat(result.retry().withMessagingVersion).isEqualTo(DseCompat.DSE_DIALECT);
+            assertThat(DsePeers.isDse(hcd.endpoint())).isFalse();
         }
     }
 
@@ -914,6 +1040,230 @@ public class DseHandshakeTest
                                                                           .hasCauseInstanceOf(ClosedChannelException.class);
                 assertThat(dse.firstMessages.get(0)).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | VERSION_40 << 8 | VERSION_40 << 16 | current_version << 24, settings.from));
                 assertThat(dse.answers.get(0)).isEqualTo(VERSION_40);
+            }
+        }
+    }
+
+    // ---- the first message OutboundConnection sends, known and unknown peers ----
+
+    private static OutboundConnection outbound(InetAddressAndPort endpoint)
+    {
+        return outbound(endpoint, SMALL_MESSAGES);
+    }
+
+    private static OutboundConnection outbound(InetAddressAndPort endpoint, ConnectionType type)
+    {
+        OutboundConnectionSettings template = new OutboundConnectionSettings(endpoint).withFraming(Framing.CRC)
+                                                                                      .withDefaultReserveLimits()
+                                                                                      .withSocketFactory(factory)
+                                                                                      .withDefaults(ConnectionCategory.MESSAGING);
+        ResourceLimits.EndpointAndGlobal reserve = new ResourceLimits.EndpointAndGlobal(new ResourceLimits.Concurrent(template.applicationSendQueueReserveEndpointCapacityInBytes),
+                                                                                         template.applicationSendQueueReserveGlobalCapacityInBytes);
+        return new OutboundConnection(type, template, reserve);
+    }
+
+    /**
+     * A peer stored with a DSE 6 release is seeded at the dialect, and the first message the connection sends it is the
+     * 8-byte pre-4.0 one at 11, laid out as DSE's own first message (same magic, same length, the version where DSE puts
+     * 0xFF): DSE echoes 11 and never sees the 19-byte 4.0-style probe it would read the rest of as a third message.
+     */
+    @Test
+    public void knownDsePeerIsFirstSentThePre40MessageNeverTheProbe() throws Exception
+    {
+        dse6();
+        for (DseVersion version : DseVersion.values())
+        {
+            Handshake captured = DseFixtures.handshakes(version).get(0);
+            try (FakeDse dse = new FakeDse(1))
+            {
+                InetAddressAndPort endpoint = dse.endpoint();
+                assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, version.releaseVersion)), MessagingService.instance().versions))
+                .containsExactly(endpoint);
+                OutboundConnection outbound = outbound(endpoint);
+                try
+                {
+                    outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                    dse.thread.join(20_000);
+                    assertThat(dse.firstMessages).as(version + ": a single connection").hasSize(1);
+                    byte[] sent = dse.firstMessages.get(0);
+                    assertThat(sent).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS);
+                    assertThat(sent).as(version + ": the length of DSE's own first message").hasSameSizeAs(captured.msg1);
+                    assertThat(Arrays.copyOf(sent, 4)).as(version + ": the magic").containsExactly(Arrays.copyOf(captured.msg1, 4));
+                    assertThat(captured.msg1[6] & 0xFF).as(version + ": where DSE puts 0xFF").isEqualTo(DseCompat.DSE_VERSION_BYTE);
+                    assertThat(sent[6] & 0xFF).isEqualTo(DseCompat.DSE_DIALECT);
+                    assertThat(dse.answers).containsExactly(DseCompat.DSE_DIALECT);
+                    // our third message: version and address, laid out as the start of DSE's own (4-byte version, address size, address)
+                    byte[] address = outbound.settings().from.getAddress().getAddress();
+                    assertThat(dse.thirdMessages).hasSize(1);
+                    assertThat(dse.thirdMessages.get(0)).containsExactly(concat(new byte[]{ 0, 0, 0, 11, 4 }, address));
+                    assertThat(captured.msg3[4]).as(version + ": address size in DSE's third message").isEqualTo((byte) address.length);
+                    assertThat(outbound.successfulConnections()).isEqualTo(1);
+                    assertThat(outbound.messagingVersion()).isEqualTo(DseCompat.DSE_DIALECT);
+                }
+                finally
+                {
+                    outbound.close(false).get(30, TimeUnit.SECONDS);
+                    MessagingService.instance().versions.reset(endpoint);
+                }
+            }
+        }
+    }
+
+    /**
+     * A peer the node knows nothing of, or knows at 4.0 or later, still gets the 4.0-style probe (what lab milestone M1
+     * saw): DSE overrides the version with its own and the connection retries with the pre-4.0 first message. At the
+     * level of OutboundConnection, the answer in the dialect is also recorded by the node (a node rolled back to DSE,
+     * whose stale version was 4.0 or later), so that no later attempt corrects itself back to the probe: exactly two
+     * attempts, one connection.
+     */
+    @Test
+    public void unknownOrStalePeerIsProbedOnceThenRecordedAtTheDialect() throws Exception
+    {
+        dse6();
+        for (boolean stale : new boolean[]{ false, true })
+        {
+            try (FakeDse dse = new FakeDse(2))
+            {
+                InetAddressAndPort endpoint = dse.endpoint();
+                if (stale)
+                    MessagingService.instance().versions.set(endpoint, current_version);
+                OutboundConnection outbound = outbound(endpoint);
+                try
+                {
+                    outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                    dse.thread.join(20_000);
+                    assertThat(dse.firstMessages).as("stale " + stale).hasSize(2);
+                    assertThat(dse.firstMessages.get(0)).hasSize(19)
+                                                       .containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16 | current_version << 24,
+                                                                                                outbound.settings().from));
+                    assertThat(dse.firstMessages.get(1)).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS);
+                    assertThat(dse.answers).containsExactly(DSE_697_HANDSHAKE_VERSION, DseCompat.DSE_DIALECT);
+                    assertThat(outbound.successfulConnections()).isEqualTo(1);
+                    assertThat(outbound.connectionAttempts()).isEqualTo(2);
+                    assertThat(MessagingService.instance().versions.getRaw(endpoint)).isEqualTo(DseCompat.DSE_DIALECT);
+                }
+                finally
+                {
+                    outbound.close(false).get(30, TimeUnit.SECONDS);
+                    MessagingService.instance().versions.reset(endpoint);
+                }
+            }
+        }
+    }
+
+    /**
+     * The peer's version rises to 4.0 or later while a connection is being made in the dialect (the interrupt of the
+     * raise reaches only established connections): the connection completed in the dialect is dropped and made again
+     * with the 4.0-style handshake. Here the peer is a node rolled back to DSE after all, which answers the probe with its
+     * own version: it is then recorded at the dialect and the third connection, in the dialect, is kept. Three attempts,
+     * no loop.
+     */
+    @Test
+    public void aConnectionMadeInTheDialectAfterTheVersionRoseIsMadeAgain() throws Exception
+    {
+        dse6();
+        try (FakeDse dse = new FakeDse(3))
+        {
+            InetAddressAndPort endpoint = dse.endpoint();
+            assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, DseVersion.DSE_6_9_26.releaseVersion)),
+                                               MessagingService.instance().versions))
+            .containsExactly(endpoint);
+            // the version rises (gossip, or a 4.0-style handshake) while the first connection is being made
+            dse.beforeFirstAnswer = () -> MessagingService.instance().versions.set(endpoint, current_version);
+            OutboundConnection outbound = outbound(endpoint);
+            try
+            {
+                outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                dse.thread.join(20_000);
+                byte[] pre40 = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS };
+                assertThat(dse.firstMessages).hasSize(3);
+                assertThat(dse.firstMessages.get(0)).containsExactly(pre40);
+                // the copy corrected to the node's version: the probe carries the current version in the legacy byte
+                assertThat(dse.firstMessages.get(1)).containsExactly(expected40StyleInitiate(SMALL_CRC_FLAGS | current_version << 8 | VERSION_40 << 16 | current_version << 24,
+                                                                                             outbound.settings().from));
+                assertThat(dse.firstMessages.get(2)).containsExactly(pre40);
+                assertThat(dse.answers).containsExactly(DseCompat.DSE_DIALECT, DSE_697_HANDSHAKE_VERSION, DseCompat.DSE_DIALECT);
+                Util.spinAssertEquals(1L, outbound::successfulConnections, 10);
+                assertThat(outbound.connectionAttempts()).isEqualTo(3);
+                assertThat(outbound.messagingVersion()).isEqualTo(DseCompat.DSE_DIALECT);
+                assertThat(MessagingService.instance().versions.getRaw(endpoint)).isEqualTo(DseCompat.DSE_DIALECT);
+            }
+            finally
+            {
+                outbound.close(false).get(30, TimeUnit.SECONDS);
+                MessagingService.instance().versions.reset(endpoint);
+                DsePeers.reset();
+            }
+        }
+    }
+
+    /** A peer stored with the release of this software is not seeded: the connection makes the 4.0-style handshake, at the current version. */
+    @Test
+    public void upgradedPeerIsConnectedToWithThe40StyleHandshake() throws Exception
+    {
+        dse6();
+        InboundSockets inbound = openInbound();
+        InetAddressAndPort endpoint = bindAddress(inbound);
+        try
+        {
+            // the inbound handshakes of other tests record this node's own address, which the inbound sockets bind to
+            MessagingService.instance().versions.reset(endpoint);
+            assertThat(DseDialectVersions.seed(Stream.of(DseDialectVersionsTest.peer(endpoint, "5.0.7.0")), MessagingService.instance().versions)).isEmpty();
+            assertThat(MessagingService.instance().versions.knows(endpoint)).isFalse();
+            OutboundConnection outbound = outbound(endpoint);
+            try
+            {
+                outbound.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                Util.spinAssertEquals(1L, outbound::successfulConnections, 20);
+                assertThat(outbound.messagingVersion()).isEqualTo(current_version);
+            }
+            finally
+            {
+                outbound.close(false).get(30, TimeUnit.SECONDS);
+            }
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+            MessagingService.instance().versions.reset(endpoint);
+        }
+    }
+
+    /**
+     * Two connection types of a pool to a DSE node this node knows nothing of: the first one probes, DSE answers with
+     * its version (which identifies it) and the node records the dialect; the second one, whose copy of the versions was
+     * taken before, goes straight to the pre-4.0 first message instead of probing DSE a second time.
+     */
+    @Test
+    public void onlyOneConnectionTypeProbesADseNode() throws Exception
+    {
+        dse6();
+        try (FakeDse dse = new FakeDse(3))
+        {
+            InetAddressAndPort endpoint = dse.endpoint();
+            OutboundConnection small = outbound(endpoint);
+            OutboundConnection large = outbound(endpoint, ConnectionType.LARGE_MESSAGES);
+            try
+            {
+                small.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                Util.spinAssertEquals(1L, small::successfulConnections, 20);
+                large.enqueue(Message.out(Verb.ECHO_REQ, noPayload));
+                dse.thread.join(20_000);
+                assertThat(dse.firstMessages).hasSize(3);
+                assertThat(dse.firstMessages.get(0)).hasSize(19);
+                assertThat(dse.firstMessages.get(1)).hasSize(8);
+                byte[] third = dse.firstMessages.get(2);
+                assertThat(third).as("the large connection's first message").hasSize(8);
+                assertThat(third[6] & 0xFF).isEqualTo(DseCompat.DSE_DIALECT);
+                assertThat(dse.answers).containsExactly(DSE_697_HANDSHAKE_VERSION, DseCompat.DSE_DIALECT, DseCompat.DSE_DIALECT);
+                assertThat(large.connectionAttempts()).isEqualTo(1);
+                assertThat(DsePeers.isDse(endpoint)).isTrue();
+            }
+            finally
+            {
+                small.close(false).get(30, TimeUnit.SECONDS);
+                large.close(false).get(30, TimeUnit.SECONDS);
+                MessagingService.instance().versions.reset(endpoint);
             }
         }
     }
