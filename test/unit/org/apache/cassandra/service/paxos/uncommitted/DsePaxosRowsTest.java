@@ -282,12 +282,13 @@ public class DsePaxosRowsTest extends CQLTester
      */
     private void loadsDse6926PaxosSSTable(InternodeCompatibilityMode mode) throws Throwable
     {
-        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+        // the schema first: from stage 9 on, DSE_6 freezes the schema
         schemaChange("CREATE KEYSPACE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
         schemaChange("CREATE TABLE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + ".lwt (id int PRIMARY KEY, v int) WITH ID = " +
                      DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID + " AND gc_grace_seconds = " + DSE_6_9_26_GC_GRACE_SECONDS);
         TableMetadata metadata = Schema.instance.getTableMetadata(TableId.fromUUID(DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID));
         assertEquals(DSE_6_9_26_GC_GRACE_SECONDS, metadata.params.gcGraceSeconds);
+        DatabaseDescriptor.setInternodeCompatibilityMode(mode);
         // the expiry asserted below is the one of these modes (the test configuration leaves the default, legacy)
         assertTrue(EnumSet.of(Config.PaxosStatePurging.legacy, Config.PaxosStatePurging.gc_grace).contains(DatabaseDescriptor.paxosStatePurging()));
         UUID cfId = DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID;
