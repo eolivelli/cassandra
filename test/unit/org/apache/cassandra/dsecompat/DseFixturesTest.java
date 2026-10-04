@@ -187,6 +187,22 @@ public class DseFixturesTest
     }
 
     @Test
+    public void dse6926PaxosSSTableIsWhatTheReadmeSays() throws IOException
+    {
+        List<Path> components = DseFixtures.dse6926PaxosSSTableComponents();
+        Path dir = DseFixtures.dse6926PaxosSSTableDirectory();
+        List<String> names = components.stream().map(p -> p.getFileName().toString().substring("bb-4-bti-".length())).sorted().collect(Collectors.toList());
+        List<String> toc = Files.readAllLines(dir.resolve("bb-4-bti-TOC.txt")).stream().sorted().collect(Collectors.toList());
+        assertEquals(dir + ": TOC and files", names, toc);
+        // Digest.crc32 holds the CRC32 of Data.db in decimal
+        CRC32 crc = new CRC32();
+        crc.update(Files.readAllBytes(dir.resolve("bb-4-bti-Data.db")));
+        String digest = new String(Files.readAllBytes(dir.resolve("bb-4-bti-Digest.crc32")), StandardCharsets.US_ASCII).trim();
+        assertEquals("1808493471", digest);
+        assertEquals(Long.parseLong(digest), crc.getValue());
+    }
+
+    @Test
     public void handshakesCarryTheDseMagicAndRelativeVersion() throws IOException
     {
         byte[] baseTimestamp = "BASE_TIMESTAMP".getBytes(StandardCharsets.US_ASCII);
