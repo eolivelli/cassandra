@@ -43,6 +43,7 @@ import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -434,6 +435,29 @@ public final class DseFixtures
         return new UUID(body.getLong(), body.getLong());
     }
 
+    /**
+     * The mutation of a DSE hint, as DSE serialized it at its WRITES version (the layout of
+     * {@link org.apache.cassandra.net.MessagingService#VERSION_DSE_68}, as in its commit log; presumably the layout of the
+     * mutations DSE stores in {@code system.batches}, see {@link org.apache.cassandra.net.DseCompat#DSE_60_VERSION}):
+     * the bytes past the creation time (8 bytes) and the gc grace seconds (unsigned vint) of the hint.
+     */
+    public static ByteBuffer hintMutation(byte[] hint)
+    {
+        int start = 8 + VIntCoding.computeUnsignedVIntSize(VIntCoding.getUnsignedVInt(ByteBuffer.wrap(hint), 8));
+        return ByteBuffer.wrap(Arrays.copyOfRange(hint, start, hint.length));
+    }
+
+    /** The mutations of the hints of {@code version} for {@code test_ks_fixture.t}, as {@link #hintMutation} returns them. */
+    public static List<ByteBuffer> fixtureHintMutations(DseVersion version) throws IOException
+    {
+        List<ByteBuffer> mutations = new ArrayList<>();
+        for (byte[] hint : hintsRecords(version))
+            if (hintTableId(hint).equals(fixtureTableId(version)))
+                mutations.add(hintMutation(hint));
+        assertFalse("no hint of test_ks_fixture.t in the " + version + " fixture", mutations.isEmpty());
+        return mutations;
+    }
+
     /** The keyspace of the collection table in the commit log segments and the hints files. */
     public static final String FIXTURE_KEYSPACE = "test_ks_fixture";
 
@@ -485,8 +509,11 @@ public final class DseFixtures
     /** The messaging version DSE 6.8.65 stores in {@code proposal_version} and {@code most_recent_commit_version}. */
     public static final int PAXOS_DSE_6_8_65_VERSION = 1024;
 
-    /** A messaging version of 256 or more that is not one of DSE 6, for the tests of the refusal and of its remedy. */
-    public static final int PAXOS_UNKNOWN_DSE_VERSION = 2304;
+    /** A messaging version of 256 or more that is not one of DSE 6, for the tests of a stored version this software refuses. */
+    public static final int UNKNOWN_DSE_VERSION = 2304;
+
+    /** {@link #UNKNOWN_DSE_VERSION} in {@code system.paxos}, for the tests of the refusal and of its remedy. */
+    public static final int PAXOS_UNKNOWN_DSE_VERSION = UNKNOWN_DSE_VERSION;
 
     /** The TTL DSE wrote the rows of {@link #paxosRows()} with: the gc_grace_seconds of their tables on the lab. */
     public static final int PAXOS_DSE_TTL_SECONDS = 864000;

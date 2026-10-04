@@ -69,8 +69,8 @@ import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.service.paxos.uncommitted.PaxosRows.decodingVersion;
-import static org.apache.cassandra.service.paxos.uncommitted.PaxosRows.isUnknownDseVersion;
+import static org.apache.cassandra.net.DseCompat.isUnknownStoredDseVersion;
+import static org.apache.cassandra.net.DseCompat.storedDecodingVersion;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -121,28 +121,28 @@ public class DsePaxosRowsTest extends CQLTester
         // every messaging version of this software, and whatever else lies below DSE's range, is decoded as it is
         for (MessagingService.Version version : MessagingService.Version.values())
         {
-            assertFalse(isUnknownDseVersion(version.value));
-            assertEquals(version.value, decodingVersion(version.value));
+            assertFalse(isUnknownStoredDseVersion(version.value));
+            assertEquals(version.value, storedDecodingVersion(version.value));
         }
         for (int version : new int[]{ Integer.MIN_VALUE, -1, 0, 255 })
         {
-            assertFalse(isUnknownDseVersion(version));
-            assertEquals(version, decodingVersion(version));
+            assertFalse(isUnknownStoredDseVersion(version));
+            assertEquals(version, storedDecodingVersion(version));
         }
         // DSE 6.0 and 6.0.3 (WRITES at OSS_30), then 6.8.0 to 6.9.7 and later (WRITES at DSE_68)
-        assertEquals(MessagingService.VERSION_40, decodingVersion(256));
-        assertEquals(MessagingService.VERSION_40, decodingVersion(512));
+        assertEquals(MessagingService.VERSION_40, storedDecodingVersion(256));
+        assertEquals(MessagingService.VERSION_40, storedDecodingVersion(512));
         for (int version : new int[]{ 768, 1024, 1280, 1536 })
-            assertEquals(MessagingService.VERSION_DSE_68, decodingVersion(version));
+            assertEquals(MessagingService.VERSION_DSE_68, storedDecodingVersion(version));
         for (int version : new int[]{ 256, 512, 768, 1024, 1280, 1536 })
-            assertFalse(isUnknownDseVersion(version));
+            assertFalse(isUnknownStoredDseVersion(version));
         assertEquals(DseFixtures.PAXOS_DSE_6_8_65_VERSION, DseCompat.DSE_681_VERSION);
         for (int version : new int[]{ 257, 1025, 1792, DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, Integer.MAX_VALUE })
         {
-            assertTrue(isUnknownDseVersion(version));
+            assertTrue(isUnknownStoredDseVersion(version));
             try
             {
-                decodingVersion(version);
+                storedDecodingVersion(version);
                 fail("decoded messaging version " + version);
             }
             catch (IllegalArgumentException e)
