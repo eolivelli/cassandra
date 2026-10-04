@@ -20,6 +20,29 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 * **TDE support is a follow-up**, to be added once the TDE work on `main-5.0` is done; until then the preflight tool
   blocks a node with TDE enabled.
 
+* **A schema change run through a DSE node during the mixed phase is not prevented, and nothing reports it
+  automatically.** Upgraded nodes refuse DDL, but DSE cannot be changed: a schema statement (`CREATE`, `ALTER` or
+  `DROP` of a keyspace, table, type, index, view or function) run through a DSE node is applied by the DSE nodes and
+  changes DSE's schema version. The nodes already upgraded do not take it (their schema is frozen against DSE); a node
+  upgraded, or rolled back and upgraded again, after it starts from DSE's new schema, and the upgraded nodes then
+  exchange it among themselves (not tested). Observed for a `CREATE TABLE` with one upgraded node (A39): reads and
+  writes of the new table fail through an upgraded coordinator (`table <keyspace>.<table> does not exist`) and,
+  through DSE, at `ALL` (`ReadFailure`/`WriteFailure`). Derived, not tested: at `QUORUM` they fail whenever DSE needs
+  an upgraded replica; writes that succeed store nothing on upgraded replicas and, by the Apache Cassandra 3.0 rule
+  (not checked on DSE), leave no hint for them, so only the repair after the flag drop brings them; a batch that
+  writes the new table and other tables of the same keyspace with the same partition key fails on upgraded replicas
+  for all of them (from this software's code). The effects of `ALTER` and `DROP` are only partly known and not tested.
+  Signs to watch: a `schema push (ignored)` line in `nodetool compatstatus` on an upgraded node (it appears with the
+  first ignored push; the count covers only the time since the node's last start), the WARN `… a schema change made on
+  a DSE 6 node during the upgrade does not reach this node`, and P9 (section 3a), which compares DSE's schema version
+  with the one recorded before the first node (section 1 item 0). The only protection is the rule of section 1 item 5.
+  If it happens: upgrade no further node (the next upgrade would spread DSE's new schema to the upgraded nodes;
+  expected, not tested) and report it to the upgrade owner. Rolling back every upgraded node (section 4), then a
+  repair on DSE, is the known way back to one schema; it has not been tested after a schema change on DSE, and it must
+  finish within the smallest `gc_grace_seconds` of the tables, counted from the repair before the first node (repair
+  is refused during the mixed phase). Then start again from section 1 item 0 (new preflight reports, a new recorded
+  schema version).
+
 ## 1. Before the first node
 
 **Build requirement.** Build `dse-to-cc5-integration` at `51d504d9c7` or later. From `1c3056b3ae` on, HCD 2.0 reads
@@ -42,12 +65,14 @@ take the tool from a tarball of `51d504d9c7` or later: it only reads files.
    exits 1 on a blocking finding, 0 when the node can be upgraded (warnings included) and 2 when it could not inspect
    the node. Collect every node's JSON report into one directory and run `dsepreflight --aggregate <directory>` with
    the same build: it exits 1 unless every report is ready and the cluster runs one DSE release, one schema version
-   and one tool build, with a report for every DSE node listed in any `nodes/peers`. Do not start the upgrade while
-   any node or the aggregate reports a blocking finding; resolve each with the "What to do" line it prints (items 1 to
-   5 below are what the tool checks). Read every warning, in particular lone UPDATE/TRUNCATE grants, proxy grants
-   (applications must stop using proxy login), pending hints, and the snitch and security classes to carry. A table whose sstables lack a `TOC.txt` file is reported as a **warning only**: find out why (an
-   interrupted copy or restore) before upgrading that node. Keep each
-   node's report: its "Settings to carry" and "SAI on-disk version to pin" are the input to §2 and §3b step 3.
+   and one tool build (write that schema version down: the `schema_version` of the node reports, or the single version
+   `nodetool describecluster` shows; P9 compares against it), with a report for every DSE node listed in any
+   `nodes/peers`. Do not start the upgrade while any node or the aggregate reports a blocking finding; resolve each
+   with the "What to do" line it prints (items 1 to 5 below are what the tool checks). Read every warning, in
+   particular lone UPDATE/TRUNCATE grants, proxy grants (applications must stop using proxy login), pending hints, and
+   the snitch and security classes to carry. A table whose sstables lack a `TOC.txt` file is reported as a **warning
+   only**: find out why (an interrupted copy or restore) before upgrading that node. Keep each node's report: its
+   "Settings to carry" and "SAI on-disk version to pin" are the input to §2 and §3b step 3.
 1. **Security checks** (`SECURITY.md` §1): no `RESTRICT`, no row-level access control. Run `UNRESTRICT` for every
    restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants
    before upgrading the first node; an upgraded node refuses to start otherwise. Do not run `GRANT`, `REVOKE`,
@@ -80,7 +105,8 @@ take the tool from a tarball of `51d504d9c7` or later: it only reads files.
    before its first start on HCD 2.0.
 5. **No topology or schema changes** for the whole mixed phase: no node added, replaced, decommissioned, removed or
    moved, no repair, no `upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these; DDL run on a DSE node
-   never reaches upgraded nodes.
+   does not reach the upgraded nodes and is not prevented (section 0): make sure no application, tool or person runs
+   DDL through any node until the flag drop.
 
 ## 2. Pin the SAI on-disk version (every upgraded node, whole mixed phase)
 
@@ -165,7 +191,9 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
   (6.8) or `ca` (6.9), one `<ip>:7000  11  (pre-4.0 dialect)` line per DSE node; no `*-v*.hints` file in its hints
   directory.
 - P8. Every driver pins native protocol V4.
-- P9. The application's monitoring is green: no failed request, no wrong read, the DSE schema version unchanged.
+- P9. The application's monitoring is green: no failed request, no wrong read; the DSE schema version (`nodetool
+  describecluster` on a DSE node) is the one written down before the first node (section 1 item 0), and no upgraded
+  node shows a `schema push (ignored)` line in `nodetool compatstatus` (section 0).
 - A DSE node restarted during the mixed phase sees two schema versions; that is expected.
 
 ### 3b. The node itself

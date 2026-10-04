@@ -680,6 +680,11 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    still completes the rounds its quorum sees but proposes nothing, so it does not fence a proposal accepted by a
    minority it did not hear from, and LWTs are not linearizable against DSE. Repair is not changed to treat DSE's
    proposals as serial rounds.
+3p. (2026-10-04) **A schema change run through a DSE node during the mixed phase is a documented known limitation**
+   (owner): DSE cannot be changed, so it is not prevented; no new detection code (no stage 9 watch, no preflight
+   baseline option). The existing signals stay and the runbook names them: the `schema push (ignored)` count and WARN
+   on upgraded nodes, and P9 against the DSE schema version written down before the first node. Runbook §0, §1 item 5
+   and P9 (A39 Q39.03 showed the effects of a `CREATE TABLE` with one upgraded node).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -976,8 +981,8 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   M5 reached with caveats (canary RED only on planned stops; `--paxos-rollback` not yet used); M2 not reached
   (sections 1/1b unrun through HCD 2.0, Q40.01). New HIGH bug on stage 7: DSE's rows in `system.batches` stop the
   batchlog replay (fix in progress). Open: runbook bound of the mixed phase by `gc_grace_seconds` and a repair on DSE
-  before the first node; DDL-on-DSE detection (owner decision pending); Q40 (live LWTs on DSE's 6.9 Paxos rows by
-  2026-10-07).
+  before the first node; DDL through DSE documented as a known limitation (decision 3p); Q40 (live LWTs on DSE's 6.9
+  Paxos rows by 2026-10-07).
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,

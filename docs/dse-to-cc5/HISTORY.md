@@ -862,3 +862,8 @@ version tags) stops the batchlog replay of an upgraded node for good; a stage 7 
 (`collect/REVIEW-ROUND3.md`, A39) also asks the runbook to bound the mixed phase by the smallest `gc_grace_seconds`
 (DSE holds its hints for upgraded nodes until it is upgraded itself, and repair is refused meanwhile). Q40 asks the
 collector for the remaining facts, first a live LWT check on DSE's 6.9 Paxos rows before they expire.
+
+**Owner decision 3p (2026-10-04).** A schema change run through a DSE node during the mixed phase stays a known
+limitation: DSE cannot be changed, so nothing prevents it, and no new detection is built. The runbook lists it among
+its known limitations with its observed effects, the signals that show it (the ignored schema pushes counted on
+upgraded nodes, and the DSE schema version checked before every node) and what to do if it happens.
