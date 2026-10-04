@@ -274,16 +274,19 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
 
 ### Follow-ups, by severity
 
-1. **HIGH** — stage 7: DSE-versioned `system.batches` rows (§4): fix, test, merge forward; interim runbook check.
-2. **HIGH** — runbook §1/§5: the mixed phase, F3 repair included, must end within the smallest `gc_grace_seconds` of
-   the tables that take deletes; a full repair on DSE right before the first node; ONE reads can be stale (§2a).
+1. **DONE** — stage 7: DSE-versioned `system.batches` rows (§4): fixed (`caa5e69dc7`, `2931081c78`, umbrella
+   `c47d5594b0`); runbook §3b, §4 step 0 and §6 (the interim "do not delete" advice of §4 above is superseded by
+   runbook §6).
+2. **DONE** — runbook §1 item 6 (with the NodeSync-enabled tables to confirm, Q40.10): a full repair on DSE right
+   before the first node; the mixed phase, F3 included, within the smallest `gc_grace_seconds`; ONE reads can be stale
+   (§2a).
 3. **HIGH (lab, by 2026-10-07; rows expire from 2026-10-08 07:35 UTC on node 1)** — Q40.03: LWTs through node 3 on the
    1536 rows DSE left on it.
 4. **MEDIUM** — M2 on 6.9.26 again (Q40.01); counter over-count excluded (Q40.02) before the stage 11 gate.
-5. **DECIDED** — DDL-on-DSE (§2b), owner decision 3p (2026-10-04): items (2) and (3) declined (no new detection
-   code); item (1) done in the runbook (§0 effects and what to do, P9 against the baseline schema version, §1 item 5);
-   Q40.07 kept for a future recovery note. Also to check: §1 item 1 says upgraded nodes "do not receive" `GRANT`/
-   `REVOKE`, which are `system_auth` writes.
+5. **DECIDED** — DDL-on-DSE (§2b), owner decision 3p (2026-10-04): items (2) and (3) declined (no new detection code);
+   item (1) done in the runbook (§0 effects and what to do, P9 against the baseline schema version, §1 item 5); Q40.07
+   kept for a future recovery note. Also to check: §1 item 1 says upgraded nodes "do not receive" `GRANT`/`REVOKE`,
+   which are `system_auth` writes.
 6. **MEDIUM** — next M5 on 6.9.26 runs `dsepreflight --paxos-rollback` during the rollback hold (lab playbook step);
    the DSE-written rows of ids 0–99 expire from 2026-10-08, so a later rehearsal sees only fresh rows.
 7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools
@@ -291,9 +294,9 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
 8. **LOW** — lab: push `f499c6a` (scratch table, counter guard), then move the submodule pointer; collector reloads
    the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
 9. **LOW** — §2c: decide on stage 8's `active` (boolean `false` as DSE sends it) after Q40.08.
-10. **LOW** — after the fixture commits are pushed: `plan/stages.md` stage 10 Paxos bullet and the
-    `PaxosRows.decodingVersion` javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26` (1536 now shown by DSE's
-    own bytes). Upstream JIRA for the purge-unit mismatch above.
+10. **LOW** — the fixture commits are merged (umbrella `c47d5594b0`); still to do: `plan/stages.md` stage 10 Paxos
+    bullet and the `PaxosRows`/`DseCompat` javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26`. Upstream JIRA
+    for the purge-unit mismatch above.
 
 ### Q40
 

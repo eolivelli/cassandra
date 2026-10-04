@@ -39,19 +39,22 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   If it happens: upgrade no further node (the next upgrade would spread DSE's new schema to the upgraded nodes;
   expected, not tested) and report it to the upgrade owner. Rolling back every upgraded node (section 4), then a
   repair on DSE, is the known way back to one schema; it has not been tested after a schema change on DSE, and it must
-  finish within the smallest `gc_grace_seconds` of the tables, counted from the repair before the first node (repair
-  is refused during the mixed phase). Then start again from section 1 item 0 (new preflight reports, a new recorded
-  schema version).
+  finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted from the start of the repair
+  before the first node (section 1 item 6; repair is refused during the mixed phase). Then start again from section 1
+  item 0 (new preflight reports, a new recorded schema version).
 
 ## 1. Before the first node
 
-**Build requirement.** Build `dse-to-cc5-integration` at `51d504d9c7` or later. From `1c3056b3ae` on, HCD 2.0 reads
+**Build requirement.** Build `dse-to-cc5-integration` at `c47d5594b0` or later. From `1c3056b3ae` on, HCD 2.0 reads
 the Paxos state DSE leaves in `system.paxos` (with an older build, LWTs fail on partitions that took an LWT while any
-of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `51d504d9c7` adds
-`dsepreflight --paxos-rollback`, which a rollback needs (section 4, step 5). On a node installed from an older build,
-take the tool from a tarball of `51d504d9c7` or later: it only reads files.
+of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `51d504d9c7` adds `dsepreflight
+--paxos-rollback`, which a rollback needs (section 4, step 5); `c47d5594b0` replays the batches DSE leaves in
+`system.batches` (with an older build, one such batch stops the batchlog replay of the node for good; found reviewing
+A39, 2026-10-04). On a node installed from an older build, take the tool from a tarball of `51d504d9c7` or later: it
+only reads files.
 
-0. **Run the preflight inspection on every DSE node.** Unpack the HCD 2.0 tarball anywhere on the node (for example
+0. **Run the preflight inspection on every DSE node** (after the schema changes of item 6: `gc_grace_seconds`,
+   `nodesync`). Unpack the HCD 2.0 tarball anywhere on the node (for example
    `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack one and set `JAVA_HOME` for the
    tool only). On a running node, first run `nodetool flush system_schema && nodetool flush system_auth` (one keyspace per command: nodetool reads a
    second argument as a table). Then, as root or as the DSE
@@ -107,6 +110,24 @@ take the tool from a tarball of `51d504d9c7` or later: it only reads files.
    moved, no repair, no `upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these; DDL run on a DSE node
    does not reach the upgraded nodes and is not prevented (section 0): make sure no application, tool or person runs
    DDL through any node until the flag drop.
+6. **A full repair first, and a time limit.** Read the deadline first: `SELECT keyspace_name, table_name,
+   gc_grace_seconds, nodesync FROM system_schema.tables;` on a DSE node. Tables with `gc_grace_seconds` 0 or very
+   short need a decision (they take no deletes, or raise the value); if the plan below does not fit, raise
+   `gc_grace_seconds` on DSE before item 0 (a change after item 0 breaks the schema version P9 compares with). Tables
+   with `nodesync = {'enabled': 'true'}`: DSE's own documentation says a keyspace-wide repair skips them and a repair
+   of one of them is rejected (to confirm, Q40.10), and with the service off (item 3) nothing validates them; set
+   `ALTER TABLE <ks>.<table> WITH nodesync = {'enabled': 'false'}` on each of them before item 0. Then, right before
+   the first node, run on every node in turn `nodetool repair -full -pr`, then `nodetool repair -full -pr
+   system_distributed` (a repair without a keyspace skips it). From the start of that repair (the first node's run),
+   the whole mixed phase, the flag drop and its repair (section 5, F3, slow on a large cluster) included, must finish
+   within the smallest `gc_grace_seconds` of the tables that take deletes: repair is refused during the mixed phase,
+   and DSE keeps the hints it holds for upgraded nodes until it is upgraded itself (section 3, "Expected load"). Past
+   that limit those hints expire and a delete an upgraded node missed can come back once the other replicas purge
+   their tombstones. Plan the order and the pace of the nodes to fit. Reads at `QUORUM` after writes at `QUORUM` see
+   the last acknowledged write (except the filtered reads of section 3, "Reads during the mixed phase"); whether read
+   repair between a DSE coordinator and an upgraded replica fixes the replica has not been tested. Reads at `ONE` or
+   `LOCAL_ONE` served by an upgraded node can miss writes it took no hint for until the DSE node holding them is
+   upgraded.
 
 ## 2. Pin the SAI on-disk version (every upgraded node, whole mixed phase)
 
@@ -198,6 +219,13 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
 
 ### 3b. The node itself
 
+**Batches, before step 0.** With cqlsh connected to this node: `SELECT id, toTimestamp(id), version FROM
+system.batches;` must show no row older than about two minutes (rows of batches in flight come and go; if older ones
+stay, run `nodetool replaybatchlog` if DSE's nodetool has it, otherwise wait, and check again). Rows from other
+coordinators can still arrive until the drain; HCD 2.0 replays any it finds (section 1, build requirement; section 6
+if one cannot be decoded). Do this before step 1, so that the snapshot holds as few batches as possible (section 4
+step 0 says why any left are harmless).
+
 0. `nodetool disablebinary`, then wait 15 s (longer than `hints_flush_period`). List `<hints_dir>/*-v*.hints` and map
    the host id at the start of each name with `nodetool status`: files for DSE nodes — wait until they disappear
    (`Finished hinted handoff of file`); files for a host id not in the ring — stop; files for upgraded nodes — leave
@@ -234,7 +262,8 @@ own `aa` files next to them and kept both sets in `TOC.txt`.
    affected tables. Within about a minute the node logs `Finished hinted handoff of file <host id>-<ts>-2.hints to
    endpoint /<peer>` for each target that is up. Then expect in its `system.log`: `DSE 6 compatibility mode: [...] stored with a DSE 6 release (4.0.0.<build>);
    connecting to them with the pre-4.0 handshake at version 11`, then `Identified /<ip> as a DSE 6 node`. Check
-   `nodetool status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (DSE peers at 11).
+   `nodetool status` (all `UN`) on this node and on a DSE node, and `nodetool compatstatus` (DSE peers at 11). No
+   ERROR `Batch <id> of system.batches, … cannot be decoded` may appear (section 6).
 5. Expected on DSE nodes, once per reconnection: `WARN ... Seed gossip version is 11; will not connect with that
    version`. Not expected: `ERROR ... Unexpected error while negotiating internode protocol handshake` — report it.
 6. After a DSE node restarts, an upgraded node can show it `DN` for a few seconds after it is NORMAL; `system.log`
@@ -281,6 +310,13 @@ matching values were written to different replicas by separate partial updates, 
 
 **First drain this node's hints.** The rollback deletes HCD 2.0's hints files, which DSE cannot read; they include
 the hints converted from DSE's own files at the upgrade, so any left would be lost.
+0. Before closing the client port, with cqlsh connected to this node: `SELECT id, toTimestamp(id), version FROM
+   system.batches;` must show no row older than about two minutes (if older ones stay, `nodetool replaybatchlog` and
+   check again): the restore below replaces `system.batches` with the snapshot's, so a batch left there is lost to DSE
+   (it stays in the `system` directory moved aside), and the snapshot's own batches come back and are replayed again
+   by DSE (harmless: same writes, and batches older than `gc_grace_seconds` are skipped). A batch kept because it
+   cannot be decoded (section 6): save it and delete it first; its writes return only with a repair (a DSE-written
+   batch, version 256 or more, might be inserted back after DSE starts so that DSE replays it: not tested).
 1. `nodetool disablebinary`, then wait 15 s for the hint buffers to be flushed.
 2. Repeat every 10 s, for up to 10 minutes, until `nodetool listpendinghints` prints `This node does not have any
    pending hints` **and** no `<host id>-<ts>-<n>.hints` file (numeric version, `-2` with `HCD_1`) is left in the hints
@@ -368,13 +404,14 @@ compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log
 keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
 DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
-do if the version was pinned (section 2). Batchlog entries of the run and LWT rounds that never reached a quorum are
-lost: drain first. Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE
-reads the rest without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises,
-several data centers, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written into
-`system.paxos`). Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints
-it held for the node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back
-node: its restored `cassandra.yaml` is the backup taken before those settings, if they were set later.
+do if the version was pinned (section 2). Batchlog entries left at the stop are lost to DSE (step 0 makes sure there
+are none), and LWT rounds that never reached a quorum are lost. Restoring `system` also restores `system.paxos`,
+completely: no row HCD 2.0 wrote survives, and DSE reads the rest without error; steps 5 and 6 above prevent the two
+anomalies seen at M5 (not tested: lost promises, several data centers, an HCD 2.0 coordinator for the reads, states
+made by real traffic rather than written into `system.paxos`). Keep `metadata/dse-upgrade-in-progress` while the
+cluster is mixed. Expect DSE to deliver the hints it held for the node as soon as it runs DSE again. Re-apply NodeSync
+off and internode compression on the rolled-back node: its restored `cassandra.yaml` is the backup taken before those
+settings, if they were set later.
 
 ## 5. After the last node: the flag drop
 
@@ -392,7 +429,8 @@ node: its restored `cassandra.yaml` is the backup taken before those settings, i
   (CASSANDRA-9621) and keyspaces with one replica, so also run `nodetool repair -full -pr system_distributed` on each
   node. Mandatory: DSE held back its hints
   for upgraded nodes, and hints that DSE nodes dropped, or that
-  expired or were truncated before DSE acknowledged them, never reached them.
+  expired or were truncated before DSE acknowledged them, never reached them. It must finish within the deadline of
+  section 1 item 6.
 - F4. For every row of `SELECT role, resource FROM system_auth.role_permissions`, run
   `INSERT INTO system_auth.resource_role_permissons_index (resource, role) VALUES (...)` at QUORUM, then check that
   every pair is present.
@@ -443,3 +481,17 @@ the linearizability of LWTs against the DSE nodes`. Set `paxos_variant: v1` (or 
 and start again. A change at runtime (JMX) is refused with `changing paxos_variant to <variant> is refused while the
 DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6 …)` and counted by `nodetool compatstatus`; in `NONE`
 the same refusal applies to a v2 variant while DSE nodes are still in gossip.
+
+### `Batch <id> of system.batches, stored with messaging version <n>, cannot be decoded`
+
+HCD 2.0 replays the batches DSE left in `system.batches` (versions 768, 1024, 1280 and 1536 with DSE's 6.8 layout, 256
+and 512 with the 3.0 layout). A batch it cannot decode (an unknown version, or bytes that do not decode) is kept in
+the batchlog, never replayed and never deleted, and does not block the other batches: the node logs this ERROR for it
+once per start (`… stored without a messaging version, cannot be decoded …` for a row with no version), and every 10
+minutes a WARN `<k> batches of system.batches cannot be decoded and are kept in the batchlog, not replayed: …`. The
+batch's mutations may be missing on some replicas. To drop it, as a superuser and as the ERROR says: save it (`SELECT
+mutations, version FROM system.batches WHERE id = <id>` with cqlsh connected to that node), delete it on that node
+(`DELETE FROM system.batches WHERE id = <id>`), and repair the tables it names once the upgrade is finished (repair is
+refused during the mixed phase). A batch older than the `gc_grace_seconds` of its tables would not be replayed even if
+it could be decoded. Facts: DSE 6.9.26's version 1536 is from DSE's source (A39 Q39.08); the 6.8 value and the layout
+are inferred from `system.paxos`; no row has been captured (Q40.04).

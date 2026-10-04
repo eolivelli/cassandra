@@ -867,3 +867,18 @@ collector for the remaining facts, first a live LWT check on DSE's 6.9 Paxos row
 limitation: DSE cannot be changed, so nothing prevents it, and no new detection is built. The runbook lists it among
 its known limitations with its observed effects, the signals that show it (the ignored schema pushes counted on
 upgraded nodes, and the DSE schema version checked before every node) and what to do if it happens.
+
+## 2026-10-04 — Batchlog: HCD 2.0 replays the batches DSE left behind; runbook time limit
+
+DSE stores its messaging version next to each batch in `system.batches`, as in `system.paxos`. HCD 2.0 decoded those
+batches with that version as is: the first one threw outside the replay's error handling and stopped every later
+batchlog replay on the node (re-sending the batches ahead of it every cycle), in `DSE_6` and after the flag drop. The
+stored version is now mapped as for the Paxos rows, in every mode; a batch that still cannot be decoded is kept,
+reported at every start and every 10 minutes, and never blocks the others. Stage 7 `caa5e69dc7` and `2931081c78` (the
+error says repair waits for the end of the upgrade), with eleven unit tests and two in-JVM tests, all failing without
+the fix; merged into s8, s9 (where one in-JVM test enters the mode on a restart, `85b0a3933a`), s10 and s12b, and the
+umbrella (`c47d5594b0`), with the collector's DSE 6.9.26 Paxos sstables as fixtures of the Paxos tests and of
+`dsepreflight --paxos-rollback`. The runbook now requires that build, checks `system.batches` before the drain of a
+DSE node and before a rollback, explains the kept-batch error, and bounds the mixed phase: a full repair on DSE right
+before the first node, and everything up to the repair after the flag drop within the smallest `gc_grace_seconds` (§1
+item 6).

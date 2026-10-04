@@ -264,6 +264,15 @@ Content:
   mistake). The refusal is counted in `compatstatus`.
 * `db/DeletionTime`: assert that extended (post-2106) deletion times are never serialized at 11
   (impossible under `HCD_1`, kept as a guard).
+* `system.batches` (found reviewing A39, fixed 2026-10-04, `caa5e69dc7` and `2931081c78`): the version column is
+  mapped with `DseCompat.storedDecodingVersion` in every mode, as for `system.paxos` (DSE 6.8+ to `VERSION_DSE_68`,
+  6.0/6.0.3 to `VERSION_40`). A batch that cannot be decoded is kept, logged at ERROR once per start and listed by a
+  WARN every 10 minutes, never dropped and never blocking the cycle. Not gated: in NONE it changes only rows that used
+  to wedge the replay and rows tagged below `VERSION_40` or 256 and above; this software's own batches keep the drop
+  on IOException. Tests: `DseBatchlogReplayTest`, `DseBatchlogStateTest`, `MixedModeDseBatchlogTest`,
+  `BatchlogManagerInterceptorTest.testBatchAwaitingInterceptorThatNoLongerDecodes`. Open: DSE's source for the version
+  and layout (Q40.09) and a capture of a DSE batch row (Q40.04); DSE's view updates naming a hidden column, kept
+  rather than translated.
 
 Tests:
 * Unit: H's `MessageSerializationTest`/`MessageTest` pre-40 cases ported; golden header bytes for
@@ -979,10 +988,10 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   The deferred system-keyspace additions could not be checked (DSE had merged them in M1 from an older build).
 * **Collector's milestones on DSE 6.9.26 (A39, 2026-10-04, umbrella `51d504d9c7`):** preflight READY ×3; M3 reached;
   M5 reached with caveats (canary RED only on planned stops; `--paxos-rollback` not yet used); M2 not reached
-  (sections 1/1b unrun through HCD 2.0, Q40.01). New HIGH bug on stage 7: DSE's rows in `system.batches` stop the
-  batchlog replay (fix in progress). Open: runbook bound of the mixed phase by `gc_grace_seconds` and a repair on DSE
-  before the first node; DDL through DSE documented as a known limitation (decision 3p); Q40 (live LWTs on DSE's 6.9
-  Paxos rows by 2026-10-07).
+  (sections 1/1b unrun through HCD 2.0, Q40.01). New HIGH bug on stage 7: DSE's rows in `system.batches` stopped the
+  batchlog replay (fixed, umbrella `c47d5594b0`). Runbook bound of the mixed phase by `gc_grace_seconds` and a repair
+  on DSE before the first node: runbook §1 item 6. DDL through DSE documented as a known limitation (decision 3p); Q40
+  (live LWTs on DSE's 6.9 Paxos rows by 2026-10-07).
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,

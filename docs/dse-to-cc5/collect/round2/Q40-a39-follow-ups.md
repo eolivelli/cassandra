@@ -17,7 +17,7 @@ every file you cite from there, and every pasted output, into `collect/answers/c
 with the answer (A39 cited captures that were never copied). Answer in `collect/answers/A40-a39-follow-ups.md`. Facts
 only, no DSE code.
 
-**Order:** Q40.03, Q40.04, Q40.01, Q40.02, then Q40.05 and Q40.06 (lab), then Q40.07–Q40.09 (source).
+**Order:** Q40.03, Q40.04, Q40.01, Q40.02, then Q40.05 and Q40.06 (lab), then Q40.07–Q40.10 (source).
 
 ### Q40.03 — Live LWTs on the Paxos rows DSE left on node 3 (by 2026-10-07)
 The offline decoding of DSE 6.9's Paxos rows is verified; the live path is not. Node 3's `system.paxos` should still
@@ -68,8 +68,10 @@ hold the rows DSE wrote with version 1536 (restored by the rollback from the sna
    source file (the log pattern has `File.java:line`, no logger name), with one sample line each, split into the
    periods when node 3 ran HCD 2.0 (2026-10-04 06:22–07:36 and from 07:41) and DSE (07:36–07:41).
 2. On each node, with cqlsh connected to that node: `SELECT id, version FROM system.batches;` (a local table). On
-   node 3, also any log line with `BatchlogTasks` or `BatchlogManager`. HCD 2.0 cannot yet replay a batch DSE left
-   there (a fix is in progress); this measures the exposure.
+   node 3, also any log line with `BatchlogTasks` or `BatchlogManager`. Node 3's build (`51d504d9c7`) cannot
+   replay a batch DSE left there (fixed in `c47d5594b0`, not yet on the lab); this measures the exposure.
+   For any row found on a DSE node, also paste `SELECT id, toTimestamp(id), version, mutations FROM system.batches
+   WHERE id = <id>;` (the bytes are needed to confirm the layout; no DSE code, only the output).
 
 ### Q40.01 — M2 again, without DDL
 1. Through node 1 and through node 3: `DESCRIBE TABLE lab.scratch_m2`. It needs `id int, ck text, s int static, v text,
@@ -121,3 +123,9 @@ keep pulling?
 The `version` DSE 6.8 and 6.9 write in `system.batches` and the layout of `mutations` (the WRITES encoding of which
 messaging version; also for a batch received from a peer running another version?), with file and line; whether DSE
 replays a batch whose `version` differs from its own.
+
+### Q40.10 — Repair of tables with NodeSync enabled (source)
+In DSE 6.8 and 6.9, does `nodetool repair` (keyspace-wide, and naming one table) skip or reject a table whose
+`nodesync` option is `{'enabled': 'true'}`, also when the NodeSync service is disabled (`nodetool nodesyncservice
+disable` and `nodesync: enabled: false` in `cassandra.yaml`)? File and line, and the message DSE prints. Also: does
+DSE 6.8/6.9's nodetool have `replaybatchlog`?
