@@ -17,9 +17,14 @@
 package org.apache.cassandra.service.paxos.uncommitted;
 
 import java.io.EOFException;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -50,11 +55,14 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.PaxosRow;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.Schema;
@@ -69,8 +77,8 @@ import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.apache.cassandra.service.paxos.uncommitted.PaxosRows.decodingVersion;
-import static org.apache.cassandra.service.paxos.uncommitted.PaxosRows.isUnknownDseVersion;
+import static org.apache.cassandra.net.DseCompat.isUnknownStoredDseVersion;
+import static org.apache.cassandra.net.DseCompat.storedDecodingVersion;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -79,11 +87,19 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * The Paxos state DSE 6.8.65 left in {@code system.paxos} of a lab node ({@link DseFixtures#paxosRows()}) is read by
- * this software, in both {@code internode_compatibility_mode}s: the rows outlive the mode.
+ * The Paxos state DSE 6.8.65 left in {@code system.paxos} of a lab node ({@link DseFixtures#paxosRows()}), and the
+ * {@code system.paxos} sstable DSE 6.9.26 left on another lab cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}), are
+ * read by this software, in both {@code internode_compatibility_mode}s: the rows outlive the mode.
  */
 public class DsePaxosRowsTest extends CQLTester
 {
+    /** The keyspace of the table of DSE 6.9.26's sstable of system.paxos, beside the 6.8.65 lab's {@code lab.lwt}. */
+    private static final String DSE_6_9_26_KEYSPACE = "lab_6926";
+    /** When the DSE 6.9.26 sstable is read: 2026-10-03T12:00:00Z, after its last commit and before its first cell expires. */
+    private static final long DSE_6_9_26_READ_AT = 1791028800L;
+    /** The gc_grace_seconds of that table here: not DSE's TTL, so that the test tells which of the two expires a commit. */
+    private static final int DSE_6_9_26_GC_GRACE_SECONDS = 432000;
+
     private InternodeCompatibilityMode modeBefore;
     private Config.PaxosVariant variantBefore;
 
@@ -121,28 +137,29 @@ public class DsePaxosRowsTest extends CQLTester
         // every messaging version of this software, and whatever else lies below DSE's range, is decoded as it is
         for (MessagingService.Version version : MessagingService.Version.values())
         {
-            assertFalse(isUnknownDseVersion(version.value));
-            assertEquals(version.value, decodingVersion(version.value));
+            assertFalse(isUnknownStoredDseVersion(version.value));
+            assertEquals(version.value, storedDecodingVersion(version.value));
         }
         for (int version : new int[]{ Integer.MIN_VALUE, -1, 0, 255 })
         {
-            assertFalse(isUnknownDseVersion(version));
-            assertEquals(version, decodingVersion(version));
+            assertFalse(isUnknownStoredDseVersion(version));
+            assertEquals(version, storedDecodingVersion(version));
         }
         // DSE 6.0 and 6.0.3 (WRITES at OSS_30), then 6.8.0 to 6.9.7 and later (WRITES at DSE_68)
-        assertEquals(MessagingService.VERSION_40, decodingVersion(256));
-        assertEquals(MessagingService.VERSION_40, decodingVersion(512));
+        assertEquals(MessagingService.VERSION_40, storedDecodingVersion(256));
+        assertEquals(MessagingService.VERSION_40, storedDecodingVersion(512));
         for (int version : new int[]{ 768, 1024, 1280, 1536 })
-            assertEquals(MessagingService.VERSION_DSE_68, decodingVersion(version));
+            assertEquals(MessagingService.VERSION_DSE_68, storedDecodingVersion(version));
         for (int version : new int[]{ 256, 512, 768, 1024, 1280, 1536 })
-            assertFalse(isUnknownDseVersion(version));
+            assertFalse(isUnknownStoredDseVersion(version));
         assertEquals(DseFixtures.PAXOS_DSE_6_8_65_VERSION, DseCompat.DSE_681_VERSION);
+        assertEquals(DseFixtures.PAXOS_DSE_6_9_26_VERSION, DseCompat.DSE_697_VERSION);
         for (int version : new int[]{ 257, 1025, 1792, DseFixtures.PAXOS_UNKNOWN_DSE_VERSION, Integer.MAX_VALUE })
         {
-            assertTrue(isUnknownDseVersion(version));
+            assertTrue(isUnknownStoredDseVersion(version));
             try
             {
-                decodingVersion(version);
+                storedDecodingVersion(version);
                 fail("decoded messaging version " + version);
             }
             catch (IllegalArgumentException e)
@@ -226,7 +243,8 @@ public class DsePaxosRowsTest extends CQLTester
 
     /**
      * DSE 6.9.7 and later store 1536; their WRITES version is DSE_68 as for 6.8 (DSE's version matrix, A13 Q13.02), so the
-     * 6.8.65 bytes stand for theirs. No row DSE 6.9 wrote has been captured yet: this checks the mapping, not DSE 6.9.
+     * 6.8.65 bytes stand for theirs: this checks the mapping on the 6.8.65 rows, {@link #loadsDse6926PaxosSSTable} on rows DSE
+     * 6.9.26 wrote.
      */
     @Test
     public void loadsDse697TaggedPaxosState() throws Throwable
@@ -239,6 +257,163 @@ public class DsePaxosRowsTest extends CQLTester
     public void loadsDse60TaggedPaxosState() throws Throwable
     {
         loadsDsePaxosState(InternodeCompatibilityMode.NONE, DseCompat.DSE_60_VERSION, true);
+    }
+
+    @Test
+    public void loadsDse6926PaxosSSTableInNone() throws Throwable
+    {
+        loadsDse6926PaxosSSTable(InternodeCompatibilityMode.NONE);
+    }
+
+    @Test
+    public void loadsDse6926PaxosSSTableInDse6() throws Throwable
+    {
+        loadsDse6926PaxosSSTable(InternodeCompatibilityMode.DSE_6);
+    }
+
+    /**
+     * The {@code system.paxos} sstable DSE 6.9.26 left on a node of its lab cluster ({@link DseFixtures#dse6926PaxosSSTableDirectory()}),
+     * imported as DSE left it: every row is tagged 1536, the messaging version of DSE 6.9.7 and later, and its commit
+     * decodes with DSE's WRITES layout DSE_68, as {@link #loadsDse697TaggedPaxosState} assumes from the 6.8.65 bytes. The
+     * rows are committed: DSE nulls the proposal at commit and leaves {@code proposal_version}. The whole table is read at
+     * {@link #DSE_6_9_26_READ_AT}; then each row an hour after its commit and once DSE's TTL has passed. The table's
+     * {@code gc_grace_seconds} is set to {@link #DSE_6_9_26_GC_GRACE_SECONDS}, apart from DSE's TTL, to tell the TTL of
+     * DSE's cells from the expiry this software derives for a commit.
+     */
+    private void loadsDse6926PaxosSSTable(InternodeCompatibilityMode mode) throws Throwable
+    {
+        // the schema and the import first: from stage 9 on, DSE_6 refuses DDL and import
+        schemaChange("CREATE KEYSPACE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE IF NOT EXISTS " + DSE_6_9_26_KEYSPACE + ".lwt (id int PRIMARY KEY, v int) WITH ID = " +
+                     DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID + " AND gc_grace_seconds = " + DSE_6_9_26_GC_GRACE_SECONDS);
+        TableMetadata metadata = Schema.instance.getTableMetadata(TableId.fromUUID(DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID));
+        assertEquals(DSE_6_9_26_GC_GRACE_SECONDS, metadata.params.gcGraceSeconds);
+        // the expiry asserted below is the one of these modes (the test configuration leaves the default, legacy)
+        assertTrue(EnumSet.of(Config.PaxosStatePurging.legacy, Config.PaxosStatePurging.gc_grace).contains(DatabaseDescriptor.paxosStatePurging()));
+        UUID cfId = DseFixtures.PAXOS_DSE_6_9_26_LWT_TABLE_ID;
+        ColumnFamilyStore paxos = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.PAXOS);
+        // the cells expire in October 2026: no compaction may purge them while the test reads them at an earlier time
+        boolean autoCompactionWasDisabled = paxos.isAutoCompactionDisabled();
+        paxos.disableAutoCompaction();
+        try
+        {
+            importDse6926PaxosSSTable(paxos);
+            DatabaseDescriptor.setInternodeCompatibilityMode(mode);
+
+            List<Integer> ids = new ArrayList<>();
+            for (UntypedResultSet.Row row : QueryProcessor.executeInternalWithNowInSec("SELECT * FROM system.paxos", DSE_6_9_26_READ_AT))
+            {
+                ByteBuffer rowKey = row.getBytes("row_key");
+                int id = ByteBufferUtil.toInt(rowKey);
+                ids.add(id);
+                assertEquals(cfId, row.getUUID("cf_id"));
+                assertEquals(DseFixtures.PAXOS_DSE_6_9_26_VERSION, row.getInt("most_recent_commit_version"));
+                assertEquals(DseFixtures.PAXOS_DSE_6_9_26_VERSION, row.getInt("proposal_version"));
+                assertFalse(row.has("proposal"));
+                assertFalse(row.has("proposal_ballot"));
+                assertFalse(row.has("in_progress_read_ballot"));
+                Ballot committedAt = Ballot.fromUuid(row.getUUID("most_recent_commit_at"));
+                assertEquals(committedAt, Ballot.fromUuid(row.getUUID("in_progress_ballot")));
+                // a DSE coordinator leaves the serial consistency digit of its ballots at 0 (ballotFlagsOfTheFixture)
+                assertEquals(Ballot.Flag.NONE, committedAt.flag());
+
+                DecoratedKey key = metadata.partitioner.decorateKey(rowKey);
+                long committedAtInSec = TimeUnit.MICROSECONDS.toSeconds(committedAt.unixMicros());
+                // DSE wrote every cell at the time of the ballot, with its TTL
+                Row paxosRow = paxosRow(key, cfId, committedAtInSec + 3600);
+                int cells = 0;
+                for (Cell<?> cell : paxosRow.cells())
+                {
+                    assertEquals(committedAt.unixMicros(), cell.timestamp());
+                    assertTrue(cell.isExpiring());
+                    assertEquals(DseFixtures.PAXOS_DSE_TTL_SECONDS, cell.ttl());
+                    // DSE counts the TTL from its clock when it writes, the ballot's second or the next one
+                    long expiresAt = cell.localDeletionTime() - DseFixtures.PAXOS_DSE_TTL_SECONDS;
+                    assertTrue(cell.toString(), expiresAt == committedAtInSec || expiresAt == committedAtInSec + 1);
+                    cells++;
+                }
+                assertEquals(5, cells);
+
+                PaxosState.Snapshot state = SystemKeyspace.loadPaxosState(key, metadata, committedAtInSec + 3600);
+                assertTrue(state.committed instanceof Commit.CommittedWithTTL);
+                assertEquals(committedAt, state.committed.ballot);
+                // this software derives the expiry of a commit from the table's gc_grace_seconds, not from the cell's TTL
+                assertEquals(committedAtInSec + DSE_6_9_26_GC_GRACE_SECONDS, ((Commit.CommittedWithTTL) state.committed).localDeletionTime);
+                assertEquals(key, state.committed.update.partitionKey());
+                assertEquals(metadata.id, state.committed.update.metadata().id);
+                assertNull(state.accepted);
+                assertEquals(Collections.singletonList(dse6926CommittedValue(id)), committedValues(state.committed.update));
+
+                // what the uncommitted tracker and Paxos repair see: nothing in progress (a commit after the proposal: the
+                // tracker decodes no update here, so this checks the ballots and not the 1536 mapping)
+                PaxosKeyState keyState = PaxosRows.getCommitState(key, paxosRow, null);
+                assertNotNull(keyState);
+                assertTrue(keyState.committed);
+                assertEquals(committedAt, keyState.ballot);
+
+                // after the table's gc_grace_seconds and before DSE's TTL the commit is still returned: loadPaxosState compares
+                // the raw 100-ns timestamp of the ballot with a purge bound in microseconds, so it never purges here
+                // (upstream since CASSANDRA-19617; a fix of it makes this assertion fail, on purpose)
+                state = SystemKeyspace.loadPaxosState(key, metadata, committedAtInSec + DSE_6_9_26_GC_GRACE_SECONDS + 1);
+                assertEquals(committedAt, state.committed.ballot);
+
+                // two seconds after DSE's TTL the cells are gone, and so is the state
+                long expired = committedAtInSec + DseFixtures.PAXOS_DSE_TTL_SECONDS + 2;
+                assertTrue(QueryProcessor.executeInternalWithNowInSec("SELECT * FROM system.paxos WHERE row_key = ? AND cf_id = ?",
+                                                                      expired, rowKey, cfId).isEmpty());
+                state = SystemKeyspace.loadPaxosState(key, metadata, expired);
+                assertEquals(Ballot.none(), state.committed.ballot);
+                assertNull(state.accepted);
+            }
+            // the 100 rows of the lab's data set and the three keys of the capture
+            List<Integer> expected = new ArrayList<>();
+            for (int id = 0; id < DseFixtures.PAXOS_DSE_6_9_26_ROWS - 3; id++)
+                expected.add(id);
+            expected.addAll(Arrays.asList(9001, 9002, 9003));
+            Collections.sort(ids);
+            assertEquals(expected, ids);
+        }
+        finally
+        {
+            // the imported sstable must not outlive the test (its cells are expired after October 2026)
+            paxos.truncateBlocking();
+            if (!autoCompactionWasDisabled)
+                paxos.enableAutoCompaction();
+        }
+    }
+
+    /** Copies the DSE 6.9.26 sstable of system.paxos and imports the copy into {@code paxos}, as an operator imports sstables. */
+    private static void importDse6926PaxosSSTable(ColumnFamilyStore paxos) throws IOException
+    {
+        Path root = Files.createTempDirectory("dse-6.9.26-paxos");
+        try
+        {
+            Path directory = root.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME).resolve(SystemKeyspace.PAXOS + '-' + paxos.metadata.id.toHexString());
+            Files.createDirectories(directory);
+            for (Path component : DseFixtures.dse6926PaxosSSTableComponents())
+                Files.copy(component, directory.resolve(component.getFileName()));
+            boolean resetLevel = false, clearRepaired = false, verifySSTables = false, verifyTokens = false, invalidateCaches = false,
+                    extendedVerify = false, copyData = false, failOnMissingIndex = false, validateIndexChecksum = false;
+            List<String> failed = paxos.importNewSSTables(Collections.singleton(directory.toString()), resetLevel, clearRepaired, verifySSTables,
+                                                          verifyTokens, invalidateCaches, extendedVerify, copyData, failOnMissingIndex,
+                                                          validateIndexChecksum);
+            assertEquals(Collections.emptyList(), failed);
+            assertEquals(1, paxos.getLiveSSTables().size());
+        }
+        finally
+        {
+            FileUtils.deleteRecursive(new File(root));
+        }
+    }
+
+    /**
+     * The row the commit of a key of the DSE 6.9.26 sstable wrote, as {@code =<v>}: the lab's data set ran
+     * {@code UPDATE lab.lwt SET v = 2 WHERE id = <id> IF v = 1} on ids 0 to 99, the capture
+     * {@code INSERT … VALUES (9001, 1)}, {@code (9002, 2)} and {@code (9003, 3)} … {@code IF NOT EXISTS}.
+     */
+    private static String dse6926CommittedValue(int id)
+    {
+        return "=" + (id < 100 ? 2 : id - 9000);
     }
 
     private void loadsDsePaxosState(InternodeCompatibilityMode mode, int storedVersion, boolean withoutMaxTimestamp) throws Throwable
@@ -510,7 +685,8 @@ public class DsePaxosRowsTest extends CQLTester
     {
         List<String> values = new ArrayList<>();
         TableMetadata metadata = update.metadata();
-        boolean lwt = metadata.id.asUUID().equals(DseFixtures.PAXOS_LWT_TABLE_ID);
+        // lab.lwt of either lab (no clustering); bbtest.t, the collection table, has ck
+        boolean lwt = metadata.clusteringColumns().isEmpty();
         try (UnfilteredRowIterator partition = update.unfilteredIterator())
         {
             while (partition.hasNext())
@@ -533,9 +709,15 @@ public class DsePaxosRowsTest extends CQLTester
 
     private static Row paxosRow(DecoratedKey key, UUID cfId)
     {
+        return paxosRow(key, cfId, FBUtilities.nowInSeconds());
+    }
+
+    /** The row of system.paxos of a key, as read at {@code nowInSec}. */
+    private static Row paxosRow(DecoratedKey key, UUID cfId, long nowInSec)
+    {
         TableMetadata paxos = Schema.instance.getTableMetadata(SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.PAXOS);
         DecoratedKey paxosKey = paxos.partitioner.decorateKey(key.getKey());
-        SinglePartitionReadCommand command = SinglePartitionReadCommand.create(paxos, FBUtilities.nowInSeconds(), paxosKey,
+        SinglePartitionReadCommand command = SinglePartitionReadCommand.create(paxos, nowInSec, paxosKey,
                                                                                new BufferClustering(UUIDType.instance.decompose(cfId)));
         try (ReadExecutionController controller = command.executionController();
              UnfilteredPartitionIterator partitions = command.executeLocally(controller);
