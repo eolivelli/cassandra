@@ -52,9 +52,13 @@ public final class DseCompat
     /**
      * DSE 6.0, relative version 1. DSE 6's messaging versions are {@code relative << 8} (A19 Q19.03, A04); DSE also stores
      * its current one next to the update bytes of {@code system.paxos} ({@code proposal_version},
-     * {@code most_recent_commit_version}). Their WRITES group version (A13 Q13.02) is OSS_30 for {@link #DSE_60_VERSION}
-     * and {@link #DSE_603_VERSION}, DSE_68 from {@link #DSE_68_VERSION} on (A13 Q13.04: only DSE_68 adds the maximum
-     * timestamp of the update after the table id).
+     * {@code most_recent_commit_version}; the DSE 6.8.65 rows of {@code test/data/dse-compat/paxos}). {@code version} of
+     * {@code system.batches} holds the messaging version a batch was stored at (A03 Q03.11); that DSE stores the same
+     * values there, next to mutations serialized at its WRITES version as in {@code system.paxos}, is inferred from those
+     * Paxos rows and from collection answer A39 Q39.08 (not in this tree): no row DSE wrote in {@code system.batches} has
+     * been captured. The WRITES group version (A13 Q13.02) is OSS_30 for {@link #DSE_60_VERSION} and
+     * {@link #DSE_603_VERSION}, DSE_68 from {@link #DSE_68_VERSION} on (A13 Q13.04: only DSE_68 adds the maximum timestamp
+     * of the update after the table id).
      */
     public static final int DSE_60_VERSION = 1 << 8;
     /** DSE 6.0.3, relative version 2 (see {@link #DSE_60_VERSION}). */
@@ -70,6 +74,11 @@ public final class DseCompat
     public static final int DSE_69_VERSION = 5 << 8;
     /** DSE 6.9.7 and later, relative version 6 (see {@link #DSE_60_VERSION}). */
     public static final int DSE_697_VERSION = 6 << 8;
+
+    /** The DSE 6 messaging versions {@link #storedDecodingVersion} maps, as error messages list them. */
+    public static final String DSE_STORED_VERSIONS_TEXT = String.format("%d, %d, %d, %d, %d or %d", DSE_60_VERSION, DSE_603_VERSION,
+                                                                        DSE_68_VERSION, DSE_681_VERSION, DSE_69_VERSION,
+                                                                        DSE_697_VERSION);
 
     /** A 4-byte second handshake message of at least this value is a DSE messaging version ({@code relative << 8}). */
     public static final int DSE_HANDSHAKE_MIN = DSE_60_VERSION;
@@ -182,6 +191,61 @@ public final class DseCompat
     {
         if (!enabled())
             throw new AssertionError("pre-4.0 serialization version " + version);
+    }
+
+    /**
+     * The messaging version to decode bytes a node stored in a system table next to the messaging version they were
+     * serialized at ({@code system.paxos}, {@code system.batches}) with. A version below {@link #DSE_60_VERSION} is this
+     * software's and is returned as it is. A DSE 6 version, left in the table by DSE before the node was upgraded, is mapped
+     * to the layout DSE wrote at that version, in every {@code internode_compatibility_mode}: the rows outlive the mode. DSE
+     * serializes mutations and partition updates at the WRITES version of its messaging version (the DSE 6.8.65 rows of
+     * {@code test/data/dse-compat/paxos} carry the maximum timestamp only that version writes; for the other DSE versions
+     * this follows from DSE's version matrix, see {@link #DSE_60_VERSION}): DSE_68 from DSE 6.8 on, which is
+     * {@link MessagingService#VERSION_DSE_68} here; OSS_30 for DSE 6.0 and 6.0.3, the 3.0 layout, decoded at
+     * {@link MessagingService#VERSION_40} because this software decodes an update with the same layout at every version but
+     * {@link MessagingService#VERSION_DSE_68}, and {@link MessagingService#VERSION_40} takes no mode-dependent pre-4.0 path.
+     *
+     * @throws IllegalArgumentException for a version {@link #isUnknownStoredDseVersion}, which is never decoded as this
+     * software's own layout
+     */
+    public static int storedDecodingVersion(int storedVersion)
+    {
+        if (storedVersion < DSE_60_VERSION)
+            return storedVersion;
+
+        switch (storedVersion)
+        {
+            case DSE_60_VERSION:
+            case DSE_603_VERSION:
+                return MessagingService.VERSION_40;
+            case DSE_68_VERSION:
+            case DSE_681_VERSION:
+            case DSE_69_VERSION:
+            case DSE_697_VERSION:
+                return MessagingService.VERSION_DSE_68;
+            default:
+                throw new IllegalArgumentException("Not a DSE 6 messaging version: " + storedVersion);
+        }
+    }
+
+    /**
+     * Whether a messaging version stored in a system table next to serialized bytes is in DSE's range (256 or more) but
+     * none of DSE 6's versions: {@link #storedDecodingVersion} refuses it.
+     */
+    public static boolean isUnknownStoredDseVersion(int storedVersion)
+    {
+        switch (storedVersion)
+        {
+            case DSE_60_VERSION:
+            case DSE_603_VERSION:
+            case DSE_68_VERSION:
+            case DSE_681_VERSION:
+            case DSE_69_VERSION:
+            case DSE_697_VERSION:
+                return false;
+            default:
+                return storedVersion >= DSE_60_VERSION;
+        }
     }
 
     /** The {@code compatstatus} refusal reason of a request whose verb does not exist in the pre-4.0 dialect. */

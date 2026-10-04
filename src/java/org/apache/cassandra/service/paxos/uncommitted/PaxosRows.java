@@ -25,7 +25,6 @@ import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 
 import org.apache.cassandra.db.DecoratedKey;
@@ -150,72 +149,18 @@ public class PaxosRows
         if (cell == null)
             throw new IllegalStateException();
 
-        if (isUnknownDseVersion(storedVersion))
+        // the rows DSE 6 left in the table outlive the mode, they expire with the TTL DSE gave them from the table's
+        // gc_grace_seconds: the stored version is mapped in every mode (DseCompat.storedDecodingVersion)
+        if (DseCompat.isUnknownStoredDseVersion(storedVersion))
             throw new IllegalStateException(String.format("Cannot decode system.paxos.%s of table %s, row_key 0x%s: it was stored with messaging " +
-                                                          "version %d, which is not a DSE 6 version (%d, %d, %d, %d, %d or %d). Lightweight " +
+                                                          "version %d, which is not a DSE 6 version (%s). Lightweight " +
                                                           "transactions and Paxos repair of that partition fail until the row expires, with " +
                                                           "the TTL DSE gave it from the table's gc_grace_seconds, or a superuser deletes it " +
                                                           "from system.paxos on each replica",
                                                           cmeta.name, getTableUuid(row), ByteBufferUtil.bytesToHex(partitionKey.getKey()), storedVersion,
-                                                          DseCompat.DSE_60_VERSION, DseCompat.DSE_603_VERSION, DseCompat.DSE_68_VERSION,
-                                                          DseCompat.DSE_681_VERSION, DseCompat.DSE_69_VERSION, DseCompat.DSE_697_VERSION));
-        int version = decodingVersion(storedVersion);
+                                                          DseCompat.DSE_STORED_VERSIONS_TEXT));
+        int version = DseCompat.storedDecodingVersion(storedVersion);
         return PartitionUpdate.fromBytes(cell.buffer(), version);
-    }
-
-    /**
-     * The messaging version to decode the {@code PartitionUpdate} bytes of a {@code system.paxos} row stored under
-     * {@code storedVersion} with. A version below {@link DseCompat#DSE_60_VERSION} is this software's and is returned as it
-     * is. A DSE 6 version, left in the table by DSE before the node was upgraded, is mapped to the layout of the update DSE
-     * wrote at that version, in every {@code internode_compatibility_mode}: the rows outlive the mode, they expire with the
-     * TTL DSE gave them from the table's gc_grace_seconds. DSE serializes the update at the WRITES version of its messaging
-     * version (the DSE 6.8.65 rows of {@code test/data/dse-compat/paxos} carry the maximum timestamp only that version
-     * writes; for the other DSE versions this follows from DSE's version matrix, see {@link DseCompat#DSE_60_VERSION}):
-     * DSE_68 from DSE 6.8 on, which is {@link MessagingService#VERSION_DSE_68} here; OSS_30 for DSE 6.0 and 6.0.3, the
-     * 3.0 layout, decoded at {@link MessagingService#VERSION_40} because this software decodes an update with the same
-     * layout at every version but {@link MessagingService#VERSION_DSE_68}, and {@link MessagingService#VERSION_40} takes no
-     * mode-dependent pre-4.0 path.
-     *
-     * @throws IllegalArgumentException for a version {@link #isUnknownDseVersion}, which is never decoded as this
-     * software's own layout
-     */
-    @VisibleForTesting
-    static int decodingVersion(int storedVersion)
-    {
-        if (storedVersion < DseCompat.DSE_60_VERSION)
-            return storedVersion;
-
-        switch (storedVersion)
-        {
-            case DseCompat.DSE_60_VERSION:
-            case DseCompat.DSE_603_VERSION:
-                return MessagingService.VERSION_40;
-            case DseCompat.DSE_68_VERSION:
-            case DseCompat.DSE_681_VERSION:
-            case DseCompat.DSE_69_VERSION:
-            case DseCompat.DSE_697_VERSION:
-                return MessagingService.VERSION_DSE_68;
-            default:
-                throw new IllegalArgumentException("Not a DSE 6 messaging version: " + storedVersion);
-        }
-    }
-
-    /** Whether a version stored in {@code system.paxos} is in DSE's range (256 or more) but none of DSE 6's versions. */
-    @VisibleForTesting
-    static boolean isUnknownDseVersion(int storedVersion)
-    {
-        switch (storedVersion)
-        {
-            case DseCompat.DSE_60_VERSION:
-            case DseCompat.DSE_603_VERSION:
-            case DseCompat.DSE_68_VERSION:
-            case DseCompat.DSE_681_VERSION:
-            case DseCompat.DSE_69_VERSION:
-            case DseCompat.DSE_697_VERSION:
-                return false;
-            default:
-                return storedVersion >= DseCompat.DSE_60_VERSION;
-        }
     }
 
     private static Ballot getBallot(Row row, ColumnMetadata cmeta)
@@ -254,10 +199,10 @@ public class PaxosRows
             // lightweight transactions of the partition then fail with the error of getUpdate, which names the key, and so
             // does its Paxos repair when the ballot carries a serial consistency (Paxos repair skips it otherwise), until the
             // row expires or is deleted
-            if (isUnknownDseVersion(proposalVersion))
+            if (DseCompat.isUnknownStoredDseVersion(proposalVersion))
                 return false;
 
-            return isEmpty(proposalValue, DeserializationHelper.Flag.LOCAL, key, decodingVersion(proposalVersion));
+            return isEmpty(proposalValue, DeserializationHelper.Flag.LOCAL, key, DseCompat.storedDecodingVersion(proposalVersion));
         }
         catch (IOException e)
         {
