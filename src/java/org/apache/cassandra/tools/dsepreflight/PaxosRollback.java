@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -144,11 +145,19 @@ final class PaxosRollback
     {
         final String label;
         final File directory;
+        /** given with {@code --paxos-dir}: it must hold sstables of {@code system.paxos} */
+        final boolean given;
 
         Source(String label, File directory)
         {
+            this(label, directory, false);
+        }
+
+        Source(String label, File directory, boolean given)
+        {
             this.label = label;
             this.directory = directory;
+            this.given = given;
         }
     }
 
@@ -219,6 +228,8 @@ final class PaxosRollback
     private final Map<UUID, Table> tables = new HashMap<>();
     /** the partitions with an open row, by cf_id then row_key in hex */
     private final Map<String, PaxosRollbackReport.Partition> partitions = new TreeMap<>();
+    /** every directory read for system.paxos sstables, by real path, with the label of its source */
+    private final Map<Path, String> readDirectories = new HashMap<>();
     /** the number of nodes in each data center by the nodes files; null when they cannot tell */
     @Nullable
     private Map<String, Integer> nodesByDataCenter;
@@ -298,7 +309,13 @@ final class PaxosRollback
      * The directories of {@code system.paxos} to read: those of the data directories, their snapshot, and those given
      * with {@code --paxos-dir}. A data directory without {@code system.paxos}, or a snapshot without it, is a problem:
      * the runbook requires both to be read. Without {@code --paxos-dir}, data directories that hold only sstables of the
-     * snapshot are a problem too ({@link #restoreState}): the sstables HCD 2.0 wrote may be elsewhere.
+     * snapshot are a problem too ({@link #restoreState}): the sstables HCD 2.0 wrote may be elsewhere. A directory of
+     * {@code --paxos-dir} that holds no sstable of {@code system.paxos} is a problem of {@link #scan}. A snapshot directory
+     * of {@code system.paxos} that holds no sstable is not: DSE had no Paxos state when the snapshot was taken. A
+     * {@code --paxos-dir} is read through its normalized absolute path; one whose normalized path is not, or cannot be
+     * shown to be, the directory it names (a ".." after a symbolic link) is a problem and is not read; one that is a
+     * directory already read (the same real path) is a problem, and is read once; the comparison with the snapshot is
+     * made when no {@code --paxos-dir} is read.
      */
     private List<Source> sources(String snapshot)
     {
@@ -320,7 +337,35 @@ final class PaxosRollback
         if (sources.isEmpty())
             report.problems.add("no directory of system.paxos (system/paxos-<id>) in the data directories " + options.dataDirectories +
                                 ": nothing was read; check the data directories (--data-dir)");
-        RestoreState state = snapshotFound && options.paxosDirectories.isEmpty() ? restoreState(sources) : RestoreState.NOT_RESTORED;
+        for (Source source : sources)
+            readDirectories.putIfAbsent(realPath(source.directory), source.label);
+        List<Source> given = new ArrayList<>();
+        for (File directory : options.paxosDirectories)
+        {
+            // a --paxos-dir is read once: its open rows would otherwise be listed twice; the problem comes first, as dropping
+            // it is the first thing to do (--not-restored, which the problems below may advise, is refused with --paxos-dir)
+            String label = PAXOS_DIRECTORY_OPTION + ' ' + directory;
+            // read through its normalized absolute path: the keyspace and table of an sstable are taken from the names of its
+            // directory and of its parent, which a "." or ".." in the path given would hide; refused when that path is not the
+            // directory given (a ".." after a symbolic link)
+            Path normalized = directory.toPath().toAbsolutePath().normalize();
+            String notSame = notSameFile(directory.toPath(), normalized);
+            if (notSame != null)
+            {
+                report.problems.add(label + (notSame.isEmpty() ? " is not the directory its path names without \".\" and \"..\" (" + normalized +
+                                                                 "), as a symbolic link comes before a \"..\""
+                                                               : " cannot be compared with the directory its path names without \".\" and \"..\" (" +
+                                                                 normalized + "): " + notSame) +
+                                    ": nothing was read from it; give the directory without \".\" and \"..\"");
+                continue;
+            }
+            String earlier = readDirectories.putIfAbsent(realPath(directory), label);
+            if (earlier != null)
+                report.problems.add(label + " is the directory already read as " + earlier + ", read once: drop this " + PAXOS_DIRECTORY_OPTION);
+            else
+                given.add(new Source(label, new File(normalized), true));
+        }
+        RestoreState state = snapshotFound && given.isEmpty() ? restoreState(sources) : RestoreState.NOT_RESTORED;
         if (state == RestoreState.PARTLY_RESTORED && !options.notRestored)
             report.problems.add("the system.paxos sstables of the data directories are some of those of the snapshot " + snapshot + " (by name and size; also " +
                                 "when the data directories hold none), and the others are missing: a restore of system in progress or interrupted (the " +
@@ -336,8 +381,7 @@ final class PaxosRollback
         if (!sources.isEmpty() && !snapshotFound)
             report.problems.add("the snapshot " + snapshot + " has no directory of system.paxos (system/paxos-<id>/snapshots/" + snapshot + "): its Paxos state was " +
                                 "not read; check that the snapshot is complete before the restore");
-        for (File directory : options.paxosDirectories)
-            sources.add(new Source(PAXOS_DIRECTORY_OPTION + ' ' + directory, directory));
+        sources.addAll(given);
         return sources;
     }
 
@@ -376,10 +420,57 @@ final class PaxosRollback
         return live.size() == snapshot.size() ? RestoreState.LOOKS_RESTORED : RestoreState.PARTLY_RESTORED;
     }
 
+    /** Null when two paths name the same file; empty when they do not; why they cannot be compared otherwise. */
+    @Nullable
+    private static String notSameFile(Path one, Path other)
+    {
+        try
+        {
+            return Files.isSameFile(one, other) ? null : "";
+        }
+        catch (IOException e)
+        {
+            return e.toString();
+        }
+    }
+
+    /** The name of a file, the last element of its path; empty for the root. */
+    static String nameOf(File file)
+    {
+        Path name = file.toPath().getFileName();
+        return name == null ? "" : name.toString();
+    }
+
+    /** Whether the parent of a directory is named {@code system}; false for the root and the directories right under it. */
+    static boolean inSystemDirectory(File directory)
+    {
+        File parent = directory.parent();
+        return parent != null && SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(nameOf(parent));
+    }
+
+    /** The real path of a directory, symbolic links resolved; its normalized absolute path when it cannot be resolved. */
+    private static Path realPath(File directory)
+    {
+        try
+        {
+            return directory.toPath().toRealPath();
+        }
+        catch (IOException e)
+        {
+            return directory.toPath().toAbsolutePath().normalize();
+        }
+    }
+
     /** The table directories of a keyspace directory: of {@code table} only when it is not null; empty when there is none. */
     private static List<File> tableDirectories(File keyspaceDirectory, @Nullable String table)
     {
-        return list(keyspaceDirectory, f -> f.isDirectory() && (table == null || DseTableReader.isDirectoryOf(f.name(), table) || f.name().equals(table)));
+        return list(keyspaceDirectory, f -> f.isDirectory() && (table == null || isTableDirectory(f, table)));
+    }
+
+    /** Whether {@code directory} is named as a table directory of {@code table}: {@code <table>-<id>}, or {@code <table>} before Cassandra 2.1. */
+    static boolean isTableDirectory(File directory, String table)
+    {
+        return DseTableReader.isDirectoryOf(nameOf(directory), table) || nameOf(directory).equals(table);
     }
 
     /** The files of a directory accepted by {@code filter}, sorted by name; empty when it is not a directory or cannot be listed. */
@@ -566,8 +657,17 @@ final class PaxosRollback
 
     // ---- the scan ----
 
+    /**
+     * Reads the sstables of a directory, each on its own, and records the directory in the report with the number of
+     * sstables found in it, so that a directory that holds none is visible too. A directory given with
+     * {@code --paxos-dir} that holds no sstable of {@code system.paxos} is a problem ({@link #noPaxosSSTable}).
+     */
     private void scan(Source source)
     {
+        PaxosRollbackReport.Directory directory = new PaxosRollbackReport.Directory();
+        directory.source = source.label;
+        directory.path = source.directory.toString();
+        report.directories.add(directory);
         List<Descriptor> descriptors;
         try
         {
@@ -575,10 +675,16 @@ final class PaxosRollback
         }
         catch (RuntimeException e)
         {
-            report.problems.add("cannot list the sstables of " + source.directory + " (" + e.getMessage() + "): check them by hand with sstabledump");
+            String reason = e.getMessage() != null ? e.getMessage() : e.toString();
+            directory.error = "cannot be listed: " + reason;
+            report.problems.add("cannot list the sstables of " + source.directory + " (" + reason + "): check them by hand with sstabledump");
             return;
         }
         descriptors.sort(Comparator.comparing(d -> d.baseFile().toString()));
+        directory.sstables = descriptors.size();
+        directory.otherTableSSTables = 0;
+        directory.rows = 0L;
+        int paxosSSTables = 0;
         for (Descriptor descriptor : descriptors)
         {
             PaxosRollbackReport.SSTable sstable = new PaxosRollbackReport.SSTable();
@@ -591,8 +697,10 @@ final class PaxosRollback
                 sstable.error = "not an sstable of system.paxos: its directory names " + descriptor.ksname + '.' + descriptor.cfname +
                                 " (the directory of an sstable of system.paxos is laid out as <...>/system/paxos-<id>)";
                 report.problems.add(sstable.path + ": " + sstable.error);
+                directory.otherTableSSTables++;
                 continue;
             }
+            paxosSSTables++;
             try
             {
                 // streamed: a system.paxos sstable of a cluster with many LWTs is large; only the open rows are kept
@@ -618,6 +726,140 @@ final class PaxosRollback
                 report.problems.add("cannot read " + sstable.path + " (" + e + "): check it by hand with sstabledump (runbook section 4, step 5)");
             }
             report.rowsRead += sstable.rows;
+            directory.rows += sstable.rows;
+        }
+        if (source.given && paxosSSTables == 0)
+            report.problems.add(noPaxosSSTable(source.label, source.directory, directory.otherTableSSTables));
+    }
+
+    /**
+     * The problem of a directory given with {@code --paxos-dir} that holds no sstable of {@code system.paxos}, such as the
+     * quarantine or its {@code system} directory instead of {@code <quarantine>/system/paxos-<id>}: nothing of HCD 2.0's
+     * Paxos state was read from it. An sstable is read as one of {@code system.paxos} only from a directory laid out as
+     * {@code <...>/system/paxos-<id>} ({@link Descriptor}), by the names in the path it is read through: the normalized
+     * absolute path of the directory given, which is used here too, so that the directories named are read as they are
+     * recognised. The table directories of {@code system.paxos} named are those of its {@code system} subdirectory, and its
+     * own when it is itself named {@code system}; each is named with the sstables it holds (counted as {@link #scan} counts
+     * them) and the source it is already read as, if any; those that hold sstables (or whose sstables cannot be listed) and
+     * are not read yet are the directories to pass. They are not read: the operator names each directory read, so that
+     * the report says exactly what was read (a quarantine may hold the Paxos state of several restores, and a table
+     * directory holds snapshots and backups that are not HCD 2.0's state). A table directory in a {@code system}
+     * directory, of {@code system.paxos} without its sstables or of another table named {@code <table>-<id>}, names the
+     * same way the table directories of {@code system.paxos} next to it that hold sstables (or whose sstables cannot be
+     * listed), read or not; a table directory of {@code system.paxos} with none such next to it is empty only when the
+     * node had no Paxos state at the drain, which the problem says. A directory named as a table directory of
+     * {@code system.paxos} whose parent is not a {@code system} directory is not laid out as one, which the problem says
+     * too. Real paths are compared to tell the directories already read and the directory itself among its neighbours;
+     * when the directory is reached through a symbolic link, the problem gives its real path, the layout being read from
+     * the path given.
+     *
+     * @param label {@code --paxos-dir} and the directory as given
+     * @param directory the directory given with {@code --paxos-dir}, normalized and absolute
+     * @param others the number of sstables of other tables it holds
+     */
+    private String noPaxosSSTable(String label, File directory, int others)
+    {
+        StringBuilder problem = new StringBuilder();
+        problem.append(label).append(" holds no system.paxos sstable (")
+               .append(others == 0 ? "no *-Data.db file" : others == 1 ? "1 sstable of another table" : others + " sstables of other tables")
+               .append("): nothing was read from it. ").append(PAXOS_DIRECTORY_OPTION)
+               .append(" takes the table directory of system.paxos the restore moved HCD 2.0's sstables to, laid out as ")
+               .append("<...>/system/paxos-<id> and holding their *-Data.db files, such as <quarantine>/system/paxos-<id>");
+        File parent = directory.parent();
+        Path real = realPath(directory);
+        boolean inSystem = inSystemDirectory(directory);
+        boolean paxosTable = isTableDirectory(directory, SystemKeyspace.PAXOS);
+        Map<File, Integer> candidates = new LinkedHashMap<>();
+        if (SchemaConstants.SYSTEM_KEYSPACE_NAME.equals(nameOf(directory)))
+            tableDirectories(directory, SystemKeyspace.PAXOS).forEach(d -> candidates.put(d, sstableCount(d)));
+        tableDirectories(new File(directory, SchemaConstants.SYSTEM_KEYSPACE_NAME), SystemKeyspace.PAXOS).forEach(d -> candidates.put(d, sstableCount(d)));
+        if (!candidates.isEmpty())
+        {
+            problem.append("; it holds ");
+            appendCandidates(problem, candidates);
+            problem.append(" (the tool reads the directories given, not their subdirectories)");
+        }
+        else if (inSystem && (paxosTable || DseTableReader.isTableDirectoryName(nameOf(directory))))
+        {
+            Map<File, Integer> siblings = new LinkedHashMap<>();
+            for (File sibling : tableDirectories(parent, SystemKeyspace.PAXOS))
+            {
+                int sstables = realPath(sibling).equals(real) ? 0 : sstableCount(sibling);
+                if (sstables != 0)
+                    siblings.put(sibling, sstables);
+            }
+            if (!siblings.isEmpty())
+            {
+                problem.append(paxosTable ? "; it is laid out as one but holds none, and next to it " : "; it is the table directory of another table, and next to it ")
+                       .append(siblings.size() == 1 ? "is " : "are ");
+                appendCandidates(problem, siblings);
+            }
+            else if (paxosTable)
+            {
+                problem.append("; it is laid out as one: check that it is the directory the restore moved the sstables of system.paxos to. The ")
+                       .append("restore moves all of them there, so it is empty only when the node had none at the drain (no LWT under HCD 2.0, ")
+                       .append("and none of DSE's left): then there is no Paxos state to read, and this problem, alone in the report, needs ")
+                       .append("no other action");
+            }
+        }
+        else if (paxosTable)
+        {
+            problem.append("; it is named as one, but its parent is not a system directory: the tool reads the sstables of system.paxos ")
+                   .append("only from a directory laid out as <...>/system/paxos-<id>");
+        }
+        if (!real.equals(directory.toPath()))
+            problem.append("; it is reached through a symbolic link, and its real path is ").append(real).append(": the layout is read from the path given");
+        return problem.toString();
+    }
+
+    /**
+     * Appends the table directories of {@code system.paxos} named by {@link #noPaxosSSTable}, each with its sstables and
+     * the source it is already read as, then what to do: pass those that hold sstables (or whose sstables cannot be listed,
+     * so that the listing problem is reported) and are not read yet, or the only one when it is empty and not read yet
+     * (its problem then says when an empty table directory is right), else drop the {@code --paxos-dir} when some are
+     * already read, else, none holding an sstable, check where the restore moved HCD 2.0's sstables.
+     *
+     * @param candidates the directories, with their sstables as {@link #sstableCount} counts them
+     */
+    private void appendCandidates(StringBuilder problem, Map<File, Integer> candidates)
+    {
+        List<String> described = new ArrayList<>();
+        List<File> toPass = new ArrayList<>();
+        boolean anyRead = false;
+        for (Map.Entry<File, Integer> candidate : candidates.entrySet())
+        {
+            String readAs = readDirectories.get(realPath(candidate.getKey()));
+            anyRead |= readAs != null;
+            int sstables = candidate.getValue();
+            if (sstables != 0 && readAs == null)
+                toPass.add(candidate.getKey());
+            described.add(candidate.getKey() + " (" + (sstables < 0 ? "its sstables cannot be listed" : count(sstables, "sstable", "sstables")) +
+                          (readAs == null ? "" : (sstables < 0 ? ", already named as " : ", already read as ") + readAs) + ')');
+        }
+        if (toPass.isEmpty() && !anyRead && candidates.size() == 1)
+            toPass.addAll(candidates.keySet());
+        problem.append(candidates.size() == 1 ? "the directory " : "the directories ").append(String.join(", ", described));
+        if (toPass.size() == 1)
+            problem.append(": pass ").append(toPass.get(0)).append(" instead");
+        else if (toPass.size() > 1)
+            problem.append(": pass instead each one of ").append(toPass.stream().map(File::toString).collect(Collectors.joining(", ")))
+                   .append(" the restore moved HCD 2.0's sstables to");
+        else if (anyRead)
+            problem.append(": drop this ").append(PAXOS_DIRECTORY_OPTION);
+        else
+            problem.append(", none with an sstable: check where the restore moved HCD 2.0's sstables");
+    }
+
+    /** The sstables of a directory, as {@link #scan} lists them; -1 when they cannot be listed. */
+    private static int sstableCount(File directory)
+    {
+        try
+        {
+            return DseTableReader.sstablesIn(directory).size();
+        }
+        catch (RuntimeException e)
+        {
+            return -1;
         }
     }
 
@@ -1026,6 +1268,16 @@ final class PaxosRollback
         return true;
     }
 
+    /** What a directory of the report holds: its sstables, those of other tables, and the rows read; or why it cannot be listed. */
+    private static String describe(PaxosRollbackReport.Directory directory)
+    {
+        if (directory.error != null)
+            return directory.error;
+        String others = directory.otherTableSSTables == 0 ? ""
+                        : directory.otherTableSSTables == 1 ? ", 1 of another table" : ", " + directory.otherTableSSTables + " of other tables";
+        return count(directory.sstables, "sstable", "sstables") + others + ", " + count(directory.rows, "row", "rows");
+    }
+
     static void print(PaxosRollbackReport report, String serialCql, String localSerialCql, PrintStream out)
     {
         out.println("DSE 6 rollback: open Paxos rounds of this node (" + NodeReport.TOOL + ' ' + report.softwareVersion + ')');
@@ -1038,6 +1290,11 @@ final class PaxosRollback
         out.println("Snapshot: " + report.snapshot + "; schema read from: " + String.join(", ", report.schemas));
         if (report.notRestored)
             out.println("--not-restored: the operator states that system has not been restored yet.");
+        out.println("system.paxos directories read:");
+        for (PaxosRollbackReport.Directory directory : report.directories)
+            out.println("  " + directory.source + ": " + directory.path + " (" + describe(directory) + ')');
+        if (report.directories.isEmpty())
+            out.println("  none");
         out.println("system.paxos sstables read, each on its own (" + report.rowsRead + " rows):");
         for (PaxosRollbackReport.SSTable sstable : report.sstables)
             out.println("  " + sstable.source + ": " + sstable.path + " (" + sstable.format + (sstable.error != null ? ", unreadable: " + sstable.error

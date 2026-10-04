@@ -103,6 +103,13 @@ public final class PaxosRollbackReport
     /** the schemas read: {@code data directories}, {@code snapshot <tag>} */
     @JsonProperty("schemas")
     public List<String> schemas = new ArrayList<>();
+    /**
+     * every directory read for system.paxos sstables (data directories, snapshot, {@code --paxos-dir}), those that hold none
+     * included; a {@code --paxos-dir} already read is not repeated, and one whose normalized path is not, or cannot be shown
+     * to be, the directory it names (a ".." after a symbolic link) is not listed
+     */
+    @JsonProperty("directories")
+    public List<Directory> directories = new ArrayList<>();
     @JsonProperty("sstables")
     public List<SSTable> sstables = new ArrayList<>();
     /** the rows of {@code system.paxos} read, all sstables together */
@@ -112,8 +119,10 @@ public final class PaxosRollbackReport
     public List<Partition> partitions = new ArrayList<>();
     /**
      * the problems that make the result {@link #NEEDS_ATTENTION} besides the partitions: unreadable sstables, schemas or nodes
-     * files, a missing system.paxos in the data directories or the snapshot, a system that looks already restored or partly restored, a data
-     * center that contradicts the nodes files or that nothing names, a keyspace of {@code --serial-consistency} in no schema
+     * files, a missing system.paxos in the data directories or the snapshot, a directory of {@code --paxos-dir} that holds no sstable
+     * of system.paxos, that is already read or whose normalized path is not, or cannot be shown to be, the directory it names, a
+     * system that looks already restored or partly restored, a data center that contradicts the nodes files or that nothing names,
+     * a keyspace of {@code --serial-consistency} in no schema
      */
     @JsonProperty("problems")
     public List<String> problems = new ArrayList<>();
@@ -123,6 +132,30 @@ public final class PaxosRollbackReport
     /** the cqlsh file of the LOCAL_SERIAL reads written with {@code --cql}, next to {@link #cqlFile}; null when none was */
     @JsonProperty("cql_local_serial_file")
     public String cqlLocalSerialFile;
+
+    /** One directory of {@code system.paxos} read. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static final class Directory
+    {
+        /** {@code data directory}, {@code snapshot <tag>} or {@code --paxos-dir <dir>} */
+        @JsonProperty("source")
+        public String source;
+        @JsonProperty("path")
+        public String path;
+        /** the sstables found in it, those of another table and those that cannot be read included; null when {@link #error} is set */
+        @JsonProperty("sstables")
+        public Integer sstables;
+        /** of {@link #sstables}, those of another table than {@code system.paxos}, which are not read; null when {@link #error} is set */
+        @JsonProperty("other_table_sstables")
+        public Integer otherTableSSTables;
+        /** the rows of {@code system.paxos} read from its sstables; null when {@link #error} is set */
+        @JsonProperty("rows")
+        public Long rows;
+        /** why its sstables could not be listed; null when they were */
+        @JsonProperty("error")
+        public String error;
+    }
 
     /** One sstable of {@code system.paxos} read. */
     @JsonIgnoreProperties(ignoreUnknown = true)
