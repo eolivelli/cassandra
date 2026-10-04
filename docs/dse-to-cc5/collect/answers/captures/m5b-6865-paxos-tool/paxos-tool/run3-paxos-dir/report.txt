@@ -1,0 +1,209 @@
+DSE 6 rollback: open Paxos rounds of this node (dsepreflight 5.0.7.0-SNAPSHOT)
+Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.
+Host: dse-node-3.lab; data center: dc1 (/var/lib/cassandra/metadata/nodes/local); one data center in the nodes files
+Data directories: /var/lib/cassandra/data
+Snapshot: pre-cc5-20261003T163700Z; schema read from: data directories, snapshot pre-cc5-20261003T163700Z
+system.paxos sstables read, each on its own (453 rows):
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 137 rows, 0 open)
+  snapshot pre-cc5-20261003T163700Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z/bb-5-bti (bti bb, 137 rows, 0 open)
+  --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d: /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti (bti bb, 179 rows, 94 open)
+
+Result: READS_LISTED (94 partitions with an open round; reads listed: 94 at SERIAL, 0 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+
+Partitions with an open round, by table (what to do, then the open rows):
+  bbtest.t
+    READ at SERIAL: keyspace bbtest: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3
+    id = 1745560000: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal fcac8032-bf48-11f1-a25d-da5a07edba75 after commit fca83a70-bf48-11f1-a265-bc4ad6e1ed10
+    id = 1745560001: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal fcad6a92-bf48-11f1-6668-e303bb9177f9 after commit fca9c110-bf48-11f1-870c-27612a32807c
+    id = 1745560002: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal fcae2de2-bf48-11f1-637e-877d2138d879 after commit fcaa8460-bf48-11f1-a4e3-be44fba68119
+  lab.lwt
+    READ at SERIAL: keyspace lab: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3
+    id = 0: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 034f6a12-bf49-11f1-2768-e3881b02bee0 after commit 01e6d960-bf49-11f1-3294-d3763bb48b03
+    id = 1: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0350f0b2-bf49-11f1-5f43-5cc2fa1480ff after commit 01e92350-bf49-11f1-b11f-b2111e9463b0
+    id = 2: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0351db12-bf49-11f1-3632-68cf8f94807a after commit 01ea34c0-bf49-11f1-cbfe-79be35922a4b
+    id = 3: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03531392-bf49-11f1-b4e3-30cd176f1368 after commit 01eb6d40-bf49-11f1-385f-a9c8cc533c9e
+    id = 4: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03542502-bf49-11f1-e8bf-4fc5c3f25ecd after commit 01ec7eb0-bf49-11f1-8afc-a0caa8149ec2
+    id = 5: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03553672-bf49-11f1-e145-4763963bf5df after commit 01edb730-bf49-11f1-19c9-265a53a98b88
+    id = 6: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03566ef2-bf49-11f1-c52b-3546b856971e after commit 01eec8a0-bf49-11f1-44aa-afeecfbbd0fc
+    id = 7: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03578062-bf49-11f1-16b9-bda0a7597675 after commit 01efda10-bf49-11f1-1196-dec4f3c7e348
+    id = 8: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 035891d2-bf49-11f1-8296-dffd1c31710f after commit 01f0eb80-bf49-11f1-2566-57422fa23ab0
+    id = 9: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0359a342-bf49-11f1-914d-17c7c4bed117 after commit 01f24b10-bf49-11f1-f6ef-9e9cdf007c48
+    id = 10: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0382fd32-bf49-11f1-edf1-1a2a73560682 after commit 02164dd0-bf49-11f1-62d4-dd9a9e3d8a78
+    id = 11: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03845cc2-bf49-11f1-0608-108e79b16103 after commit 02173830-bf49-11f1-8c5e-b5f94d996fad
+    id = 12: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 035de902-bf49-11f1-b8e2-963be998f60b after commit 01f5a670-bf49-11f1-2a84-6d39b3914db6
+    id = 13: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 035f4892-bf49-11f1-c77f-0fc7e7b9164f after commit 01f6b7e0-bf49-11f1-379d-54e81d14c549
+    id = 14: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0360cf32-bf49-11f1-020d-41e468f9cfae after commit 01f7f060-bf49-11f1-8e90-42c6d6483857
+    id = 15: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03622ec2-bf49-11f1-a611-586d51c06ae6 after commit 01f901d0-bf49-11f1-03e4-4194d25582ce
+    id = 16: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03636742-bf49-11f1-88d1-436efe66d142 after commit 01fa3a50-bf49-11f1-d9fb-c451c0efad0b
+    id = 17: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03649fc2-bf49-11f1-250e-fa2f65b267b6 after commit 01fb4bc0-bf49-11f1-c0af-c28d1169bfee
+    id = 18: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0365ff52-bf49-11f1-f810-48e4e1aa1807 after commit 01fc8440-bf49-11f1-7a93-1b38f0f4a649
+    id = 19: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03675ee2-bf49-11f1-fb57-4a477e7883d5 after commit 01fd95b0-bf49-11f1-b18a-e7d4cbaa3c66
+    id = 20: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0385bc52-bf49-11f1-9ebe-5d359f3d9fe8 after commit 0218bed0-bf49-11f1-3b22-395aec28d04d
+    id = 21: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038742f2-bf49-11f1-c413-27bd0797e6f7 after commit 021a1e60-bf49-11f1-bc61-37fdea970742
+    id = 22: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0388a282-bf49-11f1-96b9-82b56619fd83 after commit 021b2fd0-bf49-11f1-65ba-e1675c670cde
+    id = 23: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 036c8f02-bf49-11f1-1c5f-3ac0338291ee after commit 020250a0-bf49-11f1-a90a-e0841388d1eb
+    id = 24: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 036dc782-bf49-11f1-5b2d-c427652171de after commit 02036210-bf49-11f1-bbd1-808a1c7b1b57
+    id = 25: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 036f0002-bf49-11f1-08e5-5b91d862e697 after commit 02047380-bf49-11f1-d214-7331802f8bd4
+    id = 26: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0370d4c2-bf49-11f1-3435-3ebd01551d45 after commit 020584f0-bf49-11f1-fd53-cbb54402852f
+    id = 27: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03720d42-bf49-11f1-c24d-a01547eed60d after commit 0206bd70-bf49-11f1-4367-8ad38a1a2091
+    id = 28: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03736cd2-bf49-11f1-3d6b-e523a1df6477 after commit 0207f5f0-bf49-11f1-35fd-564287e51f17
+    id = 29: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0374a552-bf49-11f1-7605-95ce4dffa116 after commit 02097c90-bf49-11f1-0877-c4e36a7af17f
+    id = 30: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 037604e2-bf49-11f1-7df1-12b657fcae0e after commit 020a8e00-bf49-11f1-221c-89de141cca4b
+    id = 31: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03776472-bf49-11f1-b8fa-f66a9029865e after commit 020bed90-bf49-11f1-3a7d-0b8d2cc69596
+    id = 32: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03789cf2-bf49-11f1-0987-bd60e4d38d86 after commit 020cff00-bf49-11f1-4745-54d48bcdba32
+    id = 33: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0379ae62-bf49-11f1-3337-6f19e7e1c1fc after commit 020e5e90-bf49-11f1-9662-288046d5b81a
+    id = 34: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 037b3502-bf49-11f1-4efd-b695151d66ea after commit 020f7000-bf49-11f1-5c53-c0d5a6b13ceb
+    id = 35: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 037c6d82-bf49-11f1-69e9-917d0059379c after commit 0210a880-bf49-11f1-69c5-147959911d6b
+    id = 36: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 037dcd12-bf49-11f1-d749-82d8bca53ab6 after commit 0211e100-bf49-11f1-fae1-aa4879596b42
+    id = 37: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 037f0592-bf49-11f1-23f4-dbb859f726f4 after commit 0212f270-bf49-11f1-a263-9bb2c5342812
+    id = 38: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03801702-bf49-11f1-5072-334a83876bbb after commit 021403e0-bf49-11f1-6208-a74c049a207b
+    id = 39: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03819da2-bf49-11f1-159a-6f2402bfdff3 after commit 02151550-bf49-11f1-09ec-c04fbcace128
+    id = 100: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038a0212-bf49-11f1-1b51-e55c99ee41a8 after commit 021c4140-bf49-11f1-d398-a6002d98c11b
+    id = 101: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038b3a92-bf49-11f1-0698-9ab5ea4a27f8 after commit 021d2ba0-bf49-11f1-6f30-3feaf468fa66
+    id = 102: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038c7312-bf49-11f1-3f40-6d8114ddace3 after commit 021e3d10-bf49-11f1-d1bb-c3f961aa02e3
+    id = 103: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038d8482-bf49-11f1-1470-55aefd83813b after commit 021f4e80-bf49-11f1-c686-47172686ac87
+    id = 104: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038e95f2-bf49-11f1-7375-af404091e71d after commit 02205ff0-bf49-11f1-1c72-321f6be9e37c
+    id = 105: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 038f8052-bf49-11f1-782c-f957f2b309da after commit 02225bc0-bf49-11f1-c5ec-078ac29cf1c3
+    id = 106: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 039091c2-bf49-11f1-ab81-b7bbeda72d97 after commit 02239440-bf49-11f1-2c24-58e818c29720
+    id = 107: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03917c22-bf49-11f1-b9ee-56e6758a599c after commit 0224a5b0-bf49-11f1-bca4-0fe1c0bdab36
+    id = 108: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 03928d92-bf49-11f1-9ab3-be59c9f6f9d0 after commit 0225de30-bf49-11f1-9e0d-f2c113f0688d
+    id = 109: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 039377f2-bf49-11f1-c03f-5146ee1caecf after commit 0226efa0-bf49-11f1-edc0-3f40df3ebad9
+  m5.px
+    READ at SERIAL: keyspace m5: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3
+    id = 10: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0416ffd2-bf49-11f1-35bc-74252bf76456 after commit 02ad36a0-bf49-11f1-a354-743cfee0e281
+    id = 11: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 04181142-bf49-11f1-8740-84f7ea5684ea after commit 02aee450-bf49-11f1-7fc0-9c0538010dd9
+    id = 20: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041922b2-bf49-11f1-2ef8-b43a9ac62e6c after commit 02b0b910-bf49-11f1-e02c-ae40bce3db62
+    id = 21: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041a8242-bf49-11f1-4a85-41f9d0a4576c after commit 02b218a0-bf49-11f1-1d06-1041b80f1704
+    id = 22: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041b6ca2-bf49-11f1-7d64-71cd60215bb2 after commit 02b37830-bf49-11f1-99ea-d2a46b5cd823
+    id = 100: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041c7e12-bf49-11f1-ad6d-b82a1d1d5820 after commit 02b4d7c0-bf49-11f1-2dc0-3a59a35251fa
+    id = 101: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041d6872-bf49-11f1-244f-c83700cfbd79 after commit 02b63750-bf49-11f1-0992-fe8ca8a3a546
+    id = 102: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041ea0f2-bf49-11f1-8948-772501b7c351 after commit 02b7bdf0-bf49-11f1-1d78-22d4c5ab8a90
+    id = 103: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 041fd972-bf49-11f1-8d3d-b40c6fde50f9 after commit 02b91d80-bf49-11f1-d69d-6a12a48830f8
+    id = 104: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0420eae2-bf49-11f1-35d6-65447a7360f4 after commit 02bb1950-bf49-11f1-57ea-99467bd61530
+    id = 105: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 0421fc52-bf49-11f1-83d8-3de2face8652 after commit 02bc9ff0-bf49-11f1-1956-9fad2393eb78
+    id = 106: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 04230dc2-bf49-11f1-3c01-605669c0eea7 after commit 02be4da0-bf49-11f1-e765-fd9f5c362eca
+    id = 107: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 04244642-bf49-11f1-3fc1-f8da8ad68b9c after commit 02bffb50-bf49-11f1-246e-40c45d56d8eb
+    id = 108: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 042557b2-bf49-11f1-f975-610a2479f117 after commit 02c181f0-bf49-11f1-6c6e-e4bf097ea65a
+    id = 109: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 04264212-bf49-11f1-f37a-1ff2ba0094d0 after commit 02c356b0-bf49-11f1-7d20-4b73d25f5662
+    id = 200: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eed95d2-c014-11f1-c1d7-f248d048dbb1 after commit 8e8a4020-c014-11f1-a675-7771fd0b7782
+    id = 201: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eee0b02-c014-11f1-374f-4b71c65e9cbf after commit 8e8adc60-c014-11f1-48cc-4d3ce5d624c7
+    id = 202: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eee3212-c014-11f1-ef8b-ccade1aca74f after commit 8e8b2a80-c014-11f1-1a0c-d7038368476d
+    id = 203: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eee8032-c014-11f1-b8b1-705e6a879bab after commit 8e8b9fb0-c014-11f1-c80c-a63a232d9867
+    id = 204: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eeece52-c014-11f1-fb27-bfa7de076ab8 after commit 8e8bc6c0-c014-11f1-5b83-ebe0f30e67cf
+    id = 205: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eeef562-c014-11f1-4218-247c2fd8a647 after commit 8e8c3bfa-c014-11f1-5d48-28ac9d34f0df
+    id = 206: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eef6a92-c014-11f1-61f6-d48954aa9c89 after commit 8e8c8a10-c014-11f1-1201-0e35d3d07d68
+    id = 207: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eefb8b2-c014-11f1-210d-f99c859545d0 after commit 8e8cd830-c014-11f1-935c-9fab3ef5fff6
+    id = 208: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8eefdfc2-c014-11f1-fb1f-a6a141831b26 after commit 8e8d2650-c014-11f1-dd35-54ce747b007a
+    id = 209: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef02de2-c014-11f1-9dd8-d8605ea282f6 after commit 8e8d4d6a-c014-11f1-ee31-5d37a7618d9f
+    id = 210: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef07c02-c014-11f1-f8d2-260c2ca69abc after commit 8e8d9b80-c014-11f1-406e-9734f2525cc7
+    id = 211: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef0a312-c014-11f1-7e88-ac1e3cea7944 after commit 8e8de9a0-c014-11f1-5006-d9f90be88e5d
+    id = 212: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef0f132-c014-11f1-8bc4-5b888c5b1015 after commit 8e8e37c0-c014-11f1-6ae5-f823c5ea720a
+    id = 213: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef11842-c014-11f1-70b7-3413f86cc90d after commit 8e8efb10-c014-11f1-85b4-bada90951145
+    id = 214: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef16662-c014-11f1-d540-d639b0647222 after commit 8e8f222a-c014-11f1-c1f3-e30eea964fcf
+    id = 215: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef18d72-c014-11f1-3bae-d586e1071f03 after commit 8e8f7040-c014-11f1-ef89-de39a05a336e
+    id = 216: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef1b48c-c014-11f1-7238-03d96544c8b0 after commit 8e8fbe60-c014-11f1-ac8a-d86d71c98324
+    id = 217: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef202a2-c014-11f1-ce63-c80a2711b2c1 after commit 8e900c80-c014-11f1-8800-3d770cec10de
+    id = 218: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef229b2-c014-11f1-b86c-a34793a70f9a after commit 8e905aa0-c014-11f1-644f-abd92e4b0a74
+    id = 219: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef250cc-c014-11f1-3301-3c57b8c25af0 after commit 8e90a8c0-c014-11f1-dd9d-c11564d570d3
+    id = 240: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): proposal b7476b28-c014-11f1-924e-525400f1a2a9 after commit b600ca20-c014-11f1-54d6-a15ff59bf884
+    id = 241: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): proposal b7ff871c-c014-11f1-9a25-525400f1a2a9 after commit b6524580-c014-11f1-5adb-383937a2a698
+    id = 242: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): proposal b85f73de-c014-11f1-baf1-525400f1a2a9 after commit b6a595a0-c014-11f1-c401-de6bf48d2706
+    id = 250: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef29ee2-c014-11f1-b4c7-b6e8f81d9eb8 after commit 8e90cfda-c014-11f1-b23b-dd1cc0115335
+    id = 251: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef2c5f2-c014-11f1-d4c2-a2fa0b3b19f7 after commit 8e911df0-c014-11f1-4a5c-c8b1381a1c59
+    id = 252: READ at SERIAL
+      open in --paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d, bb-9-bti, written by HCD 2.0 (version 12): empty proposal 8ef31412-c014-11f1-eeb8-1910edc7bc70 after commit 8e916c10-c014-11f1-4e5d-f5606ea954eb
+
+cqlsh input written to /tmp/paxos-reads.cql (SERIAL, through any other node) and /tmp/paxos-reads-local-serial.cql (LOCAL_SERIAL, through another node of data center dc1): run them as their headers say, before DSE starts.

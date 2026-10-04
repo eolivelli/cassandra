@@ -45,13 +45,14 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 
 ## 1. Before the first node
 
-**Build requirement.** Build `dse-to-cc5-integration` at `c47d5594b0` or later. From `1c3056b3ae` on, HCD 2.0 reads
+**Build requirement.** Build `dse-to-cc5-integration` at `59cb7a8c3e` or later. From `1c3056b3ae` on, HCD 2.0 reads
 the Paxos state DSE leaves in `system.paxos` (with an older build, LWTs fail on partitions that took an LWT while any
-of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `51d504d9c7` adds `dsepreflight
---paxos-rollback`, which a rollback needs (section 4, step 5); `c47d5594b0` replays the batches DSE leaves in
-`system.batches` (with an older build, one such batch stops the batchlog replay of the node for good; found reviewing
-A39, 2026-10-04). On a node installed from an older build, take the tool from a tarball of `51d504d9c7` or later: it
-only reads files.
+of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `c47d5594b0` replays the batches
+DSE leaves in `system.batches` (with an older build, one such batch stops the batchlog replay of the node for good,
+and the batches ahead of it are re-sent every cycle; found reviewing A39, 2026-10-04); `59cb7a8c3e` has the
+`dsepreflight --paxos-rollback` a rollback needs (section 4, step 5; from that build on it reports a `--paxos-dir`
+that holds no `system.paxos` sstable as a problem, exit 1). On a node installed from an older build, take the tool
+from a tarball of `59cb7a8c3e` or later: it only reads files.
 
 0. **Run the preflight inspection on every DSE node** (after the schema changes of item 6: `gc_grace_seconds`,
    `nodesync`). Unpack the HCD 2.0 tarball anywhere on the node (for example
@@ -337,7 +338,7 @@ a replica that missed the later commits. A serial read through another node comp
 serial read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node
 until it is drained.
 5. With HCD 2.0 stopped after a successful drain and DSE not yet started, as root or as the DSE user, run the
-   preflight tool of a tarball of `51d504d9c7` or later (section 1) in its rollback mode:
+   preflight tool of a tarball of `59cb7a8c3e` or later (section 1) in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -345,13 +346,19 @@ until it is drained.
    `/usr/share/dse`); otherwise pass `--conf-dir`, `--cassandra-yaml`, `--dse-home`, `--dse-yaml`, `--rackdc`,
    `--data-dir` or `--metadata-dir` (`--commitlog-dir`, `--hints-dir` and the `--nodetool` options are refused in this
    mode). It reads, each sstable on its own, the `system.paxos` sstables of the data directories and of the
-   `pre-cc5-<timestamp>` snapshot (`--snapshot <tag>` if there are several), and lists the partitions with an open
-   round: `proposal_ballot` set, and `most_recent_commit_at` absent or older (compared by time-UUID timestamp), empty
-   proposals included. HCD 2.0's serial reads and LWTs that did not apply leave empty proposals that are never
-   committed, so most LWT partitions the node served in the last `gc_grace_seconds` are listed; they are read too: one
-   of them may be all that keeps a future quorum from replaying a proposal a minority accepted earlier, which would
-   make a never-acknowledged write appear after a serial read reported it absent. The tool is tested on the M5 lab
-   sstables; it has not yet been run on the lab.
+   `pre-cc5-<timestamp>` snapshot (if there are several, pass `--snapshot pre-cc5-<timestamp>` with the full name of
+   the snapshot taken at this node's last upgrade, the newest, which is the one the restore below uses; there are
+   always several after an earlier rollback and re-upgrade of the node, because the restore keeps the snapshot), and
+   lists the partitions with an open round: `proposal_ballot` set, and `most_recent_commit_at` absent or older
+   (compared by time-UUID timestamp), empty proposals included. HCD 2.0's serial reads and LWTs that did not apply
+   leave empty proposals that are never committed, so most LWT partitions the node served in the last
+   `gc_grace_seconds` are listed; they are read too: one of them may be all that keeps a future quorum from replaying
+   a proposal a minority accepted earlier, which would make a never-acknowledged write appear after a serial read
+   reported it absent. Run on the lab at M5b (2026-10-04, 6.8.65) with umbrella `c47d5594b0`, before the `--paxos-dir`
+   fix, and only on the out-of-order path (after the restore, with `--paxos-dir`): 94 partitions listed, and the reads
+   of step 6 through a DSE coordinator completed the rounds a quorum had accepted. Not yet run on the lab with
+   `59cb7a8c3e`: neither the path of this step (before the restore) nor a `--paxos-dir` naming a parent directory,
+   which it now reports as a problem.
    Exit 2 is a usage error, no snapshot or several snapshots without `--snapshot`, no readable schema, or an
    inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the report, then run the tool again with
    the options it names, until only entries that need a decision are left; each run rewrites both files, so step 6
@@ -360,14 +367,24 @@ until it is drained.
      <keyspace>=SERIAL` or `--serial-consistency <keyspace>=LOCAL_SERIAL` (`*=<level>` for every keyspace not named),
      the level the application uses; never read at the other level: a serial read at the wrong level can itself replay
      an old proposal over a newer committed value;
-   * * an unknown data center: pass `--dc <name>`; a keyspace with no replica in this node's data center (or none at
+   * an unknown data center: pass `--dc <name>`; a keyspace with no replica in this node's data center (or none at
      all) although the node holds its Paxos state means the replication or the data center is wrong: check them;
-   * * `system` looks restored: if the restore below already ran (out of order), pass `--paxos-dir` once per directory
-     HCD 2.0's `system/paxos-<id>` was moved to, and make sure the snapshot is still at `<data
-     dir>/system/paxos-<id>/snapshots/pre-cc5-<timestamp>` (the tool looks for it only there); if it did not (HCD 2.0
-     wrote no `system.paxos` sstable on this node), pass `--not-restored`. `system` looks partly restored: a restore
-     in progress or interrupted (finish it and pass `--paxos-dir`), or snapshot sstables HCD 2.0 dropped as fully
-     expired without writing any (pass `--not-restored`);
+   * `system` looks restored: if the restore below already ran (out of order), pass `--paxos-dir
+     <quarantine>/system/paxos-<id>` (`<quarantine>` is the directory the restore moved a data directory's `system`
+     into; pass the table directory itself, holding HCD 2.0's `*-Data.db` files, never `<quarantine>` or
+     `<quarantine>/system`) for each data directory whose quarantined `system/paxos-<id>` holds `*-Data.db` files
+     (check with `ls`; each flush or compaction of `system.paxos` writes to one data directory, so some may hold
+     none); the tool reads only the directories given, reports one with no `system.paxos` sstable as a problem (exit
+     1) and, when it finds one, names the `paxos-<id>` directory to pass instead. Make sure the snapshot is still at
+     `<data dir>/system/paxos-<id>/snapshots/pre-cc5-<timestamp>` (the tool looks for it only there). If the restore
+     did not run (HCD 2.0 wrote no `system.paxos` sstable on this node), pass `--not-restored`. `system` looks partly
+     restored: a restore in progress or interrupted (finish it and pass `--paxos-dir`), or snapshot sstables HCD 2.0
+     dropped as fully expired without writing any (pass `--not-restored`). Check that every directory passed has its
+     own line, with its sstable count, under `system.paxos directories read:` in the report. If no quarantined
+     `system/paxos-<id>` holds a `*-Data.db` file (confirm with `ls`), pass each of them: the only problems left must
+     be one per data directory, each saying that its `<quarantine>/system/paxos-<id>` is empty and that this problem
+     needs no other action, and no other problem (the text says "alone in the report"; with several data directories
+     each empty one has its own); the node had no Paxos state at the drain, and the exit 1 is accepted;
    * a round that cannot be protected (replication factor 1, below) keeps exit 1: accept that its Paxos state is lost
      at the rollback, or do not roll back;
    * a read marked to check (`-- CHECK` in the file): the tool could not apply the replication rules (step 6); apply
@@ -389,29 +406,32 @@ until it is drained.
    its output for errors (Unavailable, timeouts, `CasWriteUnknownResult`) and run the failed reads again until every
    read has succeeded; do not start DSE before. A file starting with `-- INCOMPLETE:` (partitions left out, reads to
    check or problems; see the report) or `-- NOTE:` (nothing left out here; the other file or the report needs
-   attention) belongs to a run that exited 1: handle the report as in step 5. The replication rules the tool applies:
-   no read is needed where every quorum used on the table includes all the other replicas (a total replication factor
-   of 2 for tables written at `SERIAL`, a local one of 2 for tables written at `LOCAL_SERIAL`); a total replication
-   factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be protected: the node is the whole
-   quorum, so the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can replay over
-   newer data.
+   attention) belongs to a run that exited 1: handle the report as in step 5; after an exit 1 accepted in step 5, run
+   the files of that run. A read that returns `(0 rows)` has succeeded: partitions without a row (empty proposals) are
+   listed too. The replication rules the tool applies: no read is needed where every quorum used on the table includes
+   all the other replicas (a total replication factor of 2 for tables written at `SERIAL`, a local one of 2 for tables
+   written at `LOCAL_SERIAL`); a total replication factor of 1, or a local one of 1 for tables written at
+   `LOCAL_SERIAL`, cannot be protected: the node is the whole quorum, so the Paxos state of its upgrade is lost at the
+   rollback and an open snapshot proposal can replay over newer data.
 
-Then move HCD 2.0's `system` and `system_schema` directories aside (keep them until DSE runs) and restore them from
-the `pre-cc5-<timestamp>` snapshot, keeping the snapshot in the restored table directories (HCD 2.0 writes and
-compacts DSE's own files there); remove the files HCD 2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`,
-`*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`, `data/system/_paxos_repair_state/`,
-`metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `dse-peers-seen`, `dse-peers-seen.tmp`);
-keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`; restore DSE's configuration; remove
-`/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
-DSE. Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
-do if the version was pinned (section 2). Batchlog entries left at the stop are lost to DSE (step 0 makes sure there
-are none), and LWT rounds that never reached a quorum are lost. Restoring `system` also restores `system.paxos`,
-completely: no row HCD 2.0 wrote survives, and DSE reads the rest without error; steps 5 and 6 above prevent the two
-anomalies seen at M5 (not tested: lost promises, several data centers, an HCD 2.0 coordinator for the reads, states
-made by real traffic rather than written into `system.paxos`). Keep `metadata/dse-upgrade-in-progress` while the
-cluster is mixed. Expect DSE to deliver the hints it held for the node as soon as it runs DSE again. Re-apply NodeSync
-off and internode compression on the rolled-back node: its restored `cassandra.yaml` is the backup taken before those
-settings, if they were set later.
+Then move HCD 2.0's `system` and `system_schema` directories of each data directory aside, into a directory of their
+own per data directory, keeping their names (`<quarantine>/system` and `<quarantine>/system_schema`: the tool of step
+5 reads `system.paxos` only from a `<...>/system/paxos-<id>` layout; keep them until DSE runs), and restore them from
+the `pre-cc5-<timestamp>` snapshot taken at this node's last upgrade (the newest; the one step 5 read), keeping the
+snapshot in the restored table directories (HCD 2.0 writes and compacts DSE's own files there); remove the files HCD
+2.0 left (`commitlog/*.log.replayed`, its hints `*-2.hints`, `*-2.crc32`, `*-2-Statistics.hints`, `saved_caches/*`,
+`data/system/_paxos_repair_state/`, `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`,
+`dse-peers-seen`, `dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`;
+restore DSE's configuration; remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl
+daemon-reload && systemctl enable dse` and start DSE. Materialized views: rebuild them on that node (DSE reads view
+rows written by HCD 2.0 as dead). SAI: nothing to do if the version was pinned (section 2). Batchlog entries left at
+the stop are lost to DSE (step 0 makes sure there are none), and LWT rounds that never reached a quorum are lost.
+Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest
+without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises, several data
+centers, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written into `system.paxos`).
+Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the
+node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its
+restored `cassandra.yaml` is the backup taken before those settings, if they were set later.
 
 ## 5. After the last node: the flag drop
 

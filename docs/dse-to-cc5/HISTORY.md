@@ -887,3 +887,21 @@ item 6).
 unrelated to DSE: the Paxos state purge compares ballot timestamps in 100 ns units with a bound in microseconds
 (CASSANDRA-19617 code, 4.1.6 and later, also in `main-5.0`), so the `repaired` purge grace is a tenth of the
 configured value. A draft ASF JIRA went to the owner; it is a separate initiative, not part of this upgrade work.
+
+## 2026-10-04 — Lab M5b: a rollback with `dsepreflight --paxos-rollback`
+
+On the 6.8.65 lab, node 3 on HCD 2.0 `6c0d06ea72` (from M5) held Paxos state of its own (chained LWTs, LWTs that did
+not apply, logged batches through every coordinator, and three open rounds written into `system.paxos`) and was rolled
+back following runbook §4, with the tool and the re-upgrade from umbrella `c47d5594b0`: `system.batches` empty before
+closing the client port, hints drained, then, during the hold, the tool listed 94 partitions (91 empty proposals and
+the three open rounds) and their serial reads ran through a DSE node without error. The two rounds a quorum had
+accepted were completed, the one only node 3 held was dropped; afterwards serial reads agreed through every node, logs
+were clean and the canary saw no failure or wrong read. Node 3 was then upgraded again with `c47d5594b0` (no
+kept-batch error, M3 30/30, counts at ALL right). The run found that a `--paxos-dir` naming a parent directory was
+read as empty without a word; stage 12b `83b117465a` makes it a problem that names, when it finds one, the directory
+to pass and lists every directory read (umbrella `59cb7a8c3e`, which the runbook now requires). The runbook's step 5
+now says to pass the table directory itself and the snapshot's full name, and step 6 that a read with no row has
+succeeded. The tool ran at the lab's hold, after the restore (the out-of-order path), with `c47d5594b0`, before the
+fix; a run with `59cb7a8c3e` is still to do. Lab `aa9ed4d` (after the run) prints the tool's arguments at the rollback
+hold; `dfe3bf0` passes the quarantined table directory even when it is empty, never `--not-restored`; neither has been
+run on the lab. Capture `collect/answers/captures/m5b-6865-paxos-tool/`.

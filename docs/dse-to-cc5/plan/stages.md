@@ -415,11 +415,15 @@ Content:
   the restore and read HCD 2.0's sstables from the quarantine directory and the snapshot's from the restored copy;
   with HCD 2.0 stopped the order does not matter. Lost promises were not tested: a round lasts at most the CAS
   contention and write timeouts, and the node is down for minutes. Helper delivered: `dsepreflight --paxos-rollback`
-  (stage 12b `2a6516f5b4`, umbrella `51d504d9c7`), not yet run on the lab. Open: a lab run of the helper; whether this
-  software's in-memory Paxos cache hides a `DELETE FROM system.paxos` (runbook section 6) for a partition already
-  loaded; an HCD 2.0 coordinator for the reads; several data centers (`LOCAL_SERIAL`); M5 again on DSE 6.9.26 (stage
-  11 gate) with the 6.9 Paxos capture (Q39.08). A total replication factor of 1, or a local one of 1 for tables
-  written at `LOCAL_SERIAL`, cannot be protected: the rolled-back node is the whole quorum.
+  (stage 12b `2a6516f5b4`, fix `83b117465a`, umbrella `59cb7a8c3e`), run on the lab at M5b with umbrella `c47d5594b0`,
+  before the fix, and only on the out-of-order path (after the restore, with `--paxos-dir`; 2026-10-04: 94 partitions,
+  step 6 through a DSE coordinator completed the rounds a quorum accepted; capture `m5b-6865-paxos-tool`). Open: a lab
+  run with `59cb7a8c3e`, on the in-order path (before the restore) and with the parent-directory layouts it now
+  reports; a rollback of a node with several data directories (only one quarantined `system/paxos-<id>` usually holds
+  sstables); whether this software's in-memory Paxos cache hides a `DELETE FROM system.paxos` (runbook section 6) for
+  a partition already loaded; an HCD 2.0 coordinator for the reads; several data centers (`LOCAL_SERIAL`); M5 again on
+  DSE 6.9.26 (stage 11 gate) with the 6.9 Paxos capture (Q39.08). A total replication factor of 1, or a local one of 1
+  for tables written at `LOCAL_SERIAL`, cannot be protected: the rolled-back node is the whole quorum.
 
 Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
 in-JVM `DsePaxosStateTest` for the Paxos state.
@@ -514,8 +518,15 @@ log names and operation types.
 
 *Follow-up delivered* (`2a6516f5b4`, umbrella `51d504d9c7`, 2026-10-04): `--paxos-rollback`, the rollback mode of
 runbook section 4 steps 5–6 (open Paxos rounds of the data directories and the `pre-cc5` snapshot, decoded keys,
-replication-factor rules, SERIAL and LOCAL_SERIAL cqlsh files). Tests: PaxosRollbackTest 19 (one on the M5 lab
-sstables). Pending: a lab run; a `system.paxos` sstable written by DSE (Q39.08).
+replication-factor rules, SERIAL and LOCAL_SERIAL cqlsh files). Tests: PaxosRollbackTest 19 at delivery (one on the M5
+lab sstables), 20 since `c47d5594b0` (a DSE 6.9.26 `system.paxos` fixture), 22 since `83b117465a`. Run on the lab at
+M5b (2026-10-04) with umbrella `c47d5594b0`, before the fix below, and only on the out-of-order path (after the
+restore); pending: a lab run with `59cb7a8c3e` (the in-order path, the parent-directory layouts, several data
+directories). Fix `83b117465a` (umbrella `59cb7a8c3e`): a `--paxos-dir` with no `system.paxos` sstable is a problem
+(exit 1) naming, when it finds one, the directory to pass, and every directory read is listed in the report. Pending
+tool text: the problem of an empty quarantined `paxos-<id>` says "this problem, alone in the report, needs no other
+action", but with several data directories each empty one passed has its own (runbook section 4 step 5 accepts one per
+data directory); it should say "with no problem other than this one for each data directory passed".
 
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 
@@ -998,6 +1009,19 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   batchlog replay (fixed, umbrella `c47d5594b0`). Runbook bound of the mixed phase by `gc_grace_seconds` and a repair
   on DSE before the first node: runbook §1 item 6. DDL through DSE documented as a known limitation (decision 3p); Q40
   (live LWTs on DSE's 6.9 Paxos rows by 2026-10-07).
+* **Lab M5b on DSE 6.8.65 (2026-10-04, node 3 on HCD 2.0 `6c0d06ea72`, tool and re-upgrade from umbrella `c47d5594b0`,
+  lab `6d9b552` with the rollback hold of `c4d7311`; `aa9ed4d` after the run):** node 3 held Paxos state of its own
+  (chained LWTs, LWTs that did not apply, logged batches through every coordinator, three open rounds written into
+  `system.paxos`) and was rolled back following runbook §4, with `dsepreflight --paxos-rollback` run at the lab's
+  hold, after the restore (the out-of-order path, `--paxos-dir <quarantine>/system/paxos-<id>`): 94 partitions listed;
+  their serial reads through a DSE node completed the two rounds a quorum had accepted and dropped the one only node 3
+  held; afterwards serial reads agreed through every node, logs were clean, canary 0 failures and 0 wrong reads;
+  re-upgrade with `c47d5594b0`: M3 30/30, counts right at ALL. **Bug found:** a `--paxos-dir` naming a parent
+  directory (`<quarantine>` or `<quarantine>/system`) was read as empty without a word, skipping HCD 2.0's Paxos
+  state. **Fixed** (stage 12b `83b117465a`, umbrella `59cb7a8c3e`, now required by runbook §1): such a directory is a
+  problem (exit 1) naming, when it finds one, the directory to pass, and every directory read is listed. Lab `dfe3bf0`
+  prints the tool's arguments at the hold, an empty quarantined table directory included (not yet run). Capture
+  `m5b-6865-paxos-tool`.
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,

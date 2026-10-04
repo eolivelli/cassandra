@@ -1,0 +1,27 @@
+tools-node-1.lab | CHANGED | rc=0 >>
+Sun Oct  4 05:01:43 PM UTC 2026
+== node 3 down (rollback hold); system.paxos of m5.px 240..242 on nodes 1 and 2 BEFORE step 6
+   node 11:
+ 0x000000f0 | b7476b28-c014-11f1-924e-525400f1a2a9 | b7476b28-c014-11f1-924e-525400f1a2a9 |             1024 | b600ca20-c014-11f1-54d6-a15ff59bf884
+ 0x000000f1 | b6524580-c014-11f1-5adb-383937a2a698 |                                 null |             1024 | b6524580-c014-11f1-5adb-383937a2a698
+ 0x000000f2 | b6a595a0-c014-11f1-c401-de6bf48d2706 |                                 null |             1024 | b6a595a0-c014-11f1-c401-de6bf48d2706
+   node 12:
+ 0x000000f0 | b600ca20-c014-11f1-54d6-a15ff59bf884 |                                 null |             1024 | b600ca20-c014-11f1-54d6-a15ff59bf884
+ 0x000000f1 | b6524580-c014-11f1-5adb-383937a2a698 |                                 null |             1024 | b6524580-c014-11f1-5adb-383937a2a698
+ 0x000000f2 | b85f73de-c014-11f1-baf1-525400f1a2a9 | b85f73de-c014-11f1-baf1-525400f1a2a9 |             1024 | b6a595a0-c014-11f1-c401-de6bf48d2706
+== step 6: cqlsh 192.168.57.12 -f /tmp/paxos-reads.cql (DSE node 2)
+cqlsh rc=0
+lines with errors: 0
+result rows returned: 81, (0 rows): 13
+== cqlsh 192.168.57.12 -f /tmp/paxos-reads-local-serial.cql
+cqlsh rc=0
+== AFTER step 6
+   node 11:
+ 0x000000f0 | 47b47124-c015-11f1-0bb6-e283562786b5 |            null |             1024 | 47b47124-c015-11f1-0bb6-e283562786b5
+ 0x000000f1 | 47b53460-c015-11f1-a242-b4bc62862dce |            null |             1024 | 47b53460-c015-11f1-a242-b4bc62862dce
+ 0x000000f2 | 47b5d0b4-c015-11f1-f021-7c3e5156702d |            null |             1024 | 47b5d0b4-c015-11f1-f021-7c3e5156702d
+   node 12:
+ 0x000000f0 | 47b47124-c015-11f1-0bb6-e283562786b5 |            null |             1024 | 47b47124-c015-11f1-0bb6-e283562786b5
+ 0x000000f1 | 47b53460-c015-11f1-a242-b4bc62862dce |            null |             1024 | 47b53460-c015-11f1-a242-b4bc62862dce
+ 0x000000f2 | 47b5d0b4-c015-11f1-f021-7c3e5156702d |            null |             1024 | 47b5d0b4-c015-11f1-f021-7c3e5156702d
+Sun Oct  4 05:01:47 PM UTC 2026
