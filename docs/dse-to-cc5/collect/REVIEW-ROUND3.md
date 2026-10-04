@@ -295,8 +295,9 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
    the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
 9. **LOW** — §2c: decide on stage 8's `active` (boolean `false` as DSE sends it) after Q40.08.
 10. **LOW** — the fixture commits are merged (umbrella `c47d5594b0`); still to do: `plan/stages.md` stage 10 Paxos
-    bullet and the `PaxosRows`/`DseCompat` javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26`. Upstream JIRA
-    for the purge-unit mismatch above.
+    bullet and the `PaxosRows`/`DseCompat` javadoc name only `paxos/dse-6.8.65`; add `paxos/dse-6.9.26`. The upstream
+    purge-unit bug of §3 is reported to the owner with a draft JIRA (2026-10-04) and handled as a separate initiative,
+    outside this project.
 
 ### Q40
 

@@ -986,6 +986,12 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   `3d2a40db90`, 2026-10-03 13:34–13:40 UTC): LWTs through every node and every repair form succeed,
   zero ERRORs since the restarts (capture `m4-6865-paxos/after-fix/`). Lab reset next.
   The deferred system-keyspace additions could not be checked (DSE had merged them in M1 from an older build).
+* **Upstream bug found on the way (2026-10-04, outside this project):** `SystemKeyspace.loadPaxosState` and
+  `PaxosRows` compare `Ballot.uuidTimestamp()` (100 ns units since 1582) with a purge bound in Unix microseconds, so
+  in `paxos_state_purging: repaired` the grace is a tenth of `paxos_purge_grace_period`, and the `legacy`/`gc_grace`
+  bound never matches (no production impact: the production caller passes `nowInSec` 0). Introduced by CASSANDRA-19617
+  (4.1.6+), present in apache 4.1, 5.0, trunk and `main-5.0`; it does not change this project's DSE handling. The
+  owner has a draft ASF JIRA and handles it as a separate initiative (REVIEW-ROUND3, A39 §3).
 * **Collector's milestones on DSE 6.9.26 (A39, 2026-10-04, umbrella `51d504d9c7`):** preflight READY ×3; M3 reached;
   M5 reached with caveats (canary RED only on planned stops; `--paxos-rollback` not yet used); M2 not reached
   (sections 1/1b unrun through HCD 2.0, Q40.01). New HIGH bug on stage 7: DSE's rows in `system.batches` stopped the

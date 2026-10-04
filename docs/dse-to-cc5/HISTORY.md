@@ -882,3 +882,8 @@ umbrella (`c47d5594b0`), with the collector's DSE 6.9.26 Paxos sstables as fixtu
 DSE node and before a rollback, explains the kept-batch error, and bounds the mixed phase: a full repair on DSE right
 before the first node, and everything up to the repair after the flag drop within the smallest `gc_grace_seconds` (§1
 item 6).
+
+**Upstream bug noted (2026-10-04).** Reviewing the Paxos state loading path for A39 turned up an Apache Cassandra bug
+unrelated to DSE: the Paxos state purge compares ballot timestamps in 100 ns units with a bound in microseconds
+(CASSANDRA-19617 code, 4.1.6 and later, also in `main-5.0`), so the `repaired` purge grace is a tenth of the
+configured value. A draft ASF JIRA went to the owner; it is a separate initiative, not part of this upgrade work.
