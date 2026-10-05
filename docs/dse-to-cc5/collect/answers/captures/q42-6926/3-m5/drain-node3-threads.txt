@@ -1,0 +1,50 @@
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at com.sun.jmx.remote.internal.ServerCommunicatorAdmin$Timeout.run(java.management@11.0.25/ServerCommunicatorAdmin.java:153)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         - waiting to re-lock in wait() <0x00000000ef06ba30> (a [I)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.lang.Thread.run(java.base@11.0.25/Thread.java:829)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "RMI TCP Connection(idle)" #735 daemon prio=5 os_prio=0 cpu=12.46ms elapsed=92.44s tid=0x00005644f60c9980 nid=0xc079 waiting on condition  [0x00007fa591bfe000]
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:    java.lang.Thread.State: TIMED_WAITING (parking)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at jdk.internal.misc.Unsafe.park(java.base@11.0.25/Native Method)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         - parking to wait for  <0x000000009ccebae8> (a java.util.concurrent.SynchronousQueue$TransferStack)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.locks.LockSupport.parkNanos(java.base@11.0.25/LockSupport.java:234)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.SynchronousQueue$TransferStack.awaitFulfill(java.base@11.0.25/SynchronousQueue.java:462)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.SynchronousQueue$TransferStack.transfer(java.base@11.0.25/SynchronousQueue.java:361)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.SynchronousQueue.poll(java.base@11.0.25/SynchronousQueue.java:937)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.ThreadPoolExecutor.getTask(java.base@11.0.25/ThreadPoolExecutor.java:1053)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.ThreadPoolExecutor.runWorker(java.base@11.0.25/ThreadPoolExecutor.java:1114)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.ThreadPoolExecutor$Worker.run(java.base@11.0.25/ThreadPoolExecutor.java:628)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.lang.Thread.run(java.base@11.0.25/Thread.java:829)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "JMX server connection timeout 737" #737 daemon prio=5 os_prio=0 cpu=0.30ms elapsed=90.17s tid=0x00005644f63514c0 nid=0xc185 in Object.wait()  [0x00007fa5a777d000]
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:    java.lang.Thread.State: TIMED_WAITING (on object monitor)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.lang.Object.wait(java.base@11.0.25/Native Method)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         - waiting on <no object reference available>
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at com.sun.jmx.remote.internal.ServerCommunicatorAdmin$Timeout.run(java.management@11.0.25/ServerCommunicatorAdmin.java:171)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         - waiting to re-lock in wait() <0x00000000ebdbb708> (a [I)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.lang.Thread.run(java.base@11.0.25/Thread.java:829)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "RMI TCP Connection(idle)" #738 daemon prio=5 os_prio=0 cpu=100.43ms elapsed=44.48s tid=0x00005644f6640030 nid=0xc294 waiting on condition  [0x00007fa591a3e000]
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:    java.lang.Thread.State: TIMED_WAITING (parking)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at jdk.internal.misc.Unsafe.park(java.base@11.0.25/Native Method)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         - parking to wait for  <0x000000009ccebae8> (a java.util.concurrent.SynchronousQueue$TransferStack)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.locks.LockSupport.parkNanos(java.base@11.0.25/LockSupport.java:234)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.SynchronousQueue$TransferStack.awaitFulfill(java.base@11.0.25/SynchronousQueue.java:462)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.SynchronousQueue$TransferStack.transfer(java.base@11.0.25/SynchronousQueue.java:361)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.SynchronousQueue.poll(java.base@11.0.25/SynchronousQueue.java:937)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.ThreadPoolExecutor.getTask(java.base@11.0.25/ThreadPoolExecutor.java:1053)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.ThreadPoolExecutor.runWorker(java.base@11.0.25/ThreadPoolExecutor.java:1114)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.util.concurrent.ThreadPoolExecutor$Worker.run(java.base@11.0.25/ThreadPoolExecutor.java:628)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:         at java.lang.Thread.run(java.base@11.0.25/Thread.java:829)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "VM Thread" os_prio=0 cpu=308.62ms elapsed=7945.17s tid=0x00007fa5d06957e0 nid=0x2321 runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "GC Thread#0" os_prio=0 cpu=1822.84ms elapsed=7946.20s tid=0x00007fa5d005b050 nid=0x231c runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "GC Thread#1" os_prio=0 cpu=894.15ms elapsed=7943.71s tid=0x00007fa5d2d39370 nid=0x232b runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "G1 Main Marker" os_prio=0 cpu=21.12ms elapsed=7946.20s tid=0x00007fa5d0085b70 nid=0x231d runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "G1 Conc#0" os_prio=0 cpu=1104.99ms elapsed=7946.20s tid=0x00007fa5d0087150 nid=0x231e runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "G1 Conc#1" os_prio=0 cpu=1059.93ms elapsed=7941.56s tid=0x00007fa5a84e1500 nid=0x2331 runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "G1 Refine#0" os_prio=0 cpu=137.85ms elapsed=7945.19s tid=0x00007fa5d05ff930 nid=0x231f runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "G1 Refine#1" os_prio=0 cpu=6.47ms elapsed=7943.69s tid=0x00007fa5a8226b50 nid=0x232c runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "G1 Young RemSet Sampling" os_prio=0 cpu=5725.58ms elapsed=7945.19s tid=0x00007fa5d0600e10 nid=0x2320 runnable
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: "VM Periodic Task Thread" os_prio=0 cpu=3254.08ms elapsed=7944.81s tid=0x00007fa5d1339780 nid=0x232a waiting on condition
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: JNI global refs: 63, weak refs: 49
+Oct 05 17:31:14 dse-node-3.lab dse[8618]: Heap
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:  garbage-first heap   total 1753088K, used 517844K [0x0000000095000000, 0x0000000100000000)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:   region size 1024K, 369 young (377856K), 21 survivors (21504K)
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:  Metaspace       used 95012K, capacity 99194K, committed 101424K, reserved 1136640K
+Oct 05 17:31:14 dse-node-3.lab dse[8618]:   class space    used 11264K, capacity 13004K, committed 13696K, reserved 1048576K

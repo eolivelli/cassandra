@@ -1,0 +1,2 @@
+PID=8618
+sudo: /opt/dse/resources/jdk11/bin/jstack: command not found

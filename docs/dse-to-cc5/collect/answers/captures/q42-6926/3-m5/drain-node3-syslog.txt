@@ -1,0 +1,200 @@
+TPC/all/BACKPRESSURE_RESCHEDULE                      0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BACKUP_OPERATION                             0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BATCH_REMOVE                                 0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BATCH_REPLAY                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BATCH_STORE                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BATCH_STORE_RESPONSE                         0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BLOCKING_OPERATION_RESTART                   0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BUFFER_POOL_CLEANUP                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/CLEAN_BACKUPS_OPERATION                      0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/CONTINUOUS_PAGING                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/COUNTER_ACQUIRE_LOCK                         0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/EXECUTE_STATEMENT                            0            N/A            N/A       N/A           0           0             22       N/A               N/A
+TPC/all/FRAME_DECODE                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/INCREMENTAL_NODESYNC_MAINTENANCE             0            N/A            N/A       N/A           0           0           4949       N/A               N/A
+TPC/all/LWT_COMMIT                                   0              0            N/A       N/A           0           0            200       N/A                 0
+TPC/all/LWT_PREPARE                                  0              0            N/A       N/A           0           0            200       N/A                 0
+TPC/all/LWT_PREPARE_AWAIT_LOCK                       0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/LWT_PROPOSE                                  0              0            N/A       N/A           0           0            200       N/A                 0
+TPC/all/LWT_PROPOSE_AWAIT_LOCK                       0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/NETWORK_BACKPRESSURE                         0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/NODESYNC_VALIDATION                          0            N/A            N/A       N/A           0           0            534       N/A               N/A
+TPC/all/OUTBOUND_FLUSH                               0            N/A            N/A       N/A           0           0          26033       N/A               N/A
+TPC/all/OUTBOUND_SCHEDULED_FLUSH                     0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/PARALLEL_MESSAGE_DECODE                      0            N/A            N/A       N/A           0           0          18381       N/A               N/A
+TPC/all/POPULATE_VIRTUAL_TABLE                       0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_DISK_ASYNC                              0            N/A            N/A       N/A           0           0             66       N/A               N/A
+TPC/all/READ_DISK_RETRY                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_DISK_WOULD_BLOCK                        0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_INTERNAL                                0            N/A            N/A       N/A           0           0          26366       N/A               N/A
+TPC/all/READ_LOCAL                                   0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/READ_RANGE_INTERNAL                          0            N/A            N/A       N/A           0           0            344       N/A               N/A
+TPC/all/READ_RANGE_LOCAL                             0              0            N/A       N/A           0           0             42       N/A                 0
+TPC/all/READ_RANGE_NODESYNC                          0              0            N/A       N/A           0           0             66       N/A                 0
+TPC/all/READ_RANGE_REMOTE                            0              0            N/A       N/A           0           0            101       N/A                 0
+TPC/all/READ_RANGE_RESPONSE                          0            N/A            N/A       N/A           0           0            171       N/A               N/A
+TPC/all/READ_REMOTE                                  0              0            N/A       N/A           0           0             17       N/A                 0
+TPC/all/READ_RESPONSE                                0            N/A            N/A       N/A           0           0          26124       N/A               N/A
+TPC/all/READ_SECONDARY_INDEX                         0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_SPECULATE                               0            N/A            N/A       N/A           0           0             35       N/A               N/A
+TPC/all/READ_SWITCH_FOR_ITERATOR                     0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_TIMEOUT                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/RESTORE_OPERATION                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SAVE_LOCAL_NODE                              0            N/A            N/A       N/A           0           0            468       N/A               N/A
+TPC/all/SAVE_PEER_NODES                              0            N/A            N/A       N/A           0           0             46       N/A               N/A
+TPC/all/SOLR_ACQUIRE_LOCK                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SOLR_INDEXING                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SYSTEM_KEYSPACE_ACQUIRE_LOCK                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/TIMED_TIMEOUT                                0            N/A            N/A       N/A           0           0          27376       N/A               N/A
+TPC/all/TIMED_UNKNOWN                                0            N/A            N/A       N/A           0           0            108       N/A               N/A
+TPC/all/TRUNCATE                                     0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/UNKNOWN                                      0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/UPDATE_NOTIFICATION                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/VIEW_ACQUIRE_LOCK                            0            N/A            N/A       N/A           0           0            180       N/A               N/A
+TPC/all/WRITE_AWAIT_COMMITLOG_SEGMENT                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_AWAIT_COMMITLOG_SYNC                   0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_DEFRAGMENT                             0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_INTERNAL                               0            N/A            N/A       N/A           0           0           5148       N/A               N/A
+TPC/all/WRITE_LOCAL                                  0              0            N/A       N/A           0           0           5000       N/A                 0
+TPC/all/WRITE_MEMTABLE_FULL                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_REMOTE                                 0              0            N/A       N/A           0           0           6000       N/A                 0
+TPC/all/WRITE_RESPONSE                               0            N/A            N/A       N/A           0           0          10365       N/A               N/A
+TPC/all/WRITE_SWITCH_FOR_MEMTABLE                    0            N/A            N/A       N/A           0           0           2543       N/A               N/A
+ValidationExecutor                                   0              0            N/A       N/A         N/A         N/A              9         0                 0
+ViewBuildExecutor                                    0              0            N/A       N/A         N/A         N/A             24         0                 0
+CompactionManager                 0         0
+MessagingService                n/a       0/0
+Buffer pool size for cached reads: 4.000MiB, for direct reads: 3.000MiB
+Cached reads buffer pool BufferPool for long lived buffers: Size-tiered from 4.000KiB to 4.000KiB buffers, using 1024 buffers per slab.
+Sub pools:
+Buffer size 4.000KiB: 1.273MiB used, 4.000MiB allocated, 1 slabs.
+Overflow: 0.000KiB
+Direct reads buffer pool BufferPool for temporary buffers: allocated 3.000MiB, used 0.000KiB, overflow 0.000KiB, overflow allocations mean rate 0.000000
+Global memtable buffer pool size: onHeap = 2.059MiB, offHeap = 1.829MiB
+Cache Type                     Size                 Capacity               KeysToSave
+KeyCache                          0                 89128960                      all
+RowCache                          0                        0                      all
+Table                       Memtable ops,data
+system_schema.keyspaces                   0,0
+system_schema.hidden_columns                 0,0
+system_schema.edges                       0,0
+system_schema.views                       0,0
+system_schema.columns                     0,0
+system_schema.types                       0,0
+system_schema.indexes                     0,0
+system_schema.vertices                    0,0
+system_schema.dropped_columns                 0,0
+system_schema.aggregates                  0,0
+system_schema.triggers                    0,0
+system_schema.tables                      0,0
+system_schema.functions                   0,0
+system.compaction_history             19,4156
+system.IndexInfo                          0,0
+system.repairs                            0,0
+system.size_estimates              3330,41370
+system.paxos                        600,24000
+system.built_views                        0,0
+system.peer_events                        0,0
+system.range_xfers                        0,0
+system.peers                              0,0
+system.batches                            0,0
+system.transferred_ranges                 0,0
+system.view_builds_in_progress                 0,0
+system.local                              0,0
+system.sstable_activity                98,308
+system.nodesync_checkpoints          1991,58512
+system.available_ranges                   0,0
+system.prepared_statements             11,1575
+dse_insights.insights_config                 0,0
+dse_insights.tokens                       0,0
+dse_insights_local.insights_config               1,560
+dse_system.encrypted_keys                 0,0
+dse_system_local.solr_resources                 0,0
+solr_admin.solr_resources                 0,0
+system_backups.backup_stores                 0,0
+system_backups.backup_configurations                 0,0
+system_auth.roles                         0,0
+system_auth.role_members                  0,0
+system_auth.role_permissions                 0,0
+system_distributed.nodesync_status         4867,104252
+system_distributed.nodesync_user_validations                 0,0
+system_distributed.parent_repair_history          118,118750
+system_distributed.repair_history            129,2794
+system_distributed.restore_task_state                 0,0
+system_distributed.backups                 0,0
+system_distributed.backup_task_state                 0,0
+system_distributed.view_build_status               6,180
+system_traces.sessions                    0,0
+system_traces.events                      0,0
+dse_security.digest_tokens                 0,0
+dse_security.role_options                 0,0
+dse_security.spark_security                 0,0
+dse_leases.logs                           0,0
+dse_leases.leases                         0,0
+dse_perf.node_slow_log                    0,0
+lab.types_all                      600,260669
+lab.counters                        300,11346
+lab.wide_by_v                             0,0
+lab.ttl_tomb                              0,0
+lab.batched_a                        100,3990
+lab.lwt                              200,4100
+lab.canary                                0,0
+lab.batched_b                        100,3990
+lab.scratch                               0,0
+lab.wide                          5000,215000
+rack_nts1.t                             6,238
+rack_nts2.t                            17,672
+rack_ss1.t                              6,238
+rack_ss2.t                             17,672
+
+WARN  [mainIOThread-17] 2026-10-05 16:07:13,267  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+WARN  [mainIOThread-17] 2026-10-05 16:07:13,431  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+WARN  [mainIOThread-17] 2026-10-05 16:07:15,173  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+WARN  [mainIOThread-17] 2026-10-05 16:07:15,322  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+INFO  [CoreThread-0] 2026-10-05 16:07:21,420  PercentileFilter.java:117 - CqlSlowLog plugin now warmed up!
+WARN  [mainIOThread-17] 2026-10-05 16:07:27,164  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+WARN  [mainIOThread-17] 2026-10-05 16:07:27,360  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+INFO  [RMI TCP Connection(261)-127.0.0.1] 2026-10-05 16:08:12,589  PluginManager.java:498 - Deactivating plugins which require native transport
+INFO  [RMI TCP Connection(261)-127.0.0.1] 2026-10-05 16:08:12,592  PluginManager.java:508 - Deactivation of plugins which require native transport finished
+INFO  [RMI TCP Connection(261)-127.0.0.1] 2026-10-05 16:08:12,594  Server.java:244 - Stop listening for CQL clients
+INFO  [MemtableFlushWriter:35] 2026-10-05 16:08:49,751  PerIndexFiles.java:66 - Components present for /var/lib/cassandra/data/lab/types_all-d4db7a02c0d011f18a159390c8237eee/bb-1-bti-SAI are [POSTING_LISTS, TERMS_DATA]
+INFO  [MemtableFlushWriter:35] 2026-10-05 16:08:49,759  Segment.java:77 - Opened searcher InvertedIndexSearcher for segment /var/lib/cassandra/data/lab/types_all-d4db7a02c0d011f18a159390c8237eee/bb-1-bti:0 for index [types_all_text_sai] on column [c_text] at version ca
+INFO  [RMI TCP Connection(271)-127.0.0.1] 2026-10-05 16:08:52,514  Nodes.java:160 - Created snapshot for local+peers in /var/lib/cassandra/metadata/nodes/snapshots/pre-cc5-20261005T160842Z
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,359  DseDaemon.java:896 - DSE shutting down...
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,361  PluginManager.java:498 - Deactivating plugins which do not require native transport
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,365  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.cassandra.cql3.CqlSlowLogPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,366  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.cassandra.cql3.CqlSlowLogPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,367  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.plugin.health.NodeHealthPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,367  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.plugin.health.NodeHealthPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,367  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.insights.InsightsPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,367  InsightsUnixSocketClient.java:309 - Stopping Insights Client...
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,368  CollectdController.java:347 - Stopping collectd
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,392  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.insights.InsightsPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.plugin.DseSystemPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.plugin.DseSystemPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.plugin.InternalQueryRouterPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.plugin.InternalQueryRouterPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.cassandra.metrics.PerformanceObjectsPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.cassandra.metrics.PerformanceObjectsPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,393  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.leasemanager.LeasePlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,397  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.leasemanager.LeasePlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,398  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.plugin.ThreadPoolPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,403  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.plugin.ThreadPoolPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,404  PluginManager.java:567 - Deactivating plugin: com.datastax.bdp.plugin.DseClientToolPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,404  PluginManager.java:573 - Plugin deactivated: com.datastax.bdp.plugin.DseClientToolPlugin
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:05,404  PluginManager.java:508 - Deactivation of plugins which do not require native transport finished
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:09,437  MessageServer.java:130 - internode-messaging message server finished shutting down.
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:13,470  MessageServer.java:130 - internode-messaging message server finished shutting down.
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:13,470  StorageService.java:2238 - DRAINING: starting drain process
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:13,471  HintsService.java:232 - Paused hints dispatch
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:13,475  Gossiper.java:2018 - Announcing shutdown
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:13,477  StorageService.java:3320 - Node /192.168.57.13 state jump to shutdown
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:15,479  MessagingService.java:739 - Waiting for messaging service to quiesce
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:22,320  HintsService.java:232 - Paused hints dispatch
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:23,527  StorageService.java:6576 - Using default non periodic tasks shutdown timeout 1 minutes
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:23,529  StorageService.java:2238 - DRAINED
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:23,534  PluginManager.java:195 - Plugins are stopped.
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:25,011  CassandraDaemon.java:988 - Successfully ran associated temporary directory cleanup, removed /tmp/dse/dse.i03leU4J0
+INFO  [RMI TCP Connection(277)-127.0.0.1] 2026-10-05 16:09:25,012  DseDaemon.java:618 - DSE shutdown complete.
