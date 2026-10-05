@@ -918,13 +918,14 @@ data centers: not validated, stage 14".
 
 **Stage 14.** Several data centers and clusters of tens to hundreds of nodes, which almost every production DSE
 cluster has. The owner wants it worked on with the collector in parallel: its collection starts now with Q43
-(`collect/round2/Q43-multi-dc-collection.md`, a draft to review, then answered alongside Q41 and Q42: forwarding
-between the dialects, batchlog and counter leader, `internode_compression: dc`, internode TLS per data center, seeds,
-Ec2 naming and `prefer_local`, `LOCAL_SERIAL` in DSE's Paxos, DSE 6.9's schema pulls, severity and `system.peers`,
-hints, `EACH_QUORUM` and views); the code audit with two-DC in-JVM tests, scale, runbook, tools and a two-DC lab with
-TLS and `internode_compression: dc` follow stage 12. Found while reviewing it, and recorded as a stage 12b follow-up
-because it affects the first version too: this software defaults `ec2_naming_scheme` to `standard`, so a DSE node on
-`Ec2Snitch` with legacy names would come back in another data center; the preflight tool should warn.
+(`collect/round2/Q43-multi-dc-collection.md`, a draft to review, sent after Q42 is wrapped up (owner decision
+2026-10-05): forwarding between the dialects, batchlog and counter leader, `internode_compression: dc`, internode TLS
+per data center, seeds, Ec2 naming and `prefer_local`, `LOCAL_SERIAL` in DSE's Paxos, DSE 6.9's schema pulls, severity
+and `system.peers`, hints, `EACH_QUORUM` and views); the code audit with two-DC in-JVM tests, scale, runbook, tools
+and a two-DC lab with TLS and `internode_compression: dc` follow stage 12. Found while reviewing it, and recorded as a
+stage 12b follow-up because it affects the first version too: this software defaults `ec2_naming_scheme` to
+`standard`, so a DSE node on `Ec2Snitch` with legacy names would come back in another data center; the preflight tool
+should warn.
 
 **Racks (3s).** Both labs already run three racks, one node each (the collector's: A30-v2, A39; ours:
 `lab/test-env/scripts/gen-inventory.sh`, capture `m5b-6865-paxos-tool`). Q42 adds a check that DSE and HCD 2.0 place
