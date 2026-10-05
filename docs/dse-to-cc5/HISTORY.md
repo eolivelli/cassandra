@@ -6,7 +6,7 @@ does not edit this file. Every entry says what was done, why, what came out of i
 artefact lives (commit hashes are on branch `dse-to-cc5` of `eolivelli/cassandra` unless noted).
 
 Conventions: dates are absolute (YYYY-MM-DD). "We" = the engineering side working in this
-repository; "Bob" = the collector agent with read access to the private DSE source tree.
+repository; "Bob" = the collector, with read access to the private DSE source tree.
 
 ---
 
@@ -31,7 +31,7 @@ this branch on 2026-09-23).
 **Decision (user).** Build the single-hop rolling upgrade DSE 6.9 → `main-5.0` in this
 repository, behind a configuration flag that enforces wire compatibility during the mixed period
 and is dropped with one more rolling restart afterwards. DSE source is not accessible to us; a
-collector agent (Bob) will extract facts without sharing code. The end product must include a
+collector (Bob) will extract facts without sharing code. The end product must include a
 real, automated upgrade procedure, not only tests.
 
 **What we did.**
