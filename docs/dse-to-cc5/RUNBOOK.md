@@ -51,9 +51,9 @@ of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-0
 DSE leaves in `system.batches` (with an older build, one such batch stops the batchlog replay of the node for good,
 and the batches ahead of it are re-sent every cycle; found reviewing A39, 2026-10-04); `59cb7a8c3e` has the
 `dsepreflight --paxos-rollback` a rollback needs (section 4, step 5; from that build on it reports a `--paxos-dir`
-that holds no `system.paxos` sstable as a problem, exit 1; `c0a51a67db` words that problem right for several data
-directories). On a node installed from an older build, take the tool from a tarball of `c0a51a67db` or later: it only
-reads files.
+that holds no `system.paxos` sstable as a problem, exit 1; `c0a51a67db` states that problem correctly when there are
+several data directories). On a node installed from an older build, take the tool from a tarball of `c0a51a67db` or
+later: it only reads files.
 
 0. **Run the preflight inspection on every DSE node** (after the schema changes of item 6: `gc_grace_seconds`,
    `nodesync`). Unpack the HCD 2.0 tarball anywhere on the node (for example
@@ -383,7 +383,7 @@ until it is drained.
      dropped as fully expired without writing any (pass `--not-restored`). Check that every directory passed has its
      own line, with its sstable count, under `system.paxos directories read:` in the report. If no quarantined
      `system/paxos-<id>` holds a `*-Data.db` file (confirm with `ls`), pass each of them: the only problems left must
-     be one per data directory, each saying that its `<quarantine>/system/paxos-<id>` is empty and that this problem
+     be one per data directory, each saying that its `<quarantine>/system/paxos-<id>` holds no system.paxos sstable and that this problem
      needs no other action, and no other problem. The tool's text says the problem "needs no other action when it is
      the only problem in the report" (one data directory), or when the only other problems are "the same problem (an
      empty quarantined system/paxos-<id>) for the other data directory" (or "for each of the other N data

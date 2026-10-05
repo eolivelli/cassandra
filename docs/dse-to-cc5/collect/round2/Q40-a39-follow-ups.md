@@ -2,7 +2,7 @@
 
 **Status (2026-10-05): lab parts Q40.01–Q40.05 SUPERSEDED by Q41** (the mixed cluster they need was destroyed for
 A30-v2; Q40.02 is replaced by the fresh counter check); **Q40.06 dropped** (it asked about that cluster's capture);
-the source questions Q40.07–Q40.10 stay open and are answered in A41. The review of A39 is in
+the source questions Q40.05.2 and Q40.07–Q40.10 stay open and are answered in A41. The review of A39 is in
 `collect/REVIEW-ROUND3.md` (section A39).
 
 **Setup.** Keep the cluster as Q39.06 left it: nodes 1 and 2 on DSE 6.9.26, node 3 on HCD 2.0 (`51d504d9c7`). Work in
