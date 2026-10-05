@@ -64,8 +64,12 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   expected, not tested) and report it to the upgrade owner. Rolling back every upgraded node (section 4), then a
   repair on DSE, is the known way back to one schema; it has not been tested after a schema change on DSE, and it must
   finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted from the start of the repair
-  before the first node (section 1 item 6; repair is refused during the mixed phase). Then start again from section 1
-  item 0 (new preflight reports, a new recorded schema version).
+  before the first node (section 1 item 6; repair is refused during the mixed phase). Run that repair on DSE with the
+  user tables' NodeSync flags still off (section 1 item 6 says when to put them back); it skips the tables with
+  NodeSync enabled, as the one before the first node does, so it does not repair the tables of DSE's keyspaces
+  (`system_auth` among them) whose flag was left on: for those the time limit runs from when NodeSync was turned off
+  (section 1 item 6). Then start again from section 1 item 0 (new preflight reports, a new recorded schema
+  version).
 
 ## 1. Before the first node
 
@@ -138,43 +142,87 @@ later: it only reads files.
    be filled from DSE nodes, and a new DSE data center would stream from upgraded nodes as well, which is refused; the
    token allocation of new nodes does not matter since the topology is frozen.
 6. **A full repair first, and a time limit.** Read the deadline first: `SELECT keyspace_name, table_name,
-   gc_grace_seconds, nodesync FROM system_schema.tables;` on a DSE node, with `SELECT keyspace_name, replication FROM
+   gc_grace_seconds, nodesync FROM system_schema.tables;` and `SELECT keyspace_name, view_name, gc_grace_seconds,
+   nodesync FROM system_schema.views;` on a DSE node, with `SELECT keyspace_name, replication FROM
    system_schema.keyspaces;` (tables of `LocalStrategy` keyspaces are never repaired and need no decision). Tables
    with `gc_grace_seconds` 0 or very short need a decision (they take no deletes, or raise the value); a default DSE
-   6.9 cluster has some among DSE's own tables (in the lab: `dse_insights.*` at 0, `dse_perf.node_slow_log` at 60). If
-   the plan below does not fit, raise `gc_grace_seconds` on DSE before item 0 (a change after item 0 breaks the schema
-   version P9 compares with).
-   **Open problem (Q42): the repair below may cover no user table.** On DSE 6.8/6.9 a table created on 6.8 or later
-   has NodeSync enabled in its schema by default (`nodesync = {'enabled': 'true', …}`), user tables included: on a
-   fresh 6.9.26 cluster every table has it. By DSE's source (A41), its repair skips the tables with that flag, whether
-   the NodeSync service runs or not: a repair of a keyspace or of every keyspace logs `Skipping anti-entropy repair on
-   tables with NodeSync enabled: [<keyspace>.<table>, …]` and repairs the other tables; a repair that names such a
-   table is refused (`Cannot run anti-entropy repair on tables with NodeSync enabled`). If that holds for every table
-   with the flag, the repair below repairs none of the user tables of a default cluster, and the time limit counted
-   from it starts from no repair at all. The lab's repair (A41) logged only three of DSE's own tables as skipped
-   although the user tables carried the flag too, so which tables it covered is not known yet. How to get the user
-   tables repaired before the first node (changing the flag on the replicated user tables only, a NodeSync validation,
-   or another way) is open until Q42 answers. Do not run `ALTER TABLE … WITH nodesync = {'enabled': 'false'}` on every
-   table that has the flag: that list holds tables of `LocalStrategy` keyspaces, where the change is refused or
-   pointless, and DSE's own tables, which DSE may refuse to change or put back at its next start; and every such ALTER
-   is a schema change to undo if the upgrade is abandoned.
+   6.9 cluster has some among DSE's own tables (in the lab: `dse_insights.*` at 0, `system_traces.*` at 0,
+   `dse_perf.node_slow_log` at 60), all of them tables of DSE's keyspaces, left unchanged below, which no repair
+   covers before F3: for those the only decision available now is that they take no deletes; otherwise report it to
+   the upgrade owner (an `ALTER` of DSE's own tables is not checked yet, follow-up Q44). If the plan below does not
+   fit, raise `gc_grace_seconds` of user tables on DSE before item 0 (a change after item 0 breaks the schema version
+   P9 compares with).
+   In this item, **DSE's keyspaces** are the replicated `system_*` keyspaces (`system_auth`, `system_distributed`,
+   `system_traces`, `system_backups`), the `dse_*` keyspaces and `solr_admin`; **user tables** are the tables of the
+   other replicated keyspaces.
+   **DSE's repair skips the tables with NodeSync enabled (A42, DSE 6.9.26).** By DSE's source (A34 Q34.10), a table
+   created on DSE 6.8 or later has NodeSync enabled in its schema by default (`nodesync = {'enabled': 'true', …}`).
+   Observed on 6.9.26 only: on a fresh 6.9.26 cluster every table has it (the one view aside), user tables and the
+   tables of DSE's keyspaces alike. Whether DSE 6.8 sets it the same way has not been checked: check the `nodesync`
+   column of the first query above. A repair of a keyspace or of every keyspace skips every table with the flag: it
+   prints `Skipping anti-entropy repair on tables with NodeSync enabled: [<keyspace>.<table>, …]` (in the `nodetool
+   repair` output and in `system.log`), finishes "successfully" and repairs only the other tables; a repair that
+   names a flagged table is refused (`Cannot run anti-entropy repair on tables with NodeSync enabled`). By DSE's
+   source (A41 Q40.10) this holds whether the NodeSync service runs or not (in the lab it was off). In the lab a full
+   repair of every node covered only the one user table whose flag had been turned off and the view `lab.wide_by_v`.
+   Therefore, before item 0 (the change must be in the schema version the preflight records):
+   - list the flagged tables and views of the replicated keyspaces with more than one replica (a keyspace with one
+     replica is never repaired): the `nodesync` column of the two queries above;
+   - **user tables:** save every table's `nodesync` map to a file first (`cqlsh -e "SELECT keyspace_name,
+     table_name, nodesync FROM system_schema.tables;" > nodesync-before.txt`, kept with the preflight reports), then
+     run `ALTER TABLE <keyspace>.<table> WITH nodesync = {'enabled': 'false'};` on each user table (never on a table
+     of DSE's keyspaces), through one DSE node (the `ALTER` replaces the whole map).
+     Tested on one plain table only (`lab.ttl_tomb`; the next repair covered it): an `ALTER` on the base table of a
+     view, on a counter table or on an SAI-indexed table, and the whole procedure (every user table, then the full
+     repair) have not been run (follow-up Q44, `plan/stages.md` stage 11);
+   - **views:** in the lab the view `lab.wide_by_v` was repaired; its flag was not read. The check after the repair
+     (below) covers views too; report to the upgrade owner any view it did not cover;
+   - **tables of DSE's keyspaces: do not change them yet.** Whether DSE accepts the change on its own tables and keeps
+     it after a restart has not been checked (follow-up Q44). The repair below does not cover them: the first repair
+     they get is F3 (section 5), which HCD 2.0 runs whatever the flag. So their time limit runs from when NodeSync was
+     turned off (item 3), or from its last full pass over them if it was not keeping up, not from the repair below;
+     and their smallest `gc_grace_seconds` among the tables that take deletes bounds the plan too (10 days in the lab:
+     `system_distributed.*` and `system_backups.*` at 864000). Write down the date and time of item 3, and do item 3
+     as late as the plan allows. If NodeSync was already off, or not keeping up, before item 3, the limit may have
+     passed already: report it to the upgrade owner before going on (how to tell whether NodeSync was keeping up is
+     not known yet, follow-up Q44). Whether a NodeSync user validation (run before the service is turned off) can
+     stand in for a repair of these tables is not checked (follow-up Q44). For `system_auth`: a replica still lacks
+     the writes it missed that NodeSync had not repaired when it was turned off (run no `GRANT`, `REVOKE` or role
+     change from then on, items 1 and 5), so it may serve stale roles or permissions until F3, and a deleted role or
+     permission it missed can come back once the other replicas purge their tombstones (`gc_grace_seconds` 7776000);
+   - every `ALTER` is a schema change. If the upgrade is abandoned, in this order, once every node runs DSE again:
+     run the repair on DSE (section 0) with the user tables' flags still off, and check it as below; to start again
+     from item 0, leave the flags off; only when the upgrade is abandoned for good, set on each altered table exactly
+     the map saved in `nodesync-before.txt`, through one DSE node (the maps differ: in the lab most tables had
+     `{'enabled': 'true', 'incremental': 'true'}`, the `dse_insights` tables `{'deadline_target_sec': '1200',
+     'enabled': 'true'}`), and turn NodeSync back on on every node (the reverse of item 3). Until NodeSync's first
+     full pass, the tables of DSE's keyspaces stay under the time limit counted from item 3.
    Then, right before the first node, run on every node in turn `nodetool repair -full -pr`, then `nodetool repair
-   -full -pr system_distributed` (a repair without a keyspace skips it). From the start of that repair (the first
-   node's run), the whole mixed phase, the flag drop and its repair (section 5, F3, slow on a large cluster) included,
+   -full -pr system_distributed` (a repair without a keyspace skips it; on DSE it repairs only the
+   `system_distributed` tables whose flag is off, none by default, and F3 runs it again), and save the output of
+   each run (`| tee`). From the start of that repair (the first node's run; for the tables of DSE's keyspaces, see
+   above), the whole mixed phase, the flag drop and its repair (section 5, F3, slow on a large cluster) included,
    must finish within the smallest `gc_grace_seconds` of the tables that take deletes: repair is refused during the
    mixed phase, and DSE keeps the hints it holds for upgraded nodes until it is upgraded itself (section 3, "Expected
    load"). Past that limit those hints expire and a delete an upgraded node missed can come back once the other
-   replicas purge their tombstones. Plan the order and the pace of the nodes to fit. Reads at `QUORUM` after writes at
-   `QUORUM` see the last acknowledged write (except the filtered reads of section 3, "Reads during the mixed phase");
-   whether read repair between a DSE coordinator and an upgraded replica fixes the replica has not been tested. Reads
-   at `ONE` or `LOCAL_ONE` served by an upgraded node can miss writes it took no hint for until the DSE node holding
-   them is upgraded.
-   Until Q42 answers, check right after this repair which tables it covered: the `Skipping anti-entropy repair on
-   tables with NodeSync enabled` lines in each node's `system.log`, and `SELECT keyspace_name, columnfamily_names,
-   started_at, finished_at FROM system_distributed.parent_repair_history;` (one row per repair, with the tables it
-   covered). If a replicated table that takes deletes was not repaired, do not start the upgrade: report it to the
-   upgrade owner. Any remedy is a schema change, so item 0 (the preflight reports and the recorded schema version) and
-   this repair must then be run again.
+   replicas purge their tombstones. Plan the order and the pace of the nodes to fit. Reads at `QUORUM` after writes
+   at `QUORUM` see the last acknowledged write (except the filtered reads of section 3, "Reads during the mixed
+   phase"); whether read repair between a DSE coordinator and an upgraded replica fixes the replica has not been
+   tested. Reads at `ONE` or `LOCAL_ONE` served by an upgraded node can miss writes it took no hint for until the DSE
+   node holding them is upgraded.
+   Right after this repair, check which tables it covered: the `Skipping anti-entropy repair on tables with NodeSync
+   enabled` lines of the saved `nodetool repair` outputs (also in each node's `system.log`), and, in `cqlsh` on a DSE
+   node, `CONSISTENCY ALL;` (the table below is itself flagged, so never repaired, and Apache Cassandra writes it at
+   `ONE`; DSE's code not checked) then
+   `SELECT keyspace_name, columnfamily_names, started_at, finished_at FROM system_distributed.parent_repair_history;`,
+   keeping only the rows whose `started_at` is after the start of this repair. DSE writes one row per keyspace for
+   each node's run, even when every table of the keyspace was skipped: `columnfamily_names` `{''}` then means that no
+   table was repaired. A keyspace with one replica gets no row (`Replication factor is 1. No repair is needed`). In
+   the `nodetool` output only the keyspaces with a repaired table print `Repair session … finished`. Every user table
+   and every view of a keyspace with more than one replica must be in the `columnfamily_names` of its keyspace's row
+   for every node's run (in the lab `wide_by_v` was in every run). If a user table was skipped, do not start the
+   upgrade: turn its flag off as above, then run item 0 (new preflight reports, a new recorded schema version) and
+   this repair again. If a view was skipped, do not start the upgrade: report it to the upgrade owner.
 
 ## 2. Pin the SAI on-disk version (every upgraded node, whole mixed phase)
 
