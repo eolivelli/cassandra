@@ -1,0 +1,1275 @@
+Mon Oct  5 12:19:32 PM UTC 2026
+== node 1
+Oct 05 06:52:29 dse-node-1.lab systemd[1]: Stopping DataStax Enterprise...
+Oct 05 06:52:29 dse-node-1.lab systemd[1]: Stopped DataStax Enterprise.
+Oct 05 06:52:59 dse-node-1.lab systemd[1]: Started CC5 (Cassandra 5.0 fork, dse-to-cc5).
+Oct 05 06:53:02 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:02,808 StartupChecks.java:241 - jemalloc shared library could not be preloaded to speed up memory allocations
+Oct 05 06:53:02 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:02,809 StartupChecks.java:299 - JMX is not enabled to receive remote connections. Please see cassandra-env.sh for more info.
+Oct 05 06:53:02 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:02,823 StartupChecks.java:478 - Detected high '/sys/block/vda/queue/read_ahead_kb' setting of 4096 for device '/dev/vda4' of data directory '/var/lib/cassandra/data'. It is recommended to set this value to 8KB (or lower) on SSDs or 64KB (or lower) on HDDs to prevent excessive IO usage and page cache churn on read-intensive workloads.
+Oct 05 06:53:04 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:04,053 StartupChecks.java:606 - Found unknown system directory system.range_xfers at /var/lib/cassandra/data/system/range_xfers-55d764384e553f8b9f6e676d4af3976d - this is likely left over from a previous version of Cassandra and should be removed after inspection.
+Oct 05 06:53:04 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:04,059 StartupChecks.java:606 - Found unknown system directory system.nodesync_checkpoints at /var/lib/cassandra/data/system/nodesync_checkpoints-2459e66332353e9db072add3d46ca545 - this is likely left over from a previous version of Cassandra and should be removed after inspection.
+Oct 05 06:53:05 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:05,725 StartupChecks.java:1255 - Guardrails value "" for write_consistency_levels_disallowed does not contain "ANY".  This will impact your level of production support.
+Oct 05 06:53:09 dse-node-1.lab cassandra[31479]: INFO  [main] 2026-10-05T06:53:09,674 MigrationCoordinator.java:262 - Starting migration coordinator and scheduling pulling schema versions every PT1M
+Oct 05 06:53:18 dse-node-1.lab cassandra[31479]: INFO  [main] 2026-10-05T06:53:18,059 StartupClusterConnectivityChecker.java:115 - Blocking coordination until only a single peer is DOWN in the local datacenter, timeout=10s
+Oct 05 06:53:28 dse-node-1.lab cassandra[31479]: WARN  [main] 2026-10-05T06:53:28,064 StartupClusterConnectivityChecker.java:183 - Timed out after 10002 milliseconds, was waiting for remaining peers to connect: {dc1=[192.168.57.12:7000, 192.168.57.13:7000]}
+Oct 05 06:53:28 dse-node-1.lab cassandra[31479]: INFO  [main] 2026-10-05T06:53:28,112 PipelineConfigurator.java:148 - Starting listening for CQL clients on /192.168.57.11:9042 (unencrypted)...
+Oct 05 06:53:28 dse-node-1.lab cassandra[31479]: INFO  [main] 2026-10-05T06:53:28,118 CassandraDaemon.java:786 - Startup complete
+Oct 05 06:58:16 dse-node-1.lab cassandra[31479]: INFO  [RMI TCP Connection(30)-127.0.0.1] 2026-10-05T06:58:16,047 Server.java:202 - Stop listening for CQL clients
+Oct 05 06:58:43 dse-node-1.lab systemd[1]: Stopping CC5 (Cassandra 5.0 fork, dse-to-cc5)...
+Oct 05 06:58:43 dse-node-1.lab systemd[1]: Stopped CC5 (Cassandra 5.0 fork, dse-to-cc5).
+Oct 05 06:58:52 dse-node-1.lab systemd[1]: Started DataStax Enterprise.
+/var/lib/cassandra/cc5-written-quarantine:
+total 0
+drwxr-xr-x. 4 cassandra cassandra 41 Oct  5 06:58 20261005T065154Z
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z:
+total 8
+drwxr-xr-x. 23 cassandra cassandra 4096 Oct  5 06:58 system
+drwxr-xr-x. 16 cassandra cassandra 4096 Oct  5 06:58 system_schema
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system:
+total 52
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 available_ranges-c539fcabd65a31d18133d25605643ee3
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 batches-919a4bc57a333573b03e13fc3f68b465
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 built_views-4b3c50a9ea873d7691016dbc9c38494a
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 compaction_history-b4dbb7b4dc493fb5b3bfce6e434832ca
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 IndexInfo-9f5c6374d48532299a0a5094af9ad1e3
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 local-7ad54392bcdd35a684174e047860b377
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 nodesync_checkpoints-2459e66332353e9db072add3d46ca545
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+drwxr-xr-x. 2 cassandra cassandra   25 Oct  5 06:58 _paxos_repair_state
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 peer_events-59dfeaea8db2334191ef109974d81484
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 peers-37f71aca7dc2383ba70672528af04d4f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 peers_v2-c4325fbb8e5e3bafbd070f9250ed818e
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 prepared_statements-18a9c2576a0c3841ba718cd529849fef
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 range_xfers-55d764384e553f8b9f6e676d4af3976d
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 repairs-a3d277d1cfaf36f5a2a738d5eea9ad6a
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 size_estimates-618f817b005f3678b8a453f3930b8e86
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 sstable_activity-5a1ff267ace03f128563cfae6103c65e
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 sstable_activity_v2-62efe31f3be8310c8d298963439c1288
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 table_estimates-176c39cdb93d33a5a2188eb06a56f66e
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 transferred_ranges-6cad20f7d4f53af2b6e20da33c6c1f83
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 06:58 view_builds_in_progress-6c22df66c3bd3df6b74d21179c6a9fe9
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/available_ranges-c539fcabd65a31d18133d25605643ee3:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/batches-919a4bc57a333573b03e13fc3f68b465:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/built_views-4b3c50a9ea873d7691016dbc9c38494a:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   42 Oct  5 06:43 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4780 Oct  5 06:43 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-1-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   42 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4780 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/compaction_history-b4dbb7b4dc493fb5b3bfce6e434832ca:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:51 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 1304 Oct  5 06:51 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:51 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   48 Oct  5 06:51 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra  224 Oct  5 06:51 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:51 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5252 Oct  5 06:51 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:51 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 1213 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   48 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  229 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5220 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/IndexInfo-9f5c6374d48532299a0a5094af9ad1e3:
+total 32
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   50 Oct  5 06:43 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4784 Oct  5 06:43 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/local-7ad54392bcdd35a684174e047860b377:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:53 bb-7-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  524 Oct  5 06:53 bb-7-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:53 bb-7-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:53 bb-7-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   41 Oct  5 06:53 bb-7-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:53 bb-7-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5859 Oct  5 06:53 bb-7-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:53 bb-7-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/nodesync_checkpoints-2459e66332353e9db072add3d46ca545:
+total 40
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:51 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra 9477 Oct  5 06:51 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:51 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   48 Oct  5 06:51 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra  251 Oct  5 06:51 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:51 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5120 Oct  5 06:51 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:51 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d:
+total 36
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:51 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 7301 Oct  5 06:51 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra    9 Oct  5 06:51 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   80 Oct  5 06:51 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra  743 Oct  5 06:51 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:51 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5534 Oct  5 06:51 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:51 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/_paxos_repair_state:
+total 4
+-rw-r--r--. 1 cassandra cassandra 40 Oct  5 06:53 ballot.meta
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/peer_events-59dfeaea8db2334191ef109974d81484:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/peers-37f71aca7dc2383ba70672528af04d4f:
+total 64
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:53 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra  483 Oct  5 06:53 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra    9 Oct  5 06:53 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:53 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:53 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:53 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5179 Oct  5 06:53 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:53 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  280 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   39 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5175 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/peers_v2-c4325fbb8e5e3bafbd070f9250ed818e:
+total 64
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:53 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra  498 Oct  5 06:53 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:53 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:53 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:53 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:53 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5387 Oct  5 06:53 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:53 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  295 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   39 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5383 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/prepared_statements-18a9c2576a0c3841ba718cd529849fef:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:37 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra  274 Oct  5 06:37 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:37 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:37 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   86 Oct  5 06:37 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:37 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4794 Oct  5 06:37 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:37 bb-1-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:51 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 1058 Oct  5 06:51 bb-2-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:51 bb-2-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   32 Oct  5 06:51 bb-2-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra  142 Oct  5 06:51 bb-2-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:51 bb-2-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4845 Oct  5 06:51 bb-2-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:51 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/range_xfers-55d764384e553f8b9f6e676d4af3976d:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/repairs-a3d277d1cfaf36f5a2a738d5eea9ad6a:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/size_estimates-618f817b005f3678b8a453f3930b8e86:
+total 36
+-rw-r--r--. 1 cassandra cassandra   55 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 4901 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  121 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5132 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/sstable_activity-5a1ff267ace03f128563cfae6103c65e:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:51 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 1520 Oct  5 06:51 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra    8 Oct  5 06:51 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra  152 Oct  5 06:51 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra  883 Oct  5 06:51 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:51 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5267 Oct  5 06:51 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:51 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  172 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   24 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  144 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4855 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/sstable_activity_v2-62efe31f3be8310c8d298963439c1288:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  292 Oct  5 06:58 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 06:58 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  139 Oct  5 06:58 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4969 Oct  5 06:58 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/table_estimates-176c39cdb93d33a5a2188eb06a56f66e:
+total 40
+-rw-r--r--. 1 cassandra cassandra   71 Oct  5 06:58 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 9783 Oct  5 06:58 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 06:58 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  124 Oct  5 06:58 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5236 Oct  5 06:58 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/transferred_ranges-6cad20f7d4f53af2b6e20da33c6c1f83:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system/view_builds_in_progress-6c22df66c3bd3df6b74d21179c6a9fe9:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema:
+total 56
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 aggregates-924c55872e3a345bb10c12f37c1ba895
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 column_masks-738cc5ed01683268b9d1853d4bc278af
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 columns-24101c25a2ae3af787c1b40ee1aca33f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 dropped_columns-5e7583b5f3f43af19a39b7e1d6f5f11f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 edges-0fb31699813e336fbe0a81c75670cbcc
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 functions-96489b7980be3e14a70166a0b9159450
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 hidden_columns-2461e8b28f6a31a1ac7230b9cd9c6ca5
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 indexes-0feb57ac311f382fba6d9024d305702f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 keyspaces-abac5682dea631c5b535b3d6cffd0fb6
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 tables-afddfb9dbc1e30688056eed6c302ba09
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 triggers-4df70b666b05325195a132b54005fd48
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 types-5a8b1ca866023f77a0459273d308917a
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 vertices-17d1d9319590371bae20ff78d3c9ca0c
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 06:58 views-9786ac1cdd583201a7cdad556410c985
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/aggregates-924c55872e3a345bb10c12f37c1ba895:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5291 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5038 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/column_masks-738cc5ed01683268b9d1853d4bc278af:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 3417 Oct  5 06:58 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   62 Oct  5 06:58 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4908 Oct  5 06:58 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/columns-24101c25a2ae3af787c1b40ee1aca33f:
+total 108
+-rw-r--r--. 3 cassandra cassandra    47 Oct  5 06:43 bb-31-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 11183 Oct  5 06:43 bb-31-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra    10 Oct  5 06:43 bb-31-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   176 Oct  5 06:43 bb-31-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   152 Oct  5 06:43 bb-31-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra     0 Oct  5 06:43 bb-31-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra  5266 Oct  5 06:43 bb-31-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra    94 Oct  5 06:43 bb-31-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra    47 Oct  5 06:43 bb-32-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   137 Oct  5 06:43 bb-32-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra    10 Oct  5 06:43 bb-32-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra    16 Oct  5 06:43 bb-32-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra    37 Oct  5 06:43 bb-32-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra     0 Oct  5 06:43 bb-32-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra  5193 Oct  5 06:43 bb-32-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra    94 Oct  5 06:43 bb-32-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra    55 Oct  5 06:58 bb-33-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  6131 Oct  5 06:58 bb-33-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 06:58 bb-33-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra    16 Oct  5 06:58 bb-33-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra    62 Oct  5 06:58 bb-33-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 06:58 bb-33-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5169 Oct  5 06:58 bb-33-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 06:58 bb-33-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/dropped_columns-5e7583b5f3f43af19a39b7e1d6f5f11f:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   98 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5015 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   98 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5061 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/edges-0fb31699813e336fbe0a81c75670cbcc:
+total 32
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5510 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:37 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/functions-96489b7980be3e14a70166a0b9159450:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5582 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5038 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/hidden_columns-2461e8b28f6a31a1ac7230b9cd9c6ca5:
+total 64
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5129 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra   75 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5194 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/indexes-0feb57ac311f382fba6d9024d305702f:
+total 96
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5024 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra  125 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra    8 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5069 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-3-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  169 Oct  5 06:58 bb-3-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-3-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-3-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-3-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-3-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5146 Oct  5 06:58 bb-3-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-3-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/keyspaces-abac5682dea631c5b535b3d6cffd0fb6:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-47-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra  547 Oct  5 06:43 bb-47-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-47-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra  176 Oct  5 06:43 bb-47-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra  148 Oct  5 06:43 bb-47-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-47-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5042 Oct  5 06:43 bb-47-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-47-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-48-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  123 Oct  5 06:58 bb-48-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 06:58 bb-48-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-48-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-48-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-48-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4941 Oct  5 06:58 bb-48-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-48-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/tables-afddfb9dbc1e30688056eed6c302ba09:
+total 100
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-31-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 4384 Oct  5 06:43 bb-31-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-31-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra  176 Oct  5 06:43 bb-31-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra  149 Oct  5 06:43 bb-31-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-31-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 6775 Oct  5 06:43 bb-31-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-31-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-32-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra  422 Oct  5 06:43 bb-32-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-32-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-32-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-32-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-32-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 6710 Oct  5 06:43 bb-32-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-32-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-33-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 2369 Oct  5 06:58 bb-33-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:58 bb-33-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-33-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   62 Oct  5 06:58 bb-33-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-33-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6491 Oct  5 06:58 bb-33-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-33-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/triggers-4df70b666b05325195a132b54005fd48:
+total 64
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4978 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:58 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4866 Oct  5 06:58 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/types-5a8b1ca866023f77a0459273d308917a:
+total 128
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:37 bb-5-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 1124 Oct  5 06:37 bb-5-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra    9 Oct  5 06:37 bb-5-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra  176 Oct  5 06:37 bb-5-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   79 Oct  5 06:37 bb-5-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:37 bb-5-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5055 Oct  5 06:37 bb-5-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:37 bb-5-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:39 bb-6-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra 1089 Oct  5 06:39 bb-6-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:39 bb-6-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:39 bb-6-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   79 Oct  5 06:39 bb-6-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:39 bb-6-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 5027 Oct  5 06:39 bb-6-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:39 bb-6-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-7-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   86 Oct  5 06:43 bb-7-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-7-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-7-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-7-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-7-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 4986 Oct  5 06:43 bb-7-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-7-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-8-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:58 bb-8-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-8-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-8-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-8-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-8-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4784 Oct  5 06:58 bb-8-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-8-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/vertices-17d1d9319590371bae20ff78d3c9ca0c:
+total 32
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 4802 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:36 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065154Z/system_schema/views-9786ac1cdd583201a7cdad556410c985:
+total 96
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:36 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra   51 Oct  5 06:36 bb-1-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:36 bb-1-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:36 bb-1-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   61 Oct  5 06:36 bb-1-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:36 bb-1-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 6782 Oct  5 06:36 bb-1-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:37 bb-1-bti-TOC.txt
+-rw-r--r--. 3 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 3 cassandra cassandra  407 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 3 cassandra cassandra   10 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 3 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 3 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 3 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 3 cassandra cassandra 6895 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 3 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:58 bb-3-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:58 bb-3-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:58 bb-3-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:58 bb-3-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:58 bb-3-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:58 bb-3-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4784 Oct  5 06:58 bb-3-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:58 bb-3-bti-TOC.txt
+
+/var/lib/cassandra/rollback:
+total 4
+drwxr-x---. 2 root root 171 Oct  5 06:52 20261005T065154Z
+-rw-r-----. 1 root root  45 Oct  5 06:52 LATEST
+
+/var/lib/cassandra/rollback/20261005T065154Z:
+total 36
+-rw-r-----. 1 root root  284 Oct  5 06:35 cassandra-rackdc.properties
+-rw-r-----. 1 root root 4358 Oct  5 06:44 cassandra.yaml
+-rw-r-----. 1 root root 3095 Oct  5 06:35 dse.yaml
+-rw-r--r--. 1 root root 3055 Oct  5 06:52 gossipinfo.txt
+-rw-r--r--. 1 root root  117 Oct  5 06:52 hints.txt
+-rw-r--r--. 1 root root  728 Oct  5 06:44 local
+-rw-r--r--. 1 root root  517 Oct  5 06:52 nodetool-status.txt
+-rw-r--r--. 1 root root  953 Oct  5 06:43 peers
+== node 3
+Oct 05 06:56:12 dse-node-3.lab systemd[1]: Stopping DataStax Enterprise...
+Oct 05 06:56:13 dse-node-3.lab systemd[1]: Stopped DataStax Enterprise.
+Oct 05 06:56:42 dse-node-3.lab systemd[1]: Started CC5 (Cassandra 5.0 fork, dse-to-cc5).
+Oct 05 06:56:46 dse-node-3.lab cassandra[32846]: WARN  [main] 2026-10-05T06:56:46,750 StartupChecks.java:241 - jemalloc shared library could not be preloaded to speed up memory allocations
+Oct 05 06:56:46 dse-node-3.lab cassandra[32846]: WARN  [main] 2026-10-05T06:56:46,752 StartupChecks.java:299 - JMX is not enabled to receive remote connections. Please see cassandra-env.sh for more info.
+Oct 05 06:56:46 dse-node-3.lab cassandra[32846]: WARN  [main] 2026-10-05T06:56:46,773 StartupChecks.java:478 - Detected high '/sys/block/vda/queue/read_ahead_kb' setting of 4096 for device '/dev/vda4' of data directory '/var/lib/cassandra/data'. It is recommended to set this value to 8KB (or lower) on SSDs or 64KB (or lower) on HDDs to prevent excessive IO usage and page cache churn on read-intensive workloads.
+Oct 05 06:56:47 dse-node-3.lab cassandra[32846]: WARN  [main] 2026-10-05T06:56:47,933 StartupChecks.java:606 - Found unknown system directory system.range_xfers at /var/lib/cassandra/data/system/range_xfers-55d764384e553f8b9f6e676d4af3976d - this is likely left over from a previous version of Cassandra and should be removed after inspection.
+Oct 05 06:56:47 dse-node-3.lab cassandra[32846]: WARN  [main] 2026-10-05T06:56:47,941 StartupChecks.java:606 - Found unknown system directory system.nodesync_checkpoints at /var/lib/cassandra/data/system/nodesync_checkpoints-2459e66332353e9db072add3d46ca545 - this is likely left over from a previous version of Cassandra and should be removed after inspection.
+Oct 05 06:56:49 dse-node-3.lab cassandra[32846]: WARN  [main] 2026-10-05T06:56:49,861 StartupChecks.java:1255 - Guardrails value "" for write_consistency_levels_disallowed does not contain "ANY".  This will impact your level of production support.
+Oct 05 06:56:53 dse-node-3.lab cassandra[32846]: INFO  [main] 2026-10-05T06:56:53,780 MigrationCoordinator.java:262 - Starting migration coordinator and scheduling pulling schema versions every PT1M
+Oct 05 06:57:02 dse-node-3.lab cassandra[32846]: INFO  [main] 2026-10-05T06:57:02,285 StartupClusterConnectivityChecker.java:115 - Blocking coordination until only a single peer is DOWN in the local datacenter, timeout=10s
+Oct 05 06:57:02 dse-node-3.lab cassandra[32846]: INFO  [main] 2026-10-05T06:57:02,352 StartupClusterConnectivityChecker.java:168 - Ensured sufficient healthy connections with [dc1] after 43 milliseconds
+Oct 05 06:57:02 dse-node-3.lab cassandra[32846]: INFO  [main] 2026-10-05T06:57:02,412 PipelineConfigurator.java:148 - Starting listening for CQL clients on /192.168.57.13:9042 (unencrypted)...
+Oct 05 06:57:02 dse-node-3.lab cassandra[32846]: INFO  [main] 2026-10-05T06:57:02,426 CassandraDaemon.java:786 - Startup complete
+Oct 05 07:07:51 dse-node-3.lab cassandra[32846]: INFO  [RMI TCP Connection(18)-127.0.0.1] 2026-10-05T07:07:51,137 Server.java:202 - Stop listening for CQL clients
+Oct 05 07:08:18 dse-node-3.lab systemd[1]: Stopping CC5 (Cassandra 5.0 fork, dse-to-cc5)...
+Oct 05 07:08:19 dse-node-3.lab systemd[1]: Stopped CC5 (Cassandra 5.0 fork, dse-to-cc5).
+Oct 05 08:09:47 dse-node-3.lab systemd[1]: Started DataStax Enterprise.
+Oct 05 08:13:20 dse-node-3.lab systemd[1]: Stopping DataStax Enterprise...
+Oct 05 08:13:21 dse-node-3.lab systemd[1]: Stopped DataStax Enterprise.
+Oct 05 08:13:43 dse-node-3.lab systemd[1]: Started CC5 (Cassandra 5.0 fork, dse-to-cc5).
+Oct 05 08:13:47 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:13:47,201 StartupChecks.java:241 - jemalloc shared library could not be preloaded to speed up memory allocations
+Oct 05 08:13:47 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:13:47,203 StartupChecks.java:299 - JMX is not enabled to receive remote connections. Please see cassandra-env.sh for more info.
+Oct 05 08:13:47 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:13:47,222 StartupChecks.java:478 - Detected high '/sys/block/vda/queue/read_ahead_kb' setting of 4096 for device '/dev/vda4' of data directory '/var/lib/cassandra/data'. It is recommended to set this value to 8KB (or lower) on SSDs or 64KB (or lower) on HDDs to prevent excessive IO usage and page cache churn on read-intensive workloads.
+Oct 05 08:13:48 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:13:48,466 StartupChecks.java:606 - Found unknown system directory system.range_xfers at /var/lib/cassandra/data/system/range_xfers-55d764384e553f8b9f6e676d4af3976d - this is likely left over from a previous version of Cassandra and should be removed after inspection.
+Oct 05 08:13:48 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:13:48,474 StartupChecks.java:606 - Found unknown system directory system.nodesync_checkpoints at /var/lib/cassandra/data/system/nodesync_checkpoints-2459e66332353e9db072add3d46ca545 - this is likely left over from a previous version of Cassandra and should be removed after inspection.
+Oct 05 08:13:49 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:13:49,941 StartupChecks.java:1255 - Guardrails value "" for write_consistency_levels_disallowed does not contain "ANY".  This will impact your level of production support.
+Oct 05 08:13:53 dse-node-3.lab cassandra[49450]: INFO  [main] 2026-10-05T08:13:53,597 MigrationCoordinator.java:262 - Starting migration coordinator and scheduling pulling schema versions every PT1M
+Oct 05 08:14:02 dse-node-3.lab cassandra[49450]: INFO  [main] 2026-10-05T08:14:02,029 StartupClusterConnectivityChecker.java:115 - Blocking coordination until only a single peer is DOWN in the local datacenter, timeout=10s
+Oct 05 08:14:12 dse-node-3.lab cassandra[49450]: WARN  [main] 2026-10-05T08:14:12,035 StartupClusterConnectivityChecker.java:183 - Timed out after 10003 milliseconds, was waiting for remaining peers to connect: {dc1=[192.168.57.11:7000, 192.168.57.12:7000]}
+Oct 05 08:14:12 dse-node-3.lab cassandra[49450]: INFO  [main] 2026-10-05T08:14:12,118 PipelineConfigurator.java:148 - Starting listening for CQL clients on /192.168.57.13:9042 (unencrypted)...
+Oct 05 08:14:12 dse-node-3.lab cassandra[49450]: INFO  [main] 2026-10-05T08:14:12,122 CassandraDaemon.java:786 - Startup complete
+/var/lib/cassandra/cc5-written-quarantine:
+total 0
+drwxr-xr-x. 4 cassandra cassandra 41 Oct  5 07:08 20261005T065538Z
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z:
+total 8
+drwxr-xr-x. 23 cassandra cassandra 4096 Oct  5 07:08 system
+drwxr-xr-x. 16 cassandra cassandra 4096 Oct  5 07:08 system_schema
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system:
+total 60
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 07:08 available_ranges-c539fcabd65a31d18133d25605643ee3
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 07:08 batches-919a4bc57a333573b03e13fc3f68b465
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 built_views-4b3c50a9ea873d7691016dbc9c38494a
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 compaction_history-b4dbb7b4dc493fb5b3bfce6e434832ca
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 IndexInfo-9f5c6374d48532299a0a5094af9ad1e3
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 local-7ad54392bcdd35a684174e047860b377
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 nodesync_checkpoints-2459e66332353e9db072add3d46ca545
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 _paxos_repair_state
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 07:08 peer_events-59dfeaea8db2334191ef109974d81484
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 peers-37f71aca7dc2383ba70672528af04d4f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 peers_v2-c4325fbb8e5e3bafbd070f9250ed818e
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 prepared_statements-18a9c2576a0c3841ba718cd529849fef
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 07:08 range_xfers-55d764384e553f8b9f6e676d4af3976d
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 07:08 repairs-a3d277d1cfaf36f5a2a738d5eea9ad6a
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 size_estimates-618f817b005f3678b8a453f3930b8e86
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 sstable_activity-5a1ff267ace03f128563cfae6103c65e
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 sstable_activity_v2-62efe31f3be8310c8d298963439c1288
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 table_estimates-176c39cdb93d33a5a2188eb06a56f66e
+drwxr-xr-x. 2 cassandra cassandra    6 Oct  5 07:08 transferred_ranges-6cad20f7d4f53af2b6e20da33c6c1f83
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 view_builds_in_progress-6c22df66c3bd3df6b74d21179c6a9fe9
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/available_ranges-c539fcabd65a31d18133d25605643ee3:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/batches-919a4bc57a333573b03e13fc3f68b465:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/built_views-4b3c50a9ea873d7691016dbc9c38494a:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   42 Oct  5 06:43 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4780 Oct  5 06:43 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   42 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4780 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/compaction_history-b4dbb7b4dc493fb5b3bfce6e434832ca:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:55 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  661 Oct  5 06:55 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 06:55 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 06:55 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  136 Oct  5 06:55 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:55 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5172 Oct  5 06:55 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:55 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  652 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  141 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5203 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/IndexInfo-9f5c6374d48532299a0a5094af9ad1e3:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   50 Oct  5 06:43 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4784 Oct  5 06:43 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/local-7ad54392bcdd35a684174e047860b377:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:57 bb-7-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  522 Oct  5 06:57 bb-7-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:57 bb-7-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:57 bb-7-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   41 Oct  5 06:57 bb-7-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:57 bb-7-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5859 Oct  5 06:57 bb-7-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:57 bb-7-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/nodesync_checkpoints-2459e66332353e9db072add3d46ca545:
+total 40
+-rw-r--r--. 1 cassandra cassandra    47 Oct  5 06:55 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 10656 Oct  5 06:55 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 06:55 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra    56 Oct  5 06:55 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   287 Oct  5 06:55 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 06:55 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5120 Oct  5 06:55 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 06:55 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d:
+total 68
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:55 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 7304 Oct  5 06:55 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:55 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   80 Oct  5 06:55 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  743 Oct  5 06:55 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:55 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5534 Oct  5 06:55 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:55 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  816 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   24 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5327 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/_paxos_repair_state:
+total 20
+-rw-r--r--. 1 cassandra cassandra  40 Oct  5 07:08 ballot.meta
+-rw-r--r--. 1 cassandra cassandra  73 Oct  5 07:08 lab-lwt-0f95d940-c088-11f1-93c9-65ab2711833f-0.paxos
+-rw-r--r--. 1 cassandra cassandra   8 Oct  5 07:08 lab-lwt-0f95d940-c088-11f1-93c9-65ab2711833f-0.paxos.crc
+-rw-r--r--. 1 cassandra cassandra 142 Oct  5 07:08 lab-scratch-1312a3f0-c088-11f1-93c9-65ab2711833f-0.paxos
+-rw-r--r--. 1 cassandra cassandra   8 Oct  5 07:08 lab-scratch-1312a3f0-c088-11f1-93c9-65ab2711833f-0.paxos.crc
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/peer_events-59dfeaea8db2334191ef109974d81484:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/peers-37f71aca7dc2383ba70672528af04d4f:
+total 64
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:56 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra  516 Oct  5 06:56 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra    9 Oct  5 06:56 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:56 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:56 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:56 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5180 Oct  5 06:56 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:56 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  270 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   39 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5176 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/peers_v2-c4325fbb8e5e3bafbd070f9250ed818e:
+total 64
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:56 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra  534 Oct  5 06:56 bb-1-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra    9 Oct  5 06:56 bb-1-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:56 bb-1-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   51 Oct  5 06:56 bb-1-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:56 bb-1-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 5388 Oct  5 06:56 bb-1-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:56 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  285 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   39 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5384 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/prepared_statements-18a9c2576a0c3841ba718cd529849fef:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  277 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   86 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4794 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:55 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 1057 Oct  5 06:55 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:55 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 06:55 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  142 Oct  5 06:55 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:55 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4861 Oct  5 06:55 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:55 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/range_xfers-55d764384e553f8b9f6e676d4af3976d:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/repairs-a3d277d1cfaf36f5a2a738d5eea9ad6a:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/size_estimates-618f817b005f3678b8a453f3930b8e86:
+total 72
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:55 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 4472 Oct  5 06:55 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:55 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 06:55 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  121 Oct  5 06:55 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:55 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5068 Oct  5 06:55 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:55 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   55 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 5119 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  121 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5132 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/sstable_activity-5a1ff267ace03f128563cfae6103c65e:
+total 96
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:55 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  815 Oct  5 06:55 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 06:55 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   80 Oct  5 06:55 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  414 Oct  5 06:55 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:55 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5075 Oct  5 06:55 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:55 bb-1-bti-TOC.txt
+-rw-r--r--. 2 cassandra cassandra   47 Oct  5 06:56 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 2 cassandra cassandra   72 Oct  5 06:56 bb-2-bti-Data.db
+-rw-r--r--. 2 cassandra cassandra   10 Oct  5 06:56 bb-2-bti-Digest.crc32
+-rw-r--r--. 2 cassandra cassandra   16 Oct  5 06:56 bb-2-bti-Filter.db
+-rw-r--r--. 2 cassandra cassandra   81 Oct  5 06:56 bb-2-bti-Partitions.db
+-rw-r--r--. 2 cassandra cassandra    0 Oct  5 06:56 bb-2-bti-Rows.db
+-rw-r--r--. 2 cassandra cassandra 4872 Oct  5 06:56 bb-2-bti-Statistics.db
+-rw-r--r--. 2 cassandra cassandra   94 Oct  5 06:56 bb-2-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-3-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  172 Oct  5 07:08 bb-3-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 07:08 bb-3-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   24 Oct  5 07:08 bb-3-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  144 Oct  5 07:08 bb-3-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-3-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4871 Oct  5 07:08 bb-3-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-3-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/sstable_activity_v2-62efe31f3be8310c8d298963439c1288:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  312 Oct  5 07:08 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   32 Oct  5 07:08 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  139 Oct  5 07:08 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4985 Oct  5 07:08 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/table_estimates-176c39cdb93d33a5a2188eb06a56f66e:
+total 40
+-rw-r--r--. 1 cassandra cassandra    71 Oct  5 07:08 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 10202 Oct  5 07:08 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 07:08 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra    32 Oct  5 07:08 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   124 Oct  5 07:08 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 07:08 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5236 Oct  5 07:08 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 07:08 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/transferred_ranges-6cad20f7d4f53af2b6e20da33c6c1f83:
+total 0
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system/view_builds_in_progress-6c22df66c3bd3df6b74d21179c6a9fe9:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   56 Oct  5 06:43 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5006 Oct  5 06:43 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema:
+total 56
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 aggregates-924c55872e3a345bb10c12f37c1ba895
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 07:08 column_masks-738cc5ed01683268b9d1853d4bc278af
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 columns-24101c25a2ae3af787c1b40ee1aca33f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 dropped_columns-5e7583b5f3f43af19a39b7e1d6f5f11f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 edges-0fb31699813e336fbe0a81c75670cbcc
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 functions-96489b7980be3e14a70166a0b9159450
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 hidden_columns-2461e8b28f6a31a1ac7230b9cd9c6ca5
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 indexes-0feb57ac311f382fba6d9024d305702f
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 keyspaces-abac5682dea631c5b535b3d6cffd0fb6
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 tables-afddfb9dbc1e30688056eed6c302ba09
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 triggers-4df70b666b05325195a132b54005fd48
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 types-5a8b1ca866023f77a0459273d308917a
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 vertices-17d1d9319590371bae20ff78d3c9ca0c
+drwxr-xr-x. 2 cassandra cassandra 4096 Oct  5 08:09 views-9786ac1cdd583201a7cdad556410c985
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/aggregates-924c55872e3a345bb10c12f37c1ba895:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5291 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5038 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/column_masks-738cc5ed01683268b9d1853d4bc278af:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 3417 Oct  5 07:08 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   62 Oct  5 07:08 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4908 Oct  5 07:08 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/columns-24101c25a2ae3af787c1b40ee1aca33f:
+total 140
+-rw-r--r--. 1 cassandra cassandra    47 Oct  5 06:43 bb-13-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 11094 Oct  5 06:43 bb-13-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 06:43 bb-13-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   176 Oct  5 06:43 bb-13-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   152 Oct  5 06:43 bb-13-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 06:43 bb-13-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5266 Oct  5 06:43 bb-13-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 06:43 bb-13-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra    47 Oct  5 06:43 bb-14-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   187 Oct  5 06:43 bb-14-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 06:43 bb-14-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra    16 Oct  5 06:43 bb-14-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra    37 Oct  5 06:43 bb-14-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 06:43 bb-14-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5189 Oct  5 06:43 bb-14-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 06:43 bb-14-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra    47 Oct  5 06:43 bb-15-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   137 Oct  5 06:43 bb-15-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 06:43 bb-15-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra    16 Oct  5 06:43 bb-15-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra    37 Oct  5 06:43 bb-15-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 06:43 bb-15-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5193 Oct  5 06:43 bb-15-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 06:43 bb-15-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra    55 Oct  5 07:08 bb-16-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  6131 Oct  5 07:08 bb-16-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    10 Oct  5 07:08 bb-16-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra    16 Oct  5 07:08 bb-16-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra    62 Oct  5 07:08 bb-16-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra     0 Oct  5 07:08 bb-16-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra  5169 Oct  5 07:08 bb-16-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra    94 Oct  5 07:08 bb-16-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/dropped_columns-5e7583b5f3f43af19a39b7e1d6f5f11f:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   98 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5015 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   98 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5061 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/edges-0fb31699813e336fbe0a81c75670cbcc:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5510 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/functions-96489b7980be3e14a70166a0b9159450:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5582 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5038 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/hidden_columns-2461e8b28f6a31a1ac7230b9cd9c6ca5:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5129 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   75 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5194 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/indexes-0feb57ac311f382fba6d9024d305702f:
+total 96
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5024 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  125 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    8 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5069 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-3-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  169 Oct  5 07:08 bb-3-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-3-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-3-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-3-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-3-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5146 Oct  5 07:08 bb-3-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-3-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/keyspaces-abac5682dea631c5b535b3d6cffd0fb6:
+total 128
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-25-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  554 Oct  5 06:43 bb-25-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-25-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra  176 Oct  5 06:43 bb-25-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  148 Oct  5 06:43 bb-25-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-25-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5042 Oct  5 06:43 bb-25-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-25-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-26-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  116 Oct  5 06:43 bb-26-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:43 bb-26-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-26-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-26-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-26-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4944 Oct  5 06:43 bb-26-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-26-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-27-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  116 Oct  5 06:43 bb-27-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:43 bb-27-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-27-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-27-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-27-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4944 Oct  5 06:43 bb-27-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-27-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-28-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  123 Oct  5 07:08 bb-28-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-28-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-28-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-28-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-28-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4941 Oct  5 07:08 bb-28-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-28-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/tables-afddfb9dbc1e30688056eed6c302ba09:
+total 132
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-13-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 4354 Oct  5 06:43 bb-13-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-13-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra  176 Oct  5 06:43 bb-13-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra  149 Oct  5 06:43 bb-13-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-13-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6775 Oct  5 06:43 bb-13-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-13-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-14-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  420 Oct  5 06:43 bb-14-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-14-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-14-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-14-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-14-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6706 Oct  5 06:43 bb-14-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-14-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-15-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  422 Oct  5 06:43 bb-15-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-15-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-15-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-15-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-15-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6710 Oct  5 06:43 bb-15-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-15-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-16-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 2369 Oct  5 07:08 bb-16-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 07:08 bb-16-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-16-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   62 Oct  5 07:08 bb-16-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-16-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6491 Oct  5 07:08 bb-16-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-16-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/triggers-4df70b666b05325195a132b54005fd48:
+total 64
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4978 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 07:08 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4866 Oct  5 07:08 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-2-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/types-5a8b1ca866023f77a0459273d308917a:
+total 128
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 1124 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   24 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   79 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5055 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra 1089 Oct  5 06:38 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:38 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   79 Oct  5 06:38 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 5027 Oct  5 06:38 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-2-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-3-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   86 Oct  5 06:43 bb-3-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-3-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-3-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-3-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-3-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4986 Oct  5 06:43 bb-3-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-3-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-4-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 07:08 bb-4-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-4-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-4-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-4-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-4-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4784 Oct  5 07:08 bb-4-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-4-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/vertices-17d1d9319590371bae20ff78d3c9ca0c:
+total 32
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4802 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+
+/var/lib/cassandra/cc5-written-quarantine/20261005T065538Z/system_schema/views-9786ac1cdd583201a7cdad556410c985:
+total 96
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:38 bb-1-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 06:38 bb-1-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra    9 Oct  5 06:38 bb-1-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:38 bb-1-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 06:38 bb-1-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:38 bb-1-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6782 Oct  5 06:38 bb-1-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:38 bb-1-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 06:43 bb-2-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra  407 Oct  5 06:43 bb-2-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 06:43 bb-2-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 06:43 bb-2-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   37 Oct  5 06:43 bb-2-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 06:43 bb-2-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 6895 Oct  5 06:43 bb-2-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 06:43 bb-2-bti-TOC.txt
+-rw-r--r--. 1 cassandra cassandra   47 Oct  5 07:08 bb-3-bti-CompressionInfo.db
+-rw-r--r--. 1 cassandra cassandra   51 Oct  5 07:08 bb-3-bti-Data.db
+-rw-r--r--. 1 cassandra cassandra   10 Oct  5 07:08 bb-3-bti-Digest.crc32
+-rw-r--r--. 1 cassandra cassandra   16 Oct  5 07:08 bb-3-bti-Filter.db
+-rw-r--r--. 1 cassandra cassandra   61 Oct  5 07:08 bb-3-bti-Partitions.db
+-rw-r--r--. 1 cassandra cassandra    0 Oct  5 07:08 bb-3-bti-Rows.db
+-rw-r--r--. 1 cassandra cassandra 4784 Oct  5 07:08 bb-3-bti-Statistics.db
+-rw-r--r--. 1 cassandra cassandra   94 Oct  5 07:08 bb-3-bti-TOC.txt
+
+/var/lib/cassandra/rollback:
+total 4
+drwxr-x---. 2 root root 171 Oct  5 06:55 20261005T065538Z
+drwxr-x---. 2 root root 171 Oct  5 08:13 20261005T081247Z
+-rw-r-----. 1 root root  45 Oct  5 08:13 LATEST
+
+/var/lib/cassandra/rollback/20261005T065538Z:
+total 36
+-rw-r-----. 1 root root  284 Oct  5 06:35 cassandra-rackdc.properties
+-rw-r-----. 1 root root 4358 Oct  5 06:44 cassandra.yaml
+-rw-r-----. 1 root root 3095 Oct  5 06:35 dse.yaml
+-rw-r--r--. 1 root root 2729 Oct  5 06:55 gossipinfo.txt
+-rw-r--r--. 1 root root  236 Oct  5 06:55 hints.txt
+-rw-r--r--. 1 root root  728 Oct  5 06:44 local
+-rw-r--r--. 1 root root  517 Oct  5 06:55 nodetool-status.txt
+-rw-r--r--. 1 root root  958 Oct  5 06:53 peers
+
+/var/lib/cassandra/rollback/20261005T081247Z:
+total 36
+-rw-r-----. 1 root root  284 Oct  5 06:35 cassandra-rackdc.properties
+-rw-r-----. 1 root root 4358 Oct  5 06:44 cassandra.yaml
+-rw-r-----. 1 root root 3095 Oct  5 06:35 dse.yaml
+-rw-r--r--. 1 root root 3056 Oct  5 08:13 gossipinfo.txt
+-rw-r--r--. 1 root root  119 Oct  5 08:13 hints.txt
+-rw-r--r--. 1 root root  728 Oct  5 08:10 local
+-rw-r--r--. 1 root root  517 Oct  5 08:13 nodetool-status.txt
+-rw-r--r--. 1 root root  953 Oct  5 08:10 peers
