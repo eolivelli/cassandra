@@ -905,3 +905,36 @@ succeeded. The tool ran at the lab's hold, after the restore (the out-of-order p
 fix; a run with `59cb7a8c3e` is still to do. Lab `aa9ed4d` (after the run) prints the tool's arguments at the rollback
 hold; `dfe3bf0` passes the quarantined table directory even when it is empty, never `--not-restored`; neither has been
 run on the lab. Capture `collect/answers/captures/m5b-6865-paxos-tool/`.
+
+## 2026-10-05 — Owner decisions 3q, 3r, 3s: a first version for one data center, stage 14, `AGENTS.md` stays
+
+**First version (3q).** The owner draws the line of the first version before several data centers. After A41 and M4 on
+6.9.26 (Q42, to be written), stage 12 turns the runbook into a first version for the owner's team to review; it never
+goes to production, so the preflight tool gets no gate on several data centers. Runbook §0 now says so: the first
+version is not for production and is validated on one data center with three racks, one node each (on 6.8.65; on
+6.9.26 once Q41 and Q42 are green); several data centers (`LOCAL_SERIAL` across them included) and the validation at
+scale are stage 14, on DSE 6.9 only, and the passages that apply only with several data centers are marked "several
+data centers: not validated, stage 14".
+
+**Stage 14.** Several data centers and clusters of tens to hundreds of nodes, which almost every production DSE
+cluster has. The owner wants it worked on with the collector in parallel: its collection starts now with Q43
+(`collect/round2/Q43-multi-dc-collection.md`, a draft to review, then answered alongside Q41 and Q42: forwarding
+between the dialects, batchlog and counter leader, `internode_compression: dc`, internode TLS per data center, seeds,
+Ec2 naming and `prefer_local`, `LOCAL_SERIAL` in DSE's Paxos, DSE 6.9's schema pulls, severity and `system.peers`,
+hints, `EACH_QUORUM` and views); the code audit with two-DC in-JVM tests, scale, runbook, tools and a two-DC lab with
+TLS and `internode_compression: dc` follow stage 12. Found while reviewing it, and recorded as a stage 12b follow-up
+because it affects the first version too: this software defaults `ec2_naming_scheme` to `standard`, so a DSE node on
+`Ec2Snitch` with legacy names would come back in another data center; the preflight tool should warn.
+
+**Racks (3s).** Both labs already run three racks, one node each (the collector's: A30-v2, A39; ours:
+`lab/test-env/scripts/gen-inventory.sh`, capture `m5b-6865-paxos-tool`). Q42 adds a check that DSE and HCD 2.0 place
+replicas identically with several racks (`nodetool getendpoints` through a DSE and an upgraded node for keyspaces with
+replication factor 1 and 2, created on a fresh cluster before its preflight: with the data set's 3 on three nodes
+every key is on every node; and a source question on DSE's `NetworkTopologyStrategy`), and a check of a DSE node
+started with only upgraded seeds; until it answers, the runbook's precaution is to upgrade the seed nodes last where
+possible.
+
+**`AGENTS.md` stays (3r).** This reverses the decision that it is deleted in the final commit (entry "2026-09-25/26 —
+Review round, stages 7 to 10, and the security fail-fast", "Decisions recorded") and the note of the entry
+"2026-09-24 — Standing instructions for the collector" that it is temporary ("To be removed when the project ends");
+its third line now says that it holds the collector's standing rules for the project.

@@ -20,6 +20,19 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 * **TDE support is a follow-up**, to be added once the TDE work on `main-5.0` is done; until then the preflight tool
   blocks a node with TDE enabled.
 
+* **First version: not for production; one data center.** This first version of the procedure is for review by the
+  upgrade owner's team and must not be used on a production cluster (decision 3q). It is validated on one data center
+  with three racks, one node each: on DSE 6.8.65 (our lab), and on DSE 6.9.26 once the collector's milestones M2–M5
+  are green (Q41, Q42). Several data centers, including `LOCAL_SERIAL` across data centers, are stage 14 of the plan,
+  and so is the validation at scale: the labs have three nodes. Stage 14 validates several data centers on DSE 6.9
+  only: with DSE 6.8 they stay unvalidated. In one data center `SERIAL` and `LOCAL_SERIAL` use the same quorum.
+  Passages that apply only with several data centers are marked *(several data centers: not validated, stage 14)*.
+
+* **Internode TLS and compression.** The labs run `internode_encryption: none`, and `internode_compression: dc` (the
+  default of both products; HCD 2.0 compresses nothing inside one data center with it, DSE's rule is being confirmed)
+  or `all`. Internode TLS (`server_encryption_options`, any `internode_encryption` mode, DSE's `ssl_storage_port`) is
+  not validated, in one data center either, and neither is compression between data centers: stage 14 validates both.
+
 * **A schema change run through a DSE node during the mixed phase is not prevented, and nothing reports it
   automatically.** Upgraded nodes refuse DDL, but DSE cannot be changed: a schema statement (`CREATE`, `ALTER` or
   `DROP` of a keyspace, table, type, index, view or function) run through a DSE node is applied by the DSE nodes and
@@ -111,7 +124,9 @@ later: it only reads files.
 5. **No topology or schema changes** for the whole mixed phase: no node added, replaced, decommissioned, removed or
    moved, no repair, no `upgradesstables`, no `import`, no DDL. Upgraded nodes refuse these; DDL run on a DSE node
    does not reach the upgraded nodes and is not prevented (section 0): make sure no application, tool or person runs
-   DDL through any node until the flag drop.
+   DDL through any node until the flag drop. Adding a data center is forbidden too: a new HCD 2.0 data center cannot
+   be filled from DSE nodes, and a new DSE data center would stream from upgraded nodes as well, which is refused; the
+   token allocation of new nodes does not matter since the topology is frozen.
 6. **A full repair first, and a time limit.** Read the deadline first: `SELECT keyspace_name, table_name,
    gc_grace_seconds, nodesync FROM system_schema.tables;` on a DSE node. Tables with `gc_grace_seconds` 0 or very
    short need a decision (they take no deletes, or raise the value); if the plan below does not fit, raise
@@ -283,10 +298,21 @@ step 0 says why any left are harmless).
    per remaining DSE node; no `Unexpected error while negotiating internode protocol handshake` on any DSE node since
    step 0; monitoring green, with only this node briefly unavailable. Wait at least one minute before the next node.
 
-**Starting an upgraded node while other replicas are down.** It reads DSE's access controls from `system_auth` at
-LOCAL_QUORUM and waits up to `dse_restrictions_check_wait_seconds` (120 s) before refusing to start. In a
-whole-cluster restart start the nodes together. A node that must start alone may be started once with
+**Starting an upgraded node while other replicas are down.** It reads DSE's access controls from `system_auth` at the
+authorizer's consistency level (`auth_read_consistency_level`, LOCAL_QUORUM by default) and waits up to
+`dse_restrictions_check_wait_seconds` (120 s) before refusing to start. In a whole-cluster restart start the nodes
+together. A node that must start alone may be started once with
 `-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true`; remove it at the next restart.
+*(several data centers: not validated, stage 14)*: with `system_auth` on `SimpleStrategy` its replicas need not be in
+the node's data center, so the LOCAL_QUORUM read can be unavailable and the node then refuses to start after the wait;
+stage 14 checks it, and whether to require `NetworkTopologyStrategy` for `system_auth` in every data center.
+
+**Seeds** (precaution, not validated; Q42). The labs list every node as a seed, so no DSE node has yet started, after
+a restart or a rollback, while every seed it lists other than itself runs HCD 2.0; it then gathers the cluster state
+from upgraded seeds only (the shadow round), which is not tested. Do not change seed lists during the mixed phase and,
+where possible, upgrade the seed nodes last, so that a DSE node that restarts still finds a DSE seed. A DSE node that
+does not finish starting because it cannot gossip with its seeds: report it and keep it stopped. *(several data
+centers: not validated, stage 14)*: a data center whose seeds are all upgraded while its other nodes run DSE.
 
 **Expected load during the mixed phase.** DSE nodes keep asking upgraded nodes for their schema; upgraded nodes
 answer with no schema and count it in `nodetool compatstatus` (`schema pull (answered with no schema)`). DSE 6.9
@@ -364,10 +390,10 @@ until it is drained.
    inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the report, then run the tool again with
    the options it names, until only entries that need a decision are left; each run rewrites both files, so step 6
    uses the files of the last run:
-   * a keyspace with replicas outside this node's data center gets no read until you pass `--serial-consistency
-     <keyspace>=SERIAL` or `--serial-consistency <keyspace>=LOCAL_SERIAL` (`*=<level>` for every keyspace not named),
-     the level the application uses; never read at the other level: a serial read at the wrong level can itself replay
-     an old proposal over a newer committed value;
+   * *(several data centers: not validated, stage 14)* a keyspace with replicas outside this node's data center gets
+     no read until you pass `--serial-consistency <keyspace>=SERIAL` or `--serial-consistency <keyspace>=LOCAL_SERIAL`
+     (`*=<level>` for every keyspace not named), the level the application uses; never read at the other level: a
+     serial read at the wrong level can itself replay an old proposal over a newer committed value;
    * an unknown data center: pass `--dc <name>`; a keyspace with no replica in this node's data center (or none at
      all) although the node holds its Paxos state means the replication or the data center is wrong: check them;
    * `system` looks restored: if the restore below already ran (out of order), pass `--paxos-dir
@@ -405,19 +431,20 @@ until it is drained.
      serial consistency, chosen as in the first bullet and filtered by the replication rules of step 6, and run them
      in step 6 with the tool's files (each run of the tool rewrites its own files).
 6. Run `/tmp/paxos-reads.cql` (the SERIAL reads) through another node, and `/tmp/paxos-reads-local-serial.cql` (the
-   LOCAL_SERIAL reads; not tested, the lab has one data center) through another node of this node's data center, in
-   both cases a DSE node while one exists (the lab validated a DSE coordinator only): `cqlsh <node> -f <file>`, as a
-   role with `SELECT` on the tables, with every other replica up. `cqlsh -f` goes on after a failed statement: check
-   its output for errors (Unavailable, timeouts, `CasWriteUnknownResult`) and run the failed reads again until every
-   read has succeeded; do not start DSE before. A file starting with `-- INCOMPLETE:` (partitions left out, reads to
-   check or problems; see the report) or `-- NOTE:` (nothing left out here; the other file or the report needs
-   attention) belongs to a run that exited 1: handle the report as in step 5; after an exit 1 accepted in step 5, run
-   the files of that run. A read that returns `(0 rows)` has succeeded: partitions without a row (empty proposals) are
-   listed too. The replication rules the tool applies: no read is needed where every quorum used on the table includes
-   all the other replicas (a total replication factor of 2 for tables written at `SERIAL`, a local one of 2 for tables
-   written at `LOCAL_SERIAL`); a total replication factor of 1, or a local one of 1 for tables written at
-   `LOCAL_SERIAL`, cannot be protected: the node is the whole quorum, so the Paxos state of its upgrade is lost at the
-   rollback and an open snapshot proposal can replay over newer data.
+   LOCAL_SERIAL reads) *(several data centers: not validated, stage 14)* through another node of this node's data
+   center, in both cases a DSE node while one exists (the lab validated a DSE coordinator only): `cqlsh <node> -f
+   <file>`, as a role with `SELECT` on the tables, with every other replica up. `cqlsh -f` goes on after a failed
+   statement: check its output for errors (Unavailable, timeouts, `CasWriteUnknownResult`) and run the failed reads
+   again until every read has succeeded; do not start DSE before. A file starting with `-- INCOMPLETE:` (partitions
+   left out, reads to check or problems; see the report) or `-- NOTE:` (nothing left out here; the other file or the
+   report needs attention) belongs to a run that exited 1: handle the report as in step 5; after an exit 1 accepted in
+   step 5, run the files of that run. A read that returns `(0 rows)` has succeeded: partitions without a row (empty
+   proposals) are listed too. The replication rules the tool applies: no read is needed where every quorum used on the
+   table includes all the other replicas (a total replication factor of 2 for tables written at `SERIAL`, a local one
+   of 2 for tables written at `LOCAL_SERIAL`, *(several data centers: not validated, stage 14)*); a total replication
+   factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be protected: the node is the whole
+   quorum, so the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can replay over
+   newer data.
 
 Then move HCD 2.0's `system` and `system_schema` directories of each data directory aside, into a directory of their
 own per data directory, keeping their names (`<quarantine>/system` and `<quarantine>/system_schema`: the tool of step
@@ -432,8 +459,9 @@ daemon-reload && systemctl enable dse` and start DSE. Materialized views: rebuil
 rows written by HCD 2.0 as dead). SAI: nothing to do if the version was pinned (section 2). Batchlog entries left at
 the stop are lost to DSE (step 0 makes sure there are none), and LWT rounds that never reached a quorum are lost.
 Restoring `system` also restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest
-without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises, several data
-centers, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written into `system.paxos`).
+without error; steps 5 and 6 above prevent the two anomalies seen at M5 (not tested: lost promises, an HCD 2.0
+coordinator for the reads, states made by real traffic rather than written into `system.paxos`)
+*(several data centers: not validated, stage 14)*.
 Keep `metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the
 node as soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its
 restored `cassandra.yaml` is the backup taken before those settings, if they were set later.

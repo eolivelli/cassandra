@@ -1,6 +1,6 @@
 # Standing instructions for the collector (Bob) on branch `dse-to-cc5`
 
-Temporary file for the DSE 6.9 → CC5 upgrade project; it will be removed when the work is done.
+This file holds the collector's standing rules for the DSE 6.9 → CC5 upgrade project (owner decision 3r).
 
 ## Every time you start
 
