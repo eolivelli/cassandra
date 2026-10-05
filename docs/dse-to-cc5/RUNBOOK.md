@@ -45,14 +45,15 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
 
 ## 1. Before the first node
 
-**Build requirement.** Build `dse-to-cc5-integration` at `59cb7a8c3e` or later. From `1c3056b3ae` on, HCD 2.0 reads
+**Build requirement.** Build `dse-to-cc5-integration` at `c0a51a67db` or later. From `1c3056b3ae` on, HCD 2.0 reads
 the Paxos state DSE leaves in `system.paxos` (with an older build, LWTs fail on partitions that took an LWT while any
 of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `c47d5594b0` replays the batches
 DSE leaves in `system.batches` (with an older build, one such batch stops the batchlog replay of the node for good,
 and the batches ahead of it are re-sent every cycle; found reviewing A39, 2026-10-04); `59cb7a8c3e` has the
 `dsepreflight --paxos-rollback` a rollback needs (section 4, step 5; from that build on it reports a `--paxos-dir`
-that holds no `system.paxos` sstable as a problem, exit 1). On a node installed from an older build, take the tool
-from a tarball of `59cb7a8c3e` or later: it only reads files.
+that holds no `system.paxos` sstable as a problem, exit 1; `c0a51a67db` words that problem right for several data
+directories). On a node installed from an older build, take the tool from a tarball of `c0a51a67db` or later: it only
+reads files.
 
 0. **Run the preflight inspection on every DSE node** (after the schema changes of item 6: `gc_grace_seconds`,
    `nodesync`). Unpack the HCD 2.0 tarball anywhere on the node (for example
@@ -338,7 +339,7 @@ a replica that missed the later commits. A serial read through another node comp
 serial read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node
 until it is drained.
 5. With HCD 2.0 stopped after a successful drain and DSE not yet started, as root or as the DSE user, run the
-   preflight tool of a tarball of `59cb7a8c3e` or later (section 1) in its rollback mode:
+   preflight tool of a tarball of `c0a51a67db` or later (section 1) in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -383,8 +384,9 @@ until it is drained.
      own line, with its sstable count, under `system.paxos directories read:` in the report. If no quarantined
      `system/paxos-<id>` holds a `*-Data.db` file (confirm with `ls`), pass each of them: the only problems left must
      be one per data directory, each saying that its `<quarantine>/system/paxos-<id>` is empty and that this problem
-     needs no other action, and no other problem (the text says "alone in the report"; with several data directories
-     each empty one has its own); the node had no Paxos state at the drain, and the exit 1 is accepted;
+     needs no other action when it is the only problem (one data directory) or when the only other problems are the same
+     problem for the other data directories, and no other problem; the node had no Paxos state at the drain, and the
+     exit 1 is accepted. An empty one passed next to one that holds sstables is reported with "drop this --paxos-dir";
    * a round that cannot be protected (replication factor 1, below) keeps exit 1: accept that its Paxos state is lost
      at the rollback, or do not roll back;
    * a read marked to check (`-- CHECK` in the file): the tool could not apply the replication rules (step 6); apply
