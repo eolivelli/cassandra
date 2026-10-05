@@ -422,8 +422,10 @@ Content:
   reports; a rollback of a node with several data directories (only one quarantined `system/paxos-<id>` usually holds
   sstables); whether this software's in-memory Paxos cache hides a `DELETE FROM system.paxos` (runbook section 6) for
   a partition already loaded; an HCD 2.0 coordinator for the reads; several data centers (`LOCAL_SERIAL`); M5 again on
-  DSE 6.9.26 (stage 11 gate) with the 6.9 Paxos capture (Q39.08). A total replication factor of 1, or a local one of 1
-  for tables written at `LOCAL_SERIAL`, cannot be protected: the rolled-back node is the whole quorum.
+  DSE 6.9.26 (stage 11 gate) with the 6.9 Paxos capture (Q39.08): A41 ran the tool there with `c0a51a67db`
+  (out-of-order path, `READS_LISTED`, reads through a DSE node succeeded), but the milestone was not reached; Q42
+  repeats it. A total replication factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be
+  protected: the rolled-back node is the whole quorum.
 
 Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
 in-JVM `DsePaxosStateTest` for the Paxos state.
@@ -445,8 +447,15 @@ Content (lab repository, submodule pointer moves with each step):
   6.8.65 cluster here, then by the collector on 6.9.26 (A33), with the packet captures compared
   to the stage-8 ones.
 Gate: M4 and M5 green on 6.9.26 with zero failed canary requests. On 6.9.26, M2, M3 and M5 are Q41 and M4 is Q42
-(to be written), the last collector round of this stage; Q42 also carries the rack and seed checks the first version
-needs (stage 12).
+(`collect/round2/Q42-m4-m5-on-6926.md`, READY 2026-10-05), the last collector round of this stage; Q42 also carries
+the rack and seed checks the first version needs (stage 12).
+*Status on 6.9.26 (A41, reviewed 2026-10-05, `collect/REVIEW-ROUND3.md`):* M2 reached; M3 reached on the re-run (the
+first run's one failure was an HCD 2.0 coordinator answering a contended SERIAL read with a CAS `WriteTimeout`:
+Apache Cassandra behaviour of Paxos v1 on native protocol V4, not a fault of the upgrade; kept by decision 3t, runbook
+§0); M5 not reached (the `--paxos-rollback` steps worked, but node 3 ran HCD 2.0 for ten minutes instead of an hour,
+the canary was reset twice and the after-rollback checks ran after the re-upgrade): Q42 repeats it; M4 pending, Q42.
+Q42 also collects the facts of runbook §1 item 6's open problem (DSE's repair skips tables with NodeSync enabled,
+which on 6.8/6.9 may be every table).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -461,17 +470,20 @@ data centers; runbook §0 says so. It is validated on one data center with three
 M1–M5 on 6.8.65 are green, and on 6.9.26 (M1 done, A34/A35) it is validated once M2–M5 are green there (Q41, Q42);
 several data centers and validation at scale are stage 14.
 
-**Q42 (to be written; collector, DSE 6.9.26; the last round of stage 11), before the first version:** it starts from a
-fresh 6.9.26 cluster (Q41.08 leaves node 3 on HCD 2.0, where no DDL is allowed) and creates the keyspaces below on DSE
-before its own preflight, ahead of M4; M4 (full rolling upgrade under canary, flag drop); replica placement with
-several racks: the lab's data set (replication factor 3 on three nodes) puts every key on every node, so it proves
-nothing; dedicated keyspaces with replication factor 1 and 2, under `NetworkTopologyStrategy` (`<dc>: 1`, `<dc>: 2`)
-and under `SimpleStrategy`, at least 20 sample keys each; `nodetool getendpoints <keyspace> <table> <key>` through a
-DSE node and through an upgraded node must give the same replica set for every key; plus a source question on how
-DSE's `NetworkTopologyStrategy` places replicas across racks (any difference from Apache 3.0's rack walk); seeds: a
-DSE node restarted, and one rolled back, while every seed it lists other than itself runs HCD 2.0 (the labs list every
-node as a seed, so it has never happened), plus a source question on DSE's shadow round with non-DSE seeds (A04 Q04.08
-and A14 Q14.10 are only PLAUSIBLE in the reviews); the runbook's seed precaution (§3, "Seeds") stays until it answers.
+**Q42 (READY 2026-10-05, `collect/round2/Q42-m4-m5-on-6926.md`; collector, DSE 6.9.26; the last round of stage 11),
+before the first version:** it starts from a fresh 6.9.26 cluster (Q41.08 leaves node 3 on HCD 2.0, where no DDL is
+allowed) and creates the keyspaces below on DSE before its own preflight, ahead of M4; M4 (full rolling upgrade under
+canary, flag drop); replica placement with several racks: the lab's data set (replication factor 3 on three nodes)
+puts every key on every node, so it proves nothing; dedicated keyspaces with replication factor 1 and 2, under
+`NetworkTopologyStrategy` (`<dc>: 1`, `<dc>: 2`) and under `SimpleStrategy`, at least 20 sample keys each; `nodetool
+getendpoints <keyspace> <table> <key>` through a DSE node and through an upgraded node must give the same replica set
+for every key; plus a source question on how DSE's `NetworkTopologyStrategy` places replicas across racks (any
+difference from Apache 3.0's rack walk); seeds: a DSE node restarted while every other seed it lists runs HCD 2.0 (the
+labs list every node as a seed, so it has never happened). Owner guidance of 2026-10-05: Q42 only wraps up stage 11 on
+one data center and stays a simple checklist, so a rollback with only upgraded seeds, a node that is not a seed
+itself, the source question on DSE's shadow round with non-DSE seeds (A04 Q04.08 and A14 Q14.10 are only PLAUSIBLE in
+the reviews), the `nodesync` ALTER on DSE's own and `LocalStrategy` tables, the Q40.07 test and the endpoint-grouping
+probe wait for a later round; the runbook's seed precaution (§3, "Seeds") stays until then.
 
 Gate: reviewed by the project owner; the first version is then shared with the owner's team for review.
 
@@ -543,7 +555,13 @@ another data center and refuse to start (`StartupChecks.java:1041`, `checkDatace
 `Ec2Snitch.java:115-160`, called at `StorageService.java:947`, also refuses the start when the data centers or racks
 of the ring have the legacy form); the snitch check (`NodeInspector.java:639-695`) does not look at it. The warning
 should name the data center and rack of `nodes/local` and tell to set `ec2_naming_scheme=legacy` in
-`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06.
+`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. Also pending
+(2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only `nodesync.enabled` in
+DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at `c0a51a67db`), never the
+per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads `system_schema` already: a
+warning listing, per replicated keyspace, the tables with `nodesync = {'enabled': 'true'}`, and the smallest
+`gc_grace_seconds` of the replicated tables with every table under one day (0 included), in the node report and the
+aggregate, and `runbook_steps` naming runbook §1 item 6.
 
 *Follow-up delivered* (`2a6516f5b4`, umbrella `51d504d9c7`, 2026-10-04): `--paxos-rollback`, the rollback mode of
 runbook section 4 steps 5–6 (open Paxos rounds of the data directories and the `pre-cc5` snapshot, decoded keys,
@@ -646,7 +664,7 @@ Content:
     alive only if `INTERNAL_IP` is set (lines 125-128): a DSE peer that gossips only `INTERNAL_IP` is not reconnected
     on join;
   * seeds per data center: the order of the seeds in the upgrade; a DSE node restarted or rolled back while every seed
-    of its data center runs HCD 2.0 (the shadow round; the one-DC case is in Q42);
+    of its data center runs HCD 2.0 (the shadow round; Q42 restarts a DSE node in the one-DC case);
   * racks across data centers: the Q42 placement check (`nodetool getendpoints` through a DSE and an upgraded node) on
     a `NetworkTopologyStrategy` keyspace with replicas in both data centers and three racks in each.
 * **Scale**: what grows with the number of nodes in the mixed phase, measured or bounded: DSE 6.9's schema pulls (one
@@ -882,6 +900,13 @@ not.
    cluster before its preflight, through a DSE node and an upgraded node: the data set's replication factor 3 on three
    nodes cannot show a difference; and a source question on DSE's `NetworkTopologyStrategy` placement); stage 14
    repeats it across data centers.
+3t. (2026-10-05) **Serial reads under contention keep the upstream answer** (owner): HCD is converging to Apache
+   Cassandra 5 and then trunk, so HCD 2.0 keeps the upstream behaviour and does not mimic DSE. Under Paxos v1
+   contention, a `SERIAL` read coordinated by HCD 2.0 can fail with `WriteTimeout` (write type `CAS`) on native
+   protocol V4, or `CAS_WRITE_UNKNOWN` on V5, where DSE answers `ReadTimeout` (`StorageProxy.java:1126-1127`,
+   `:2349-2354`, `ErrorMessage.java:379-381` at `c0a51a67db`; seen at A41's first M3 run). In every case the client
+   gets an error and no data. No fork change converts it; runbook §0 lists it among the known limitations. (DSE's
+   `ReadTimeout` is what its coordinators answered in the labs; its code for this case has not been read.)
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

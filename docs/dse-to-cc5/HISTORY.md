@@ -938,3 +938,50 @@ possible.
 Review round, stages 7 to 10, and the security fail-fast", "Decisions recorded") and the note of the entry
 "2026-09-24 — Standing instructions for the collector" that it is temporary ("To be removed when the project ends");
 its third line now says that it holds the collector's standing rules for the project.
+
+## 2026-10-05 — Collector's milestones on a fresh DSE 6.9.26 cluster (A41); NodeSync and the pre-upgrade repair; Q42
+
+On a fresh DSE 6.9.26 cluster with umbrella `c0a51a67db`, Bob ran Q41
+(`collect/answers/A41-milestones-on-6926-fresh.md`, reviewed in `collect/REVIEW-ROUND3.md`, A41). **M2 is reached** on
+6.9.26 (275 checks, 0 failures, the cross-product sections included). **M3 is reached on the re-run** (30/30); the
+first run's one failure was an HCD 2.0 coordinator answering a contended SERIAL read with a CAS `WriteTimeout`: Apache
+Cassandra's Paxos v1 reports a proposal accepted by fewer than a quorum as an unknown result, which native protocol V4
+sends as a CAS write timeout (DSE coordinators answered `ReadTimeout` in the labs); upstream behaviour, kept by owner
+decision 3t (below). **M5 is not reached**: the `--paxos-rollback` steps ran and worked (first lab run of
+`c0a51a67db`'s tool, on 6.9.26, on the out-of-order path: three open rounds listed, their reads through a DSE node
+succeeded), but node 3 ran HCD 2.0 for ten minutes instead of an hour, the canary was reset twice, the hold timed out
+at 3600 s and the after-rollback checks ran after the re-upgrade. By accident (a `lab_upgrade_limit` without
+`lab_upgrade_order`), node 1 was upgraded first, so the cluster ran two of three nodes on HCD 2.0 for a few minutes
+with a green gate, and node 3, upgraded meanwhile, converted 415 DSE hints it held for node 1; node 1 then went back
+to DSE while node 3 stayed upgraded. The review also corrected the endpoint grouping timings: the "disabled" line came
+on both DSE nodes within half a second of each other, minutes after the switch, right when M2's SAI queries started
+(it may wait for the first SAI read); and it found that A41 ran `internode_compression: dc`.
+
+**The pre-upgrade repair may cover no user table (open).** On DSE 6.8/6.9 every table created on 6.8 or later, user
+tables included, has NodeSync enabled in its schema by default, and by DSE's source its repair skips such tables
+whether the service runs or not. The runbook (§1 item 6) told the operator to `ALTER` each of them, which would hit
+`LocalStrategy` tables and DSE's own; that advice is withdrawn, the problem is stated as open, and the interim
+instruction is to check, with the repair's log lines and `system_distributed.parent_repair_history`, which tables the
+repair covered before starting. A41's repair named only three of DSE's tables as skipped, so the facts conflict; the
+preflight tool sees neither the per-table flags nor the short `gc_grace_seconds` of DSE's own tables (stage 12b
+follow-up). Runbook §3b 6b no longer presents the endpoint-grouping line as something to wait for, and says when the
+downgrade WARN appears; §4 step 5 records the 6.9.26 run.
+
+**Q42** (`collect/round2/Q42-m4-m5-on-6926.md`, READY), rewritten the same day as a simple checklist after the owner's
+guidance, after A41's deviations (wrong capture tags, an unplanned node upgrade, a canary reset, a hold timeout): it
+only wraps up stage 11 on one data center, with every command copy-pasteable, the expected result and the capture file
+of each step, one capture tag per section and "stop and report, do not recover" throughout. It reads the facts still
+on the A41 cluster (how node 1 was rolled back, which tables the repairs covered, the 9001 row of node 1, the
+converted hints); builds a fresh cluster with `internode_compression: all`, where the only schema changes, before the
+preflight, are the rack keyspaces (replication factor 1 and 2 under both strategies, decision 3s) and one `nodesync`
+ALTER on a user table with a repair of `lab` before and after; runs the preflight and the repair with every output, M5
+as Q41 wrote it, and M4 to the flag drop under one canary run with `nodetool getendpoints` compared at every step and
+a DSE node restarted while every other seed it lists runs HCD 2.0; and asks two source questions (DSE's repair skip
+conditions, its rack walk). The ALTER on DSE's own and `LocalStrategy` tables, the Q40.07 test, the endpoint-grouping
+probe, a rollback with only upgraded seeds and the other source questions wait for a later round.
+
+**Owner decision 3t (2026-10-05).** HCD is converging to Apache Cassandra 5 and then trunk, so HCD 2.0 keeps the
+upstream behaviour and does not mimic DSE: under Paxos v1 contention, a SERIAL read coordinated by HCD 2.0 can fail
+with `WriteTimeout` (write type `CAS`) on native protocol V4, or `CAS_WRITE_UNKNOWN` on V5, where DSE answers
+`ReadTimeout`; in every case the client gets an error and no data. No fork change converts it; runbook §0 lists it as
+a known limitation (`plan/stages.md` §5, 3t).

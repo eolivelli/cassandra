@@ -33,6 +33,17 @@ the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop
   or `all`. Internode TLS (`server_encryption_options`, any `internode_encryption` mode, DSE's `ssl_storage_port`) is
   not validated, in one data center either, and neither is compression between data centers: stage 14 validates both.
 
+* **Serial reads under contention fail with a write timeout, not a read timeout** (decision 3t). HCD is converging to
+  Apache Cassandra 5 and then trunk, so HCD 2.0 keeps the upstream behaviour and does not mimic DSE. Under Paxos v1
+  (`paxos_variant: v1`, required in `DSE_6`) contention, a `SERIAL` or `LOCAL_SERIAL` read coordinated by an upgraded
+  node can fail with `WriteTimeout` (write type `CAS`) on native protocol V4, or `CAS_WRITE_UNKNOWN` on V5, where a
+  DSE coordinator answered `ReadTimeout` in the labs: the read's Paxos round got its proposal accepted by some
+  replicas but fewer than a quorum, and the coordinator reports an unknown result (seen once in 180 contended attempts
+  at the lab's M3, A41). In every case the client gets an error and no data. The drivers' default retry policies
+  rethrow both; an application that handles a `ReadTimeout` of a serial read (by retrying the read, for example) must
+  handle this `WriteTimeout` the same way. It stays after the flag drop while `paxos_variant` is `v1`; no change of
+  this software converts it.
+
 * **A schema change run through a DSE node during the mixed phase is not prevented, and nothing reports it
   automatically.** Upgraded nodes refuse DDL, but DSE cannot be changed: a schema statement (`CREATE`, `ALTER` or
   `DROP` of a keyspace, table, type, index, view or function) run through a DSE node is applied by the DSE nodes and
@@ -68,12 +79,11 @@ that holds no `system.paxos` sstable as a problem, exit 1; `c0a51a67db` states t
 several data directories). On a node installed from an older build, take the tool from a tarball of `c0a51a67db` or
 later: it only reads files.
 
-0. **Run the preflight inspection on every DSE node** (after the schema changes of item 6: `gc_grace_seconds`,
-   `nodesync`). Unpack the HCD 2.0 tarball anywhere on the node (for example
-   `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack one and set `JAVA_HOME` for the
-   tool only). On a running node, first run `nodetool flush system_schema && nodetool flush system_auth` (one keyspace per command: nodetool reads a
-   second argument as a table). Then, as root or as the DSE
-   user:
+0. **Run the preflight inspection on every DSE node** (after any schema change of item 6). Unpack the HCD 2.0 tarball
+   anywhere on the node (for example `/tmp/hcd`) without installing it; give it a JDK 17 if the node has none (unpack
+   one and set `JAVA_HOME` for the tool only). On a running node, first run `nodetool flush system_schema && nodetool
+   flush system_auth` (one keyspace per command: nodetool reads a second argument as a table). Then, as root or as the
+   DSE user:
    ```
    JAVA_HOME=<jdk17> /tmp/hcd/tools/bin/dsepreflight --nodetool <dse home>/bin/nodetool --json /tmp/preflight-$(hostname).json
    ```
@@ -128,23 +138,43 @@ later: it only reads files.
    be filled from DSE nodes, and a new DSE data center would stream from upgraded nodes as well, which is refused; the
    token allocation of new nodes does not matter since the topology is frozen.
 6. **A full repair first, and a time limit.** Read the deadline first: `SELECT keyspace_name, table_name,
-   gc_grace_seconds, nodesync FROM system_schema.tables;` on a DSE node. Tables with `gc_grace_seconds` 0 or very
-   short need a decision (they take no deletes, or raise the value); if the plan below does not fit, raise
-   `gc_grace_seconds` on DSE before item 0 (a change after item 0 breaks the schema version P9 compares with). Tables
-   with `nodesync = {'enabled': 'true'}`: DSE's own documentation says a keyspace-wide repair skips them and a repair
-   of one of them is rejected (to confirm, Q40.10), and with the service off (item 3) nothing validates them; set
-   `ALTER TABLE <ks>.<table> WITH nodesync = {'enabled': 'false'}` on each of them before item 0. Then, right before
-   the first node, run on every node in turn `nodetool repair -full -pr`, then `nodetool repair -full -pr
-   system_distributed` (a repair without a keyspace skips it). From the start of that repair (the first node's run),
-   the whole mixed phase, the flag drop and its repair (section 5, F3, slow on a large cluster) included, must finish
-   within the smallest `gc_grace_seconds` of the tables that take deletes: repair is refused during the mixed phase,
-   and DSE keeps the hints it holds for upgraded nodes until it is upgraded itself (section 3, "Expected load"). Past
-   that limit those hints expire and a delete an upgraded node missed can come back once the other replicas purge
-   their tombstones. Plan the order and the pace of the nodes to fit. Reads at `QUORUM` after writes at `QUORUM` see
-   the last acknowledged write (except the filtered reads of section 3, "Reads during the mixed phase"); whether read
-   repair between a DSE coordinator and an upgraded replica fixes the replica has not been tested. Reads at `ONE` or
-   `LOCAL_ONE` served by an upgraded node can miss writes it took no hint for until the DSE node holding them is
-   upgraded.
+   gc_grace_seconds, nodesync FROM system_schema.tables;` on a DSE node, with `SELECT keyspace_name, replication FROM
+   system_schema.keyspaces;` (tables of `LocalStrategy` keyspaces are never repaired and need no decision). Tables
+   with `gc_grace_seconds` 0 or very short need a decision (they take no deletes, or raise the value); a default DSE
+   6.9 cluster has some among DSE's own tables (in the lab: `dse_insights.*` at 0, `dse_perf.node_slow_log` at 60). If
+   the plan below does not fit, raise `gc_grace_seconds` on DSE before item 0 (a change after item 0 breaks the schema
+   version P9 compares with).
+   **Open problem (Q42): the repair below may cover no user table.** On DSE 6.8/6.9 a table created on 6.8 or later
+   has NodeSync enabled in its schema by default (`nodesync = {'enabled': 'true', …}`), user tables included: on a
+   fresh 6.9.26 cluster every table has it. By DSE's source (A41), its repair skips the tables with that flag, whether
+   the NodeSync service runs or not: a repair of a keyspace or of every keyspace logs `Skipping anti-entropy repair on
+   tables with NodeSync enabled: [<keyspace>.<table>, …]` and repairs the other tables; a repair that names such a
+   table is refused (`Cannot run anti-entropy repair on tables with NodeSync enabled`). If that holds for every table
+   with the flag, the repair below repairs none of the user tables of a default cluster, and the time limit counted
+   from it starts from no repair at all. The lab's repair (A41) logged only three of DSE's own tables as skipped
+   although the user tables carried the flag too, so which tables it covered is not known yet. How to get the user
+   tables repaired before the first node (changing the flag on the replicated user tables only, a NodeSync validation,
+   or another way) is open until Q42 answers. Do not run `ALTER TABLE … WITH nodesync = {'enabled': 'false'}` on every
+   table that has the flag: that list holds tables of `LocalStrategy` keyspaces, where the change is refused or
+   pointless, and DSE's own tables, which DSE may refuse to change or put back at its next start; and every such ALTER
+   is a schema change to undo if the upgrade is abandoned.
+   Then, right before the first node, run on every node in turn `nodetool repair -full -pr`, then `nodetool repair
+   -full -pr system_distributed` (a repair without a keyspace skips it). From the start of that repair (the first
+   node's run), the whole mixed phase, the flag drop and its repair (section 5, F3, slow on a large cluster) included,
+   must finish within the smallest `gc_grace_seconds` of the tables that take deletes: repair is refused during the
+   mixed phase, and DSE keeps the hints it holds for upgraded nodes until it is upgraded itself (section 3, "Expected
+   load"). Past that limit those hints expire and a delete an upgraded node missed can come back once the other
+   replicas purge their tombstones. Plan the order and the pace of the nodes to fit. Reads at `QUORUM` after writes at
+   `QUORUM` see the last acknowledged write (except the filtered reads of section 3, "Reads during the mixed phase");
+   whether read repair between a DSE coordinator and an upgraded replica fixes the replica has not been tested. Reads
+   at `ONE` or `LOCAL_ONE` served by an upgraded node can miss writes it took no hint for until the DSE node holding
+   them is upgraded.
+   Until Q42 answers, check right after this repair which tables it covered: the `Skipping anti-entropy repair on
+   tables with NodeSync enabled` lines in each node's `system.log`, and `SELECT keyspace_name, columnfamily_names,
+   started_at, finished_at FROM system_distributed.parent_repair_history;` (one row per repair, with the tables it
+   covered). If a replicated table that takes deletes was not repaired, do not start the upgrade: report it to the
+   upgrade owner. Any remedy is a schema change, so item 0 (the preflight reports and the recorded schema version) and
+   this repair must then be run again.
 
 ## 2. Pin the SAI on-disk version (every upgraded node, whole mixed phase)
 
@@ -288,8 +318,14 @@ step 0 says why any left are harmless).
    node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not expected: collect `debug.log` of
    both nodes. Disable NodeSync on the restarted DSE node again (section 1).
 6b. On a DSE node: `nodetool gossipinfo` shows the upgraded node with `DSE_GOSSIP_STATE ... "dse_version":"6.8.1"`;
-   `system.log` shows `Endpoint grouping range read will be disabled` and one `Detected DSE version downgrade of a node
-   to DSE version 6.8.1` WARN (both expected); `SELECT peer, dse_version FROM system.peers` shows 6.8.1 for it. Drivers
+   `system.log` shows one `Detected DSE version downgrade of a node to DSE version 6.8.1` WARN when the first upgraded
+   node appears (expected; none while another upgraded node already runs: the lowest DSE version that node sees does
+   not change), and `Endpoint grouping range read will be disabled` (expected). Do not wait for the second line: in
+   the 6.9.26 labs (A39, A41) it appeared at the first switch on both DSE nodes within half a second of each other,
+   minutes after the upgraded node came up; in A41 that was right when the first DSE-coordinated SAI queries started,
+   and those queries passed, with no `Cannot write message … to legacy node` line on the DSE nodes. After a rollback
+   and a re-upgrade it came within a second of the gossip event. Whether it waits for the first SAI query is left to a
+   later collector round. `SELECT peer, dse_version FROM system.peers` shows 6.8.1 for the upgraded node. Drivers
    that read `system.peers` through a DSE node see that node as DSE 6.8.1; keep them pinned to protocol V4. If 6.8.1
    cannot be used, start the upgraded nodes with `-Dcassandra.internode_compatibility_mode.dse_version=none` and every
    DSE node with `-Ddse.disable_endpoint_group_range_reads=true` (rolling restart), otherwise SAI queries coordinated by
@@ -307,12 +343,14 @@ together. A node that must start alone may be started once with
 the node's data center, so the LOCAL_QUORUM read can be unavailable and the node then refuses to start after the wait;
 stage 14 checks it, and whether to require `NetworkTopologyStrategy` for `system_auth` in every data center.
 
-**Seeds** (precaution, not validated; Q42). The labs list every node as a seed, so no DSE node has yet started, after
-a restart or a rollback, while every seed it lists other than itself runs HCD 2.0; it then gathers the cluster state
-from upgraded seeds only (the shadow round), which is not tested. Do not change seed lists during the mixed phase and,
-where possible, upgrade the seed nodes last, so that a DSE node that restarts still finds a DSE seed. A DSE node that
-does not finish starting because it cannot gossip with its seeds: report it and keep it stopped. *(several data
-centers: not validated, stage 14)*: a data center whose seeds are all upgraded while its other nodes run DSE.
+**Seeds** (precaution, not validated). The labs list every node as a seed, so no DSE node has yet started, after a
+restart or a rollback, while every seed it lists other than itself runs HCD 2.0; it then gathers the cluster state
+from upgraded seeds only (the shadow round), which is not tested. Q42 restarts one DSE node in that state (its own
+address still listed as a seed); a rollback in that state and a node that is not a seed itself are left to a later
+round. Do not change seed lists during the mixed phase and, where possible, upgrade the seed nodes last, so that a DSE
+node that restarts still finds a DSE seed. A DSE node that does not finish starting because it cannot gossip with its
+seeds: report it and keep it stopped. *(several data centers: not validated, stage 14)*: a data center whose seeds are
+all upgraded while its other nodes run DSE.
 
 **Expected load during the mixed phase.** DSE nodes keep asking upgraded nodes for their schema; upgraded nodes
 answer with no schema and count it in `nodetool compatstatus` (`schema pull (answered with no schema)`). DSE 6.9
@@ -333,6 +371,9 @@ them; `=` on map entries works.
 
 **Reads during the mixed phase.** A filtered read above CL ONE that involves a DSE replica can miss a row whose
 matching values were written to different replicas by separate partial updates, as on DSE itself.
+
+**Serial reads under contention.** An upgraded node can answer a contended `SERIAL` or `LOCAL_SERIAL` read with a
+`WriteTimeout` (write type `CAS`) where DSE answered a `ReadTimeout`: a known limitation, see section 0.
 
 ## 4. Rolling a node back to DSE
 
@@ -383,9 +424,10 @@ until it is drained.
    a proposal a minority accepted earlier, which would make a never-acknowledged write appear after a serial read
    reported it absent. Run on the lab at M5b (2026-10-04, 6.8.65) with umbrella `c47d5594b0`, before the `--paxos-dir`
    fix, and only on the out-of-order path (after the restore, with `--paxos-dir`): 94 partitions listed, and the reads
-   of step 6 through a DSE coordinator completed the rounds a quorum had accepted. Not yet run on the lab with
-   `c0a51a67db`: the collector's Q41.07 runs it at M5 on DSE 6.9.26; the path of this step (before the restore) and a
-   `--paxos-dir` naming a parent directory, which it now reports as a problem, are still to run.
+   of step 6 through a DSE coordinator completed the rounds a quorum had accepted. Run with `c0a51a67db` on DSE 6.9.26
+   at the collector's M5 (A41, 2026-10-05), again on the out-of-order path: `READS_LISTED`, three open rounds, their
+   reads through a DSE node succeeded. The path of this step (before the restore) and a `--paxos-dir` naming a parent
+   directory, which it now reports as a problem, are still to run.
    Exit 2 is a usage error, no snapshot or several snapshots without `--snapshot`, no readable schema, or an
    inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the report, then run the tool again with
    the options it names, until only entries that need a decision are left; each run rewrites both files, so step 6

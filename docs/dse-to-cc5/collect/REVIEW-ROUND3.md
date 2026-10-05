@@ -307,14 +307,15 @@ The follow-up questions were in `round2/Q40-a39-follow-ups.md`; its lab parts ar
 
 ## A41 — M2, M3 and M5 on a fresh DSE 6.9.26 cluster, Q40 source questions (received 2026-10-05)
 
-**Verdict: M2 reached on DSE 6.9.26; M3 reached on its second run, one failure of the first run unexplained; M5 not
-reached** (the `--paxos-rollback` steps ran and worked, but the hour mixed, the canary across the rollback and the
-after-rollback checks are missing, and the rollback's own account contradicts the playbook). Build `c0a51a67db`
-(sha256 `a5cdc1af…`), lab `dfe3bf0`, commit `70353c47d3`. Reviewed against the 37 committed captures
-(`collect/answers/captures/q41-6926/`). **Not in the commit:** the deadline query, the repair output, `describecluster`,
-the LWT outputs of Q41.05, the endpoint-grouping greps, the `upgrade-cluster.yml` and `rollback-node.yml` `tee` files
-the questionnaire asked for, the `--paxos-rollback` text report, the output of the `.cql` run, the canary reports of
-Q41.07.1/07.6/07.7, the log census; the rows below say which claims rest on the collector's quote only.
+**Verdict: M2 reached on DSE 6.9.26; M3 reached on its second run, one failure of the first run unexplained (explained
+since: see the update of §3, decision 3t); M5 not reached** (the `--paxos-rollback` steps ran and worked, but the hour
+mixed, the canary across the rollback and the after-rollback checks are missing, and the rollback's own account
+contradicts the playbook). Build `c0a51a67db` (sha256 `a5cdc1af…`), lab `dfe3bf0`, commit `70353c47d3`. Reviewed
+against the 37 committed captures (`collect/answers/captures/q41-6926/`). **Not in the commit:** the deadline query,
+the repair output, `describecluster`, the LWT outputs of Q41.05, the endpoint-grouping greps, the
+`upgrade-cluster.yml` and `rollback-node.yml` `tee` files the questionnaire asked for, the `--paxos-rollback` text
+report, the output of the `.cql` run, the canary reports of Q41.07.1/07.6/07.7, the log census; the rows below say
+which claims rest on the collector's quote only.
 
 **Timeline rebuilt from the captures** (it differs from the answer's in several places, see Errata):
 
@@ -357,7 +358,7 @@ under three minutes before the re-upgrade.
 | Q41.03.3 upgrade of node 3 | CONFIRMED, BUT NOT IN THE STATE ASKED | Per-node upgrade captures clean (67 ok / 24 changed, `CC5 started and UN`), gate GREEN with 0 failures. **Node 1 had been upgraded at 06:51 and was still on HCD 2.0 when node 3 was upgraded** (canary 06:55:01 and 06:57:37 list `dse-node-1.lab hcd`; node 3's `compatstatus` shows `192.168.57.11:7000 110`); the answer's "rolled back before node 3 was upgraded" is wrong. The `upgrade-cluster.yml` recap and gate message are quoted from no committed file. §4. |
 | Q41.03.4 node 3 after the start | CONFIRMED, EXPLANATION WRONG | Hints conversion 415/0 (for node 1, then on HCD 2.0: DSE withholds hints for an upgraded node, as designed). Only node 2 identified as DSE at 06:56:53 because node 1 was running HCD 2.0 (identified at 06:59:05 once back on DSE), not "still rejoining". `cannot be decoded` 0: supported by the empty ERROR section of node 3's `m1-logs` from 06:48. |
 | Q41.04.1 M2 | **REACHED** | 275 passed, 0 failures, mixed state right (nodes 1/2 DSE, node 3 HCD 2.0), sections 1 and 1b through node 3 included (writer/reader pairs and statics across products). The SAI outputs through node 1 at ALL/QUORUM are quoted only; `to legacy node` 0 is supported by `legacy_node_write_errors_by_verb=` (empty) in the `m1-logs` of nodes 1 and 2 from 06:48. |
-| Q41.04.2 M3 | **REACHED ON THE RE-RUN, ONE FAILURE OPEN** | First run 29/1: the failure is **node 3's** (HCD 2.0 coordinator), not node 1's: `m3_checks.py` counts a CAS `WriteTimeout` of the conditional UPDATE as an unknown outcome (node 1's) and counts as an error only what the SERIAL SELECT raises other than `ReadTimeout`; so HCD 2.0 answered a SERIAL read with `WriteTimeout(CAS, SERIAL, 1 of 2)`, which `StorageProxy.legacyReadWithPaxos` should turn into a `ReadTimeout` (`StorageProxy.java:2338-2340` at `c0a51a67db`). §3. Re-run after the re-upgrade 30/30. `m3-hints`: to-dse 200/200 delivered, to-hcd 0/199 withheld (expected, §2a of A39), but run at 09:32, after M5, with the canary stopped (order changed, not said). |
+| Q41.04.2 M3 | **REACHED ON THE RE-RUN, ONE FAILURE OPEN** (explained since: update of §3, decision 3t) | First run 29/1: the failure is **node 3's** (HCD 2.0 coordinator), not node 1's: `m3_checks.py` counts a CAS `WriteTimeout` of the conditional UPDATE as an unknown outcome (node 1's) and counts as an error only what the SERIAL SELECT raises other than `ReadTimeout`; so HCD 2.0 answered a SERIAL read with `WriteTimeout(CAS, SERIAL, 1 of 2)`, which `StorageProxy.legacyReadWithPaxos` should turn into a `ReadTimeout` (`StorageProxy.java:2338-2340` at `c0a51a67db`). §3. Re-run after the re-upgrade 30/30. `m3-hints`: to-dse 200/200 delivered, to-hcd 0/199 withheld (expected, §2a of A39), but run at 09:32, after M5, with the canary stopped (order changed, not said). |
 | Q41.04.3 P7, P9 | CONFIRMED | Node 3's `compatstatus` in `m1-logs-node3-q41-m5.txt` and `logs-dse-node-m5-6926b…`: `DSE_6`, SAI `ca`, both DSE peers at 11, `Requests refused (upgrade) : 3`, all `schema pull (answered with no schema)`, no `schema push (ignored)`. The answer's paste drops three lines of that output. DSE's version `94f4527f` unchanged in every canary report (`changed: None`); `describecluster` quoted only. |
 | Q41.05 live LWTs on DSE's 1536 rows | **CONFIRMED (quoted, consistent with the captures)** | HCD 2.0 as coordinator (ids 0 and 9001) and as replica of a DSE coordinator (id 1): every statement applied; after: node 3 holds `most_recent_commit_version` 12 and `proposal_version` null, node 1 keeps 1536 with refreshed TTLs. Independent support: the quarantined `bb-2` that HCD 2.0 flushed at the drain holds 9 rows, 3 of them open on `lab.scratch` and none open on `lab.lwt` (the other 6 fit the 3 `lab.lwt` keys and m3-checks' 3 conditional batches); the TTL arithmetic fits the 06:43 load. Gaps: no capture; 4 of the 8 columns asked (no ballots, so "ballots match" is unverifiable); **node 1's after-SELECT shows no row for 9001** although node 1 is a replica of every key, unexplained; "9001 deleted by the data set" is wrong (the data set never writes 9001; A39's 9001–9003 were manual inserts on the old cluster). |
 | Q41.06 endpoint grouping | **WRONG** | The delays are computed from misattributed events: node 1's 06:53:10 lines were written by HCD 2.0 on node 1 (ISO timestamp format) and node 2's 06:53:10 WARN is about node 1's switch. Corrected: node 3 up at 06:56:53–54; "disabled" at 07:04:50.858 (node 1, DSE again since ≈06:59) and 07:04:51.303 (node 2), on `CoreThread-0`: 7 min 57 s after node 3 came up, 11 min 41 s after node 2 first saw an HCD 2.0 node. Rollback and re-upgrade: "enabled"/"disabled" on `NonPeriodicTasks` within a second (quoted). §6. |
@@ -434,6 +435,15 @@ the second run. Engineering task (ours): find the path (a `CasWriteTimeoutExcept
 in-progress round, the `DSE_6` legacy Paxos messaging, or the driver's routing); Q42 asks for node 3's `debug.log` of
 the minute of any such error and three more m3-checks runs. Until explained, the M3 gate on 6.9.26 stays conditional.
 
+**Update (2026-10-05, after this review): explained, not a fault of the upgrade.** The path is Apache Cassandra's: a
+serial read under Paxos v1 whose proposal is accepted by some replicas but fewer than a quorum throws
+`CasWriteUnknownResultException` (`StorageProxy.java:1126-1127` at `c0a51a67db`), which `legacyReadWithPaxos` does not
+convert (it catches only `WriteTimeoutException`; it rethrows the unknown result at `:2349-2354`) and which native
+protocol V4 sends as a `WriteTimeout` of write type `CAS` with the round's counts (`ErrorMessage.java:379-381`), hence
+"received only 1 responses". A wrong exception class for a read, but upstream behaviour, kept by owner decision 3t
+(`plan/stages.md` §5); runbook §0 lists it among the known limitations and Q42 treats it as report-and-continue. M3
+on 6.9.26 is reached.
+
 ### §4. Node 1 upgraded and rolled back during the node 3 upgrade (procedure accident, LOW; useful facts)
 
 `upgrade-cluster.yml` with `lab_upgrade_limit=1` and no `lab_upgrade_order` took node 1 first (lab tooling issue, LOW:
@@ -509,8 +519,8 @@ moment the first upgraded node is up, with the timestamps of the line.
    step 0, hold timeout 7200 s, `tee` of the rollback, canary report at the hold and `last-gate` after DSE starts,
    the after-rollback checks while the node runs DSE, then the re-upgrade (Q42). Without it the stage 11 gate is not
    met.
-3. **MEDIUM (product, ours)** — §3: the `WriteTimeout` answer to a SERIAL read; then M3's first-run failure is
-   classified.
+3. **MEDIUM (product, ours; closed by decision 3t, see the update of §3)** — §3: the `WriteTimeout` answer to a SERIAL
+   read; then M3's first-run failure is classified.
 4. **MEDIUM (product, stage 12b)** — §2: per-table NodeSync and short `gc_grace_seconds` in the preflight report and
    aggregate; `runbook_steps` to name §1 item 6.
 5. **MEDIUM (lab)** — Q41.05's SELECT with all eight columns on all three nodes, to explain the missing 9001 row on
@@ -520,7 +530,14 @@ moment the first upgraded node is up, with the timestamps of the line.
 8. **LOW (lab tooling)** — `upgrade-cluster.yml` refuses `lab_upgrade_limit` without `lab_upgrade_order` (§4).
 9. **LOW** — Q40.07 by experiment before Q42's preflight; close A39 follow-up 9 (no stage 8 change for `active`).
 
-### Q42 (to be written): required contents
+### Q42: required contents
+
+Written: `collect/round2/Q42-m4-m5-on-6926.md` (READY 2026-10-05). By the owner's guidance of the same day it only
+wraps up stage 11 on one data center, as a simple checklist: it keeps items 0 (shortened), 1 (the rack keyspaces and
+one ALTER on a user table with a repair of `lab` before and after, no other DDL), 2, 3 (without the endpoint-grouping
+probe, the `debug.log` of item 3 and with one m3-checks run instead of three), 4, the DSE restart of item 5 and two
+source questions of item 6 (NodeSync and the repair, the rack walk); item 0 also loses the endpoint-grouping greps of
+nodes 1 and 2 and node 3's `debug.log`; the rest waits for a later round.
 
 0. **Before destroying the A41 cluster (read-only, no DDL):** shell history of 06:50–07:10 and 08:05–08:15 (how node 1
    was rolled back; whether `rollback-node.yml` was re-run after the hold timeout); `ls -lR` of
@@ -560,6 +577,7 @@ moment the first upgraded node is up, with the timestamps of the line.
 
 ### Stage 11 gate on 6.9.26
 
-M2: reached (A41). M3: reached on the re-run; the first run's failure (§3) must be explained before the gate is
-closed. M5: not reached, repeated in Q42. M4: Q42. The `--paxos-rollback` step itself is validated on 6.9.26 on the
-out-of-order path; the in-order path (before the restore) remains open, as stage 10 says.
+M2: reached (A41). M3: reached on the re-run; the first run's failure (§3) must be explained before the gate is closed
+(explained since: upstream behaviour, see the update of §3). M5: not reached, repeated in Q42. M4: Q42. The
+`--paxos-rollback` step itself is validated on 6.9.26 on the out-of-order path; the in-order path (before the restore)
+remains open, as stage 10 says.

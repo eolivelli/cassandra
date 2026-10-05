@@ -76,7 +76,8 @@ flag of `server_encryption_options` accepts plain connections, open the legacy `
 3. Whether `enable_legacy_ssl_storage_port` and the single-port model exist in 6.8, and their defaults.
 
 ### Q43.05 — Seeds and the shadow round across data centers
-(The one-DC case, a DSE node started while every seed it lists other than itself runs HCD 2.0, is in Q42.)
+(The lab case in one data center, a DSE node restarted while every other seed it lists runs HCD 2.0, is in Q42,
+which asks no source question about it: answer 2 and 3 for one data center too.)
 1. Does DSE treat seeds of its own data center differently from seeds of other data centers (shadow round, gossip
    with seeds, the seed check at startup)?
 2. A DSE node of data center A starts while every seed of A runs HCD 2.0 and the seeds of data center B are DSE
