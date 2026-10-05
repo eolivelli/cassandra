@@ -280,8 +280,8 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
 2. **DONE** — runbook §1 item 6 (with the NodeSync-enabled tables to confirm, Q40.10): a full repair on DSE right
    before the first node; the mixed phase, F3 included, within the smallest `gc_grace_seconds`; ONE reads can be stale
    (§2a).
-3. **HIGH (lab, by 2026-10-07; rows expire from 2026-10-08 07:35 UTC on node 1)** — Q40.03: LWTs through node 3 on the
-   1536 rows DSE left on it.
+3. **HIGH (lab)** — live LWTs on the Paxos rows DSE 6.9 wrote: Q40.03 lost with the cluster destroyed for A30-v2;
+   now Q41.05 on a fresh cluster, and M5 with `--paxos-rollback` in Q41.07.
 4. **MEDIUM** — M2 on 6.9.26 again (Q40.01); counter over-count excluded (Q40.02) before the stage 11 gate.
 5. **DECIDED** — DDL-on-DSE (§2b), owner decision 3p (2026-10-04): items (2) and (3) declined (no new detection code);
    item (1) done in the runbook (§0 effects and what to do, P9 against the baseline schema version, §1 item 5); Q40.07
@@ -302,4 +302,5 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
 
 ### Q40
 
-The follow-up questions are in `round2/Q40-a39-follow-ups.md` (Q40.03 first, by 2026-10-07).
+The follow-up questions were in `round2/Q40-a39-follow-ups.md`; its lab parts are superseded by
+`round2/Q41-milestones-on-6926-fresh.md` (the cluster was destroyed for A30-v2), its source questions stay open.

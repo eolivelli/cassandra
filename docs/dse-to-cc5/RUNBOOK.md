@@ -358,8 +358,8 @@ until it is drained.
    reported it absent. Run on the lab at M5b (2026-10-04, 6.8.65) with umbrella `c47d5594b0`, before the `--paxos-dir`
    fix, and only on the out-of-order path (after the restore, with `--paxos-dir`): 94 partitions listed, and the reads
    of step 6 through a DSE coordinator completed the rounds a quorum had accepted. Not yet run on the lab with
-   `59cb7a8c3e`: neither the path of this step (before the restore) nor a `--paxos-dir` naming a parent directory,
-   which it now reports as a problem.
+   `c0a51a67db`: the collector's Q41.07 runs it at M5 on DSE 6.9.26; the path of this step (before the restore) and a
+   `--paxos-dir` naming a parent directory, which it now reports as a problem, are still to run.
    Exit 2 is a usage error, no snapshot or several snapshots without `--snapshot`, no readable schema, or an
    inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the report, then run the tool again with
    the options it names, until only entries that need a decision are left; each run rewrites both files, so step 6
@@ -384,9 +384,12 @@ until it is drained.
      own line, with its sstable count, under `system.paxos directories read:` in the report. If no quarantined
      `system/paxos-<id>` holds a `*-Data.db` file (confirm with `ls`), pass each of them: the only problems left must
      be one per data directory, each saying that its `<quarantine>/system/paxos-<id>` is empty and that this problem
-     needs no other action when it is the only problem (one data directory) or when the only other problems are the same
-     problem for the other data directories, and no other problem; the node had no Paxos state at the drain, and the
-     exit 1 is accepted. An empty one passed next to one that holds sstables is reported with "drop this --paxos-dir";
+     needs no other action, and no other problem. The tool's text says the problem "needs no other action when it is
+     the only problem in the report" (one data directory), or when the only other problems are "the same problem (an
+     empty quarantined system/paxos-<id>) for the other data directory" (or "for each of the other N data
+     directories"); if fewer or more empty directories are passed than there are data directories, it adds that
+     count. Then the node had no Paxos state at the drain, and the exit 1 is accepted. An empty one passed together
+     with a `--paxos-dir` that holds sstables is reported with "drop this --paxos-dir": drop it;
    * a round that cannot be protected (replication factor 1, below) keeps exit 1: accept that its Paxos state is lost
      at the rollback, or do not roll back;
    * a read marked to check (`-- CHECK` in the file): the tool could not apply the replication rules (step 6); apply
