@@ -204,3 +204,17 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 **Confidence.** HIGH
 
 ---
+
+### Q45.7 — Paxos commit with `LOCAL_SERIAL`
+
+1. For a `LOCAL_SERIAL` LWT, every data center. The first call to `commitPaxos` uses `WriteEndpoints.compute(proposal)` (not `.restrictToLocalDC()`), which includes all natural and pending replicas of every data center. `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:573-576`.
+
+2. The commit waits for the `consistencyForCommit` parameter passed to `cas`. There is no fixed value or default tied to `LOCAL_SERIAL`; the level comes from the statement (set by the driver or the CQL layer). `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:224-234,366`.
+
+3. Yes, DSE writes hints for dead replicas of the commit. `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:584`.
+
+4. Wrong A43 statements of Q43.07.1–2: the table row "Commit" column "Remote DCs contacted" said "Only if commit CL requires it" (A43 line 399), and Q43.07.2 said "default `LOCAL_QUORUM` for `LOCAL_SERIAL`" (A43 line 413). Both are wrong: the commit always goes to all data centers regardless of the CL, and there is no `LOCAL_SERIAL`-specific default commit level.
+
+**Confidence.** HIGH
+
+---
