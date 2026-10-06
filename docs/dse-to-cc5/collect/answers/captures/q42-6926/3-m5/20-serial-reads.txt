@@ -1,0 +1,42 @@
+== node 1
+Consistency level set to SERIAL.
+
+ id | v
+----+---
+  0 | 2
+
+(1 rows)
+
+ id | v
+----+---
+  1 | 2
+
+(1 rows)
+== node 2
+Consistency level set to SERIAL.
+
+ id | v
+----+---
+  0 | 2
+
+(1 rows)
+
+ id | v
+----+---
+  1 | 2
+
+(1 rows)
+== node 3
+Consistency level set to SERIAL.
+
+ id | v
+----+---
+  0 | 2
+
+(1 rows)
+
+ id | v
+----+---
+  1 | 2
+
+(1 rows)

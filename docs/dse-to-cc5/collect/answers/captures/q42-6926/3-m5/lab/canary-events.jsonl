@@ -10,3 +10,5 @@
 {"time": "2026-10-06T06:46:46Z", "kind": "write_failure", "coordinator": "dse-node-1.lab", "product": "dse", "key": 303, "n": 963700, "error": "OperationTimedOut(\"errors={'192.168.57.11:9042': 'Client request timeout. See Session.execute[_async](timeout)'}, last_host=192.168.57.11:9042\")"}
 {"time": "2026-10-06T06:47:03Z", "kind": "read_failure", "coordinator": "dse-node-1.lab", "product": "dse", "key": 303, "error": "Unavailable('Error from server: code=1000 [Unavailable exception] message=\"Cannot achieve consistency level QUORUM\" info={\\'consistency\\': \\'QUORUM\\', \\'required_replicas\\': 2, \\'alive_replicas\\': 1}')"}
 {"time": "2026-10-06T09:17:06Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-06T09:28:45Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-06T09:30:47Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}

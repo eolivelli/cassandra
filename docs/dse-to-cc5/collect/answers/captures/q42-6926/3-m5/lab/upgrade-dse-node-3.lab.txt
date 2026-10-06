@@ -140,7 +140,7 @@ ok: [dse-node-3.lab] => (item=/var/lib/cassandra/commitlog)
 ok: [dse-node-3.lab] => (item=/var/lib/cassandra/saved_caches)
 ok: [dse-node-3.lab] => (item=/var/lib/cassandra/hints)
 ok: [dse-node-3.lab] => (item=/var/lib/cassandra/cdc_raw)
-changed: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata)
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata)
 ok: [dse-node-3.lab] => (item=/var/log/cassandra)
 
 TASK [cc5 : Checksum the controller-side CC5 tarball] **************************
@@ -159,22 +159,22 @@ TASK [cc5 : Read the checksum of the tarball installed under /opt/cc5-5.0.7.0-SN
 ok: [dse-node-3.lab]
 
 TASK [cc5 : Remove /opt/cc5-5.0.7.0-SNAPSHOT, it holds a different build] ******
-ok: [dse-node-3.lab]
+skipping: [dse-node-3.lab]
 
 TASK [cc5 : Create the versioned install directory] ****************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Extract CC5 5.0.7.0-SNAPSHOT from the controller-side tarball] *****
-changed: [dse-node-3.lab]
+skipping: [dse-node-3.lab]
 
 TASK [cc5 : Extract CC5 5.0.7.0-SNAPSHOT from the downloaded tarball] **********
 skipping: [dse-node-3.lab]
 
 TASK [cc5 : Record the checksum of the installed tarball] **********************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Point /opt/cc5 at the installed version] ***************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Check the extracted layout] ****************************************
 ok: [dse-node-3.lab] => (item=/opt/cc5/bin/cassandra)
@@ -189,13 +189,13 @@ ok: [dse-node-3.lab] => {
 }
 
 TASK [cc5 : Snapshot the pristine cassandra.yaml] ******************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Read the pristine cassandra.yaml] **********************************
 ok: [dse-node-3.lab]
 
 TASK [cc5 : Render cassandra.yaml] *********************************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Read back the rendered cassandra.yaml] *****************************
 ok: [dse-node-3.lab]
@@ -207,7 +207,7 @@ ok: [dse-node-3.lab] => {
 }
 
 TASK [cc5 : Configure the rack and datacenter] *********************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Set the root log level] ********************************************
 ok: [dse-node-3.lab]
@@ -216,16 +216,16 @@ TASK [cc5 : Create the cqlsh configuration directory] **************************
 ok: [dse-node-3.lab]
 
 TASK [cc5 : Write the cqlsh configuration] *************************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Install the CC5 systemd unit] **************************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Create the CC5 systemd drop-in directory] **************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Configure the CC5 service environment] *****************************
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [cc5 : Reload systemd] ****************************************************
 ok: [dse-node-3.lab]
@@ -234,7 +234,7 @@ TASK [cc5 : Determine whether a restart is required] ***************************
 ok: [dse-node-3.lab]
 
 TASK [Write the DSE 6 upgrade marker (CC5 refuses to start without the mode while it exists)] ***
-changed: [dse-node-3.lab]
+ok: [dse-node-3.lab]
 
 TASK [Start CC5 and wait for it to join the ring] ******************************
 included: cc5 for dse-node-3.lab
@@ -256,9 +256,9 @@ ok: [dse-node-3.lab] => {
 
 TASK [Report] ******************************************************************
 ok: [dse-node-3.lab] => {
-    "msg": "dse-node-3.lab: DSE stopped, CC5 installed under /opt/cc5, configuration rendered, rollback point /var/lib/cassandra/rollback/20261006T050355Z, CC5 started and UN."
+    "msg": "dse-node-3.lab: DSE stopped, CC5 installed under /opt/cc5, configuration rendered, rollback point /var/lib/cassandra/rollback/20261006T092913Z, CC5 started and UN."
 }
 
 PLAY RECAP *********************************************************************
-dse-node-3.lab             : ok=67   changed=24   unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-3.lab             : ok=65   changed=11   unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   
 

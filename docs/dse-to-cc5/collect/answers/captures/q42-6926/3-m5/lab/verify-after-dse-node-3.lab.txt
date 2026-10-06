@@ -3,13 +3,13 @@ PLAY [Ring and schema] *********************************************************
 
 TASK [Gathering Facts] *********************************************************
 ok: [dse-node-3.lab]
-ok: [dse-node-2.lab]
 ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
 
 TASK [Gather service facts] ****************************************************
+ok: [dse-node-3.lab]
 ok: [dse-node-2.lab]
 ok: [dse-node-1.lab]
-ok: [dse-node-3.lab]
 
 TASK [Pick the nodetool of the product running on this node] *******************
 ok: [dse-node-1.lab]
@@ -17,16 +17,16 @@ ok: [dse-node-2.lab]
 ok: [dse-node-3.lab]
 
 TASK [Read the ring from every node] *******************************************
-ok: [dse-node-3.lab]
 ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
 ok: [dse-node-2.lab]
 
 TASK [Assert every node sees the whole ring Up/Normal] *************************
-ok: [dse-node-2.lab] => {
+ok: [dse-node-1.lab] => {
     "changed": false,
     "msg": "All assertions passed"
 }
-ok: [dse-node-1.lab] => {
+ok: [dse-node-2.lab] => {
     "changed": false,
     "msg": "All assertions passed"
 }
@@ -36,8 +36,8 @@ ok: [dse-node-3.lab] => {
 }
 
 TASK [Read the schema versions] ************************************************
-ok: [dse-node-3.lab]
 ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
 ok: [dse-node-2.lab]
 
 TASK [Report the schema versions seen by this node] ****************************
@@ -61,6 +61,10 @@ ok: [dse-node-3.lab] => {
 }
 
 TASK [Assert one schema version per product population] ************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "dse-node-2.lab: [['6990ea2b-b2ec-3a26-8823-24b141bbfe7a', 'dse'], ['009eaed4-3d57-31b2-b698-4d0bd1fb5606', 'cc5']]"
+}
 ok: [dse-node-3.lab] => {
     "changed": false,
     "msg": "dse-node-3.lab: [['6990ea2b-b2ec-3a26-8823-24b141bbfe7a', 'dse'], ['009eaed4-3d57-31b2-b698-4d0bd1fb5606', 'cc5']]"
@@ -68,10 +72,6 @@ ok: [dse-node-3.lab] => {
 ok: [dse-node-1.lab] => {
     "changed": false,
     "msg": "dse-node-1.lab: [['6990ea2b-b2ec-3a26-8823-24b141bbfe7a', 'dse'], ['009eaed4-3d57-31b2-b698-4d0bd1fb5606', 'cc5']]"
-}
-ok: [dse-node-2.lab] => {
-    "changed": false,
-    "msg": "dse-node-2.lab: [['6990ea2b-b2ec-3a26-8823-24b141bbfe7a', 'dse'], ['009eaed4-3d57-31b2-b698-4d0bd1fb5606', 'cc5']]"
 }
 
 PLAY [Data set integrity] ******************************************************
@@ -103,8 +103,8 @@ ok: [tools-node-1.lab] => (item=types_all) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.types_all;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:01.038381",
-        "end": "2026-10-06 05:05:47.453384",
+        "delta": "0:00:01.076601",
+        "end": "2026-10-06 09:31:04.239213",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -125,7 +125,7 @@ ok: [tools-node-1.lab] => (item=types_all) => {
         "item": "types_all",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:46.415003",
+        "start": "2026-10-06 09:31:03.162612",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "300",
@@ -142,8 +142,8 @@ ok: [tools-node-1.lab] => (item=wide) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.wide;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.988836",
-        "end": "2026-10-06 05:05:48.724215",
+        "delta": "0:00:01.124388",
+        "end": "2026-10-06 09:31:05.671456",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -164,7 +164,7 @@ ok: [tools-node-1.lab] => (item=wide) => {
         "item": "wide",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:47.735379",
+        "start": "2026-10-06 09:31:04.547068",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "5000",
@@ -181,8 +181,8 @@ ok: [tools-node-1.lab] => (item=wide_by_v) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.wide_by_v;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.971071",
-        "end": "2026-10-06 05:05:49.988029",
+        "delta": "0:00:01.052367",
+        "end": "2026-10-06 09:31:07.078100",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -203,7 +203,7 @@ ok: [tools-node-1.lab] => (item=wide_by_v) => {
         "item": "wide_by_v",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:49.016958",
+        "start": "2026-10-06 09:31:06.025733",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "5000",
@@ -220,8 +220,8 @@ ok: [tools-node-1.lab] => (item=ttl_tomb) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.ttl_tomb;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.879346",
-        "end": "2026-10-06 05:05:51.153981",
+        "delta": "0:00:00.976421",
+        "end": "2026-10-06 09:31:08.375950",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -242,7 +242,7 @@ ok: [tools-node-1.lab] => (item=ttl_tomb) => {
         "item": "ttl_tomb",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:50.274635",
+        "start": "2026-10-06 09:31:07.399529",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "147",
@@ -259,8 +259,8 @@ ok: [tools-node-1.lab] => (item=lwt) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.lwt;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.961396",
-        "end": "2026-10-06 05:05:52.388739",
+        "delta": "0:00:00.963507",
+        "end": "2026-10-06 09:31:09.652854",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -281,7 +281,7 @@ ok: [tools-node-1.lab] => (item=lwt) => {
         "item": "lwt",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:51.427343",
+        "start": "2026-10-06 09:31:08.689347",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "100",
@@ -298,8 +298,8 @@ ok: [tools-node-1.lab] => (item=batched_a) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.batched_a;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.929840",
-        "end": "2026-10-06 05:05:53.602157",
+        "delta": "0:00:00.948227",
+        "end": "2026-10-06 09:31:10.902092",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -320,7 +320,7 @@ ok: [tools-node-1.lab] => (item=batched_a) => {
         "item": "batched_a",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:52.672317",
+        "start": "2026-10-06 09:31:09.953865",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "100",
@@ -337,8 +337,8 @@ ok: [tools-node-1.lab] => (item=batched_b) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.batched_b;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.945023",
-        "end": "2026-10-06 05:05:54.840421",
+        "delta": "0:00:00.903612",
+        "end": "2026-10-06 09:31:12.154682",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -359,7 +359,7 @@ ok: [tools-node-1.lab] => (item=batched_b) => {
         "item": "batched_b",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:53.895398",
+        "start": "2026-10-06 09:31:11.251070",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "100",
@@ -376,8 +376,8 @@ ok: [tools-node-1.lab] => (item=counters) => {
         "ansible_loop_var": "item",
         "changed": false,
         "cmd": "/opt/dse/bin/cqlsh --request-timeout=120 --no-color -e \"CONSISTENCY ALL; SELECT COUNT(*) FROM lab.counters;\" | grep -E '^\\s*[0-9]+\\s*$' | tr -d ' '",
-        "delta": "0:00:00.937758",
-        "end": "2026-10-06 05:05:56.052552",
+        "delta": "0:00:01.037323",
+        "end": "2026-10-06 09:31:13.493022",
         "failed": false,
         "invocation": {
             "module_args": {
@@ -398,7 +398,7 @@ ok: [tools-node-1.lab] => (item=counters) => {
         "item": "counters",
         "msg": "",
         "rc": 0,
-        "start": "2026-10-06 05:05:55.114794",
+        "start": "2026-10-06 09:31:12.455699",
         "stderr": "",
         "stderr_lines": [],
         "stdout": "100",

@@ -1,4 +1,4 @@
-== dse-node-2.lab runs dse, log window from 2026-10-06 05:03:26 UTC, 188 lines
+== dse-node-2.lab runs dse, log window from 2026-10-06 09:28:43 UTC, 10 lines
 handshake_errors=0
 seed_gossip_version_11_warnings=0
 nodesync_legacy_errors=0

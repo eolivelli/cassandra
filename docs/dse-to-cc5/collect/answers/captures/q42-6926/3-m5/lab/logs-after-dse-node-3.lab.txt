@@ -2,9 +2,9 @@
 PLAY [M1 log report] ***********************************************************
 
 TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
 ok: [dse-node-1.lab]
 ok: [dse-node-2.lab]
-ok: [dse-node-3.lab]
 
 TASK [Assert m1_since is given] ************************************************
 ok: [dse-node-1.lab] => {
@@ -36,17 +36,17 @@ ok: [dse-node-1.lab]
 ok: [dse-node-3.lab]
 
 TASK [Create the capture directory on the controller] **************************
-changed: [dse-node-1.lab -> localhost]
+ok: [dse-node-1.lab -> localhost]
 
 TASK [Save the report on the controller] ***************************************
-changed: [dse-node-1.lab -> localhost]
-changed: [dse-node-2.lab -> localhost]
 changed: [dse-node-3.lab -> localhost]
+changed: [dse-node-2.lab -> localhost]
+changed: [dse-node-1.lab -> localhost]
 
 TASK [Report] ******************************************************************
 ok: [dse-node-1.lab] => {
     "msg": [
-        "== dse-node-1.lab runs dse, log window from 2026-10-06 05:03:26 UTC, 36 lines",
+        "== dse-node-1.lab runs dse, log window from 2026-10-06 09:28:43 UTC, 39 lines",
         "handshake_errors=0",
         "seed_gossip_version_11_warnings=0",
         "nodesync_legacy_errors=0",
@@ -55,7 +55,7 @@ ok: [dse-node-1.lab] => {
 }
 ok: [dse-node-2.lab] => {
     "msg": [
-        "== dse-node-2.lab runs dse, log window from 2026-10-06 05:03:26 UTC, 188 lines",
+        "== dse-node-2.lab runs dse, log window from 2026-10-06 09:28:43 UTC, 10 lines",
         "handshake_errors=0",
         "seed_gossip_version_11_warnings=0",
         "nodesync_legacy_errors=0",
@@ -64,7 +64,7 @@ ok: [dse-node-2.lab] => {
 }
 ok: [dse-node-3.lab] => {
     "msg": [
-        "== dse-node-3.lab runs cc5, log window from 2026-10-06 05:03:26 UTC, 218 lines",
+        "== dse-node-3.lab runs cc5, log window from 2026-10-06 09:28:43 UTC, 277 lines",
         "handshake_errors=0",
         "seed_gossip_version_11_warnings=0",
         "nodesync_legacy_errors=0",
@@ -84,7 +84,7 @@ ok: [dse-node-2.lab] => {
 }
 
 PLAY RECAP *********************************************************************
-dse-node-1.lab             : ok=9    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-1.lab             : ok=9    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
 dse-node-2.lab             : ok=8    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
 dse-node-3.lab             : ok=7    changed=1    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
 
