@@ -292,3 +292,22 @@ The function returns true (sufficient) if any of conditions 1, 2 or 3 holds; fal
 **Confidence.** HIGH
 
 ---
+
+### Q45.11 — Ec2 names
+
+1. Table:
+
+| zone | data center | rack | file:line of the rule |
+|---|---|---|---|
+| `us-east-1a` | `us-east` | `1a` | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:90-92` |
+| `us-east-2b` | `us-east-2` | `2b` | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:90-92` |
+| `eu-west-1c` | `eu-west` | `1c` | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:90-92` |
+| `ap-southeast-2a` | `ap-southeast-2` | `2a` | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:90-92` |
+
+The rule: the rack is the last `-`-separated segment of the AZ string. The data center is derived by stripping the last character of the full AZ string; if the result ends in `1`, the data center is instead the full AZ string with its last three characters removed.
+
+2. No. A43's wording said "strip the last character; if it still ends in 1, strip three more", which implies stripping three more from the already-shortened string. The correct rule strips three characters from the original AZ string (not from the stripped result), giving `us-east` (not `us-eas`) for `us-east-1a`.
+
+**Confidence.** HIGH
+
+---
