@@ -414,6 +414,22 @@ submit`, before the service is turned off) is DSE's own substitute). Then runboo
 keyspaces; name the DSE-internal tables and the decision for each; say what to undo after an abandoned upgrade. And
 the preflight (§2).
 
+**Update (2026-10-05, A42 sections 0 to 2, preliminary): confirmed; runbook changed.** The A41 cluster's
+`parent_repair_history` (A42 `captures/q42-6926/0-a41/04-repairs-and-schema.txt`) shows that A41's pre-upgrade repairs
+covered `lab.wide_by_v` only: every other keyspace's row has `columnfamily_names` `{''}`, which DSE writes when every
+table of the keyspace was skipped. On the fresh cluster (`1-fresh/`, `2-preflight/`): every table of the schema has
+the flag (the one view aside); a repair of `lab` skipped its 9 tables and covered the view `wide_by_v`; after `ALTER
+TABLE lab.ttl_tomb WITH nodesync = {'enabled': 'false'}` (no error) the next repair covered `ttl_tomb` too; the full
+repair of every node (`nodetool repair -full -pr`, then `system_distributed`) covered `lab.ttl_tomb` and
+`lab.wide_by_v` only and skipped every other table of every keyspace with more than one replica, with the service off,
+each run "completed successfully" (`skip-lines.txt`, `repair-history.txt`). The `ALTER` on DSE's own tables and the
+DSE restart were left out of Q42 on purpose (its header); the NodeSync parts of items 1 and 6 of "Q42: required
+contents" below go to Q44; Q42 §5.1 (the NodeSync source question) is not answered yet. Runbook §1 item 6 rewritten
+(owner's agreement): ALTER on the user tables only (each table's map saved for an abandoned upgrade), DSE's keyspaces
+named and left unchanged until F3 with their time limit counted from when NodeSync was turned off, views listed and
+checked, `parent_repair_history` read at `ALL`, the order of an abandoned upgrade stated; the rest is follow-up Q44
+(`plan/stages.md` stage 11). Still open: §2 (the preflight does not report the flags).
+
 ### §2. Preflight: per-table NodeSync and `gc_grace_seconds` not reported (product gap, MEDIUM; HIGH if §1 confirms)
 
 `dsepreflight` checks only `nodesync.enabled` in DSE's `cassandra.yaml` and the live `nodesyncservice status`
@@ -581,3 +597,32 @@ M2: reached (A41). M3: reached on the re-run; the first run's failure (§3) must
 (explained since: upstream behaviour, see the update of §3). M5: not reached, repeated in Q42. M4: Q42. The
 `--paxos-rollback` step itself is validated on 6.9.26 on the out-of-order path; the in-order path (before the restore)
 remains open, as stage 10 says.
+
+*Update (2026-10-05, A42 sections 0 to 3, preliminary):* M5 not reached again: A42 §3 stopped on a deviation before
+node 3's upgrade (the canary gate RED with one write failure from a drain and restart of node 3 on DSE); Q42
+guidance 1 (`collect/round2/Q42-guidance-1-section-3.md`) resumes it with that failure accepted. M5 and M4 pending;
+the gate stays open.
+
+## A42 — M4 and M5 on DSE 6.9.26 (preliminary: sections 0 to 3 received 2026-10-05, review not done)
+
+**Preliminary, not the review of A42.** Sections 1 and 2 were read for runbook §1 item 6 (update of A41 §1 above);
+section 3 stopped on a deviation (canary RED after a drain and restart of node 3 before its upgrade), sections 4 and
+5 are not answered. The full review comes when the answer is complete.
+
+### A42 errata so far (preliminary)
+
+Found while checking the answer against its captures; to be carried into the A42 review. The runbook relies on none
+of these statements.
+
+* Section 0 step 3: `columnfamily_names` `{''}` does not mean "NodeSync-only repaired tables" or an "internal NodeSync
+  repair path": DSE writes `{''}` when every table of the keyspace was skipped, so no table was repaired.
+* Section 0 step 4: `proposal_version` / `most_recent_commit_version` 1536 is not a "CC5 format": it is on the two
+  DSE nodes (DSE 6.9's version); node 3, on HCD 2.0, stores 12, and null `proposal_version` where no proposal was
+  made (`0-a41/05-paxos-rows.txt`); "HCD 2.0 reads version differently" is not what the rows show.
+* Section 1 step 4: `06-schema-before.txt` has 66 table rows, not 70 (70 is `13-schema-final.txt`, after the four
+  rack keyspaces).
+* Section 1 step 8 and section 2 step 5: `dse_perf.node_slow_log` (`gc_grace_seconds` 60) was not repaired; every
+  repair skipped it (`2-preflight/skip-lines.txt`, `Skipping … [dse_perf.node_slow_log]` on every node).
+* Section 1 step 8 and section 2 step 5: "all other replicated-keyspace tables have `gc_grace_seconds` ≥ 864000" is
+  wrong: `dse_insights.insights_config`, `dse_insights.tokens` (EverywhereStrategy) and `system_traces.events`,
+  `system_traces.sessions` (replication factor 3) are at 0 (`1-fresh/13-schema-final.txt`).

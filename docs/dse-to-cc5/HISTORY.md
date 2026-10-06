@@ -986,3 +986,20 @@ upstream behaviour and does not mimic DSE: under Paxos v1 contention, a SERIAL r
 with `WriteTimeout` (write type `CAS`) on native protocol V4, or `CAS_WRITE_UNKNOWN` on V5, where DSE answers
 `ReadTimeout`; in every case the client gets an error and no data. No fork change converts it; runbook §0 lists it as
 a known limitation (`plan/stages.md` §5, 3t).
+
+## 2026-10-05 — Runbook: NodeSync off on user tables before the pre-upgrade repair
+
+A42 sections 1 and 2 (DSE 6.9.26) showed that DSE's repair skips every table with NodeSync enabled in its schema. By
+DSE's source (A34 Q34.10) a table created on 6.8 or later has the flag by default; observed on 6.9.26 only, where a
+fresh cluster has it on every table (the one view aside): a full repair of every node covered only the one user table
+whose flag had been turned off, and a materialized view. With the owner's agreement, runbook §1 item 6 now has the
+operator save each user table's `nodesync` map to a file and turn the flag off on the user tables before the preflight
+(the tables of replicated keyspaces that are not DSE's), check at `ALL` in `parent_repair_history` that the repair
+covered every user table and view (`{''}` there means no table repaired), and leave the tables of DSE's keyspaces
+(`system_auth`, `system_distributed`, `system_traces`, `system_backups`, the `dse_*` keyspaces and `solr_admin`)
+unchanged: F3, after the flag drop, is the first repair they get, so their time limit runs from when NodeSync was
+turned off (item 3, whose time the operator now records). An abandoned upgrade repairs on DSE with the user flags
+still off and restores the saved maps only when it is abandoned for good. Follow-up Q44 (`plan/stages.md` stage 11),
+the collector round after Q43: the `nodesync` and `gc_grace_seconds` ALTERs on DSE's own tables and a DSE restart,
+the whole user-table procedure (base tables of views, counter and SAI-indexed tables included), whether DSE 6.8 sets
+the flag by default, and whether a NodeSync user validation can stand in for a repair.

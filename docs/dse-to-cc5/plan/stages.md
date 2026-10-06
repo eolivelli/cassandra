@@ -447,15 +447,29 @@ Content (lab repository, submodule pointer moves with each step):
   6.8.65 cluster here, then by the collector on 6.9.26 (A33), with the packet captures compared
   to the stage-8 ones.
 Gate: M4 and M5 green on 6.9.26 with zero failed canary requests. On 6.9.26, M2, M3 and M5 are Q41 and M4 is Q42
-(`collect/round2/Q42-m4-m5-on-6926.md`, READY 2026-10-05), the last collector round of this stage; Q42 also carries
-the rack and seed checks the first version needs (stage 12).
+(`collect/round2/Q42-m4-m5-on-6926.md`, READY 2026-10-05), the last collector round for this stage's gate (the runbook
+follow-ups of §1 item 6 go to Q44, below); Q42 also carries the rack and seed checks the first version needs
+(stage 12).
 *Status on 6.9.26 (A41, reviewed 2026-10-05, `collect/REVIEW-ROUND3.md`):* M2 reached; M3 reached on the re-run (the
 first run's one failure was an HCD 2.0 coordinator answering a contended SERIAL read with a CAS `WriteTimeout`:
 Apache Cassandra behaviour of Paxos v1 on native protocol V4, not a fault of the upgrade; kept by decision 3t, runbook
 §0); M5 not reached (the `--paxos-rollback` steps worked, but node 3 ran HCD 2.0 for ten minutes instead of an hour,
 the canary was reset twice and the after-rollback checks ran after the re-upgrade): Q42 repeats it; M4 pending, Q42.
-Q42 also collects the facts of runbook §1 item 6's open problem (DSE's repair skips tables with NodeSync enabled,
-which on 6.8/6.9 may be every table).
+*Update (2026-10-05, A42 sections 1 and 2, preliminary):* DSE 6.9.26's repair skips every table with NodeSync
+enabled in its schema, and on a fresh cluster every table has it; runbook §1 item 6 now has the operator turn the flag
+off on the user tables before the preflight, check `parent_repair_history` after the repair and leave the tables of
+DSE's keyspaces unchanged until F3 (`collect/REVIEW-ROUND3.md`, update of A41 §1). Q42's M5 stopped on a deviation
+before node 3's upgrade (A42 section 3, canary RED from a drain and restart), resumed by
+`collect/round2/Q42-guidance-1-section-3.md` (the one write failure accepted, gate moved with `canary_mark`); M5 and
+M4 pending.
+*Follow-up (Q44, the collector round after Q43, which goes first by the owner's decision of 2026-10-05):* the
+`nodesync` and `gc_grace_seconds` ALTERs on DSE's own tables (`system_auth`, `system_distributed`, `system_traces`,
+`system_backups`, `dse_*`, `solr_admin`) and a DSE restart to see whether DSE keeps them; the whole user-table
+procedure of runbook §1 item 6 (ALTER on every user table, the base table of a view, a counter table and an
+SAI-indexed table included, then the full repair and `parent_repair_history`), with a view's flag read; whether DSE
+6.8 sets the flag by default on new tables; whether a NodeSync user validation (`nodesync validation submit`, before
+the service is turned off) can stand in for a repair of DSE's tables; how to tell whether NodeSync was keeping up
+before it was turned off; which consistency level DSE writes `parent_repair_history` at.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -470,11 +484,11 @@ data centers; runbook §0 says so. It is validated on one data center with three
 M1–M5 on 6.8.65 are green, and on 6.9.26 (M1 done, A34/A35) it is validated once M2–M5 are green there (Q41, Q42);
 several data centers and validation at scale are stage 14.
 
-**Q42 (READY 2026-10-05, `collect/round2/Q42-m4-m5-on-6926.md`; collector, DSE 6.9.26; the last round of stage 11),
-before the first version:** it starts from a fresh 6.9.26 cluster (Q41.08 leaves node 3 on HCD 2.0, where no DDL is
-allowed) and creates the keyspaces below on DSE before its own preflight, ahead of M4; M4 (full rolling upgrade under
-canary, flag drop); replica placement with several racks: the lab's data set (replication factor 3 on three nodes)
-puts every key on every node, so it proves nothing; dedicated keyspaces with replication factor 1 and 2, under
+**Q42 (READY 2026-10-05, `collect/round2/Q42-m4-m5-on-6926.md`; collector, DSE 6.9.26; the last round for stage 11's
+gate), before the first version:** it starts from a fresh 6.9.26 cluster (Q41.08 leaves node 3 on HCD 2.0, where no
+DDL is allowed) and creates the keyspaces below on DSE before its own preflight, ahead of M4; M4 (full rolling upgrade
+under canary, flag drop); replica placement with several racks: the lab's data set (replication factor 3 on three
+nodes) puts every key on every node, so it proves nothing; dedicated keyspaces with replication factor 1 and 2, under
 `NetworkTopologyStrategy` (`<dc>: 1`, `<dc>: 2`) and under `SimpleStrategy`, at least 20 sample keys each; `nodetool
 getendpoints <keyspace> <table> <key>` through a DSE node and through an upgraded node must give the same replica set
 for every key; plus a source question on how DSE's `NetworkTopologyStrategy` places replicas across racks (any
@@ -483,7 +497,8 @@ labs list every node as a seed, so it has never happened). Owner guidance of 202
 one data center and stays a simple checklist, so a rollback with only upgraded seeds, a node that is not a seed
 itself, the source question on DSE's shadow round with non-DSE seeds (A04 Q04.08 and A14 Q14.10 are only PLAUSIBLE in
 the reviews; it is now Q43.05), the `nodesync` ALTER on DSE's own and `LocalStrategy` tables, the Q40.07 test and the
-endpoint-grouping probe wait for a later round; the runbook's seed precaution (§3, "Seeds") stays until then.
+endpoint-grouping probe wait for a later round (Q44 for the ALTER on DSE's replicated tables, stage 11 follow-up;
+`LocalStrategy` tables need none); the runbook's seed precaution (§3, "Seeds") stays until then.
 
 Gate: reviewed by the project owner; the first version is then shared with the owner's team for review.
 
