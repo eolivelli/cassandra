@@ -1044,3 +1044,38 @@ and that the stored flag alone decides; A41's "only three tables skipped" was a 
 memory rule for every collector session; runbook §4 to bound a rolled-back node's downtime by the hint window; the
 lab's flag drop to repair `system_distributed` too and its rollback to refuse a second restore; the flag drop again
 with lab `0644cca` in Q44.
+
+## 2026-10-06 — Stage 12: the first version of the runbook
+
+`RUNBOOK.md` is now version 1.0, the first version of decision 3q: for the owner's team to review, never for
+production, one data center (three racks of one node each, as both labs run), validated on DSE 6.8.65 in our lab and
+on DSE 6.9.26 by the collector (stage 11 gate met with four documented exceptions), with umbrella `c0a51a67db` or
+later. A header states the version, the scope, what is validated and what is not, the build, and how to use the
+runbook (who reads what, the order of work, the stable section numbers the preflight tool and the node's texts cite).
+The first section, "Security first", gives the rules of `SECURITY.md`; reviewing it showed that `SECURITY.md` had
+lost its sections 2 (controls dropped, removing access) and 3 (the mixed phase) in the RLAC commit of 2026-09-28,
+without a word in the commit: they are back, updated to the delivered code (lone grants, `GRANT ALL` without `UNMASK`,
+proxy grants, DSE-only resources, DSE authentication), and scheme permissions (decision 3m) joined section 1.
+
+The A41/A42 follow-ups for the first version are in: section 1 item 6 cites A42 §5.1 and says that the repair after a
+replication change repairs nothing on a default 6.9 cluster; section 3 ("Seeds", step 6) says that a DSE seed
+restarted while every other seed ran HCD 2.0 rejoined but was seen `DN` by an upgraded node for minutes, so the gate
+waits for `UN` in every upgraded node's view; section 4 bounds a rolled-back node's downtime by the hint window (3 h
+by default) and says which repair brings the writes it missed past it. Section 1 has an order of work (removals and
+the NodeSync `ALTER`s before the preflight, NodeSync off as late as possible, the repair right before the first node),
+and the manual checks the preflight does not make yet (per-table NodeSync, short `gc_grace_seconds`, EC2 legacy
+names). Section 3b step 3 lists the `cassandra.yaml` settings of an upgraded node. Three appendices: A, the refusals
+of stages 1, 2 and 9 and the texts of the commit log, hints, Paxos, batchlog and preflight code an operator acts on,
+quoted from `c0a51a67db` with cause and remedy; B, what to remove or disable on DSE before the upgrade, with the
+preflight codes; C, the driver requirements (protocol V4, DSE-only client features off, retries after `Server is
+shutting down`, the serial-read error class of decision 3t, load balancing). The removal ticket is
+`plan/removal-ticket.md`: 342 guarded call sites in 61 modified files, 41 new files, and the code that reads DSE data
+outliving the flag drop (Paxos and batchlog rows, DSE permission names, DSE's `LocalStrategy` keyspaces). `AGENTS.md`
+stays (decision 3r).
+
+
+Reviewed before push in four rounds (37 findings, then 6, 2, 0), all fixed: among them the HCD 2.0 commit log
+segments a rollback must remove (DSE refuses them), F4 as `cqlsh COPY` commands that must run before any `DROP`,
+`allow_row_level_security: false` and a rolling restart of DSE for the `dse.yaml` changes, DSE's resource name
+`authentication_schemes/…`, the systemd unit of HCD 2.0 (JDK 17, log directory, heap) and the guard that keeps it from
+starting on a rolled-back node, and the header's F3 on 6.9.26 (without `system_distributed`).

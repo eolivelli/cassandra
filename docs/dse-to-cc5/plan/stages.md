@@ -520,6 +520,26 @@ endpoint-grouping probe wait for a later round (Q44 for the ALTER on DSE's repli
 
 Gate: reviewed by the project owner; the first version is then shared with the owner's team for review.
 
+*Delivered, first version (2026-10-06):* `RUNBOOK.md` version 1.0, for one data center, not for production: a header
+with the version, the scope, what is validated (6.8.65 in our lab, 6.9.26 by the collector: stage 11 gate met with
+four documented exceptions) and what is not, the build it requires (`c0a51a67db` or later) and how to use it; first
+section "Security first" (the content of `SECURITY.md`, whose sections 2 and 3, dropped by mistake on 2026-09-28, are
+back, updated to the delivered code); "Stopping a node"; sections 0 to 6 with their numbering kept (the preflight tool
+cites them; the node's refusals point to "the runbook"), the order of work of section 1, the A41/A42 follow-ups
+(section 1 item 6: A42 §5.1 and the repair after a replication change; section 3 "Seeds" and step 6: the restarted DSE
+seed seen `DN` by upgraded nodes for minutes; section 4: the downtime of a rolled-back node bounded by the hint
+window); appendix A, the refusals of stages 1, 2 and 9 and the texts of the commit log, hints, Paxos, batchlog and
+preflight code an operator acts on, checked against `c0a51a67db`, with cause and remedy; appendix B, the DSE features
+to remove or disable before the upgrade, with the preflight codes; appendix C, the driver requirements (protocol V4,
+retries, the serial-read error class of decision 3t, load balancing). The removal ticket is `plan/removal-ticket.md`
+(342 guarded call sites in 61 modified files, 41 new files, the code that reads DSE data outliving the flag drop).
+`AGENTS.md` stays (decision 3r). Still open for later versions: the stage 12b warnings (per-table NodeSync flag, short
+`gc_grace_seconds`, EC2 legacy names: by hand in section 1 item 0 meanwhile) and its text fixes (`SCHEME_PERMISSIONS`
+names `scheme/...` instead of `authentication_schemes/...`), follow-up Q44, stage 14. Not done in this stage, which
+changes no product code: the clean-up of the outdated "following stages" texts (startup WARN, `Config` javadoc,
+`conf/cassandra.yaml`, `conf/cassandra_latest.yaml`), listed in the removal ticket; and the report, written after the
+owner's review of this version. Gate: the owner's review.
+
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
 **Required for the initiative to be done.** A command-line tool the operator runs on **every DSE node** before the

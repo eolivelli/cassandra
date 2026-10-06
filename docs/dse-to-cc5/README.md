@@ -4,10 +4,11 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
-Status (2026-10-05): **implementation**. The product code is on the stacked stage branches, merged in the umbrella
-branch `dse-to-cc5-integration` (stages 0–10 and 12b delivered, stage 11 in progress); lab milestones M1–M5 are done
-on DSE 6.8.65 and in progress on DSE 6.9.26 with the collector (Q41, Q42); stage 12 turns `RUNBOOK.md` into the first
-version. This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
+Status (2026-10-06): **first version of the runbook delivered**. The product code is on the stacked stage branches,
+merged in the umbrella branch `dse-to-cc5-integration` (stages 0–10 and 12b delivered); lab milestones M1–M5 are done
+on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42);
+`RUNBOOK.md` is the first version (stage 12), waiting for the owner's review. This branch holds the documents,
+questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
@@ -42,8 +43,8 @@ collector.
 
 | Path | What it is | Audience |
 |---|---|---|
-| `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, DSE-only permissions) and the fail-fast rule. | everyone |
-| `RUNBOOK.md` | The operator runbook (draft; stage 12 makes it the first version): preflight, per-node procedure, rollback, flag drop, troubleshooting. | operators, everyone |
+| `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, scheme permissions, DSE-only permissions) and the fail-fast rule. | everyone |
+| `RUNBOOK.md` | The operator runbook, first version (one data center, not for production): security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
 | `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
@@ -57,6 +58,7 @@ collector.
 | `plan/stages.md` | The staged plan: stages 0–14, order, test plan, the owner's decisions. | engineers |
 | `plan/implementation-plan.md` | Work packages, sequencing, milestones, risks. | engineers |
 | `plan/compat-mode-design.md` | Design of the configuration flag and its lifecycle. | engineers |
+| `plan/removal-ticket.md` | The code to remove once DSE 6 support is dropped: guarded call sites, new files, data that outlives the flag drop. | engineers |
 | `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
 
 ## Ground rules
