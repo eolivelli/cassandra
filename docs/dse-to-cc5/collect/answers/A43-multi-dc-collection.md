@@ -177,3 +177,56 @@ Log messages: the SYN sends are logged at `TRACE` level (`"Sending shadow round 
 
 ---
 
+
+### Q43.03 — `internode_compression: dc`
+
+**Answer.**
+
+#### Contradiction resolution
+
+A12-handshake-exact-bytes and A12-v2-rewrite-unreviewed say that with `dc` DSE does **not** compress inside a DC. A12-v3-rewrite-unreviewed says that it **does**. The correct statement is that with `dc` DSE **does not** compress inside a DC, and **does** compress between DCs. A12-v3's statement was **wrong**.
+
+#### 1. DSE 6.9's rule: which side decides and how
+
+The outbound side decides whether to compress a connection at the point it opens it.
+
+`OutboundMessagingConnection.shouldCompressConnection(InetAddress localHost, InetAddress remoteHost)`
+(`bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:254-265`):
+1. Calls `DatabaseDescriptor.getEndpointSnitch().getDatacenter(localHost)` and `getDatacenter(remoteHost)` to obtain both DCs.
+2. Returns true if `internode_compression == all`, or if `internode_compression == dc` and the two DCs are **not** equal (i.e. it is a cross-DC connection).
+
+`isLocalDC` (lines 274-277): two DCs are "local" if `remoteDC.equals(localDC)` or if `isDefaultDC(remoteDC)` is true (for peers whose DC is not yet known).
+
+The peer's DC is obtained **at connection time** from the snitch, which itself reads gossip `ApplicationState.DC`. If the DC is not known yet (the peer is new), `isDefaultDC` returns true (peer is treated as local DC → no compression applied with `dc`).
+
+#### 2. Does each side decide only its outbound connections? Does the inbound side accept whatever compression the outbound set?
+
+Yes. Each side decides only its **outbound** connections. The inbound side does not evaluate its own `internode_compression` setting.
+
+In `InboundHandshakeHandler.handleFirstMessage` (line 230 of `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java`): the inbound node reads the `compressionEnabled` flag from the first handshake message (sent by the connecting side) and stores it as `compressed`. In `setupMessagingPipeline` (lines 314–324): if `compressed` is true, an LZ4 decoder is added to the pipeline. The inbound side never consults `internode_compression` for this decision.
+
+So in the DSE pre-4.0 handshake, the side that **connects** (the outbound side) sets the compression bit, and the **receiver** accepts whatever was negotiated — it has no say.
+
+#### 3. DSE's code default for `internode_compression` and the shipped value
+
+Code default: `InternodeCompression.none` — field initialiser in `Config.java:274`:
+`public InternodeCompression internode_compression = InternodeCompression.none;`
+(`bdp/dse-db/src/java/org/apache/cassandra/config/Config.java:274`)
+
+Value in the `cassandra.yaml` DSE ships (`bdp/dse-db/conf/cassandra.yaml:1093`): `internode_compression: dc`.
+
+So the shipped YAML overrides the code default. The three valid enum values are `all`, `none`, `dc` (`Config.java:591-594`).
+
+**DSE 6.8.65:** Checked. `internode_compression` default is also `none` in `Config.java`, and the shipped `cassandra.yaml` also sets `dc`. No difference.
+
+#### 4. Other settings that change whether messaging connections are compressed
+
+No other setting in the `bdp/` tree changes whether messaging (internode gossip/mutation) connections are compressed. Specifically:
+- Streaming compression is a separate setting (`streaming_compression` in the YAML and `CompressedStreamReader`) and does not affect messaging connections.
+- There is no `dse.yaml` key that controls messaging compression.
+- There is no JVM system property that overrides `shouldCompressConnection` other than the `internode_compression` config value itself.
+
+**Confidence.** HIGH
+
+---
+
