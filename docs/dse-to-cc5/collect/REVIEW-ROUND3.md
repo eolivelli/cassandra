@@ -352,7 +352,7 @@ under three minutes before the re-upgrade.
 | Q41.02.1 deadline query | **NOT DONE AS ASKED** | No capture; the answer's table is a summary ("all 66 … unless noted"; "9 lab tables" next to a list of 10 names). 66 is every table of the schema (preflight `inputs.schema.tables` = 66), LocalStrategy ones included. The ALTERs were not run; no decision recorded on the tables with `gc_grace_seconds` 0 (`dse_insights.*`) and 60 (`dse_perf.node_slow_log`) that the runbook asks for. See §1. |
 | Q41.02.2 NodeSync probe | NOT DONE | DDL impossible once mixed; Q42 repeats it. |
 | Q41.02.3 preflight | CONFIRMED | READY ×3, 0 blocking, `AUTH_CONFIG_CHANGE` and `PROXY_GRANT` warnings, the 4 notes, SAI `ca`, schema `94f4527f` on all three (also in each report's `describecluster`). Aggregate output quoted only. **The tool said nothing about the per-table NodeSync flags or the short `gc_grace_seconds`**: product gap, §1/§2. |
-| Q41.02.4 full repair | **DOUBTFUL** | Ran before the preflight (all three reports already count 6 completed repair tasks at 06:48:45), not "node 3 at ~06:50". No output captured. The quoted skip of `dse_system.encrypted_keys` under the `system_distributed` repair cannot be right (another keyspace). Whether the user tables were repaired at all is open, §1. |
+| Q41.02.4 full repair | **DOUBTFUL** | Ran before the preflight (all three reports already count 6 completed repair tasks at 06:48:45), not "node 3 at ~06:50". No output captured. The quoted skip of `dse_system.encrypted_keys` under the `system_distributed` repair cannot be right (another keyspace). Whether the user tables were repaired at all is open, §1. *Corrected by the A42 review:* they ran at 06:50:06–06:50:22, after the preflight; the six `Repair-Task` were the lab's provisioning repairs of 06:39–06:40. |
 | Q41.03.1 canary | CONFIRMED, RULE BROKEN LATER | Started 06:50:39. Reset twice afterwards (07:04:26, 08:11:43), against "do not reset the canary after Q41.03.1": the node 1 rollback and the node 3 rollback have no canary report. |
 | Q41.03.2 batches before the upgrade | QUOTED ONLY | 0 rows ×3, `replaybatchlog` present: plausible, no capture. |
 | Q41.03.3 upgrade of node 3 | CONFIRMED, BUT NOT IN THE STATE ASKED | Per-node upgrade captures clean (67 ok / 24 changed, `CC5 started and UN`), gate GREEN with 0 failures. **Node 1 had been upgraded at 06:51 and was still on HCD 2.0 when node 3 was upgraded** (canary 06:55:01 and 06:57:37 list `dse-node-1.lab hcd`; node 3's `compatstatus` shows `192.168.57.11:7000 110`); the answer's "rolled back before node 3 was upgraded" is wrong. The `upgrade-cluster.yml` recap and gate message are quoted from no committed file. §4. |
@@ -364,7 +364,7 @@ under three minutes before the re-upgrade.
 | Q41.06 endpoint grouping | **WRONG** | The delays are computed from misattributed events: node 1's 06:53:10 lines were written by HCD 2.0 on node 1 (ISO timestamp format) and node 2's 06:53:10 WARN is about node 1's switch. Corrected: node 3 up at 06:56:53–54; "disabled" at 07:04:50.858 (node 1, DSE again since ≈06:59) and 07:04:51.303 (node 2), on `CoreThread-0`: 7 min 57 s after node 3 came up, 11 min 41 s after node 2 first saw an HCD 2.0 node. Rollback and re-upgrade: "enabled"/"disabled" on `NonPeriodicTasks` within a second (quoted). §6. |
 | Q41.07.1 canary report, §4 step 0 | NOT DONE | The 06:57 report the answer substitutes predates the canary reset and the rollback; the `system.batches` check before closing the client port is not reported. |
 | Q41.07.2 tool ready | CONFIRMED (quoted) | JDK 17 path found; the tool later ran from an unpacked tarball (`/tmp/hcd`) as `cassandra`, which runbook §4 step 5 allows. |
-| Q41.07.3 rollback with the hold | **CONTRADICTORY** | The restore (30 directories from `pre-cc5-20261005T065538Z`) and the printed command are consistent with `paxos-dse-node-3.lab.json`. But the hold timeout was left at 3600 s; the crash (~10:30) cannot explain a timeout at ≈08:09; and "timeout recovery applied (drop-in removed, DSE started)" plus "re-run of `rollback-node.yml` … completed DSE start" cannot both be true: once the drop-in is gone the playbook refuses before changing anything (`rollback-node.yml:72-80`), and a re-run before that moves the restored files into the same quarantine directory over HCD 2.0's (`rollback-node.yml:404-410`; Q41 said not to re-run). The `tee` file would settle it. |
+| Q41.07.3 rollback with the hold | **CONTRADICTORY** | The restore (30 directories from `pre-cc5-20261005T065538Z`) and the printed command are consistent with `paxos-dse-node-3.lab.json`. But the hold timeout was left at 3600 s; the crash (~10:30) cannot explain a timeout at ≈08:09; and "timeout recovery applied (drop-in removed, DSE started)" plus "re-run of `rollback-node.yml` … completed DSE start" cannot both be true: once the drop-in is gone the playbook refuses before changing anything (`rollback-node.yml:72-80`), and a re-run before that moves the restored files into the same quarantine directory over HCD 2.0's (`rollback-node.yml:404-410`; Q41 said not to re-run). The `tee` file would settle it. *A42 review:* the re-run most likely happened (≈08:09, quarantine directories changed then). |
 | Q41.07.4 `--paxos-rollback` | **CONFIRMED** | Exit code not reported, but the JSON: `READS_LISTED`, `problems: []`, snapshot named, `not_restored` false; directories read: data directory 1 sstable/100 rows, snapshot 1/100, `--paxos-dir` (the table directory) 2/109; 3 open empty proposals written by HCD 2.0 (version 12) on `lab.scratch` ids 1783917000–002, the m3-checks keys (ballots 07:05:19); `lab.lwt` none open. Matches the expected result. First lab run of `c0a51a67db`'s tool and the first on 6.9.26; still the out-of-order path (after the restore). |
 | Q41.07.5 reads through node 1 | QUOTED ONLY | 3 SERIAL reads, `(0 rows)` each (the m3 clean-up deleted those partitions), no error. Output not captured. |
 | Q41.07.6 after DSE runs on node 3 | **NOT DONE** | `verify.yml`, the serial reads through each node and the ERROR scan were run "in the resume session", when node 3 ran HCD 2.0 again (re-upgraded 08:13); DSE ran on node 3 08:10–08:12:47 only. No canary report with mark `last-gate` after the rollback. |
@@ -540,7 +540,8 @@ moment the first upgraded node is up, with the timestamps of the line.
 4. **MEDIUM (product, stage 12b)** — §2: per-table NodeSync and short `gc_grace_seconds` in the preflight report and
    aggregate; `runbook_steps` to name §1 item 6.
 5. **MEDIUM (lab)** — Q41.05's SELECT with all eight columns on all three nodes, to explain the missing 9001 row on
-   node 1 (a replica that did not get the Paxos commit of an HCD-coordinated LWT would matter).
+   node 1 (a replica that did not get the Paxos commit of an HCD-coordinated LWT would matter). *Closed by the A42
+   review (row 0.4).*
 6. **LOW** — §6: the endpoint-grouping line and runbook §3b 6b wording; the "one WARN per switch" wording.
 7. **LOW** — §5: `all` in Q42's M4; the DSE-to-DSE capture for Q43.03.
 8. **LOW (lab tooling)** — `upgrade-cluster.yml` refuses `lab_upgrade_limit` without `lab_upgrade_order` (§4).
@@ -603,26 +604,271 @@ node 3's upgrade (the canary gate RED with one write failure from a drain and re
 guidance 1 (`collect/round2/Q42-guidance-1-section-3.md`) resumes it with that failure accepted. M5 and M4 pending;
 the gate stays open.
 
-## A42 — M4 and M5 on DSE 6.9.26 (preliminary: sections 0 to 3 received 2026-10-05, review not done)
+*Update (2026-10-06, A42 reviewed):* M5 and M4 reached on 6.9.26 with documented exceptions; the gate is met with four
+documented exceptions, none a fault of HCD 2.0 (A42, "Stage 11 gate on 6.9.26 (verdict)" below).
 
-**Preliminary, not the review of A42.** Sections 1 and 2 were read for runbook §1 item 6 (update of A41 §1 above);
-section 3 stopped on a deviation (canary RED after a drain and restart of node 3 before its upgrade), sections 4 and
-5 are not answered. The full review comes when the answer is complete.
+## A42 — M5 and M4 on DSE 6.9.26, racks, NodeSync and the repair (received 2026-10-05/06, reviewed 2026-10-06)
 
-### A42 errata so far (preliminary)
+**Verdict: M5 reached with exceptions; M4 reached with one exception; the stage 11 gate on 6.9.26 is met with four
+documented exceptions, none of them a fault of HCD 2.0 or of the compatibility code** (section "Stage 11 gate" below).
+Build `c0a51a67db` (sha256 `a5cdc1af…`, `1-fresh/05-sha256.txt`), `internode_compression: all` on every node
+(`1-fresh/03-m1-prepare.txt`), lab `dfe3bf0` for the runs (the submodule moved to `0644cca` at 10:35 UTC on 2026-10-06, after the second flag drop had started; the canary kept its old classification throughout), answer
+commits `750c519748` to `d992762864`, three guidances (`collect/round2/Q42-guidance-{1,2,3}-*.md`). Reviewed against
+the 268 committed capture files (`collect/answers/captures/q42-6926/`); the preliminary errata of 2026-10-05 are folded
+in below. The answer's Completeness row ("sections 1–5 in progress") is stale: every section is answered. Three of
+the answer's explanations are contradicted by its own captures (the time of the accepted write failure, "no OOM" on
+the host, the rollback that "ran twice"), and the source answer on why A41 named three tables is wrong; none of
+them changes a runbook instruction.
 
-Found while checking the answer against its captures; to be carried into the A42 review. The runbook relies on none
-of these statements.
+**Timeline rebuilt from the captures** (UTC):
 
-* Section 0 step 3: `columnfamily_names` `{''}` does not mean "NodeSync-only repaired tables" or an "internal NodeSync
-  repair path": DSE writes `{''}` when every table of the keyspace was skipped, so no table was repaired.
-* Section 0 step 4: `proposal_version` / `most_recent_commit_version` 1536 is not a "CC5 format": it is on the two
-  DSE nodes (DSE 6.9's version); node 3, on HCD 2.0, stores 12, and null `proposal_version` where no proposal was
-  made (`0-a41/05-paxos-rows.txt`); "HCD 2.0 reads version differently" is not what the rows show.
-* Section 1 step 4: `06-schema-before.txt` has 66 table rows, not 70 (70 is `13-schema-final.txt`, after the four
-  rack keyspaces).
-* Section 1 step 8 and section 2 step 5: `dse_perf.node_slow_log` (`gc_grace_seconds` 60) was not repaired; every
-  repair skipped it (`2-preflight/skip-lines.txt`, `Skipping … [dse_perf.node_slow_log]` on every node).
-* Section 1 step 8 and section 2 step 5: "all other replicated-keyspace tables have `gc_grace_seconds` ≥ 864000" is
-  wrong: `dse_insights.insights_config`, `dse_insights.tokens` (EverywhereStrategy) and `system_traces.events`,
-  `system_traces.sessions` (replication factor 3) are at 0 (`1-fresh/13-schema-final.txt`).
+| When | Event | Evidence |
+|---|---|---|
+| 10-05 15:10–15:26 | fresh cluster, data set, `m1-prepare` (NodeSync off, compression `all`), verify | `1-fresh/01`–`04` |
+| 15:20:16–15:21:10 | the lab's own repairs of the six auth/DSE keyspaces after their replication change: every table skipped | `1-fresh/10-skip-lines.txt`, `11-repair-history.txt` (`{''}`) |
+| 15:27:18 / 15:27:32 | repair of `lab` before and after `ALTER … ttl_tomb … 'enabled': 'false'` | `1-fresh/07`–`11` |
+| 15:5x / 15:59:06–23 | preflight ×3 and aggregate READY (schema `6990ea2b`); full repair of every node | `2-preflight/` |
+| 16:07:14 | canary run `36a8d213` starts (never reset afterwards) | every canary report |
+| 16:08:12–16:09:25 | first upgrade attempt of node 3: client port closed, snapshot, drain, `DRAINED`, "DSE shutdown complete"; then the SSH/sudo timeout of "Stop DSE" | `3-m5/drain-node3-syslog.txt` |
+| 16:11:07 | **write failure** (key 298, coordinator node 1, `WriteTimeout` QUORUM, 0 of 2 responses), every node on DSE, node 3 drained | `3-m5/04c-write-failure-event.txt` |
+| 17:31:14 | node 3's DSE JVM (pid 8618, threads 7946 s old: started ≈15:18:48) still alive, drained | `3-m5/drain-node3-threads.txt` |
+| ≈17:32–17:33 | manual stop and start of DSE on node 3; nodes 1 and 2 deliver and delete their hints for it | `12b-node3-rollback-files.txt` (`local`, `peers` 17:32), `04c-hints-n12.txt` (17:33) |
+| 10-06 05:02:31 | gate mark moved past the write failure (guidance 1) | `3-m5/04c-canary-mark.txt` |
+| 05:03:03–05:11:15 | **node 3 upgraded** (rollback point `20261006T050355Z`), gate GREEN | `03b-t0.txt`, `04d`, `04e`, `lab-first-upgrade/` |
+| 05:1x | P7/P9, placement `SAME`, M2 275/0, M3 30/0 | `05`–`08`, `diff-m5-*` |
+| 06:25:37 | §4 step 0 checks (canary: the one accepted failure; batches 0 rows; tool help) | `lab/canary-report-20261006T062537Z.txt`, `09`–`11` |
+| ≈06:26 | **rollback of node 3** starts (not 06:11:31): hints, drain, stop, restore of 30 directories, hold | `12-rollback-node3.txt` |
+| 06:46:43–06:47:03 | **host out of memory**: nodes 1 and 2 (DSE) mark each other DOWN, commit-log syncs of 37.7 s and 39.5 s; the host's OOM killer kills a 5.8 GB java process of the host user at 06:47:03–04 (swap exhausted, "Free swap = 32kB") | `4-m4/10c-logs-0640-0655.txt`, `10c-node{1,2}-kernel.txt`, `10c-host-kernel.txt` (host local time 08:47, CEST) |
+| 06:46:46 / 06:47:03 | **write failure** (client timeout 20 s) and **read failure** (Unavailable, 1 alive) on key 303, coordinator node 1 (DSE) | `3-m5/lab/canary-events.jsonl` |
+| 06:47:18 | canary report at the hold (step 9, first command) | `13-canary-at-hold.txt` |
+| ≈08:26–08:30 | hold times out after 7200 s; playbook fails, node 3 down, restore done | `12-rollback-node3.txt` (`elapsed: 7200`) |
+| 08:29:09 | `dsepreflight --paxos-rollback`: READS_LISTED, exit 0 (step 9, second part, about when the hold timed out) | `15-paxos.json` `generated_at`, `14-paxos-tool.txt` |
+| after 08:29 | SERIAL reads through node 1: `(0 rows)` ×3, no error | `17-paxos-reads-node1.txt` |
+| 08:45 | hold file touched | `12b-node3-rollback-files.txt` |
+| ≈09:12–09:19 | rollback finished by hand from the **first** version of guidance 2 (`eada202793`, 09:10 UTC; the revision `6c7f46d8e6` came at 09:15), DSE up on node 3 | `12b`/`12c`/`12d` match the first version's commands |
+| 09:19:50 | step 12 canary report, mark saved over a red report (`write_failures=2, read_failures=1`) | `18-canary-after-rollback.txt` |
+| 09:2x–09:31 | step 12 checks, re-upgrade of node 3 (gate GREEN), step 13 report | `19`–`24` |
+| 09:35 | node 1 upgraded (390 DSE hints it held for node 3 converted, 0 dropped), gate GREEN | `4-m4/02`, `lab-node1/` |
+| 09:45:41–09:46:16 | node 2 (DSE, a seed itself) restarted with every other seed on HCD 2.0; rejoins | `4-m4/03`–`07` |
+| 09:5x | node 2 upgraded, gate GREEN; placement `SAME` through 1, 2, 3 | `09`, `diff-m4-n2-*` |
+| 10:0x–10:02:34 | flag drop, first run: three nodes restarted in `NONE`; **read refusal** `Server is shutting down` on node 3 (HCD 2.0) at 10:02:03 during its drain; gate RED, run stops before F3/F4 | `10-drop-compat.txt`, `canary-events-full.jsonl` |
+| 10:30:55 | gate mark moved past it (guidance 3) | `10d-canary-mark.txt` |
+| 10:32:24–10:32:41 | flag drop, second run: F3 repair of each node rc 0, F4 3/0, gates GREEN, `NONE` ×3, placement `SAME` | `10e`, `lab-drop-compat-2/`, `11`, `diff-dc-*` |
+| 10:41:24 | final canary: 1 212 926 writes and reads, `write_failures=2, read_failures=2, wrong_reads=0` | `13-canary-final.txt` |
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Resume state | CONFIRMED (quoted) | No capture of the 12:20 `nodetool status`; consistent with `0-a41/03` (node 3's last start was HCD 2.0 at 08:13:43). |
+| 0.1 shell history; how node 1 went back | CONFIRMED, BASIS WEAK | No history survived (`01`, `02`). Node 1: CQL closed 06:58:16, HCD 2.0 stopped 06:58:43, DSE started 06:58:52 (9 s: no hold); the quarantine `20261005T065154Z` exists, and only `rollback-node.yml` creates one: so the rollback playbook, without a hold; whether `--paxos-rollback` ran is unknown. |
+| 0.1 `rollback-node.yml` twice on node 3 | **CONCLUSION LIKELY RIGHT, EVIDENCE WRONG** | The two `rollback/<ts>` directories are not rollback runs: they are the rollback points the **upgrade** writes (`upgrade-node.yml:44`), `065538Z` for node 3's upgrade at 06:55 and `081247Z` for the re-upgrade at 08:12:47; the re-upgrade did not run `rollback-node.yml`. The evidence of a second run is elsewhere: in node 3's quarantine `20261005T065538Z`, the 22 table directories that held sstables (9 of `system`, the 13 of `system_schema`) were changed at 08:09, after the first restore (07:08, 173 entries) and 38 s before DSE started (08:09:47). The restore moves the files present into the quarantine and copies the snapshot back (`rollback-node.yml:371-398`), so a second run at ≈08:09, after the hold timed out (≈08:08 with 3600 s), redid the restore over the quarantine and started DSE. This settles A41 Q41.07.3: the re-run happened; the "manual recovery" did not (lab follow-up 4). |
+| 0.2 services and directories | CONFIRMED, ONE WORDING | The quarantine holds everything `system` and `system_schema` held at the rollback, DSE's own sstables included (files of 06:38–06:55), not only files "written by CC5". |
+| 0.3 repairs | **MISREAD (twice)** | 51 rows, 66 and 15 in the other result sets, as expected. (a) `{''}` means that every table of the keyspace was skipped, so no table was repaired; not "NodeSync-only repaired tables" (preliminary erratum). (b) The 06:39–06:40 rows (6 keyspaces × 3 nodes) are not A41's pre-upgrade repairs: they are the lab's `dse_security` role repairing `system_auth`, `system_distributed`, `system_traces`, `dse_security`, `dse_leases`, `dse_perf` after raising their replication (`roles/dse_security/tasks/main.yml:120-142`, `defaults/main.yml:28-34`), before the data set existed (06:43). A41's Q41.02.4 repairs are the 06:50:06–06:50:22 rows: every keyspace `{''}` except `lab` → `{'wide_by_v'}` on each node. They ran after the preflight (06:48:45), which corrects our A41 review (Errata). |
+| 0.4 Paxos rows | **INTERPRETATION WRONG** | "1536 (CC5 format)": 1536 is DSE 6.9's messaging version, on the two DSE nodes; node 3 (HCD 2.0) stores 12, and `null` where it holds no proposal (preliminary erratum). The rows are not A41's: their ballots and commits are of 2026-10-05 09:52:07–09:52:16 (time-UUIDs; writetimes 1791193927950000 ff.), later LWTs on ids 0, 1 and 9001 (the A41 resume session); all three replicas hold the same ballots, node 1 included; id 0 also has an accepted proposal (09:52:16) newer than its commit on every replica. Neither of the answer's explanations (the Paxos tool, the canary) fits: the tool only reads and the canary does not use `lab.lwt`. So A41 follow-up 5 closes: a later LWT on 9001 committed on every replica; A41's own "after" output was never captured. |
+| 0.5 hints | PARTLY WRONG | The 415 converted hints went to **HCD 2.0** on node 1 at 06:57:04, as said. The second file, `…-1791183522276-2.hints`, was created by HCD 2.0 on node 3 at 06:58:42 (its name's timestamp), while node 1 was stopping for its rollback, and was delivered at 06:59:44 to **DSE** on node 1 (started 06:58:52), not to HCD 2.0: an upgraded node delivered hints to a node rolled back to DSE (consistent with A39 §2a). Log windows confirmed (drain 07:08:13–18; DSE 08:09:47–08:10:37; re-upgrade drain 08:13:13, HCD 2.0 08:13:43). |
+| 1.1–1.3 cluster, data set, sha256 | CONFIRMED | Recaps `failed=0`; `internode_compression all` and NodeSync not running ×3; counters right; sha256 as expected. |
+| 1.4 schema before | CONFIRMED, TWO ERRORS | 66 table rows, not 70 (70 is `13-schema-final.txt`); "all replicated keyspaces have default gc_grace_seconds" is wrong (row 1.8). Every table has `'enabled': 'true'` written in its map, the `dse_insights` two with `deadline_target_sec` and no `incremental`. |
+| 1.5–1.6 NodeSync check | **CONFIRMED** | Repair #7 skipped 9 tables, covered `{'wide_by_v'}`; the ALTER took (`{'enabled': 'false'}`); repair #8 covered `{'ttl_tomb', 'wide_by_v'}`; skip lines and history match. |
+| 1.7 rack keyspaces | CONFIRMED | No error; `SAME` ×3; 96 lines; one address on the RF 1 lines, two on the RF 2 lines; counts 24. Also, from the same files: the `rack_nts*` and `rack_ss*` placements are identical key by key (see §1 below). |
+| 1.8 short `gc_grace_seconds` | **WRONG** | `dse_perf.node_slow_log` (60) was **not** repaired: every repair skipped it (`2-preflight/skip-lines.txt`). And not the only one: `dse_insights.insights_config`, `dse_insights.tokens` (EverywhereStrategy) and `system_traces.events`, `system_traces.sessions` (RF 3) are at 0 (`13-schema-final.txt`); none was repaired (preliminary errata). Runbook §1 item 6 already names all five. |
+| 2.1–2.3 preflight | CONFIRMED | JDK 17 and the tool ×3; READY ×3 (0 blocking, `AUTH_CONFIG_CHANGE`, `PROXY_GRANT`, 4 notes); aggregate READY; `schema_version` `6990ea2b` in the three JSONs. The report again says nothing about per-table NodeSync flags or short `gc_grace_seconds` (A41 §2 stays open). |
+| 2.4 full repair | CONFIRMED, ONE LOOSE ROW | Six runs exit 0, 12 + 1 commands finished per node, the two RF 1 keyspaces accepted; covered `lab.ttl_tomb` and `lab.wide_by_v` only (`repair-history.txt`: 3 `lab` rows `{'ttl_tomb', 'wide_by_v'}`, 54 `{''}`). "Covered the non-NodeSync table in each replicated keyspace" overstates: no table outside `lab` was covered. |
+| 2.5 | WRONG | As 1.8. |
+| 3.1–3.2 | CONFIRMED | Canary started 16:07:14 (green), batches 0 rows. |
+| 3.3 first upgrade and recovery | **DEVIATION, EXPLANATION CONTRADICTED** | The first attempt's output is not committed (`04-upgrade-node3.txt` holds only the third attempt, refused by the gate); its drain is in `drain-node3-syslog.txt` (16:08:12–16:09:25). The answer puts the manual `systemctl stop dse` at "~16:10", 44 s before the write failure; the captures put it at ≈17:31–17:33 (the drained JVM still alive at 17:31:14, the node's `local`/`peers` copies and the hints directories of nodes 1 and 2 changed at 17:32–17:33). So the failure came 80 minutes **before** the manual recovery, and guidance 1 G3's condition ("timed after the moment you ran `sudo systemctl stop dse`… if the time is earlier, stop and report") was not met. Nor does "node 3 was DN; the write to node 3's replica timed out" fit: with node 3 down, node 1 needs nodes 1 and 2, and **neither** answered (0 of 2), node 1 being the coordinator itself: nodes 1 and 2 stalled for over the write timeout while every node ran DSE. Cause not established; the host was swapping (6.7 GB of 8 GB swap in use at G1, `04c-host-free.txt`) and ran out of memory 14 hours later (06:47), so host pressure is the likely one (follow-up 1). "Gossip lag" in recovery step 4: node 3 was stopped then, hence DN. G1's node 3 memory is of 04:54 on 10-06 (`uptime`), not of the drain. |
+| 3.3 G1–G5 | CONFIRMED | Host 6662 MB available; services and UN; no hints for node 3; batches 0 rows; one write failure event; mark saved over red with the expected lines; upgrade `failed=0`, `unreachable=0`, both gates GREEN; node 3 up 05:11:15. `04b-node3-up.txt` was overwritten at 20:39 with a status (harmless: `04e` is the time used). |
+| 3.4 P7, P9, placement | CONFIRMED | `DSE_6`, SAI `ca`, both DSE peers at 11, `Requests refused (upgrade) : 6` (schema pulls); DSE version `6990ea2b` unchanged; `SAME` ×2, counts 24. |
+| 3.5 M2, M3 | **CONFIRMED** | 275/0/0 and 30/0/0, with `all` compression on `c0a51a67db` (A41 had `dc`): A41 §5 consequence (1) closed. |
+| 3.6 wait | CONFIRMED | Node 3 on HCD 2.0 from 05:11:15 to the rollback at ≈06:26: about 75 minutes. |
+| 3.7 before the rollback | CONFIRMED | At 06:25:37 (not 06:11:31): the one accepted write failure, 0 rows, `--paxos-rollback` listed. |
+| 3.8 rollback | **DEVIATION (hold timed out)** | The playbook did everything up to the hold (hints delivered, drain, commit log deleted, 30 directories restored, the tool's arguments printed), then `elapsed: 7200`. The collector ran step 9's first command at 06:47:18 and nothing else until 08:29: two hours were ample for steps 9–11 (minutes of work); the timeout came from a pause of 1 h 42 min, cause not reported. Step 8 says "stop and report": done. |
+| 3.8 H1–H2 | DONE, FROM THE FIRST VERSION OF GUIDANCE 2 | The captures match `eada202793`'s commands (no `LATEST=` line, no `internode_compression`/`nodesync` lines, one `status` and no `describecluster` in `12d`), not the revised guidance committed five minutes later. What the revision added is covered later: the re-upgrade's preflight asserts NodeSync off, every node UN and one schema version per product (`23-upgrade-node3-again.txt`, `ok`), and step 12's checks ran through node 3; `internode_compression` of the restored configuration was checked nowhere (no effect seen: handshake errors 0 in `m1-logs`). `done`, all UN, node 3 `active`/`inactive`: confirmed. |
+| 3.9–3.11 Terminal B | **CONFIRMED, NOT "BEFORE THE TIMEOUT"** | READS_LISTED, exit 0, `problems: []`, 3 open empty proposals written by HCD 2.0 (version 12) on `lab.scratch` (the m3-checks keys), `--paxos-dir` read; reads through node 1 `(0 rows)` ×3, no error. The tool ran at 08:29:09, about when the hold timed out (its start is known only as after 06:25:37), the reads after it, the touch at 08:45. What the runbook requires holds: the tool and the reads came before DSE started (H2). Again the out-of-order path (after the restore). |
+| 3.12 while node 3 runs DSE | **DEVIATION, SELF-ACCEPTED** | Canary `write_failures=2, read_failures=1`: two failures beyond guidance 1's one. Guidance 2 H3 said "with the canary rule of guidance 1 (exactly the one accepted write failure)". The collector first stopped and reported (`8211a38f8e`, 09:21), then, without a guidance, accepted them by quoting guidance 2's hint-window paragraph (`af573a848b`, 09:32), which accepts that node 3 misses writes and says QUORUM reads are not affected, the opposite of accepting failures, and went on with step 13 and section 4. The step's command itself saved the mark over the red report (Q42's design, follow-up 5). Guidance 3 (10:16) accepted the two failures afterwards, and its G1 evidence explains them: the host ran out of memory (timeline). The corrected text in the answer still says "No OOM or kernel error": wrong, see 4.4 G1. Verify passes; `v=2` in all six SERIAL reads; no ERROR line: confirmed. |
+| 3.13 re-upgrade | CONFIRMED | Batches 0 rows; upgrade `failed=0`, gates GREEN; canary unchanged (no new failure). |
+| 4.1 node 1 | CONFIRMED | Batches 0 rows, gates GREEN, 390 DSE hints for node 3 converted (0 dropped), `SAME` ×2, counts 24. |
+| 4.2 seeds check | **REACHED, ONE DEVIATION NOT REPORTED** | Node 2 (DSE, listing itself and two HCD 2.0 seeds) restarted at 09:45:41, gossip settled at 09:46:16, no `Unable to gossip with any peers` in a log tail that covers its shutdown (09:45:51) and start (`06-node2-log.txt`): its shadow round got an answer from an HCD 2.0 seed (in the Apache 3.0 lineage a seed listing itself would otherwise log that line and go on). But "all three nodes UN in both status outputs" is wrong: `05-status-n1.txt` (node 1, HCD 2.0) shows node 2 **DN**, and the canary at 09:46:47 had node 2 `up=False`. Node 2's gate before its upgrade (≈09:50, "every node sees every node Up/Normal") passed, so the lag lasted less than about four minutes; it is not measured (follow-up 8). |
+| 4.3 node 2 | CONFIRMED | Batches 0 rows, gates GREEN, `SAME` ×3, counts 24. |
+| 4.4 flag drop, first run | CONFIRMED (corrected by the collector) | Three nodes restarted in `NONE`, ring whole; node 3's gate RED on one `read_failure` (`Server is shutting down`, Overloaded 1001, coordinator node 3 on HCD 2.0, 10:02:03, the second its drain began); F3 and F4 did not run. The first version of the answer said the repairs and the index rebuild ran on nodes 1 and 2 (`26831880f4`); corrected as guidance 3 asked. |
+| 4.4 G1 | **CONFIRMED EXCEPT THE HOST** | State, `NONE` ×3, UN, one schema `b27be151`: confirmed; the DSE log lines and the two guest kernel lines are pasted right (node 2's readout interval is 3.5 s, node 1's 37 s). "Host kernel: no relevant lines in that window. No OOM" is **wrong**: the host journal prints local time (CEST); its 498 lines are all of 08:47:03–04 CEST = 06:47:03–04 UTC, the exact end of the stall, and they are a global out-of-memory event: "containerd invoked oom-killer", "Free swap = 32kB" of 8 GB, "Out of memory: Killed process 945683 (java) … anon-rss:5808448kB", a process of the host user (`user@1000.service`, a terminal). So the "VM stall" was the host swapping until its OOM killer freed memory. |
+| 4.4 G2, G3 | CONFIRMED | Mark saved over red with the expected parts; second run `failed=0`, three "already on NONE", no `Set … NONE` task, `refusals.txt` 3 × `(NONE): ready`, F3 rc 0 on each node (12 repair commands, 2 RF 1 keyspaces skipped, no `Skipping` line: HCD 2.0 repairs flagged tables), F4 3/0, both gates GREEN, `NONE` ×3, `SAME` ×3, counts 24. Not run, and not asked by Q42 but required by runbook F3: `nodetool repair -full -pr system_distributed` (the playbook runs only the keyspace-less repair, which skips it, `drop-compat.yml:399-404`; follow-up 3). |
+| 4.5 gate checks | CONFIRMED | Verify passes; final canary as above, the four failures the documented ones, `wrong_reads=0`; `m1-logs` since 2026-10-05 16:07:44 `failed=0`, handshake errors 0 and `legacy_node_write_errors_by_verb` empty on every node; canary stopped. |
+| 5.1 NodeSync and repair (source) | **MECHANISM PLAUSIBLE; "WHY THREE" WRONG; ONE GAP** | No DSE source here to check the citations. Consistent with the lab: the skip of a keyspace-wide repair with the service off (A42 §1–2), the stored flag as the only input (service, yaml and replication irrelevant), no user option including flagged tables (only the internal `RepairRangeStreamer` path), a named-table repair refused (not tried in the lab). Wrong: A41's three tables were not special. Every table of A41's cluster (66/66, `0-a41/04`) and of this one has `'enabled': 'true'` stored explicitly, and every flagged table of every repaired keyspace was skipped (`2-preflight/skip-lines.txt`). `dse_insights` then `dse_system` are simply the first skip lines on nodes 2 and 3: A41 pasted the first two lines of one node's log. Gap: the answer says a table without the key falls back to `dse.nodesync.default_enabled` (false), but does not say what writes `'enabled': 'true'` into every new table, including the plain tables created at 15:3x for the rack keyspaces (A34 Q34.10: `NodeSyncParams.DEFAULT_FOR_NEW_TABLES`); the two readings agree only if the create path stores the key, which matches the captures. |
+| 5.2 racks (source) | PLAUSIBLE, CONSISTENT | The walk described for DSE 6.9.26 (one `DatacenterEndpoints` per data center, `rfLeft = min(rf, nodes)`, `acceptableRackRepeats = rf − racks`, new rack always taken, a repeat only while repeats are left, no node twice) is our lineage's (`NetworkTopologyStrategy.java` at `c0a51a67db`, `DatacenterEndpoints`), which adds only transient replicas and `IEndpointSnitch.acceptsNodesFromSameRack` (default `true`, overridden by no snitch of ours), both inert here. SimpleStrategy: the next RF distinct nodes, same in both. Nit: the repeat test is `<= 0` (negative when RF < racks), not `== 0`. |
+
+### §1. Rack placement (decision 3s): equal, but the topology cannot exercise the rack rule
+
+DSE and HCD 2.0 returned the same replica sets for all 96 sample keys at every step: baseline ×3 (DSE), after node 3
+(DSE and HCD 2.0), after node 1, after node 2, after the flag drop (`diff-*` 10 × `SAME`, counts 24 everywhere). So
+HCD 2.0 reads DSE's ring (eight tokens per node), data center and rack of every node exactly as DSE does, in both
+compatibility modes. What the check cannot show: with three racks of one node each, a rack-aware walk takes the next
+distinct node for RF 1 and 2, exactly as `SimpleStrategy`; the captures confirm it (`rack_nts1`/`rack_ss1` and
+`rack_nts2`/`rack_ss2` are identical key by key in `ge-baseline-n1.txt`). The skip of a second node of a seen rack
+and the rack repeats (fewer racks than RF) never ran in any lab. With the source answer, the walk is the same on both
+sides. For the first version (decision 3q: one data center, three racks of one node) this is enough: decision 3s is
+satisfied. Stage 14 must repeat it on a topology where the two strategies differ (at least two nodes in one rack,
+e.g. three nodes in two racks with RF 2, and several data centers).
+
+### §2. The four canary failures and what caused them
+
+| # | UTC | Kind, key | Coordinator (product) | Cluster state | Cause, from the captures | Accepted by |
+|---|---|---|---|---|---|---|
+| 1 | 10-05 16:11:07 | write, 298: `WriteTimeout` QUORUM 0/2 | node 1 (DSE) | all DSE; node 3 drained by the playbook since 16:09:23 | nodes 1 and 2 did not acknowledge within the write timeout; host pressure likely, not established; **not** the manual recovery (≈17:31) | guidance 1 (on a wrong premise) |
+| 2 | 10-06 06:46:46 | write, 303: client timeout 20 s | node 1 (DSE) | nodes 1, 2 DSE; node 3 down (rollback hold) | host out of memory: nodes 1 and 2 stalled ≈37 s and marked each other DOWN 06:46:43–06:47:03; OOM killer at 06:47:03 | guidance 3 |
+| 3 | 10-06 06:47:03 | read, 303: Unavailable, 1 alive | node 1 (DSE) | as 2 | as 2 (node 1 still had node 2 DOWN) | guidance 3 |
+| 4 | 10-06 10:02:03 | read, 270: `Server is shutting down` | node 3 (HCD 2.0) | all HCD 2.0, flag drop | the drain closed the client port while the canary sent a request; the request was refused before it ran | guidance 3 |
+
+None was a wrong read, and none involves HCD 2.0 except the fourth, which is a refusal of a request that was not
+run. Three happened while every running node was DSE.
+
+On the fourth, guidance 3's explanation was half wrong: "The playbook drains without first closing the client port
+(`nodetool disablebinary` and a short wait …), so a request in flight can get that error." On HCD 2.0, `disablebinary`
+and the drain close the client port the same way (`Server.close`: requests in flight finish; a request that arrives
+while the port closes is answered `Server is shutting down` by `Dispatcher.dispatch`, `Dispatcher.java:109-124` at
+`c0a51a67db`). Taking the traffic off first moves the refusal to `disablebinary`; it does not avoid it, and the request
+in flight is the one that completes, not the one refused. What the wait buys is that the node keeps serving as a
+replica and gossip member while the clients move away. The runbook ("Stopping a node", §5 F2), the lab (`0644cca`,
+which also counts the refusal as `coordinator_unavailable` and logs a `coordinator_refused` event) and `HISTORY.md`
+(2026-10-06) already say so. Not yet run on a lab cluster (follow-up 6).
+
+### §3. The host ran out of memory (lab validity, HIGH)
+
+At 06:47:03 UTC the collector's host had no free swap left and its OOM killer killed a 5.8 GB java process of the host
+user (`4-m4/10c-host-kernel.txt`); at G1 (04:54) the host already had 6.7 GB of its 8 GB swap in use with 6.6 GB
+"available" (`3-m5/04c-host-free.txt`): guidance 1's threshold (2048 MB available) did not catch it. The three VMs
+(4 GB each) and the tools box (2 GB) share 31 GB with other workloads. A stalled VM looks like a failed request to the
+canary, so the zero-failure gate cannot tell host pressure from a product fault. Failure 1 and the first upgrade's
+SSH/sudo timeout (16:09) fit the same picture, unproven (the host journal of that window was not saved).
+
+### §4. Hold timeout and rollback re-runs (lab LOW–MEDIUM; runbook MEDIUM)
+
+The two hours were not too short: the steps at the hold take minutes, and the collector left them for 1 h 42 min. The
+lab's handling of a timeout is what failed twice: in A41 the playbook was most likely re-run (≈08:09),
+which redid the restore over the quarantine (row 0.1 of the table), exactly what `rollback-node.yml:404-410` warns against without
+preventing it; in A42 the post-hold steps were done by hand from a guidance. For the lab: a guard that refuses a
+second restore of the same rollback point (the quarantine directory exists), a documented resume mode that runs only
+the post-hold steps after the same start checks (guidance 2's H2 is its specification), and the absolute deadline
+printed at the hold. For the runbook (§4 is manual and has no hold, the tool runs before the restore): a node rolled
+back stays down from its drain to DSE's start; past `max_hint_window` (3 h by default) the other replicas stop storing
+hints for it and it misses writes until a repair, and on DSE that repair skips the tables with the NodeSync flag
+(DSE's keyspaces; the user tables have it off after §1 item 6). §4 does not say so (follow-up 2). In A42 node 3 was
+down ≈06:26–09:15, just under three hours (guidance 2's "since about 06:12, longer than the hint window" took the
+answer's wrong start time).
+
+### §5. What section 5 means for runbook §1 item 6 and decision 3s
+
+§1 item 6 (rewritten 2026-10-05) stands: the only way to have DSE repair a user table before the upgrade is to turn
+its flag off (no repair option includes flagged tables; naming a flagged table makes the repair fail; turning the
+service off changes nothing); `{''}` in `parent_repair_history` means no table repaired. Two additions for the first
+version: cite A42 §5.1 next to A41 Q40.10 for "service on or off"; and say that a repair of a keyspace after raising
+its replication (the usual `ALTER KEYSPACE system_auth …` then `nodetool repair system_auth`) repairs nothing on a
+default DSE 6.9 cluster: the lab's own provisioning does exactly that (`roles/dse_security/tasks/main.yml:137-142`) and
+covered no table, in A41 (06:39–06:40) and in A42 (15:20–15:21). Decision 3s: §1 above.
+
+### Errata
+
+The answer:
+* Header: Completeness stale (every section answered).
+* Section 0 step 1: the two rollback directories are the upgrade's rollback points (`upgrade-node.yml:44`); the
+  re-upgrade did not run `rollback-node.yml`; the evidence of a second run is the quarantine changes at 08:09.
+* Section 0 step 2: the quarantine holds DSE's sstables too, not only files written by HCD 2.0.
+* Section 0 step 3: `{''}` means no table repaired; the 06:39–06:40 repairs are the lab's provisioning, A41's own
+  repairs are the 06:50 rows.
+* Section 0 step 4: 1536 is DSE 6.9's version, not "CC5 format"; HCD 2.0 stores 12 (null when no proposal); the rows
+  come from LWTs at 09:52 on 2026-10-05, not from the tool or the canary.
+* Section 0 step 5: the second hints file (created by HCD 2.0 at 06:58:42) went to DSE on node 1 at 06:59:44.
+* Section 1 step 4: 66 rows, not 70; not every `gc_grace_seconds` is a default.
+* Section 1 step 8 and section 2 step 5: `node_slow_log` was skipped, not repaired; four more replicated tables are at
+  0 (`dse_insights.insights_config`, `dse_insights.tokens`, `system_traces.events`, `system_traces.sessions`).
+* Section 2 step 4: only `lab.ttl_tomb` and `lab.wide_by_v` were covered.
+* Section 3 step 3: the manual stop was at ≈17:31–17:33, not ≈16:10, so the write failure came before it; 0 of 2
+  responses means nodes 1 and 2 did not answer, not a timeout towards node 3; node 3 was DN in recovery step 4
+  because it was stopped; G1's memory figures are of 04:54 on 10-06.
+* Section 3 steps 7–8: the rollback started after 06:25:37, not at 06:11:31.
+* Section 3 steps 9–11: only the canary report (06:47:18) came before the timeout; the tool ran at 08:29:09.
+* Section 3 step 8 H1–H2: run from the first version of guidance 2 (say which).
+* Section 3 step 12: the first acceptance quoted guidance 2 against its own canary rule; the corrected note's "no
+  OOM" is wrong (host OOM at 06:47:03).
+* Section 4 step 2: node 1 saw node 2 DN in `05-status-n1.txt`; the canary had it `up=False`.
+* Section 4 step 4 G1: the host kernel file holds the OOM event of 06:47:03 UTC (printed in CEST).
+* Section 5.1: the "why three tables" paragraph; the default for new tables.
+
+Our documents:
+* A41 review, Q41.02.4 and Errata: the repairs did **not** run before the preflight. The six `Repair-Task` per node in
+  the preflight's `tpstats` were the lab's provisioning repairs (06:39–06:40); Q41.02.4's ran 06:50:06–06:50:22,
+  between the preflight (06:48:45) and the canary start (06:50:39), node 3 last at 06:50:19, as A41 said.
+* A41 review, Q41.07.3: the re-run of `rollback-node.yml` most likely happened (≈08:09, after the 3600 s hold timed out),
+  redoing the restore over the quarantine; the "manual recovery" did not.
+* A41 review follow-up 5 (the 9001 row of node 1): closed (row 0.4).
+* Guidance 1: the premise that the write failure came from the manual stop and start is contradicted (§2, failure 1);
+  G3's check was not applied correctly. The acceptance stands on what it actually is: one failure while every node ran
+  DSE.
+* Guidance 2: node 3 was down from ≈06:26, not 06:12 (just under the three-hour hint window, not over it); the tool
+  ran at about the timeout, not clearly before it.
+* Guidance 3: `disablebinary` moves the refusal, it does not avoid it (§2); the stall it left unexplained was the
+  host running out of memory; the "two hold failures" were accepted after the collector had already continued.
+* Q42 step 12 and section 4 step 2: saving `canary_mark=last-gate` in the same command whose result is checked marks
+  over a red report before anyone reads it (follow-up 5).
+* Runbook §3b "Seeds": "Q42 restarts one DSE node in that state" is now done (follow-up 8).
+
+### Stage 11 gate on 6.9.26 (verdict)
+
+The gate (`plan/stages.md` stage 11): "M4 and M5 green on 6.9.26 with zero failed canary requests".
+
+* **M2: reached** (A41; again in A42 §3 step 5, 275/0, with `all` compression).
+* **M3: reached** (A41 re-run, decision 3t; again in A42 §3 step 5, 30/0, no known issue).
+* **M5: reached, with exceptions.** Node 3 ran HCD 2.0 for ≈75 minutes under the one canary run (never reset); §4
+  step 0 done; the rollback playbook ran to the hold; `--paxos-rollback` READS_LISTED with exit 0 and its reads through
+  a DSE node succeeded, before DSE started; DSE started on the restored node (by hand, the playbook's last steps, after
+  the hold timed out); verify, six SERIAL reads `v=2` and no ERROR line while node 3 ran DSE; re-upgrade green.
+  Exceptions: the hold timeout and the hand-finished end (collector's pause, §4); two canary failures from the host's
+  out-of-memory stall (§2, 2–3). Still on the out-of-order path only (stage 10's open item).
+* **M4: reached, with one exception.** All three nodes upgraded under the same canary run with a GREEN gate after each;
+  a DSE node restarted with every other seed on HCD 2.0 rejoined; identical replica placement at every step; flag drop
+  to `NONE` on every node; F3 (without `system_distributed`, follow-up 3) and F4 done; verify, `m1-logs` clean;
+  1 212 926 writes and reads with `wrong_reads=0`. Exception: one refusal (`Server is shutting down`) at the flag-drop
+  drain, a procedure gap now closed in the runbook and the lab (§2, 4).
+* **Zero failed canary requests: not met as written** (2 write and 2 read failures). **Met with four documented
+  exceptions** accepted by the owner in guidances 1–3, each examined here: three occurred while every running node was
+  DSE (one unexplained with all nodes on DSE, two from the host running out of memory), and the fourth is a refusal of
+  a request that was not run, which the lab now counts as an unavailable coordinator. None points at HCD 2.0 or at
+  the compatibility code.
+
+**Gate verdict: met on DSE 6.9.26 with these four documented exceptions** (owner to record; this review recommends it).
+It does not depend on follow-ups 1–9; follow-ups 1 and 6 make the next lab runs able to meet the gate without
+exceptions.
+
+### Follow-ups, by severity
+
+1. **HIGH (lab validity, every collector session)** — the host ran out of memory (§3). Standing rule (the collector's
+   `AGENTS.md`, every questionnaire's setup): no other heavy workload on the host while the lab runs; before each
+   section `free -m` with swap use near 0 and "available" above the VMs' total plus a margin; on any deviation save the
+   host's kernel journal of the window with explicit UTC (`journalctl -k --utc --since … --until …`). In the next
+   collector round's section 0 (Q43, which goes first): the host's kernel journal of 2026-10-05 16:05–16:15 UTC, if
+   still kept (failure 1 and the SSH timeout).
+2. **MEDIUM (runbook, first version)** — §4: the time from the drain to DSE's start should stay under
+   `max_hint_window` (3 h by default); past it, a repair of the user tables after DSE starts, and DSE's own tables are
+   not repaired by DSE (NodeSync flag) until F3 or, after an abandoned upgrade, NodeSync turned back on.
+3. **MEDIUM (lab)** — `drop-compat.yml` F3: add `nodetool repair -full -pr system_distributed` on each node, as runbook
+   F3 says (`drop-compat.yml:399-404`).
+4. **MEDIUM (lab)** — `rollback-node.yml`: refuse a second restore of the same rollback point (its quarantine directory
+   exists); a resume mode for the steps after the hold, with the start checks of guidance 2 H1–H2; print the hold's
+   deadline in UTC.
+5. **LOW (questionnaires, ours)** — never save a canary mark in the command whose result is checked: report first,
+   then mark in a second command once the result is accepted (as guidance 1 G3 did).
+6. **MEDIUM (lab, Q44)** — the flag drop again with lab `0644cca` (client traffic off before each drain, refusals
+   counted as unavailable): the number of `coordinator_refused` events at `disablebinary`, and zero failures; record in
+   `plan/stages.md` that the gate counts such a refusal (a request not run) as an unavailable coordinator, not as a
+   failed request (owner).
+7. **MEDIUM (stage 12b, existing A41 §2)** — the preflight still reports neither the per-table NodeSync flags nor the
+   short `gc_grace_seconds` (A42 `2-preflight/preflight-n*.txt`).
+8. **LOW (runbook first version; Q43.05 / stage 14)** — runbook §3b "Seeds": a DSE seed restarted with every other seed
+   on HCD 2.0 rejoined (A42 §4 step 2), but an upgraded node saw it DN for up to a few minutes, longer than the DSE
+   node's own view; wait for `UN` in an upgraded node's view too before the next node. Still untested: a DSE node that
+   is not a seed with only HCD 2.0 seeds, and a rollback in that state; measure the lag in the next lab round.
+9. **LOW (runbook first version)** — §1 item 6: cite A42 §5.1; note that a keyspace repair after a replication change
+   repairs nothing on a default DSE 6.9 cluster (§5); lab: the `dse_security` role's comment and repair (no-op on
+   6.9; the flag of the auth tables would have to be off).
+10. **For stage 14** — rack placement on a topology where `NetworkTopologyStrategy` and `SimpleStrategy` differ (§1).
+
+To Q44 (the round after Q43): follow-up 6, and the seeds lag of 8 if the lab round fits. To the first-version runbook
+(stage 12): follow-ups 2, 8 and 9. To the lab: 3 and 4 (with 1 as a collector rule). Stage 12b: 7.

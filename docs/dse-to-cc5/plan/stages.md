@@ -462,6 +462,22 @@ DSE's keyspaces unchanged until F3 (`collect/REVIEW-ROUND3.md`, update of A41 §
 before node 3's upgrade (A42 section 3, canary RED from a drain and restart), resumed by
 `collect/round2/Q42-guidance-1-section-3.md` (the one write failure accepted, gate moved with `canary_mark`); M5 and
 M4 pending.
+*Status on 6.9.26 (A42, reviewed 2026-10-06, `collect/REVIEW-ROUND3.md`): gate met with four documented
+exceptions.* M2 and M3 reached (A41; again in A42 with `internode_compression: all`: 275/0, 30/0). M5 reached with
+exceptions: node 3 on HCD 2.0 for about 75 minutes under one canary run, `--paxos-rollback` READS_LISTED and its reads
+through a DSE node before DSE started, the after-rollback checks while node 3 ran DSE, re-upgrade green; the hold timed
+out (collector's pause) and the playbook's last steps were done by hand (`Q42-guidance-2-hold-timeout.md`); still the
+out-of-order path only (stage 10). M4 reached with one exception: every node upgraded with a GREEN gate after each, a
+DSE seed restarted with every other seed on HCD 2.0 rejoined, identical replica placement through DSE and HCD 2.0 at
+every step (decision 3s, for three racks of one node), flag drop to `NONE`, F3 and F4, 1.2 M canary writes and reads
+with no wrong read. The canary's four failed requests are accepted by the owner (guidances 1–3) and examined in the
+review: one while every node ran DSE (cause not established; not the manual recovery guidance 1 assumed), two while
+the collector's host ran out of memory (its OOM killer at 06:47 UTC on 2026-10-06, nodes 1 and 2 on DSE), and one
+`Server is shutting down` refusal, of a request that was not run, at the flag-drop drain (runbook "Stopping a node"
+and §5 F2, lab `0644cca`, which counts such a refusal as an unavailable coordinator). Open items that do not reopen the
+gate: the collector's host-memory rule, runbook §4's bound on a rolled-back node's downtime (`max_hint_window`), the
+lab's F3 without `system_distributed`, a guard in `rollback-node.yml` against a second restore, the flag drop again
+with `0644cca` (Q44), the rack rule on a topology where it matters (stage 14).
 *Follow-up (Q44, the collector round after Q43, which goes first by the owner's decision of 2026-10-05):* the
 `nodesync` and `gc_grace_seconds` ALTERs on DSE's own tables (`system_auth`, `system_distributed`, `system_traces`,
 `system_backups`, `dse_*`, `solr_admin`) and a DSE restart to see whether DSE keeps them; the whole user-table
@@ -470,6 +486,8 @@ SAI-indexed table included, then the full repair and `parent_repair_history`), w
 6.8 sets the flag by default on new tables; whether a NodeSync user validation (`nodesync validation submit`, before
 the service is turned off) can stand in for a repair of DSE's tables; how to tell whether NodeSync was keeping up
 before it was turned off; which consistency level DSE writes `parent_repair_history` at.
+From the A42 review: the flag drop again with lab `0644cca` (the refusals at `disablebinary`, zero failed requests),
+and how long an upgraded node takes to see a restarted DSE node `UN`.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 

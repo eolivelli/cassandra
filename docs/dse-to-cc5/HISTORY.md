@@ -1018,3 +1018,29 @@ client sees and which drivers retry), and §5 F2 follows it, as §3b step 0 and 
 `drain_stop` tasks of the `dse` and `cc5` roles and in `m1-prepare.yml` (`upgrade-node.yml` run on its own does it
 after the snapshot, the reverse of §3b, as its header says), and its canary, which has no retry policy, counts the
 refusal as `coordinator_unavailable` and logs it as a `coordinator_refused` event.
+
+## 2026-10-06 — Stage 11 gate met on DSE 6.9.26 (A42 reviewed)
+
+Bob finished Q42 on a fresh DSE 6.9.26 cluster with umbrella `c0a51a67db` and `internode_compression: all`
+(`collect/answers/A42-m4-m5-on-6926.md`, reviewed in `collect/REVIEW-ROUND3.md`, A42), with three guidances for the
+stops on the way. **M5 is reached**: node 3 ran HCD 2.0 for about 75 minutes under one canary run that was never reset,
+M2 (275/0) and M3 (30/0) passed in that state, the rollback's `--paxos-rollback` listed three open rounds and their
+reads through a DSE node succeeded before DSE started, the checks while node 3 ran DSE passed and the re-upgrade was
+green; the hold timed out after a pause of the collector, so the playbook's last steps were done by hand. **M4 is
+reached**: nodes 1 and 2 upgraded with green gates, a DSE node that is itself a seed restarted while every other seed
+ran HCD 2.0 and rejoined, the flag drop brought every node to `NONE`, and the repairs and the index rebuild ran.
+`nodetool getendpoints` gave the same replicas through DSE and HCD 2.0 for 96 sample keys at every step (decision 3s);
+with three racks of one node each, the rack rule itself is not exercised, which stage 14 must do.
+
+**The gate is met with four documented exceptions**, the owner's in the guidances, each checked in the review: one
+failed write while every node ran DSE (the guidance's explanation, the collector's manual restart, is contradicted by
+the captures: it came 80 minutes earlier), two failed requests while the collector's host ran out of memory (its OOM
+killer fired at the end of a 37-second stall of both DSE nodes), and one `Server is shutting down` refusal of a request
+that was not run, at the flag-drop drain, a procedure gap closed the same day in the runbook and the lab. No wrong
+read in 1.2 million reads. The review also corrected our A41 review (A41's pre-upgrade repairs ran after its preflight,
+and its rollback playbook was most likely re-run) and guidance 3 (`nodetool disablebinary` moves the refusal, it does
+not avoid it). The source answers confirm that DSE's repair has no option to include tables with the NodeSync flag
+and that the stored flag alone decides; A41's "only three tables skipped" was a partial paste. Follow-ups: a host
+memory rule for every collector session; runbook §4 to bound a rolled-back node's downtime by the hint window; the
+lab's flag drop to repair `system_distributed` too and its rollback to refuse a second restore; the flag drop again
+with lab `0644cca` in Q44.
