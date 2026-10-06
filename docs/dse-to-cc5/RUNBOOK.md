@@ -6,10 +6,113 @@
 | Status | For review by the upgrade owner's team. **Not for production** (decision 3q). |
 | From | DataStax Enterprise 6.8 or 6.9, DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
-| Build required | An HCD 2.0 tarball built from branch `dse-to-cc5-integration` of `eolivelli/cassandra` at `c0a51a67db` or later, run on JDK 17 (section 1, "Build requirement") |
+| Build required | An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of 2026-10-06, the date of this version, run on JDK 17 (section 1, "Build requirement") |
 | Scope | One data center. Racks as tested: three racks of one node each. Clusters without encrypted (TDE) tables. |
-| Validated | DSE 6.8.65 (our lab, three nodes in three racks, earlier builds of the same line): milestones M1–M5, the full rolling upgrade and the flag drop (M4, 2026-10-03), a rollback with `dsepreflight --paxos-rollback` (M5b, 2026-10-04). DSE 6.9.26 (the collector's lab, three nodes in three racks): M1 with an earlier build (A34, A35); with build `c0a51a67db` M2 and M3 (A41, A42), M5 and M4 with the flag drop, F3 without its `system_distributed` repair, and F4 (A42, 2026-10-06), replica placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2 (decision 3s). The stage 11 gate on 6.9.26 is met with four documented exceptions, none a fault of HCD 2.0 (`collect/REVIEW-ROUND3.md`, A42). |
-| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS; compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; the whole user-table NodeSync procedure of section 1 item 6 and an abandoned upgrade; the flag drop with client traffic taken off before each drain; F3 as section 5 writes it (with `system_distributed`) on 6.9.26; DSE 6.8 with build `c0a51a67db` (6.8.65 ran earlier builds of the same line); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03). Each is marked where it applies. |
+| Validated | DSE 6.8.65 (our lab, three nodes in three racks, earlier builds of this work): milestones M1–M5, the full rolling upgrade and the flag drop (M4, 2026-10-03), a rollback with `dsepreflight --paxos-rollback` (M5b, 2026-10-04). DSE 6.9.26 (the collector's lab, three nodes in three racks): M1 with an earlier build (A34, A35); with a build that meets the build requirement of section 1: M2 and M3 (A41, A42), M5 and M4 with the flag drop, F3 without its `system_distributed` repair, and F4 (A42, 2026-10-06), replica placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2 (decision 3s). The stage 11 gate on 6.9.26 is met with four documented exceptions, none a fault of HCD 2.0 (`collect/REVIEW-ROUND3.md`, A42). |
+| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS; compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; the whole user-table NodeSync procedure of section 1 item 6 and an abandoned upgrade; the flag drop with client traffic taken off before each drain; F3 as section 5 writes it (with `system_distributed`) on 6.9.26; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03). Each is marked where it applies. |
+
+## The procedure in brief
+
+This section is a short overview for a first reading. The numbered sections below hold every step, check and remedy;
+follow them, not this summary, when doing the work.
+
+**What it is.** A rolling, in-place upgrade: one node at a time stops DSE and starts HCD 2.0 on the same data, commit
+log, hints and metadata directories, while the other nodes keep serving clients. Until the flag drop, the upgraded
+nodes run with `internode_compatibility_mode: DSE_6`: they talk to the DSE nodes in DSE's own (pre-4.0) internode
+dialect and keep their sstables and SAI index files in formats DSE can read. So any upgraded node can be rolled back
+to DSE on its own (section 4). When every node runs HCD 2.0, a last rolling restart sets the mode to `NONE`: the *flag
+drop* (section 5). It is the point of no return: from the first node restarted in `NONE` on, no node goes back to
+DSE. Read the limits of section 0 first: this version is not for production, covers one data center and DSE core
+only, and only clusters without encrypted (TDE) tables.
+
+**The phases.**
+1. **Prepare the cluster, on DSE** (section 1, with "Security first", appendix B and appendix C). Remove what HCD 2.0
+   does not support (DSE features outside DSE core, `RESTRICT`, row-level access controls and scheme permissions,
+   materialized views with unsupported hidden columns), pin the drivers to native protocol V4, turn off the NodeSync
+   flag of the user tables, and decide the SAI on-disk version to pin (section 2). Restart every DSE node once, one
+   at a time, so that the configuration changes take effect (section 1, "Order of work", step 2b).
+2. **Run the preflight tool on every DSE node** (section 1, item 0). `dsepreflight` only reads the node's files and
+   reports `READY` (exit 0) or blocking findings (exit 1), each with what to do; exit 2 means it could not inspect the
+   node. Fix the findings and run it again until every node and the aggregate of all the reports are `READY`. Write
+   down the schema version. Then, as late as the plan allows, turn the NodeSync service off on every node, and run a
+   full repair right before the first node (section 1, items 3 and 6).
+3. **Upgrade the nodes one at a time** (section 3). For each node: the checks P0 to P9 (section 3a, the preflight
+   again among them), then the node itself (section 3b): take the clients off, snapshot, drain and stop DSE, start
+   HCD 2.0 on the same data, check it, and pass the gate of step 7 before the next node. If something goes wrong, stop
+   and report to the upgrade owner; a node can be rolled back to DSE (section 4).
+4. **Drop the flag** (section 5) once every node runs HCD 2.0 and the checks of F1 pass: one more rolling restart with
+   `internode_compatibility_mode: NONE` (F2), then a full repair (F3) and the rebuild of the reverse index of the
+   permissions (F4).
+
+From the preflight (section 1 item 0) until the flag drop: no schema change, no grant and no role change; apart from
+the full repair right before the first node, no topology change and no repair (section 1 item 5, "Security first"
+rule 4). Upgraded nodes refuse schema changes, topology changes and repair, but not grants or role changes; DSE nodes
+refuse none of them: a schema change run through a DSE node is not prevented (section 0). The whole mixed phase, the
+flag drop and its repair must finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted
+from the start of that repair or, for the tables of DSE's own keyspaces, from when the NodeSync service was turned off
+(section 1 items 3 and 6). Every planned node stop follows "Stopping a node".
+
+The whole procedure:
+
+```mermaid
+flowchart TD
+    A["Prepare the cluster on DSE (section 1, section 2)"]
+    A --> B["Run dsepreflight on every DSE node (section 1 item 0)"]
+    B --> C{"Every node and the aggregate READY?"}
+    C -- no --> D["Fix the findings on DSE"]
+    D --> B
+    C -- yes --> E["Record the schema version, NodeSync service off, full repair (section 1 items 0, 3, 6)"]
+    E --> F["Next node: checks P0 to P9 (section 3a)"]
+    F --> P{"P0 to P9 all pass?"}
+    I["Stop and report; if the upgrade owner decides so, roll back upgraded nodes (section 4)"]
+    P -- "no: do not upgrade this node" --> I
+    P -- yes --> G["Upgrade the node (section 3b)"]
+    G --> H{"Gate of step 7 passed?"}
+    H -- no --> I
+    H -- yes --> J{"Every node on HCD 2.0?"}
+    J -- no --> F
+    J -- yes --> K{"F1 checks pass? (section 5)"}
+    K -- no --> I
+    K -- yes --> M["Point of no return: F2, rolling restart in NONE mode"]
+    M --> N["F3 repair, F4 permissions index"]
+    N --> L["Done: every node on HCD 2.0 in NONE mode"]
+```
+
+One node (section 3b, simplified):
+
+```mermaid
+flowchart TD
+    A0["Check system.batches (before step 0)"] --> A["disablebinary, wait 15 s, hints to DSE nodes delivered (step 0)"]
+    A --> B["Flush, snapshot, save the DSE configuration (step 1)"]
+    B --> C["Remaining hints delivered, drain and stop DSE (step 2)"]
+    C --> D1["Block DSE on this node, install HCD 2.0 (step 3)"]
+    D1 --> D2["Configure: DSE_6 mode, SAI pin, DSE's directories (step 3)"]
+    D2 --> E["Start HCD 2.0 (step 4)"]
+    E --> E2["Check the logs, nodetool status, compatstatus, here and on DSE nodes (steps 4 to 6b)"]
+    E2 --> F{"Gate of step 7 passed?"}
+    F -- yes --> G["Wait at least one minute, then the next node"]
+    F -- no --> H["Stop and report to the upgrade owner"]
+    H --> I["If decided: roll back to DSE from the snapshot (section 4)"]
+```
+
+The cluster over time:
+
+```mermaid
+flowchart LR
+    S1["All nodes on DSE: preparation (section 1)"] --> S2["Mixed: DSE and HCD 2.0 in DSE_6 mode"]
+    S2 --> S3["All nodes on HCD 2.0 in DSE_6 mode"]
+    S3 -->|"flag drop (section 5): point of no return"| S4["Flag drop in progress: some nodes in NONE mode"]
+    S4 --> S5["All nodes on HCD 2.0 in NONE mode"]
+    S2 -.->|"rollback of a node (section 4)"| S2
+    S2 -.->|"rollback of the last upgraded node (section 4, section 0)"| S1
+    S3 -.->|"rollback of a node (section 4)"| S2
+```
+
+| State | Allowed | Not allowed |
+|---|---|---|
+| All nodes on DSE | the changes of section 1 in its order of work: schema and access-control changes before item 0, the full repair right before the first node | after item 0, any schema, access-control, role or topology change |
+| Mixed, or all nodes on HCD 2.0 in `DSE_6` mode | rolling back any upgraded node (section 4; with every seed on HCD 2.0: not validated, section 3 "Seeds") | schema, topology, access-control and role changes, repair; DDL through a DSE node is not prevented, so make sure nobody runs it |
+| Flag drop started, and after it | schema changes (`DROP` only after F4), topology operations and grants again once every node runs in `NONE`; F3 within the deadline of section 1 item 6 | going back to DSE |
 
 ## How to use this runbook
 
@@ -17,9 +120,9 @@
   use the lab playbooks, which only automate the same steps for tests). Each step says what to do, how to check it
   worked, and what to do otherwise. On any deviation that a step does not cover: stop, keep the cluster as it is and
   report to the upgrade owner.
-* Read, before planning: "Security first", "Stopping a node", section 0 (known limitations), appendix B (the DSE
-  features to remove) and appendix C (drivers). Appendix A lists every error and refusal text with its cause and
-  remedy.
+* Read, before planning: "The procedure in brief" (an overview), "Security first", "Stopping a node", section 0
+  (known limitations), appendix B (the DSE features to remove) and appendix C (drivers). Appendix A lists every error
+  and refusal text with its cause and remedy.
 * Order of work: section 1 once, before the first node (its own order is at its top); then, for each node, section 3a
   (preflight) and section 3b (the node), with section 2 (the SAI pin) applied in section 3b step 3; after the last
   node, section 5 (the flag drop). Section 4 rolls one node back to DSE at any time before the flag drop. Section 6 is
@@ -171,15 +274,21 @@ host), the application gets the error.
 
 ## 1. Before the first node
 
-**Build requirement.** Build `dse-to-cc5-integration` at `c0a51a67db` or later. From `1c3056b3ae` on, HCD 2.0 reads
-the Paxos state DSE leaves in `system.paxos` (with an older build, LWTs fail on partitions that took an LWT while any
-of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03); `c47d5594b0` replays the batches
-DSE leaves in `system.batches` (with an older build, one such batch stops the batchlog replay of the node for good,
-and the batches ahead of it are re-sent every cycle; found reviewing A39, 2026-10-04); `59cb7a8c3e` has the
-`dsepreflight --paxos-rollback` a rollback needs (section 4, step 5; from that build on it reports a `--paxos-dir`
-that holds no `system.paxos` sstable as a problem, exit 1; `c0a51a67db` states that problem correctly when there are
-several data directories). On a node installed from an older build, take the tool from a tarball of `c0a51a67db` or
-later: it only reads files.
+**Build requirement.** Use an HCD 2.0 build that includes the whole DSE 6 compatibility work as of the date of this
+version of the runbook (header): every text, check, override and `nodetool compatstatus` line that this runbook quotes
+comes from it. As a minimum, the build must have these fixes, which earlier builds of this work lack:
+- HCD 2.0 reads the Paxos state DSE leaves in `system.paxos` (without it, LWTs fail on partitions that took an LWT
+  while any of their replicas ran DSE, within `gc_grace_seconds`; found at lab M4, 2026-10-03);
+- HCD 2.0 replays the batches DSE leaves in `system.batches` (without it, one such batch stops the batchlog replay of
+  the node for good, and the batches ahead of it are re-sent every cycle; found reviewing A39, 2026-10-04);
+- `dsepreflight` has the `--paxos-rollback` mode a rollback needs (section 4, step 5), reports a `--paxos-dir` that
+  holds no `system.paxos` sstable as a problem (exit 1), and states that problem correctly when there are several data
+  directories.
+
+A quick check of a tarball: in the output of `tools/bin/dsepreflight --help`, `--paxos-rollback` is listed and the
+description of `--paxos-dir` says that only the directory given is read, not its subdirectories. This shows only that
+the tool has the rollback mode and the `--paxos-dir` check, not the other fixes. On a node installed from an older
+build, take the tool from a tarball of a build that meets this requirement: it only reads files.
 
 **Order of work.** The items below are numbered as the preflight tool cites them, not in the order they are done. Do
 them in this order:
@@ -670,7 +779,7 @@ a replica that missed the later commits. A serial read through another node comp
 serial read before the stop is not enough: it does not cover the snapshot, and new rounds can still reach the node
 until it is drained.
 5. With HCD 2.0 stopped after a successful drain and DSE not yet started, as root or as the DSE user, run the
-   preflight tool of a tarball of `c0a51a67db` or later (section 1) in its rollback mode:
+   preflight tool of a tarball of a build that meets the build requirement of section 1 in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -686,13 +795,13 @@ until it is drained.
    leave empty proposals that are never committed, so most LWT partitions the node served in the last
    `gc_grace_seconds` are listed; they are read too: one of them may be all that keeps a future quorum from replaying
    a proposal a minority accepted earlier, which would make a never-acknowledged write appear after a serial read
-   reported it absent. Run on the lab at M5b (2026-10-04, 6.8.65) with umbrella `c47d5594b0`, before the `--paxos-dir`
-   fix, and only on the out-of-order path (after the restore, with `--paxos-dir`): 94 partitions listed, and the reads
-   of step 6 through a DSE coordinator completed the rounds a quorum had accepted. Run with `c0a51a67db` on DSE 6.9.26
-   at the collector's M5, twice (A41, 2026-10-05; A42, 2026-10-06), again on the out-of-order path: `READS_LISTED`,
-   three open rounds each time, their reads through a DSE node succeeded before DSE started. The path of this step
-   (before the restore) and a `--paxos-dir` naming a parent directory, which it now reports as a problem, are still to
-   run.
+   reported it absent. Run on the lab at M5b (2026-10-04, 6.8.65) with an earlier build that had `--paxos-rollback`
+   but not the `--paxos-dir` fix, and only on the out-of-order path (after the restore, with `--paxos-dir`): 94
+   partitions listed, and the reads of step 6 through a DSE coordinator completed the rounds a quorum had accepted.
+   Run with a build that meets the build requirement on DSE 6.9.26 at the collector's M5, twice (A41, 2026-10-05; A42,
+   2026-10-06), again on the out-of-order path: `READS_LISTED`, three open rounds each time, their reads through a DSE
+   node succeeded before DSE started. The path of this step (before the restore) and a `--paxos-dir` naming a parent
+   directory, which it now reports as a problem, are still to run.
    Exit 2 is a usage error, no snapshot or several snapshots without `--snapshot`, no readable schema, or an
    inspection failure: fix and run again. Exit 0: go to step 6. Exit 1: read the report, then run the tool again with
    the options it names, until only entries that need a decision are left; each run rewrites both files, so step 6
@@ -892,17 +1001,18 @@ are inferred from `system.paxos`; no row has been captured (Q40.04).
 
 ## Appendix A. Error and refusal texts
 
-The refusals of stages 1, 2 and 9 and the texts an operator acts on, quoted from the code of `c0a51a67db`. `<…>` marks
-a value the node fills in; `…` marks a part left out here; square brackets around a `<…>` placeholder alone are
-printed by the node (a list), other square brackets mark a part present only in some cases. "Refused at startup" texts
-end the start: the node logs them at ERROR and exits. Most texts name their own remedy; the remedies below say what to
-do in this procedure. Left out: DEBUG and INFO lines that need no action, the WARNs that confirm an override set on
-purpose (each override names itself in its WARN), and the WARNs of rare file-system failures (a file that cannot be
-moved, deleted or listed: they name the file and what to do). Override properties go into `conf/jvm-server.options`
-(or `JVM_EXTRA_OPTS`) as `-D<property>=true` and none is used without the upgrade owner's decision; each logs a WARN
-at every start, except `allow_ddl` (no log line), `ignore_dse_peers` (a WARN only when the marker or the record of DSE
-peers is present), `dse_restrictions_local_check_only` (a WARN only when the cluster-wide read fails) and
-`ignore_dse_restrictions` (a WARN only when it drops something or a read fails).
+The refusals of stages 1, 2 and 9 and the texts an operator acts on, quoted from the HCD 2.0 source of a build that
+meets the build requirement of section 1. `<…>` marks a value the node fills in; `…` marks a part left out here;
+square brackets around a `<…>` placeholder alone are printed by the node (a list), other square brackets mark a part
+present only in some cases. "Refused at startup" texts end the start: the node logs them at ERROR and exits. Most
+texts name their own remedy; the remedies below say what to do in this procedure. Left out: DEBUG and INFO lines that
+need no action, the WARNs that confirm an override set on purpose (each override names itself in its WARN), and the
+WARNs of rare file-system failures (a file that cannot be moved, deleted or listed: they name the file and what to
+do). Override properties go into `conf/jvm-server.options` (or `JVM_EXTRA_OPTS`) as `-D<property>=true` and none is
+used without the upgrade owner's decision; each logs a WARN at every start, except `allow_ddl` (no log line),
+`ignore_dse_peers` (a WARN only when the marker or the record of DSE peers is present),
+`dse_restrictions_local_check_only` (a WARN only when the cluster-wide read fails) and `ignore_dse_restrictions` (a
+WARN only when it drops something or a read fails).
 
 ### A.1 Configuration of the mode (stage 1), refused at startup
 
