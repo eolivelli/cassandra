@@ -180,3 +180,27 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 **Confidence.** HIGH
 
 ---
+
+### Q45.6 — Hints for a live upgraded node
+
+1. Table of checks in `shouldHint`, in order:
+
+| # | condition | outcome on "no" | outcome on "yes" | file:line |
+|---|---|---|---|---|
+| 1 | Is hinted handoff enabled? | hint not written (returns false) | next check | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1799` |
+| 2 | Is the peer's DC in the disabled-DCs set? | next check | hint not written (returns false) | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1801-1808` |
+| 3 | Is `endpointDowntime > maxHintWindow`? | `hintWindowExpired` stays false; next check | `hintWindowExpired` set true; skip to final check | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1812-1814` |
+| 4 | Is `tryEnablePersistentWindow` true AND window not yet expired AND `hintWindowPersistentEnabled`? | skip the persistent-window check | fetch earliest hint for host; set `hintWindowExpired = now - maxHintWindow > earliestHint` | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1816-1828` |
+| 5 | Is `hintWindowExpired`? | hint written (returns true) | hint not written (returns false, increments past-window metric) | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1830-1835` |
+
+2. With `hint_window_persistent_enabled: true` and the peer alive: yes, the oldest-stored-hint check is made. The peer alive means `endpointDowntime = 0`, so check 3 leaves `hintWindowExpired = false`. Check 4 then enters (since `tryEnablePersistentWindow=true`, window not expired, and `hintWindowPersistentEnabled()=true`), fetches the earliest hint, and may set `hintWindowExpired = true` if the hint is older than the window. `bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1816-1828`.
+
+3. Default of `hint_window_persistent_enabled`: `true`. `bdp/dse-db/src/java/org/apache/cassandra/config/Config.java:89`.
+
+4. No per-host size limit on stored hints. The only size setting is `max_hints_file_size_in_mb` (default 128 MB per file; when exceeded a new file is started, but hinting continues). `bdp/dse-db/src/java/org/apache/cassandra/config/Config.java:281`.
+
+5. A43 Q43.10.4 was wrong: it stated that with a live peer (downtime 0), `shouldHint` returns true without considering the persistent window's oldest-hint check. In fact, check 4 does run for a live peer when `hint_window_persistent_enabled=true`, and can stop new hints once the oldest stored hint is older than the window. A43 Q43.10.1 and Q43.10.5 were right: the persistent window measures from the oldest stored hint and stops new hints when that check fires.
+
+**Confidence.** HIGH
+
+---
