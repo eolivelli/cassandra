@@ -258,3 +258,23 @@ Table of callers (excluding method declarations and internal scheduler re-schedu
 **Confidence.** HIGH
 
 ---
+
+### Q45.9 — Shadow round: when an answer is enough
+
+1. Table of conditions `sufficientForStartupSafetyCheck` tests, one row per condition:
+
+| # | condition | file:line |
+|---|---|---|
+| 1 | The answer's state map has no entry for the local node's broadcast address | `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2057-2060` |
+| 2 | The answer's entry for the local node is a dead state (i.e. `isDeadState` returns true) | `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2060` |
+| 3 | The answer's entry for the local node contains `ApplicationState.HOST_ID` | `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2060` |
+
+The function returns true (sufficient) if any of conditions 1, 2 or 3 holds; false otherwise (the shadow round continues).
+
+2. Yes, the shadow round ends, with no state, once every listed seed has answered with an empty ack (indicating it is itself in a shadow round). When `seedsInShadowRound.containsAll(seeds)` is true, `inShadowRound` is set to false and `seedsInShadowRound` is cleared. `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2090-2097`.
+
+3. Yes, DSE logs a WARN when a shadow-round answer comes from a node that is not a seed. The message text is: `"Received an ack from {}, who isn't a seed. Ensure your seed list includes a live node. Exiting shadow round"`. `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2076-2078`.
+
+**Confidence.** HIGH
+
+---
