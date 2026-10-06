@@ -687,7 +687,8 @@ Content:
   Paxos commits reach every data center (to confirm, Q45.7). To confirm in a later round (Q45 proposed in the review):
   the port DSE 6.9.7+ uses for TLS to an upgraded node (`ssl_storage_port`, whatever its own legacy setting: a possible
   code change, one data center too), the persistent hint window, the cause of the schema-pull rate, `preferred_ip`,
-  and every 6.8.65 statement.
+  and every 6.8.65 statement. *Q45* (`collect/round2/Q45-a43-follow-ups.md`, READY 2026-10-06): those questions as
+  simple checklists, with the fixes of A43 (Q45.0, in an A43-v2 file) and the 6.8.65 source (Q45.1); no lab.
 * **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
   wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
   (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already

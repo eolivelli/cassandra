@@ -1102,3 +1102,18 @@ fragments, drafting left in, 6.8.65 claimed checked and absent at once). Follow-
 runbook items (the hint window, the EC2 names, the seeds symptom, the compression row, the private address), an
 unconditional EC2 warning and a TLS warning in the preflight, a host for the two-DC lab, and thirteen simple questions
 for a later round (Q45, proposed in the review).
+
+## 2026-10-06 — Q45: the A43 follow-ups as simple source questions
+
+We wrote Q45 (`collect/round2/Q45-a43-follow-ups.md`) from the thirteen questions the A43 review proposed (Q45.0, a
+repair of A43, and twelve source questions), as exact checklists with a fixed answer form for each item (tables with
+given columns, yes or no with file and line), no lab work and no DDL. Q45.0 has Bob fix A43 in a v2 file, as
+`AGENTS.md` prescribes for a reviewed answer: the Q43.00 `grep` output written by the commands themselves, the code
+fragments rewritten in words, the drafted Q43.04.2 withdrawn. Q45.1 finds the 6.8.65 tree in his DSE clone, in a
+separate git worktree, and re-checks every A43 statement on 6.8.65. Q45.2 and Q45.3 come next (the TLS port towards an
+upgraded node, which may need a code change even in one data center), then the private address, `preferred_ip`, the
+persistent hint window, the Paxos commit, the schema-pull callers, the shadow round, the counter verb id, the EC2
+names and read repair. One commit per question, since Bob's sessions stop. The "encryption: enabled (jdk)" line of
+DSE's startup log in the labs, which run without internode TLS, is explained in the questionnaire from the Apache 4.0
+development code DSE's messaging derives from, which prints "enabled" whenever server encryption options are passed,
+which is always (DSE's own class was not read).
