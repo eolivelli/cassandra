@@ -1,0 +1,356 @@
+
+PLAY [Read the state of every node] ********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Assert the node runs DSE or HCD 2.0] *************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the ring] ***********************************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the schema versions] ************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the DSE release] ****************************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the NodeSync service status] ****************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read nodesync.enabled from the DSE cassandra.yaml] ***********************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [List the live sstables by format and version] ****************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the running compactions (repair validations, anticompactions) and streams] ***
+skipping: [dse-node-1.lab]
+skipping: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the compatibility status] *******************************************
+skipping: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [List DSE hints files left on an upgraded node] ***************************
+skipping: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [Assert the node sees every node Up/Normal] *******************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert NodeSync is off for good, no repair or stream runs and no big-format sstable is live (DSE nodes)] ***
+skipping: [dse-node-1.lab]
+skipping: [dse-node-3.lab]
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert the upgraded node runs the DSE 6 compatibility mode and kept no DSE hints file] ***
+skipping: [dse-node-2.lab]
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Preflight] ***************************************************************
+
+TASK [Collect the DSE releases] ************************************************
+ok: [localhost]
+
+TASK [Assert every DSE node runs the same DSE release] *************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Derive the SAI on-disk version to pin from the DSE release, fix the capture tag and the order] ***
+ok: [localhost]
+
+TASK [Assert every upgraded node pins that SAI version] ************************
+ok: [localhost] => (item=dse-node-1.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-1.lab",
+    "msg": "All assertions passed"
+}
+ok: [localhost] => (item=dse-node-3.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-3.lab",
+    "msg": "All assertions passed"
+}
+
+TASK [Assert every upgraded node talks to every DSE node in the pre-4.0 dialect] ***
+ok: [localhost] => (item=dse-node-1.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-1.lab",
+    "msg": "All assertions passed"
+}
+ok: [localhost] => (item=dse-node-3.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-3.lab",
+    "msg": "All assertions passed"
+}
+
+TASK [Assert one schema version per product population, as seen by every node] ***
+ok: [localhost] => (item=dse-node-1.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-1.lab",
+    "msg": "All assertions passed"
+}
+ok: [localhost] => (item=dse-node-2.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-2.lab",
+    "msg": "All assertions passed"
+}
+ok: [localhost] => (item=dse-node-3.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": "dse-node-3.lab",
+    "msg": "All assertions passed"
+}
+
+TASK [Read the protocol version pinned in the tools box driver configuration] ***
+ok: [localhost -> tools-node-1.lab(192.168.57.101)]
+
+TASK [Assert the drivers are pinned to protocol V4] ****************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Create the capture directory] ********************************************
+ok: [localhost]
+
+TASK [Canary gate (since lab_canary_since or the run start; starts the chain of marks)] ***
+included: canary for localhost
+
+TASK [canary : Canary gate since last-gate] ************************************
+ok: [localhost -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [localhost]
+
+TASK [Assert the canary is running and green] **********************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Plan] ********************************************************************
+ok: [localhost]
+
+TASK [Report the plan] *********************************************************
+ok: [localhost] => {
+    "msg": "DSE 6.9.26, SAI pin ca; already on HCD 2.0: ['dse-node-1.lab', 'dse-node-3.lab']; still on DSE: ['dse-node-2.lab']; this run upgrades ['dse-node-2.lab'] (lab_upgrade_limit 1); captures/q42-m4/"
+}
+
+PLAY [Upgrade the nodes one at a time] *****************************************
+
+TASK [Upgrade and gate] ********************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/upgrade-cluster-node.yml for localhost => (item=dse-node-2.lab)
+
+TASK [dse-node-2.lab: read the product it runs now] ****************************
+ok: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: assert it still runs DSE (and only DSE)] *****************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: fix the upgrade start time (UTC)] ************************
+ok: [localhost]
+
+TASK [dse-node-2.lab: read the upgrade start time on the node's clock (UTC)] ***
+ok: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: take client traffic off the node] ************************
+changed: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: wait for the hint buffers to be flushed] *****************
+Pausing for 15 seconds
+ok: [localhost]
+
+TASK [dse-node-2.lab: read the product every node runs now] ********************
+ok: [localhost -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [localhost -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [localhost -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [dse-node-2.lab: map node addresses to products] **************************
+ok: [localhost]
+
+TASK [dse-node-2.lab: map host ids to addresses] *******************************
+ok: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: list the hints files DSE holds] **************************
+ok: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: classify the hints by target] ****************************
+ok: [localhost]
+
+TASK [dse-node-2.lab: save the hints found] ************************************
+changed: [localhost]
+
+TASK [dse-node-2.lab: refuse on hints for an address not in the ring] **********
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: upgrade (upgrade-node.yml)] ******************************
+changed: [localhost]
+
+TASK [dse-node-2.lab: report the upgrade] **************************************
+ok: [localhost]
+
+TASK [dse-node-2.lab: assert the upgrade succeeded] ****************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: read the hints conversion of HCD 2.0 since the upgrade started] ***
+ok: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: save the hints conversion] *******************************
+changed: [localhost]
+
+TASK [dse-node-2.lab: assert every DSE hints file was converted and none is left] ***
+ok: [localhost] => {
+    "changed": false,
+    "msg": "dse-node-2.lab: 2 DSE hints file(s) converted, 825 hint(s) written, 0 dropped (0 for a host not in the ring, 0 for an unknown table, 0 expired); none left"
+}
+
+TASK [dse-node-2.lab: gate, ring and counts (verify.yml)] **********************
+ok: [localhost]
+
+TASK [dse-node-2.lab: assert verify.yml passed] ********************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: read compatstatus] ***************************************
+ok: [localhost -> dse-node-2.lab(192.168.57.12)]
+
+TASK [dse-node-2.lab: count the DSE nodes left] ********************************
+ok: [localhost -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [localhost -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [localhost -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [dse-node-2.lab: assert it talks to every remaining DSE node in the pre-4.0 dialect] ***
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: gate, no handshake error on DSE since the upgrade started (m1-logs.yml)] ***
+ok: [localhost]
+
+TASK [dse-node-2.lab: assert m1-logs.yml passed] *******************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: gate, canary since the previous gate] ********************
+included: canary for localhost
+
+TASK [canary : Canary gate since uc-preflight] *********************************
+ok: [localhost -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [localhost]
+
+TASK [dse-node-2.lab: assert the canary stayed green] **************************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse-node-2.lab: chain the next gate to this one] *************************
+ok: [localhost]
+
+TASK [dse-node-2.lab: pause before the next node] ******************************
+skipping: [localhost]
+
+TASK [Report] ******************************************************************
+ok: [localhost] => {
+    "msg": "Upgraded 1 node(s): ['dse-node-2.lab']. Reports in captures/q42-m4/; last canary mark after-dse-node-2.lab."
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=12   changed=0    unreachable=0    failed=0    skipped=6    rescued=0    ignored=0   
+dse-node-2.lab             : ok=15   changed=0    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-3.lab             : ok=12   changed=0    unreachable=0    failed=0    skipped=6    rescued=0    ignored=0   
+localhost                  : ok=48   changed=6    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+

@@ -1,0 +1,473 @@
+
+PLAY [Fix the capture directory] ***********************************************
+
+TASK [Fix the capture tag] *****************************************************
+ok: [localhost]
+
+TASK [Fix the capture directory as a fact (read by every play through hostvars['localhost'])] ***
+ok: [localhost]
+
+TASK [Create the capture directory] ********************************************
+ok: [localhost]
+
+PLAY [Refusals (nothing is changed before every node passes)] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Refuse a run limited to part of the cluster (allowed with lab_drop_compat_check_only=true)] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the state of the DSE service] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the ring] ***********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the schema versions] ************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Read the compatibility status] *******************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the record of DSE peers the NONE start checks] **********************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [List the DSE hints files left] *******************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the running compatibility mode] *************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Collect the reasons to refuse] *******************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Save the refusal report] *************************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Refuse on any reason found on this node] *********************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Canary gate (since lab_canary_since or the run start; starts the chain of marks)] ***
+included: canary for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [canary : Canary gate since last-gate] ************************************
+ok: [dse-node-1.lab -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Refuse unless the canary is running and green] ***************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Record that this node passed the refusals] *******************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Start the chain of canary marks] *****************************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab: ready for the flag drop"
+}
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab: ready for the flag drop"
+}
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab: ready for the flag drop"
+}
+
+TASK [Stop here (lab_drop_compat_check_only)] **********************************
+skipping: [dse-node-1.lab]
+
+PLAY [Rolling restart with internode_compatibility_mode NONE] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [Stop unless the refusals passed on this node in this run] ****************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-1.lab]
+
+TASK [Skip a node already running NONE] ****************************************
+skipping: [dse-node-1.lab]
+
+TASK [Set internode_compatibility_mode NONE] ***********************************
+changed: [dse-node-1.lab]
+
+TASK [Assert the key is present exactly once with NONE] ************************
+ok: [dse-node-1.lab]
+
+TASK [Remove the SAI version pin from the JVM options] *************************
+changed: [dse-node-1.lab]
+
+TASK [Drain and stop HCD 2.0] **************************************************
+included: cc5 for dse-node-1.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-1.lab] ********************
+ok: [dse-node-1.lab]
+
+TASK [cc5 : Drain dse-node-1.lab] **********************************************
+changed: [dse-node-1.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-1.lab] ****************************************
+changed: [dse-node-1.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-1.lab] ******************
+ok: [dse-node-1.lab]
+
+TASK [Delete the upgrade marker, the record of DSE peers and the replayed DSE commit log segments] ***
+changed: [dse-node-1.lab]
+
+TASK [Start HCD 2.0 and wait for Up/Normal] ************************************
+included: cc5 for dse-node-1.lab
+
+TASK [cc5 : Start CC5 on dse-node-1.lab] ***************************************
+changed: [dse-node-1.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-1.lab]
+
+TASK [cc5 : Wait for dse-node-1.lab to report Up/Normal] ***********************
+ok: [dse-node-1.lab]
+
+TASK [cc5 : Assert dse-node-1.lab joined the ring] *****************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the compatibility status] *******************************************
+ok: [dse-node-1.lab]
+
+TASK [Assert the node runs without the compatibility mode] *********************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Wait until every node sees the whole ring Up/Normal] *********************
+ok: [dse-node-1.lab] => (item=dse-node-1.lab)
+ok: [dse-node-1.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-1.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [Gate, counts (verify.yml)] ***********************************************
+FAILED - RETRYING: [dse-node-1.lab -> localhost]: Gate, counts (verify.yml) (3 retries left).
+ok: [dse-node-1.lab -> localhost]
+
+TASK [Assert verify.yml passed] ************************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Gate, canary since the previous gate] ************************************
+included: canary for dse-node-1.lab
+
+TASK [canary : Canary gate since dc-preflight] *********************************
+ok: [dse-node-1.lab -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Assert the canary stayed green] ******************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Chain the next gate to this one] *****************************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab: NONE, removed 2: dse-upgrade-in-progress CommitLog-680-1791213355435.log.replayed"
+}
+
+PLAY [Rolling restart with internode_compatibility_mode NONE] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [Stop unless the refusals passed on this node in this run] ****************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-2.lab]
+
+TASK [Skip a node already running NONE] ****************************************
+skipping: [dse-node-2.lab]
+
+TASK [Set internode_compatibility_mode NONE] ***********************************
+changed: [dse-node-2.lab]
+
+TASK [Assert the key is present exactly once with NONE] ************************
+ok: [dse-node-2.lab]
+
+TASK [Remove the SAI version pin from the JVM options] *************************
+changed: [dse-node-2.lab]
+
+TASK [Drain and stop HCD 2.0] **************************************************
+included: cc5 for dse-node-2.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-2.lab] ********************
+ok: [dse-node-2.lab]
+
+TASK [cc5 : Drain dse-node-2.lab] **********************************************
+changed: [dse-node-2.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-2.lab] ****************************************
+changed: [dse-node-2.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-2.lab] ******************
+ok: [dse-node-2.lab]
+
+TASK [Delete the upgrade marker, the record of DSE peers and the replayed DSE commit log segments] ***
+changed: [dse-node-2.lab]
+
+TASK [Start HCD 2.0 and wait for Up/Normal] ************************************
+included: cc5 for dse-node-2.lab
+
+TASK [cc5 : Start CC5 on dse-node-2.lab] ***************************************
+changed: [dse-node-2.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-2.lab]
+
+TASK [cc5 : Wait for dse-node-2.lab to report Up/Normal] ***********************
+ok: [dse-node-2.lab]
+
+TASK [cc5 : Assert dse-node-2.lab joined the ring] *****************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the compatibility status] *******************************************
+ok: [dse-node-2.lab]
+
+TASK [Assert the node runs without the compatibility mode] *********************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Wait until every node sees the whole ring Up/Normal] *********************
+ok: [dse-node-2.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-2.lab] => (item=dse-node-2.lab)
+ok: [dse-node-2.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [Gate, counts (verify.yml)] ***********************************************
+ok: [dse-node-2.lab -> localhost]
+
+TASK [Assert verify.yml passed] ************************************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Gate, canary since the previous gate] ************************************
+included: canary for dse-node-2.lab
+
+TASK [canary : Canary gate since after-none-dse-node-1.lab] ********************
+ok: [dse-node-2.lab -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [dse-node-2.lab -> localhost]
+
+TASK [Assert the canary stayed green] ******************************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Chain the next gate to this one] *****************************************
+ok: [dse-node-2.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab: NONE, removed 2: dse-upgrade-in-progress CommitLog-680-1791279970265.log.replayed"
+}
+
+PLAY [Rolling restart with internode_compatibility_mode NONE] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Stop unless the refusals passed on this node in this run] ****************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-3.lab]
+
+TASK [Skip a node already running NONE] ****************************************
+skipping: [dse-node-3.lab]
+
+TASK [Set internode_compatibility_mode NONE] ***********************************
+changed: [dse-node-3.lab]
+
+TASK [Assert the key is present exactly once with NONE] ************************
+ok: [dse-node-3.lab]
+
+TASK [Remove the SAI version pin from the JVM options] *************************
+changed: [dse-node-3.lab]
+
+TASK [Drain and stop HCD 2.0] **************************************************
+included: cc5 for dse-node-3.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-3.lab] ********************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Drain dse-node-3.lab] **********************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-3.lab] ****************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-3.lab] ******************
+ok: [dse-node-3.lab]
+
+TASK [Delete the upgrade marker, the record of DSE peers and the replayed DSE commit log segments] ***
+changed: [dse-node-3.lab]
+
+TASK [Start HCD 2.0 and wait for Up/Normal] ************************************
+included: cc5 for dse-node-3.lab
+
+TASK [cc5 : Start CC5 on dse-node-3.lab] ***************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Wait for dse-node-3.lab to report Up/Normal] ***********************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Assert dse-node-3.lab joined the ring] *****************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the compatibility status] *******************************************
+ok: [dse-node-3.lab]
+
+TASK [Assert the node runs without the compatibility mode] *********************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Wait until every node sees the whole ring Up/Normal] *********************
+ok: [dse-node-3.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-3.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-3.lab] => (item=dse-node-3.lab)
+
+TASK [Gate, counts (verify.yml)] ***********************************************
+ok: [dse-node-3.lab -> localhost]
+
+TASK [Assert verify.yml passed] ************************************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Gate, canary since the previous gate] ************************************
+included: canary for dse-node-3.lab
+
+TASK [canary : Canary gate since after-none-dse-node-2.lab] ********************
+ok: [dse-node-3.lab -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [dse-node-3.lab -> localhost]
+
+TASK [Assert the canary stayed green] ******************************************
+[ERROR]: Task failed: Action failed: ['totals: writes=1015, reads=1014, write_failures=0, read_failures=1, wrong_reads=0, coordinator_unavailable=1', 'RESULT: RED: read_failures=1']
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/drop-compat.yml:352:7
+
+350         canary_gate_file: "{{ dc_capture_dir }}/canary-after-none-{{ inventory_hostname }}.txt"
+351
+352     - name: Assert the canary stayed green
+          ^ column 7
+
+fatal: [dse-node-3.lab]: FAILED! => {
+    "assertion": "canary_gate.rc == 0",
+    "changed": false,
+    "evaluated_to": false,
+    "msg": [
+        "totals: writes=1015, reads=1014, write_failures=0, read_failures=1, wrong_reads=0, coordinator_unavailable=1",
+        "RESULT: RED: read_failures=1"
+    ]
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=50   changed=9    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=44   changed=7    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=41   changed=7    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   
+localhost                  : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+
