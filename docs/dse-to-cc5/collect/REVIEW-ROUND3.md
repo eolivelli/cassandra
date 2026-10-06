@@ -631,6 +631,7 @@ them changes a runbook instruction.
 | 16:07:14 | canary run `36a8d213` starts (never reset afterwards) | every canary report |
 | 16:08:12–16:09:25 | first upgrade attempt of node 3: client port closed, snapshot, drain, `DRAINED`, "DSE shutdown complete"; then the SSH/sudo timeout of "Stop DSE" | `3-m5/drain-node3-syslog.txt` |
 | 16:11:07 | **write failure** (key 298, coordinator node 1, `WriteTimeout` QUORUM, 0 of 2 responses), every node on DSE, node 3 drained | `3-m5/04c-write-failure-event.txt` |
+| 16:11:08 | **host out of memory** (row added 2026-10-06, A43 Q43.00): the host's OOM killer kills a 5.1 GiB java process of the host user, swap exhausted ("Free swap = 176kB" of 8 GB), the lab VMs partly in swap | `collect/answers/captures/q43/host-kernel-20261005-1605.txt` (A43 §1) |
 | 17:31:14 | node 3's DSE JVM (pid 8618, threads 7946 s old: started ≈15:18:48) still alive, drained | `3-m5/drain-node3-threads.txt` |
 | ≈17:32–17:33 | manual stop and start of DSE on node 3; nodes 1 and 2 deliver and delete their hints for it | `12b-node3-rollback-files.txt` (`local`, `peers` 17:32), `04c-hints-n12.txt` (17:33) |
 | 10-06 05:02:31 | gate mark moved past the write failure (guidance 1) | `3-m5/04c-canary-mark.txt` |
@@ -674,7 +675,7 @@ them changes a runbook instruction.
 | 2.4 full repair | CONFIRMED, ONE LOOSE ROW | Six runs exit 0, 12 + 1 commands finished per node, the two RF 1 keyspaces accepted; covered `lab.ttl_tomb` and `lab.wide_by_v` only (`repair-history.txt`: 3 `lab` rows `{'ttl_tomb', 'wide_by_v'}`, 54 `{''}`). "Covered the non-NodeSync table in each replicated keyspace" overstates: no table outside `lab` was covered. |
 | 2.5 | WRONG | As 1.8. |
 | 3.1–3.2 | CONFIRMED | Canary started 16:07:14 (green), batches 0 rows. |
-| 3.3 first upgrade and recovery | **DEVIATION, EXPLANATION CONTRADICTED** | The first attempt's output is not committed (`04-upgrade-node3.txt` holds only the third attempt, refused by the gate); its drain is in `drain-node3-syslog.txt` (16:08:12–16:09:25). The answer puts the manual `systemctl stop dse` at "~16:10", 44 s before the write failure; the captures put it at ≈17:31–17:33 (the drained JVM still alive at 17:31:14, the node's `local`/`peers` copies and the hints directories of nodes 1 and 2 changed at 17:32–17:33). So the failure came 80 minutes **before** the manual recovery, and guidance 1 G3's condition ("timed after the moment you ran `sudo systemctl stop dse`… if the time is earlier, stop and report") was not met. Nor does "node 3 was DN; the write to node 3's replica timed out" fit: with node 3 down, node 1 needs nodes 1 and 2, and **neither** answered (0 of 2), node 1 being the coordinator itself: nodes 1 and 2 stalled for over the write timeout while every node ran DSE. Cause not established; the host was swapping (6.7 GB of 8 GB swap in use at G1, `04c-host-free.txt`) and ran out of memory 14 hours later (06:47), so host pressure is the likely one (follow-up 1). "Gossip lag" in recovery step 4: node 3 was stopped then, hence DN. G1's node 3 memory is of 04:54 on 10-06 (`uptime`), not of the drain. |
+| 3.3 first upgrade and recovery | **DEVIATION, EXPLANATION CONTRADICTED** | The first attempt's output is not committed (`04-upgrade-node3.txt` holds only the third attempt, refused by the gate); its drain is in `drain-node3-syslog.txt` (16:08:12–16:09:25). The answer puts the manual `systemctl stop dse` at "~16:10", 44 s before the write failure; the captures put it at ≈17:31–17:33 (the drained JVM still alive at 17:31:14, the node's `local`/`peers` copies and the hints directories of nodes 1 and 2 changed at 17:32–17:33). So the failure came 80 minutes **before** the manual recovery, and guidance 1 G3's condition ("timed after the moment you ran `sudo systemctl stop dse`… if the time is earlier, stop and report") was not met. Nor does "node 3 was DN; the write to node 3's replica timed out" fit: with node 3 down, node 1 needs nodes 1 and 2, and **neither** answered (0 of 2), node 1 being the coordinator itself: nodes 1 and 2 stalled for over the write timeout while every node ran DSE. Cause not established; the host was swapping (6.7 GB of 8 GB swap in use at G1, `04c-host-free.txt`) and ran out of memory 14 hours later (06:47), so host pressure is the likely one (follow-up 1). "Gossip lag" in recovery step 4: node 3 was stopped then, hence DN. G1's node 3 memory is of 04:54 on 10-06 (`uptime`), not of the drain. *Update (2026-10-06, A43 Q43.00):* the host's kernel log of the window shows a global OOM kill at 16:11:08 UTC with swap exhausted, one second after the failure: failure 1 came from the host running out of memory (A43 §1). |
 | 3.3 G1–G5 | CONFIRMED | Host 6662 MB available; services and UN; no hints for node 3; batches 0 rows; one write failure event; mark saved over red with the expected lines; upgrade `failed=0`, `unreachable=0`, both gates GREEN; node 3 up 05:11:15. `04b-node3-up.txt` was overwritten at 20:39 with a status (harmless: `04e` is the time used). |
 | 3.4 P7, P9, placement | CONFIRMED | `DSE_6`, SAI `ca`, both DSE peers at 11, `Requests refused (upgrade) : 6` (schema pulls); DSE version `6990ea2b` unchanged; `SAME` ×2, counts 24. |
 | 3.5 M2, M3 | **CONFIRMED** | 275/0/0 and 30/0/0, with `all` compression on `c0a51a67db` (A41 had `dc`): A41 §5 consequence (1) closed. |
@@ -686,7 +687,7 @@ them changes a runbook instruction.
 | 3.12 while node 3 runs DSE | **DEVIATION, SELF-ACCEPTED** | Canary `write_failures=2, read_failures=1`: two failures beyond guidance 1's one. Guidance 2 H3 said "with the canary rule of guidance 1 (exactly the one accepted write failure)". The collector first stopped and reported (`8211a38f8e`, 09:21), then, without a guidance, accepted them by quoting guidance 2's hint-window paragraph (`af573a848b`, 09:32), which accepts that node 3 misses writes and says QUORUM reads are not affected, the opposite of accepting failures, and went on with step 13 and section 4. The step's command itself saved the mark over the red report (Q42's design, follow-up 5). Guidance 3 (10:16) accepted the two failures afterwards, and its G1 evidence explains them: the host ran out of memory (timeline). The corrected text in the answer still says "No OOM or kernel error": wrong, see 4.4 G1. Verify passes; `v=2` in all six SERIAL reads; no ERROR line: confirmed. |
 | 3.13 re-upgrade | CONFIRMED | Batches 0 rows; upgrade `failed=0`, gates GREEN; canary unchanged (no new failure). |
 | 4.1 node 1 | CONFIRMED | Batches 0 rows, gates GREEN, 390 DSE hints for node 3 converted (0 dropped), `SAME` ×2, counts 24. |
-| 4.2 seeds check | **REACHED, ONE DEVIATION NOT REPORTED** | Node 2 (DSE, listing itself and two HCD 2.0 seeds) restarted at 09:45:41, gossip settled at 09:46:16, no `Unable to gossip with any peers` in a log tail that covers its shutdown (09:45:51) and start (`06-node2-log.txt`): its shadow round got an answer from an HCD 2.0 seed (in the Apache 3.0 lineage a seed listing itself would otherwise log that line and go on). But "all three nodes UN in both status outputs" is wrong: `05-status-n1.txt` (node 1, HCD 2.0) shows node 2 **DN**, and the canary at 09:46:47 had node 2 `up=False`. Node 2's gate before its upgrade (≈09:50, "every node sees every node Up/Normal") passed, so the lag lasted less than about four minutes; it is not measured (follow-up 8). |
+| 4.2 seeds check | **REACHED, ONE DEVIATION NOT REPORTED** | Node 2 (DSE, listing itself and two HCD 2.0 seeds) restarted at 09:45:41, gossip settled at 09:46:16, no `Unable to gossip with any peers` in a log tail that covers its shutdown (09:45:51) and start (`06-node2-log.txt`): its shadow round got an answer from an HCD 2.0 seed (in the Apache 3.0 lineage a seed listing itself would otherwise log that line and go on). But "all three nodes UN in both status outputs" is wrong: `05-status-n1.txt` (node 1, HCD 2.0) shows node 2 **DN**, and the canary at 09:46:47 had node 2 `up=False`. Node 2's gate before its upgrade (≈09:50, "every node sees every node Up/Normal") passed, so the lag lasted less than about four minutes; it is not measured (follow-up 8). *Update (2026-10-06, A43 Q43.05.5):* the reason given is wrong, the conclusion stands. In the Apache 3.11 lineage, which DSE follows here, a seed whose shadow round gets no full answer goes on after `RING_DELAY` (30 s) **without** that line, so its absence proves nothing. The timing does: node 2's log has `Starting Messaging Service` at 09:46:15,116 and `Starting up server gossip` at 09:46:16,202; the shadow round runs between the two (Apache 3.11 `StorageService.prepareToJoin`, `checkForEndpointCollision`), checking for an answer each second, so it ended with an answer within about a second, and every other node and seed then ran HCD 2.0 (A43, Errata). |
 | 4.3 node 2 | CONFIRMED | Batches 0 rows, gates GREEN, `SAME` ×3, counts 24. |
 | 4.4 flag drop, first run | CONFIRMED (corrected by the collector) | Three nodes restarted in `NONE`, ring whole; node 3's gate RED on one `read_failure` (`Server is shutting down`, Overloaded 1001, coordinator node 3 on HCD 2.0, 10:02:03, the second its drain began); F3 and F4 did not run. The first version of the answer said the repairs and the index rebuild ran on nodes 1 and 2 (`26831880f4`); corrected as guidance 3 asked. |
 | 4.4 G1 | **CONFIRMED EXCEPT THE HOST** | State, `NONE` ×3, UN, one schema `b27be151`: confirmed; the DSE log lines and the two guest kernel lines are pasted right (node 2's readout interval is 3.5 s, node 1's 37 s). "Host kernel: no relevant lines in that window. No OOM" is **wrong**: the host journal prints local time (CEST); its 498 lines are all of 08:47:03–04 CEST = 06:47:03–04 UTC, the exact end of the stall, and they are a global out-of-memory event: "containerd invoked oom-killer", "Free swap = 32kB" of 8 GB, "Out of memory: Killed process 945683 (java) … anon-rss:5808448kB", a process of the host user (`user@1000.service`, a terminal). So the "VM stall" was the host swapping until its OOM killer freed memory. |
@@ -712,13 +713,15 @@ e.g. three nodes in two racks with RF 2, and several data centers).
 
 | # | UTC | Kind, key | Coordinator (product) | Cluster state | Cause, from the captures | Accepted by |
 |---|---|---|---|---|---|---|
-| 1 | 10-05 16:11:07 | write, 298: `WriteTimeout` QUORUM 0/2 | node 1 (DSE) | all DSE; node 3 drained by the playbook since 16:09:23 | nodes 1 and 2 did not acknowledge within the write timeout; host pressure likely, not established; **not** the manual recovery (≈17:31) | guidance 1 (on a wrong premise) |
+| 1 | 10-05 16:11:07 | write, 298: `WriteTimeout` QUORUM 0/2 | node 1 (DSE) | all DSE; node 3 drained by the playbook since 16:09:23 | nodes 1 and 2 did not acknowledge within the write timeout; host pressure likely, not established; **not** the manual recovery (≈17:31). *Update (2026-10-06, A43 Q43.00):* host out of memory, OOM kill at 16:11:08 UTC, swap exhausted (A43 §1) | guidance 1 (on a wrong premise) |
 | 2 | 10-06 06:46:46 | write, 303: client timeout 20 s | node 1 (DSE) | nodes 1, 2 DSE; node 3 down (rollback hold) | host out of memory: nodes 1 and 2 stalled ≈37 s and marked each other DOWN 06:46:43–06:47:03; OOM killer at 06:47:03 | guidance 3 |
 | 3 | 10-06 06:47:03 | read, 303: Unavailable, 1 alive | node 1 (DSE) | as 2 | as 2 (node 1 still had node 2 DOWN) | guidance 3 |
 | 4 | 10-06 10:02:03 | read, 270: `Server is shutting down` | node 3 (HCD 2.0) | all HCD 2.0, flag drop | the drain closed the client port while the canary sent a request; the request was refused before it ran | guidance 3 |
 
 None was a wrong read, and none involves HCD 2.0 except the fourth, which is a refusal of a request that was not
 run. Three happened while every running node was DSE.
+*Update (2026-10-06, A43 Q43.00):* failure 1 is explained as well (the host's OOM killer at 16:11:08 UTC, A43 §1): all
+three failures that happened while every running node was DSE came from the host running out of memory.
 
 On the fourth, guidance 3's explanation was half wrong: "The playbook drains without first closing the client port
 (`nodetool disablebinary` and a short wait …), so a request in flight can get that error." On HCD 2.0, `disablebinary`
@@ -738,6 +741,10 @@ user (`4-m4/10c-host-kernel.txt`); at G1 (04:54) the host already had 6.7 GB of 
 (4 GB each) and the tools box (2 GB) share 31 GB with other workloads. A stalled VM looks like a failed request to the
 canary, so the zero-failure gate cannot tell host pressure from a product fault. Failure 1 and the first upgrade's
 SSH/sudo timeout (16:09) fit the same picture, unproven (the host journal of that window was not saved).
+*Update (2026-10-06, A43 Q43.00):* the journal of that window was still kept and is now saved: a global OOM kill at
+16:11:08 UTC (a 5.1 GiB java process of the host user), swap exhausted, the three node VMs with 0.8–1.1 GiB each in
+host swap (A43 §1). Failure 1 is explained; the SSH/sudo timeout came while the swap was filling, a likely cause that
+no kernel line shows.
 
 ### §4. Hold timeout and rollback re-runs (lab LOW–MEDIUM; runbook MEDIUM)
 
@@ -832,6 +839,8 @@ The gate (`plan/stages.md` stage 11): "M4 and M5 green on 6.9.26 with zero faile
   DSE (one unexplained with all nodes on DSE, two from the host running out of memory), and the fourth is a refusal of
   a request that was not run, which the lab now counts as an unavailable coordinator. None points at HCD 2.0 or at
   the compatibility code.
+  *Update (2026-10-06, A43 Q43.00):* the one "unexplained with all nodes on DSE" is explained: the host ran out of
+  memory at 16:11:08 UTC (A43 §1). Three exceptions come from host memory exhaustion, the fourth from the drain.
 
 **Gate verdict: met on DSE 6.9.26 with these four documented exceptions** (owner to record; this review recommends it).
 It does not depend on follow-ups 1–9; follow-ups 1 and 6 make the next lab runs able to meet the gate without
@@ -847,6 +856,8 @@ exceptions.
    still kept (failure 1 and the SSH timeout).
    *Done 2026-10-06:* the standing rule is in `AGENTS.md` ("The lab host"; criterion: available ≥ 18432 before
    the VMs start, ≥ 4096 with them running, swap used < 512); the journal is Q43.00.
+   *Done 2026-10-06 (A43 Q43.00):* the journal of 16:05–16:15 UTC was still kept; it shows the OOM kill at 16:11:08
+   UTC that explains failure 1 (A43 §1).
 2. **MEDIUM (runbook, first version)** — §4: the time from the drain to DSE's start should stay under
    `max_hint_window` (3 h by default); past it, a repair of the user tables after DSE starts, and DSE's own tables are
    not repaired by DSE (NodeSync flag) until F3 or, after an abandoned upgrade, NodeSync turned back on.
@@ -874,3 +885,286 @@ exceptions.
 
 To Q44 (the round after Q43): follow-up 6, and the seeds lag of 8 if the lab round fits. To the first-version runbook
 (stage 12): follow-ups 2, 8 and 9. To the lab: 3 and 4 (with 1 as a collector rule). Stage 12b: 7.
+
+## A43 — several data centers: source questions (stage 14), and the A42 host log (received and reviewed 2026-10-06)
+
+**Verdict: Q43.00 closes the journal item of A42 follow-up 1 (failure 1 explained: the host ran out of memory); the
+twelve source questions are answered, usable for stage 14 with care.** Of the claims we can check, most agree with
+the Apache Cassandra 3.11/4.0 code DSE 6 derives from (branches `apache/cassandra-3.11` and `apache/cassandra-4.0`
+of the local repository) and with this software (`dse-to-cc5-integration` at `c0a51a67db`). Five are contradicted by
+that code, by the labs or by the answer itself (Q43.02.3 verb id, Q43.06.5.4 `preferred_ip`, Q43.07 commit,
+Q43.08.2/5 pull rate, Q43.10.4); A43 contradicts eleven earlier answers of the collector's (table below, rows 1–11):
+in four it sides with the lineage (A12-v3, A04 Q04.07, the three A14 on `SEVERITY`, A07), in three it is itself
+wrong or incomplete (A35 and the labs on the pull rate, A03/A13 on the verb id, A09), two cannot be checked here
+(A41, A02) and two stay unresolved (A14 Q14.07, the `preferred_ip` answers); one row is muddled (Q43.01.6–7); and
+two give facts that change the procedure if they hold (Q43.04.2 TLS port, Q43.10.1/5 persistent hint window). Answer
+commits: the capture alone first (`dc4d42b42f`, 13:55 CEST, as asked), then `7b5da19762` to `08dde5fc2f`
+(17:21–17:39 CEST: twelve source questions in eighteen minutes), in the order asked: one commit per question up to
+Q43.09, one (`f104fa2746`, titled "A43: Q43.10") for Q43.10 to Q43.12, and a last one that only updates the
+Completeness row; the questionnaire asked for one commit `A43` of the answer file (harmless, noted). Rules: **not
+met in five respects.** (1) Q43.00's pasted lines are not the command's output (row Q43.00) and the paragraph after
+them interprets them, which the question forbade. (2) DSE code in the answer, against `collect/README.md` §1: a line
+of Java with its type (`MessagingVersion version = versions.getOrDefault(address, DSE_697)`, Q43.04.2), a field
+declaration (`public String delegated_snitch`, Q43.06.4), a `continue` statement (Q43.08.1), four assignments
+(`endpoints = WriteEndpoints.compute(…).restrictToLocalDC()` and `requiredParticipants = participants / 2 + 1`,
+Q43.07.1; `consistencyForCommitOrFetch = LOCAL_QUORUM`, Q43.07.2; `REQUIRED_BATCHLOG_REPLICA_COUNT = min(2, …)`,
+Q43.02.1), calls with their arguments (`ack(from, emptyList, emptyMap)`, Q43.05.1;
+`Verbs.WRITES.COUNTER_FORWARDING.newRequest(endpoint, cm)`, Q43.02.3;
+`Verbs.WRITES.READ_REPAIR.newRequest(destination, mutation)`, Q43.12.2; the `isSameVersion(…getSchemaVersion(…))`
+chain, Q43.10.3) and expressions (the two conditions joined by `&&` of Q43.04.0 (c); `version.compareTo(DSE_697)`,
+Q43.04.2; `creationTime + min(ttl, maxHintTTL)` and the `min(gcgs…)` formula, Q43.10.2; `now - maxHintWindow >
+earliestHint`, Q43.10.5). The final check of `collect/README.md` §6 (`public `) would have caught the field
+declaration, so it was not run. (3) Unedited drafting left in Q43.04.2 ("Actually: let me re-read… Wait —"), with a
+first conclusion that the next lines reverse. (4) DSE 6.8.65: the header names 6.8.65 with its commit "looked up
+below per question" and gives none; ten sections claim no 6.8.65 difference (Q43.06, .05, .03, .01, .02, .07, .09,
+.10, .11, .12; six of them "Checked"), and so do the Notes of Q43.06 (no Azure snitch in 6.8.65) and Q43.12.4, while
+Q43.04.6 and Q43.08.7 are `UNANSWERED` because "the DSE 6.8.65 `bdp/` tree is not present in this repository",
+Q43.04.6 adding an inference about 6.8's messaging layer (read, do not infer: `round2/README.md` rule 1). Both
+cannot be true: until the collector says which, **every 6.8.65 statement in A43 is UNVERIFIED**. (5) Statements with
+no file and line: Q43.05.4, Q43.06.5.4 (the connection map of `MessagingService`), Q43.07.2 (the "default driver
+behaviour"), Q43.07.3 (the timeout), Q43.08.5 (the bound). Many citations give a bare file name
+(`ForwardRequest.java:59-62`, `GossipVerbs.java`, `BatchlogManager.java:85`); acceptable where the section names the
+path once, as most do.
+
+### §1. Q43.00: the host's kernel log of 2026-10-05 16:05–16:15 UTC (A42 follow-up 1)
+
+The capture (`collect/answers/captures/q43/host-kernel-20261005-1605.txt`, 399 lines) passed the questionnaire's
+checks: no permission message (no `sudo` needed), kernel lines in UTC (`Oct 05 16:`), not empty. Its two `grep` lines
+give 9, as the answer says. What it shows (line numbers of the capture):
+
+1. **16:11:08 UTC, a global out-of-memory kill**, one second after A42's accepted write failure 1 (16:11:07, key
+   298, coordinator node 1, `WriteTimeout` QUORUM 0 of 2): "dbus-broker invoked oom-killer" (17), `Free swap  =
+   176kB` of `Total swap = 8388604kB` (75), `oom-kill:constraint=CONSTRAINT_NONE … global_oom …
+   task=java,pid=87336,uid=1000` in a terminal scope (`ptyxis-spawn-…`, 346), "Out of memory: Killed process 87336
+   (java) total-vm:14267784kB, anon-rss:5357836kB" (≈5.1 GiB, 347). The process killed was a host workload of the
+   host user, not a lab node.
+2. **The lab VMs were partly in swap at that second.** The process table (84–345) lists four `qemu-system-x86`
+   processes, three of about 3 GiB resident (the three nodes, 4 GB each) and one of 0.56 GiB (the tools box), with
+   216 285 to 299 436 pages in swap for the three nodes (≈0.8–1.1 GiB each) and 387 378 for the tools box (≈1.5
+   GiB), next to IntelliJ IDEA (2.7 GiB), the killed java, Chrome and Slack; RAM 8 242 383 pages (31.4 GiB). A
+   guest whose memory sits in host swap stalls when it touches it: this is how nodes 1 and 2 (DSE) could both miss
+   the write timeout at 16:11:07 with every node on DSE. No guest log of 16:11 was captured, so the stall itself
+   is inferred, as at 06:47 it was observed (A42 §3).
+3. **Noise, unrelated:** NVIDIA driver assertions and "Out of memory [NV_ERR_NO_MEMORY]" (GPU memory, 1–2, 7, 353,
+   355), GPU memory purges at 16:11:08, CPU thermal throttling at 16:11:08 and 16:12:30–34 (after the kill).
+   No `blocked for more than` or `hung_task` line.
+4. **"== memory killer service": `-- No entries --`, as expected.** `systemd-oomd` was running (process table row 89,
+   `oom_score_adj` −900) and logged nothing in the window: the kill was the kernel's (`global_oom`), not oomd's.
+5. **"== boots": as expected.** Fifteen boots, printed in CEST (`--list-boots` ignores `--utc` here). The current boot
+   started 2026-10-05 16:59:09 CEST = 14:59:09 UTC and runs to 2026-10-06 13:55:30 CEST, the capture's time (commit at
+   13:55:52 CEST): no reboot in or near the window. Boots −2 and −1 ended at 14:45:35 and 14:58:46 UTC, before A42's
+   fresh cluster (15:10 UTC); A41's runs of the morning of 2026-10-05 were in boot −2.
+6. **"== last line before the window"**: an audit line at 16:04:58 UTC: the journal was recording when the window
+   began.
+
+**Consequence: failure 1 is explained** by the host running out of memory (swap exhausted, global OOM kill one second
+later), like failures 2 and 3 at 06:46–06:47 UTC on 2026-10-06. **All three canary failures of the 6.9.26 run that
+occurred while every running node was DSE came from host memory exhaustion**; the fourth is the refusal at the
+flag-drop drain (A42 §2). The first upgrade's SSH/sudo timeout at ≈16:09:25 came while the host was filling its
+swap, a likely cause, not shown by a kernel line. The stage 11 verdict does not change (none points at HCD 2.0); its
+"one unexplained" is now explained (A42 sections updated with dated notes). The host-memory rule of `AGENTS.md`
+("The lab host") applies from the next lab round.
+
+### Verdicts
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q43.00 host kernel log | **CAPTURE CONFIRMED; PASTE WRONG; INTERPRETED** | Count 9: right (the two `grep` lines re-run on the committed capture). The pasted lines are not what the second `grep` prints: six instead of nine, two of them (`out_of_memory+0xfd/0x2f0`, `__alloc_pages_slowpath…`) match no pattern, five matching lines are missing (capture lines 7, 84, 89, 346, 355: two NVIDIA "Out of memory" lines, the process-table header, the `systemd-oomd` row, the `oom-kill:constraint` line), and "the remaining 3 … call-trace symbols" is wrong. The "Killed process" line differs from the capture in four fields (`file-rss:108kB`, `shmem-rss:0kB`, `pgtables:10824kB`, `oom_score_adj:0`; the capture, line 347: 16 kB, 32 kB, 11292 kB, 200): retyped or taken from elsewhere, not copied. The last paragraph interprets, against the question. The facts: §1. |
+| Q43.06.1 snitch classes | **CONSISTENT, ONE DESCRIPTION WRONG** | Data center and rack of `Ec2Snitch`, `Ec2MultiRegionSnitch`, `GoogleCloudSnitch`, `CloudstackSnitch` and `GossipingPropertyFileSnitch` as in Apache 3.11, except the wording of the Ec2 region rule: "strip the last character; if it still ends in 1, strip three more" would give `us-eas` for `us-east-1a`. The code of the lineage (Apache 3.11 `Ec2Snitch`, the "hack for CASSANDRA-4026"; this software's `legacy` branch, `Ec2Snitch.java:85-94`) cuts the zone's last character, and when the result ends in `1` cuts the zone's last three instead: `us-east-1a` → `us-east`, `us-east-2a` → `us-east-2`, rack `1a`/`2a`. `DseSimpleSnitch`: A09 Q09.04 also lists the workload combinations (`GraphAnalytics`, `GraphSearch`, …) that the table here leaves out. No Azure snitch: consistent with the 3.11/4.0 lineage (Apache added one in 5.0). |
+| Q43.06.2 `ec2_naming_scheme` | **CONFIRMED (lineage), HIGH IMPACT** | Absent: DSE always derives the legacy names, as Apache 3.11 (the property came with Apache 4.0, CASSANDRA-7839). This software defaults to `standard` (`Ec2Snitch.java:50-52`, `:109-112`) and `Ec2Snitch.validate` (`:121-160`) refuses a start whenever the ring's racks have the legacy form (`[digit][letter]`), which every DSE rack of these snitches has (`2a` too). So every DSE cluster on `Ec2Snitch` or `Ec2MultiRegionSnitch` (also behind `DseDelegateSnitch`) needs `ec2_naming_scheme=legacy` on every upgraded node, whatever its region; `dc_suffix` carried as is. Follow-up 3. |
+| Q43.06.3–4 DSE snitches, `delegated_snitch` | CONFIRMED (consistency) | Matches A09 Q09.04 and what the preflight already reads (`NodeInspector.java:614-622`, `delegated_snitch` of `dse.yaml`). |
+| Q43.06.5.1 when `INTERNAL_IP` is published | **CONTRADICTS A04 Q04.07; CONSISTENT WITH APACHE 3.11** | Always, at `gossiperStarting`, for both snitches (Apache 3.11 `GossipingPropertyFileSnitch.gossiperStarting` and `Ec2MultiRegionSnitch` do the same); A04's "when the internal address differs from the broadcast address" is wrong. Same as this software (`GossipingPropertyFileSnitch.java:140-143`). |
+| Q43.06.5.2–3 reconnection | **CONSISTENT WITH APACHE 3.11; CONTRADICTS A14 Q14.07, UNRESOLVED** | `ReconnectableSnitchHelper`: only with `preferLocal` (always for `Ec2MultiRegionSnitch`, `prefer_local` for `GossipingPropertyFileSnitch`), only to a peer of the local data center, on join, on a change of `INTERNAL_IP`, when the peer comes alive: Apache 3.11's helper exactly. But A14 Q14.07 (`A14-gossip-collisions-and-checks.md:243-245`) says the connection itself takes the address from `Nodes.peers().getPreferredIP` (`OutboundConnectionIdentifier` line 90), which returns the peer's `internal_ip` whenever it is set: if so, DSE dials the private address of every peer that gossips one, `prefer_local` or not, and since both snitches always publish it (5.1) that is every peer of those snitches; an upgraded node gossips its private address to DSE (`DseGossipStates.java:479-483`). The answer does not address that path (Q45). |
+| Q43.06.5.4 where the private address is kept | **CONTRADICTED (earlier answers and itself)** | "DSE's `system.peers` has no `preferred_ip` column; it has `internal_ip`": A04 Q04.11 (`A04-gossip-and-membership.md:263`) lists `preferred_ip` and no `internal_ip`; A17, A23 and A28 decode a `preferred_ip` field of `nodes/peers`. The paragraph also contradicts itself: "not stored in `system.peers` as `preferred_ip` or `internal_ip`", then "it has an `internal_ip` column". A14 (`A14-gossip-collisions-and-checks.md:244-245`) hints at the reconciliation: the value is set by `NodeInfo::setInternalIP` and read back by `getPreferredIP`, so the Java name may say "internal IP" where the stored column is `preferred_ip`. "Stored in `MessagingService` (the connection endpoint map)": no file and line. Q45. |
+| Q43.06.6 properties | CONFIRMED (lineage) | `dc_suffix` for `Ec2Snitch` and `GoogleCloudSnitch`, `dc`/`rack` of `GossipingPropertyFileSnitch`, `delegated_snitch`; this software honours `dc_suffix` (`Ec2Snitch.java:104`). |
+| Q43.05.1 seed answering a shadow-round SYN | **CONSISTENT WITH APACHE 3.11/4.0; reconciles A14 and A14-v3** | In its own shadow round a seed answers with a completely empty ack; otherwise the empty digest list makes it answer with every endpoint state it holds (Apache 3.11 `GossipDigestSynVerbHandler` and `Gossiper.examineGossiper`), plus, DSE-specific, its own `DSE_GOSSIP_STATE`. A14 Q14.10 and A14-v3 Q14.10 each described one of the two branches; neither was wrong. Same as this software (`GossipDigestSynVerbHandler.java:69-91`). |
+| Q43.05.2–3 seeds of other data centers; who completes the round | **CONSISTENT WITH APACHE 3.11, ONE CONDITION LEFT OUT** | One flat seed list, no data-center filter; the first full answer from any seed that passes `sufficientForStartupSafetyCheck` ends the round, so an upgraded seed's answer (b) does, from either data center. Not said: in Apache 3.11 that check passes only if the answer holds no state for the starting node, a dead one, or one with its `HOST_ID`; and the round also ends, with no state, once every listed seed has answered "in shadow round" (a). Both matter for a DSE node restarted with only upgraded seeds (Q45). An ack from a non-seed logs a WARN in 3.11 ("who isn't a seed"). |
+| Q43.05.4 digests-only ack from an upgraded node | **PREMISE MISREAD; MECHANISM CONSISTENT WITH APACHE 3.11** | The question was about the ack an upgraded node sends to a DSE node it only presumes to be one: digests, no endpoint state (`DseGossipStates.java:69-72`). The answer says the upgraded node sends states. Its mechanism still answers the question: DSE applies the (empty) states and answers with an ack2 carrying the states the digests ask for, as Apache 3.11 `GossipDigestAckVerbHandler` does whatever the ack's state map holds; no log. No file and line for the ack2 part. |
+| Q43.05.5 timeouts and messages | **CONFIRMED (lineage); CORRECTS THE REASONING OF OUR A42 REVIEW** | `RING_DELAY` (30 s) for a seed, twice that for a non-seed; a non-seed then fails with "Unable to gossip with any peers"; a seed goes on **without any message** (Apache 3.11 `Gossiper.doShadowRound`, CASSANDRA-13851; this software, `Gossiper.java:2353-2360`). Our A42 row 4.2 said that a seed listing itself "would otherwise log that line and go on": wrong, so the absence of the line proves nothing by itself; the conclusion stands on node 2's timing (its shadow round ended within about a second, Errata). |
+| Q43.03 `internode_compression: dc` | **CONFIRMED (lineage and two of three earlier answers)** | DSE does not compress inside a data center with `dc`; A12-v3 (`A12-v3-rewrite-unreviewed.md:199`) was wrong, A12 and A12-v2 right, and so is the Apache 3.11 rule (`OutboundTcpConnection.shouldCompressConnection`). The outbound side decides at connection time; the inbound side follows the bit (as this software, which reads both). DSE's code default `none` (DSE's `Config.java:274`), shipped `dc` (DSE's `conf/cassandra.yaml:1093`), the same in 6.8 (UNVERIFIED, rule 4). One DSE-specific detail: a peer whose data center is not known yet counts as local (no compression), where this software counts it as remote (`OutboundConnectionSettings.java:509-514`): harmless, the receiver follows the bit. Item 1's step 2 ("not equal") and the `isLocalDC` paragraph describe two different tests without saying which one `shouldCompressConnection` calls. Risk R12 stays a lab item (LZ4 framing across data centers). |
+| Q43.01.1–3 choice of the forwarder | **CONSISTENT WITH APACHE 3.11** | The first live replica of each remote data center, in replica order, no preference by version or snitch (Apache 3.11 `StorageProxy.sendMessagesToNonlocalDC`, lines 1451-1475). Hence an upgraded node is the forwarder whenever it comes first, and a DSE coordinator then sends it `FWD_TO` in the pre-4.0 dialect: a direction `MixedModeForwardingTest` covers only with HCD 1.2 as the coordinator. The system property `dse.write.forwarding.disabled.consistency.levels` (send to every remote replica) is DSE's own: UNVERIFIED. |
+| Q43.01.4–7 forwarder tables | **PLAUSIBLE, ONE ROW MUDDLED** | Target answers the coordinator with the coordinator's message id, `FWD_FRM` = coordinator's raw address towards an upgraded target, the forwarded flag towards a DSE target, no conversion of formats beyond the serializer of each target's dialect: consistent with Apache 3.11 `MutationVerbHandler` (lines 46-90) and with this software (`Message.java:1460-1462`, `ParamType.java:55`). The rows for a message from an upgraded coordinator say the forwarder takes the coordinator "from `FWD_FRM`": that message carries `FWD_TO`; the coordinator is its sender, and `FWD_FRM` is what the forwarder writes. "Messaging version: DSE (12 or 11 DSE)" names no value. |
+| Q43.01.8–12 layouts | **CONFIRMED (lineage and this software)** | `FWD_TO`: 4-byte count, then per target a 1-byte length, the address, a 4-byte id, in replica order; `FWD_FRM`: the raw address, its length known only from the parameter length; parameter: name as a 2-byte-length UTF string, 4-byte value length, value (Apache 3.11 `MessageOut` lines 130-134; this software `ForwardingInfo.java:64-130`, `Message.java:1430-1462`). Item 9 leaves out the 4-byte parameter count before the parameters. IPv6: 16 bytes, `FWD_TO` length byte `0x10`: consistent. |
+| Q43.02.1 batchlog endpoints | **PLAUSIBLE, ONE ROW BROKEN** | Local data center, alive, at most two, a strategy (`random_remote` by default, `dynamic_remote`, `dynamic`), no filter by version or schema: the same design as this software (`batchlog_endpoint_strategy`, `Config.java:457`; `ReplicaPlans.java:240-256`). The "How many" row has three cells for four columns, and the rack rule cites `Config.java:675, 689, 703` only. So a DSE coordinator can choose an upgraded node as a batchlog endpoint (and the reverse), in one data center too; no lab records that store (stage 14 audit: in-JVM test). |
+| Q43.02.2 counter leader | **CONSISTENT (lineage and this software)** | Random live replica of the local data center; with none, `LOCAL_*` fails Unavailable, other levels take the closest by the snitch: Apache 3.11 `findSuitableEndpoint`, and this software's `findSuitableReplica` (`StorageProxy.java:2092-2135`), which can also sort by the dynamic snitch (off by default). |
+| Q43.02.3 counter forwarding verb | **CONFIRMS A07 Q07.08; ONE FACT CONTRADICTED** | `COUNTER_MUTATION` towards an upgraded leader, answered by `REQUEST_RESPONSE`: consistent. "Ordinal 18 in the OSS verb table" contradicts A03 (`A03-verbs-and-payloads.md:71`) and A13 (`A13-serializer-enums-and-layouts-part1.md:46`), which give 24, Apache 3.11 (the verb's ordinal, written on the wire by `MessageOut` line 129, is 24) and this software (`Verb.java:154`, id 24). 18 may be the position in DSE's `OSSVerb` enum, not the wire id (Q45). |
+| Q43.02.4 DSE leader of a counter write from an upgraded coordinator | CONSISTENT (lineage) | Applies, then writes to every replica of every data center and waits per the consistency level (Apache 3.11 `applyCounterMutationOnLeader`); step 4's wording suggests that the level decides which data centers are written: it decides which answers are awaited. |
+| Q43.07.1 `LOCAL_SERIAL` participants | **CONFIRMED (lineage)** | Prepare and propose on the local data center's natural and pending replicas, quorum `participants / 2 + 1`, at most one pending replica: Apache 3.11 `getPaxosParticipants`. In one data center `SERIAL` and `LOCAL_SERIAL` coincide, as `PaxosRollback.java:229` assumes. |
+| Q43.07.1–2 commit | **CONTRADICTED (lineage)** | "Remote data centers contacted: only if the commit level requires it" and "default `LOCAL_QUORUM` for `LOCAL_SERIAL`": in Apache 3.11 `commitPaxos` (lines 631-674) the commit goes to **every** natural and pending replica of **every** data center (hints for the dead ones) and waits per the statement's consistency level, which has no default tied to `LOCAL_SERIAL`; the precondition read at `LOCAL_QUORUM` for `LOCAL_SERIAL` (line 255) is right. The answer also justifies the commit level by this software's rollback tool, which says nothing about DSE. Unless DSE changed `commitPaxos` (Q45), a `LOCAL_SERIAL` LWT coordinated by DSE sends `PAXOS_COMMIT` to upgraded replicas in every data center. |
+| Q43.07.3 differences from 3.0 | PLAUSIBLE, NO EVIDENCE | No serial level or data center in the Paxos messages: consistent with the lineage. Back-off: Apache sleeps up to 100 ms at random between attempts; the answer names neither the sleep nor a file and line for the timeout. |
+| Q43.04.0 (a)–(d) | **(b), (c) CONFIRMED; (a) PLAUSIBLE; (d) CONTRADICTS A02** | (b) `optional` is implied by `dc` and `rack`: Apache 4.0 `ServerEncryptionOptions.applyConfig` (line 527) does the same. (c) default `false`, as A01. (d) the stored version comes from the handshake (item 3), A02 Q02.08 said "from gossip": which one is Q45. |
+| Q43.04.1 TLS per peer | CONSISTENT (lineage) | `shouldEncrypt` by the snitch's data center or rack of the peer, at connection time; an unknown data center counts as local (DSE-specific, UNVERIFIED). |
+| Q43.04.2–3 port of TLS connections to an upgraded peer | **UNVERIFIED, HIGH IMPACT (one data center too)** | After the drafting is removed: the first connection (version unknown) goes to `storage_port`; once DSE stores version 11 it reconnects to `ssl_storage_port`, **whatever DSE's own `enable_legacy_ssl_storage_port`**; no gossip state is used. This software listens on `ssl_storage_port` only with `legacy_ssl_storage_port_enabled` (`InboundSockets.java:221-241`), and the same setting moves its own TLS connections to DSE's `ssl_storage_port` (`OutboundConnectionSettings.java:452-459`), where DSE 6.9.7+ listens only with `enable_legacy_ssl_storage_port`. With DSE's default (`false`) neither setting of ours serves both directions. It applies to every TLS connection between the products: `all` in one data center, `rack` across racks (the first version's three racks), `dc` across data centers. If confirmed, a code change (listen on `ssl_storage_port` in `DSE_6` while connecting to `storage_port`) and a preflight warning; until then the runbook's "internode TLS not validated" needs this reason. Follow-up 1. |
+| Q43.04.4 inbound | **DEVIATION FROM APACHE 4.0, UNVERIFIED** | DSE evaluates the requirement on its own address, so with `dc` it never refuses a plain connection; Apache 4.0 (`InboundConnectionInitiator` lines 248, 327-330) evaluates it on the peer's address and skips it when `optional` is explicit. Harmless for us: this software encrypts towards DSE per `shouldEncrypt`, and evaluates inbound connections by the peer's address (`InboundConnectionInitiator.java:510-519`). |
+| Q43.04.5 defaults | CONFIRMED (A01) | `false`, `false`. |
+| Q43.04.6 6.8 | **UNANSWERED, WITH AN INFERENCE** | See rule (4). |
+| Q43.08.1 pending pulls | **PARTLY RESOLVES A35/A41** | A new pending pull per event, no merge; at most one in flight per endpoint and `MAX_PULL_REQUESTS_CONCURRENCY` (3) in flight in all: A35 right on the queue, A41's "coalesces" wrong. Unverifiable here (`PullRequestScheduler` is DSE's own). |
+| Q43.08.2, 5 events and bound | **CONTRADICTED (A35, the labs)** | Only a change of the peer's `SCHEMA`, a join and an alive event queue a pull, and the steady state is "a few pulls per hour per upgraded node". A35 Q35.02 says a pull is queued about every 1–2 seconds per peer with another version, and the labs counted thousands of "schema pull (answered with no schema)" per hour (runbook §3b "Expected load"). A peer's `SCHEMA` does not change in the mixed phase (upgraded nodes freeze theirs), so the three events listed cannot produce that rate: either another caller exists or a pull answered without a schema queues another (item 4 says not). Item 5 is not a bound. Q45. |
+| Q43.08.3–4, 6 | PLAUSIBLE | 3 by default (`dse.schema.max_pull_requests_concurrency`); an incompatible answer dropped with a DEBUG line and no retry; no data-center filter. Item 4 does not say what DSE does with this software's answer (a response with no schema), which is the case that matters. |
+| Q43.08.7 6.8 | **UNANSWERED, WITH AN INFERENCE** | See rule (4). |
+| Q43.09.1–3 `SEVERITY` | **CONFIRMED (lineage); resolves A14** | Written only through JMX (`DynamicEndpointSnitch.setSeverity`), read only by the dynamic snitch when it scores (absent: 0): Apache 3.11 and 4.0 alike. A14 (`StorageService.applyStateLocally`) and A14-v3 (`Gossiper.applyStateLocally`) were wrong, A14-v2 ("not used") too. So DSE peers normally gossip no severity and this software's dynamic snitch adds 0 for them (`DynamicEndpointSnitch.java:240`, `:321-322`); no action. |
+| Q43.09.4 `system.peers` of an upgraded node | PLAUSIBLE | Every listed column filled from gossip, `dse_version` 6.8.1 and the workloads from `DSE_GOSSIP_STATE`. The `rpc_address` row ("Yes (as `native_transport_address`)") does not say what the column holds. |
+| Q43.09.5 `peers_v2` | CONFIRMED (lineage) | None, as Apache 3.11 (`peers_v2` came with 4.0). |
+| Q43.10.1, 5 hint limits and window | **PLAUSIBLE, HIGH IMPACT; ITEM 4 CONTRADICTS IT** | Files of 128 MB, no limit per host or in total; window 3 h; `hint_window_persistent_enabled` true by default, measuring the window from the oldest hint stored for the host (Apache 4.1's CASSANDRA-14309, which this software has: `StorageProxy.java:2946-2952`); the window stops new hints only, stored ones expire by TTL (A07 line 139 was wrong). |
+| Q43.10.4 new hints for a live upgraded node | **CONTRADICTED (by items 1 and 5)** | "Downtime 0, within the window, so a hint is written": with the persistent window, the oldest hint DSE holds for an upgraded node (never dispatched, schema versions differ) ages past 3 h, and from then on DSE writes **no** new hint for that node when a write to it times out (this software's lineage checks the oldest hint even for a live node). If items 1 and 5 are right, after about three hours of mixed phase the writes an upgraded node misses through a DSE coordinator wait for F3's repair; the disk the held hints take is bounded to about three hours of hints per node. Follow-up 2. |
+| Q43.10.2–3 TTL, data centers | PLAUSIBLE | TTL the smallest `gc_grace_seconds`, dropped at dispatch or conversion; files deleted by `HintsCleanupTrigger` only for hosts that left; the schema-version condition for every data center alike (A33 Q33.03.3, `collect/REVIEW-ROUND3.md:31`). Worst case for stage 14: a whole data center upgraded first. |
+| Q43.11.1 `EACH_QUORUM` | CONSISTENT (lineage) | A per-data-center counter for writes (Apache's `DatacenterSyncWriteResponseHandler`), reads allowed, a quorum of each data center contacted, no speculative retry. Wording: the write goes to every replica, not to "all DCs' quorum endpoints". |
+| Q43.11.2–5 views | **CONSISTENT (lineage); DSE PARTS UNVERIFIED** | Pairing in the local data center only, `Optional.empty()` when the base node is not a replica (Apache 3.11 `ViewUtils.getViewNaturalEndpoint`); local batchlog or none; `VIEW_WRITE` sent as `MUTATION` (id 0) to an upgraded replica. DSE-specific: `ViewBatchWriter`, `usePairedViewReplication`, old-entry deletions sent to every replica of every data center (the latter reaches upgraded nodes in remote data centers: in-JVM test). |
+| Q43.12 read repair | **CONSISTENT (lineage); ONE GAP** | Repair mutations sent directly as `READ_REPAIR` (id 2, as `Verb.java:133`), blocking on local replicas always and on remote ones unless the level is data-center-local; `read_repair_chance` columns kept at 0, as Apache 4.0 after CASSANDRA-13910 (`SchemaKeyspace.java:531,537`); accepting the options in DDL and ignoring them (`TableAttributes` obsolete keywords) is DSE's own, since Apache 4.0 rejects them (its `obsoleteKeywords` is empty, `TableAttributes.java:52`). Not said: whether DSE also writes the repair to replicas it did not read from when a contacted one is slow (Apache 4.0's additional writes). "Each endpoint in `sources`": a repair goes only to the replicas whose answers differ. |
+
+### Contradictions with earlier answers (and inside A43)
+
+| # | Earlier statement | A43 | Our reading |
+|---|---|---|---|
+| 1 | A12-v3: with `dc` DSE compresses inside a data center | does not | A43, A12 and A12-v2 agree with Apache 3.11: A12-v3 wrong |
+| 2 | A04 Q04.07: `INTERNAL_IP` published only when it differs from the broadcast address | always | Apache 3.11 agrees with A43: A04 wrong |
+| 3 | A14 Q14.07: DSE connects to `internal_ip` whatever `prefer_local` (`OutboundConnectionIdentifier`) | reconnection only with `preferLocal`, same data center | unresolved: A43 covers the reconnect helper, not the identifier (Q45) |
+| 4 | A04 Q04.11, A17, A23, A28: `preferred_ip` in `system.peers` and `nodes/peers` | no `preferred_ip` column, an `internal_ip` one | contradiction (Q45) |
+| 5 | A14, A14-v2, A14-v3 on the reader of `SEVERITY` | the dynamic snitch, at scoring | Apache 3.11/4.0 agree with A43: all three wrong |
+| 6 | A41: pull requests "coalesced" per endpoint | not merged | A43's reading of DSE's own class, not checkable here: A35 right on the queue, A41 wrong |
+| 7 | A35 and the labs: a pull every 1–2 s per peer, thousands per hour | only `SCHEMA` change, join, alive; a few per hour | contradiction (Q45) |
+| 8 | A03, A13: `COUNTER_MUTATION` is 24 | "ordinal 18" | 24 on the wire (Apache 3.11, this software) |
+| 9 | A07 line 139: `max_hint_window` expires stored hints | stops new hints only | A43 consistent with the lineage |
+| 10 | A02 Q02.08: the TLS port chosen from the peer's gossiped version | from the version stored at the handshake | not checkable here (Q45) |
+| 11 | A09 Q09.04: `DseSimpleSnitch` names with workload combinations | five names | A43 incomplete |
+| 12 | A43 Q43.10.1/5 (persistent window from the oldest hint) | Q43.10.4 (hint written for a live peer) | inside A43; items 1/5 fit the lineage |
+| 13 | A43 header, ten sections (six "Checked"), the Notes of Q43.06 and Q43.12.4: 6.8.65 checked | Q43.04.6, Q43.08.7: 6.8.65 source absent | inside A43 (rule 4) |
+| 14 | A43 Q43.00 pasted lines | the capture | inside A43 (row Q43.00) |
+
+### Impact on stage 14, per item
+
+| Item | Verdict (short) | What it implies for stage 14 |
+|---|---|---|
+| Q43.00 | capture confirmed, paste wrong | none for stage 14; A42 failure 1 explained; the host-memory rule: `AGENTS.md` asks for 18432 MB available before the VMs start, sized for the 14 GB the current four VMs take once busy; six nodes of 4 GB and the 2 GB tools box take about 26 GB, so the same margin would need about 30 GB available on a host of 31.4 GiB (GB figures approximate): the two-DC lab needs another host or smaller VMs (follow-up 7) |
+| Q43.01 | consistent, one row muddled | in-JVM: forwarding matrix with an upgraded forwarder for a DSE-dialect coordinator (HCD 1.2 stands in); lab: capture of DSE's `FWD_TO`/`FWD_FRM` for the golden-bytes test (unchanged) |
+| Q43.02 | consistent; verb id wrong | in-JVM: counter leader of either version at `QUORUM`/`LOCAL_QUORUM`; a batchlog endpoint of the other product |
+| Q43.03 | confirmed | none in code; two-DC lab with `dc` (R12, LZ4 across data centers); the DSE-to-DSE capture becomes a confirmation, no longer a decision |
+| Q43.04 | (b), (c) confirmed; port UNVERIFIED | possible code change (listen on `ssl_storage_port` in `DSE_6`, connect to `storage_port`); preflight warning when internode TLS is on; a lab check in one data center with `all` before the two-DC lab; runbook TLS section |
+| Q43.05 | consistent; corrects the reasoning of our A42 review | lab: a DSE non-seed restarted with only upgraded seeds, in one DC and across DCs; runbook "Seeds" per data center; nothing in code unless the safety check fails |
+| Q43.06 | legacy naming confirmed; reconnection unresolved | stage 12b warning without condition for the Ec2 snitches; runbook item; the private-address dialling waits for Q45: if A14 Q14.07 is right it matters in one data center too, for `GossipingPropertyFileSnitch` whenever `listen_address` differs from `broadcast_address` (that snitch always publishes `INTERNAL_IP`, and upgraded nodes gossip theirs, `DseGossipStates.java:479-483`): first version, follow-up 9 |
+| Q43.07 | participants confirmed; commit contradicted | in-JVM: `LOCAL_SERIAL` LWTs from either product with remote upgraded replicas getting the commit; `--paxos-rollback` at `LOCAL_SERIAL` on a two-DC layout (unchanged) |
+| Q43.08 | partly resolved, rate unexplained | scale section: the bound needs the missing caller (Q45); measure pulls per hour in the two-DC lab |
+| Q43.09 | confirmed | none (severity absent in practice); in-JVM/lab: `system.peers` rows read by data-center-aware drivers |
+| Q43.10 | window contradicted inside A43 | runbook: the persistent window (no DSE hints for an upgraded node after ≈3 h) and the held hints' disk bound; scale: worst case one data center first |
+| Q43.11 | consistent, DSE parts UNVERIFIED | in-JVM: `EACH_QUORUM`; views with old-entry deletions reaching remote upgraded replicas |
+| Q43.12 | consistent | in-JVM: read repair across data centers at `QUORUM` and `EACH_QUORUM` (unchanged) |
+
+### Errata
+
+The answer:
+* Header: the 6.8.65 commit is never given; Completeness "Complete" with two items `UNANSWERED`.
+* Q43.00: the pasted lines (row Q43.00); the interpretation.
+* Q43.01.6–7: the forwarder gets `FWD_TO` from an upgraded coordinator, not `FWD_FRM`.
+* Q43.02.1: the "How many" row; Q43.02.3: the verb id is 24.
+* Q43.03.1: say which test `shouldCompressConnection` uses (step 2 or `isLocalDC`).
+* Q43.04.2: drafting left in; the code line.
+* Q43.06.1: the Ec2 region rule's wording; `DseSimpleSnitch`'s combined names.
+* Q43.05.4: the premise misread (the upgraded node's ack carries no state).
+* Q43.06.5.4: `preferred_ip` against A04, A17, A23, A28, and against itself.
+* Q43.07.1–2: the commit reaches every data center (per the Apache 3.11 lineage, Q45.7); no default commit level; our
+  rollback tool is not evidence.
+* Q43.08.2, 5: the events listed cannot produce the rate A35 and the labs saw; item 5 is not a bound.
+* Q43.09.4: the `rpc_address` row does not say what the column holds.
+* Q43.10.4: contradicts items 1 and 5.
+* The code fragments listed above (rule 2).
+
+Our documents (2026-10-06):
+* A42 review, row 4.2: "in the Apache 3.0 lineage a seed listing itself would otherwise log that line and go on" is
+  wrong: a seed whose shadow round gets no full answer goes on after `RING_DELAY` without a message (Apache 3.11,
+  A43 Q43.05.5). The conclusion stands on other evidence: node 2's log has `Starting Messaging Service` at
+  09:46:15,116 and `Starting up server gossip` at 09:46:16,202 (`captures/q42-6926/4-m4/06-node2-log.txt`), and the
+  shadow round runs between the two, checking each second, so it ended with an answer within about a second, while
+  every other node and seed ran HCD 2.0. Runbook §3b "Seeds" ("its shadow round got an answer from an upgraded seed")
+  is right; dated note at row 4.2.
+* A42 review, failure 1 (§2 table, the timeline, row 3.3, §3, the gate verdict, follow-up 1): explained by the host
+  running out of memory at 16:11:08 UTC (§1 above); dated notes added there.
+* `plan/stages.md` stage 12b, the Ec2 warning "when they are the legacy form": with DSE they always are (row
+  Q43.06.2); stage 14's Ec2 bullet "if DSE uses the legacy names": it does (dated notes added in both).
+
+### Follow-ups, by severity
+
+1. **HIGH (code and runbook, one data center too)** — Q43.04.2: if DSE 6.9.7+ dials an upgraded peer's TLS on
+   `ssl_storage_port` whatever its `enable_legacy_ssl_storage_port`, this software cannot serve both directions with
+   one setting. Confirm from source (Q45) and in the lab before the two-DC round: one data center, 6.9.26,
+   `internode_encryption: all`, DSE's default `enable_legacy_ssl_storage_port: false`, one node upgraded, with each
+   setting of `legacy_ssl_storage_port_enabled`. Then: code in `DSE_6` (listen on `ssl_storage_port` when internode TLS
+   is on, connect to the port DSE listens on), a stage 12b warning when `server_encryption_options` encrypts anything,
+   and the runbook's TLS passage (header and §0: "internode TLS: not validated", with this reason, so no cluster with
+   internode TLS follows the first version). Owners: the lab check to Q44 or the next lab round; the code change and
+   the warning to stage 14 (code) and stage 12b, before any release that claims internode TLS; the runbook sentence to
+   stage 12's next revision.
+2. **MEDIUM (runbook, first version)** — Q43.10: if the persistent hint window holds (Q45 resolves item 4 against
+   items 1 and 5), runbook §3b "Expected load" says that about three hours after the oldest hint a DSE node holds
+   for an upgraded node, it stops writing hints for that node, so writes that time out towards it wait for F3's
+   repair; and that the held hints take at most about three hours of hints per upgraded node on each DSE node.
+   Runbook §4's bound by `max_hint_window` (A42 follow-up 2) gets the same caveat: on a DSE node the window counts
+   from the oldest hint it holds for the rolled-back node, which can date from that node's upgrade (hints held
+   while it ran HCD 2.0), so the margin before DSE stops hinting it can be shorter than 3 h.
+3. **MEDIUM (stage 12b, first version)** — Q43.06.2: the preflight's Ec2 warning (stage 12b pending item) becomes
+   unconditional: when DSE runs `Ec2Snitch` or `Ec2MultiRegionSnitch` (directly or as `delegated_snitch`), tell to
+   set `ec2_naming_scheme=legacy` in HCD 2.0's `cassandra-rackdc.properties` and to carry `dc_suffix`; DSE has no
+   other naming. Runbook §1 item 0 says "if … shows data centers or racks in the legacy form": with these snitches
+   the racks always have it, so the instruction applies always; reword in the next runbook revision.
+   `plan/stages.md` stage 12b and stage 14 wording likewise.
+4. **LOW (runbook, first version)** — Q43.05.5: runbook §3b "Seeds" adds the symptom for a DSE node that is not a
+   seed and gets no full answer: "Unable to gossip with any peers" after about 60 s (2 × `RING_DELAY`), startup
+   aborted; a seed just goes on after 30 s without a message. Its sentence on node 2 stays (Errata). The lab test of a
+   non-seed with only upgraded seeds stays open (A42 follow-up 8).
+5. **LOW (runbook header)** — Q43.03: "DSE's own rule for `internode_compression: dc` (Q43.03)" in the "Not validated"
+   row: answered from source (no compression inside a data center), not observed; compression between data centers
+   stays not validated.
+6. **For stage 14 (code audit and in-JVM tests)** — an upgraded forwarder for a DSE-dialect coordinator (Q43.01);
+   `PAXOS_COMMIT` from a DSE `LOCAL_SERIAL` LWT to upgraded replicas of remote data centers (Q43.07); view old-entry
+   deletions to every data center (Q43.11); the verdict table above.
+7. **For stage 14 (lab)** — pulls per hour in the two-DC lab with the counts per DSE node (Q43.08); the
+   private-address dialling of `Ec2MultiRegionSnitch` if a cloud lab exists (Q43.06.5); the host: seven VMs (six
+   nodes of 4 GB, the tools box of 2 GB, about 26 GB once busy) would need, with the margin of the `AGENTS.md`
+   rule (18432 MB available before the VMs start, for 14 GB of VMs), about 30 GB available on a host of 31.4 GiB
+   (GB figures approximate), so the two-DC lab needs another host or smaller VMs, decided before its questionnaire.
+8. **LOW (collector)** — rules: paste command output by copying it (never retype), no interpretation where the
+   question says so, run the §6 final check, remove drafting, give the 6.8.65 commit or say the source is absent.
+   Owner: the preamble of the next questionnaire (Q44), and Q45 item 0.
+9. **LOW (runbook, first version, pending Q45)** — Q43.06.5: if DSE dials a peer's `internal_ip` whenever it is set
+   (A14 Q14.07), it does so in one data center too with `GossipingPropertyFileSnitch` (which always publishes
+   `INTERNAL_IP`) whenever an upgraded node's `listen_address` differs from its `broadcast_address` (it gossips its
+   private address, `DseGossipStates.java:479-483`): the runbook would then require the private address to be
+   reachable from every DSE node, or the two addresses equal, during the mixed phase.
+
+### Q45: proposed questions (simple form, for a later round)
+
+Source questions, DSE 6.9.26, file and line for each answer, no code; 6.8.65 only if you have its source.
+
+0. **Edit A43** (no new facts): replace the Q43.00 lines by the nine lines the second `grep` prints, copied from the
+   file, not retyped; remove the paragraph after them; remove the "Actually … Wait" paragraph of Q43.04.2; rewrite as
+   plain sentences the code fragments in Q43.02.1, Q43.02.3, Q43.04.0, Q43.04.2, Q43.05.1, Q43.06.4, Q43.07.1,
+   Q43.07.2, Q43.08.1, Q43.10 and Q43.12; run the final check of `collect/README.md` §6.
+1. **6.8.65 source.** Do you have the DSE 6.8.65 source? Yes or no. If yes: its path and commit, and answer Q43.04.6
+   and Q43.08.7. If no: say which "6.8.65: checked, no difference" lines of A43 you did not read.
+2. **TLS port.** In `MessagingService.portFor`: for a peer whose stored messaging version is 11, which port does DSE
+   use for TLS? Where is the stored version set: at the handshake, from gossip `NET_VERSION`, or both (file and line of
+   each place)? A02 said gossip. If the connection to `ssl_storage_port` is refused, does DSE try `storage_port`?
+3. **TLS inbound.** Which address does the inbound encryption check use (DSE's own or the peer's)? File and line.
+4. **Private address.** Does DSE connect to a peer's `internal_ip` whenever it is set, even with `prefer_local`
+   false (A14 cited `OutboundConnectionIdentifier` line 90)? File and line.
+5. **`preferred_ip`.** Does DSE 6.9's `system.peers` have a `preferred_ip` column, an `internal_ip` column, or both?
+   A04 says `preferred_ip`, A43 says `internal_ip` (and also that neither is stored there). Is `internal_ip` only the
+   Java name (`NodeInfo::setInternalIP`) of what is stored as `preferred_ip`? Give the file and line of the column
+   list.
+6. **Hints for a live node.** In `shouldHint`, with `hint_window_persistent_enabled` true and the peer alive: is the
+   oldest-stored-hint check made? List the checks in order, with lines. Is there a size limit per host?
+7. **Paxos commit.** In `commitPaxos`: which replicas get the commit for `LOCAL_SERIAL`: those of every data center or
+   only the local ones? Which consistency level does it wait for, and where does that level come from?
+8. **Schema pulls.** List every caller of `scheduleSchemaPull` (file and line). The labs saw thousands of pulls per
+   hour while no `SCHEMA` value changed: which caller makes them? What does DSE do with an answer that has no schema
+   in it (not an incompatible one)?
+9. **Shadow round.** What does `sufficientForStartupSafetyCheck` check? File and line. Is there a WARN when the answer
+   comes from a node that is not a seed?
+10. **Counter verb.** `OSSVerb.COUNTER_MUTATION`: A43 says 18, A03 says 24. Which number is written on the wire?
+11. **Ec2 names.** For the zones `us-east-1a`, `us-east-2b`, `eu-west-1c` and `ap-southeast-2a`, the data center and
+    rack DSE's `Ec2Snitch` gives (a table).
+12. **Read repair.** Does DSE send a repair mutation to a replica it did not read from, when a contacted replica is
+    slow? File and line.
+
+To Q44 or a later lab round: follow-up 1's TLS check in one data center (it affects the first version). To the
+first-version runbook (stage 12): follow-ups 1 (the TLS sentence), 2 to 5 and 9. To stage 12b: 1 (warning) and 3. To
+stage 14: 1 (code), 6 and 7. To the collector's instructions: 8.

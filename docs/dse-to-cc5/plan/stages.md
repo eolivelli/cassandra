@@ -478,6 +478,9 @@ and §5 F2, lab `0644cca`, which counts such a refusal as an unavailable coordin
 gate: the collector's host-memory rule, runbook §4's bound on a rolled-back node's downtime (`max_hint_window`), the
 lab's F3 without `system_distributed`, a guard in `rollback-node.yml` against a second restore, the flag drop again
 with `0644cca` (Q44), the rack rule on a topology where it matters (stage 14).
+*Update (2026-10-06, A43 Q43.00):* the failure while every node ran DSE is explained: the host's kernel log shows its
+OOM killer at 16:11:08 UTC on 2026-10-05, swap exhausted, one second after the failure (16:11:07); three of the four
+failures came from the host running out of memory (`collect/REVIEW-ROUND3.md`, A43 §1).
 *Follow-up (Q44, the collector round after Q43, which goes first by the owner's decision of 2026-10-05):* the
 `nodesync` and `gc_grace_seconds` ALTERs on DSE's own tables (`system_auth`, `system_distributed`, `system_traces`,
 `system_backups`, `dse_*`, `solr_admin`) and a DSE restart to see whether DSE keeps them; the whole user-table
@@ -488,6 +491,9 @@ the service is turned off) can stand in for a repair of DSE's tables; how to tel
 before it was turned off; which consistency level DSE writes `parent_repair_history` at.
 From the A42 review: the flag drop again with lab `0644cca` (the refusals at `disablebinary`, zero failed requests),
 and how long an upgraded node takes to see a restarted DSE node `UN`.
+*From the A43 review (2026-10-06):* internode TLS in one data center on 6.9.26 (`internode_encryption: all`, DSE's
+default `enable_legacy_ssl_storage_port: false`, one node upgraded, each setting of `legacy_ssl_storage_port_enabled`),
+for Q44 or the next lab round (`collect/REVIEW-ROUND3.md`, A43 follow-up 1).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -539,6 +545,11 @@ names `scheme/...` instead of `authentication_schemes/...`), follow-up Q44, stag
 changes no product code: the clean-up of the outdated "following stages" texts (startup WARN, `Config` javadoc,
 `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`), listed in the removal ticket; and the report, written after the
 owner's review of this version. Gate: the owner's review.
+*Update (2026-10-06, A43 review):* items for the next runbook revision (`collect/REVIEW-ROUND3.md`, A43 follow-ups
+1–5 and 9): internode TLS stays excluded, with the reason (the TLS port, pending Q45); the persistent hint window in
+§3b "Expected load" and §4; section 1 item 0's EC2 instruction applies to every `Ec2Snitch` cluster; the symptom of a
+DSE non-seed with no answering seed in §3b "Seeds"; the compression row of the header; the private address with
+`GossipingPropertyFileSnitch` if Q45.4 confirms A14.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -608,13 +619,15 @@ another data center and refuse to start (`StartupChecks.java:1041`, `checkDatace
 `Ec2Snitch.java:115-160`, called at `StorageService.java:947`, also refuses the start when the data centers or racks
 of the ring have the legacy form); the snitch check (`NodeInspector.java:639-695`) does not look at it. The warning
 should name the data center and rack of `nodes/local` and tell to set `ec2_naming_scheme=legacy` in
-`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. Also pending
-(2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only `nodesync.enabled` in
-DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at `c0a51a67db`), never the
-per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads `system_schema` already: a
-warning listing, per replicated keyspace, the tables with `nodesync = {'enabled': 'true'}`, and the smallest
-`gc_grace_seconds` of the replicated tables with every table under one day (0 included), in the node report and the
-aggregate, and `runbook_steps` naming runbook §1 item 6.
+`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. *Update
+(2026-10-06, A43 review, follow-ups 3 and 1):* DSE has no other naming, so the warning is unconditional for those
+snitches, `delegated_snitch` included, and also names `dc_suffix`; and a warning when DSE's internode TLS is on.
+Also pending (2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only
+`nodesync.enabled` in DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at
+`c0a51a67db`), never the per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads
+`system_schema` already: a warning listing, per replicated keyspace, the tables with `nodesync = {'enabled': 'true'}`,
+and the smallest `gc_grace_seconds` of the replicated tables with every table under one day (0 included), in the node
+report and the aggregate, and `runbook_steps` naming runbook §1 item 6.
 
 *Follow-up delivered* (`2a6516f5b4`, umbrella `51d504d9c7`, 2026-10-04): `--paxos-rollback`, the rollback mode of
 runbook section 4 steps 5–6 (open Paxos rounds of the data directories and the `pre-cc5` snapshot, decoded keys,
@@ -668,6 +681,13 @@ Content:
   dynamic snitch's severity and DSE's `system.peers` rows; hints held for upgraded nodes; `EACH_QUORUM` and
   materialized-view pairing; read repair across data centers. Its lab part (the two-DC lab below) comes after
   stage 12. Replica placement with several racks is asked in Q42 (stages 11 and 12).
+  *Status (2026-10-06):* Q43 answered (`collect/answers/A43-multi-dc-collection.md`) and reviewed in
+  `collect/REVIEW-ROUND3.md`, A43: most answers agree with the Apache 3.11/4.0 lineage; DSE has no `ec2_naming_scheme`
+  (always the legacy names) and does not compress inside a data center with `dc`; per the Apache 3.11 lineage its
+  Paxos commits reach every data center (to confirm, Q45.7). To confirm in a later round (Q45 proposed in the review):
+  the port DSE 6.9.7+ uses for TLS to an upgraded node (`ssl_storage_port`, whatever its own legacy setting: a possible
+  code change, one data center too), the persistent hint window, the cause of the schema-pull rate, `preferred_ip`,
+  and every 6.8.65 statement.
 * **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
   wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
   (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already
@@ -713,6 +733,7 @@ Content:
   * cloud snitches: `Ec2Snitch` and `Ec2MultiRegionSnitch` name data centers with `ec2_naming_scheme`, `standard` by
     default here (`Ec2Snitch.java:111`); if DSE uses the legacy names, an upgraded node gets another data center name
     and refuses to start (Q43.06; the preflight warning is a stage 12b follow-up, it affects the first version too).
+    *Update (2026-10-06, A43):* DSE always uses the legacy names.
     `Ec2MultiRegionSnitch`, and `GossipingPropertyFileSnitch` (whatever `prefer_local` is), gossip the private address
     (`INTERNAL_ADDRESS_AND_PORT` and `INTERNAL_IP`, `Ec2MultiRegionSnitch.java:89-90`,
     `GossipingPropertyFileSnitch.java:140-143`; a DSE node receives `INTERNAL_IP` at 7 and the port as `STORAGE_PORT`

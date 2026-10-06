@@ -1079,3 +1079,26 @@ segments a rollback must remove (DSE refuses them), F4 as `cqlsh COPY` commands 
 `allow_row_level_security: false` and a rolling restart of DSE for the `dse.yaml` changes, DSE's resource name
 `authentication_schemes/…`, the systemd unit of HCD 2.0 (JDK 17, log directory, heap) and the guard that keeps it from
 starting on a rolled-back node, and the header's F3 on 6.9.26 (without `system_distributed`).
+
+## 2026-10-06 — Several data centers: the collector's source answers (A43 reviewed); A42's first failure explained
+
+Bob answered Q43 (`collect/answers/A43-multi-dc-collection.md`), the collection round of stage 14, reviewed in
+`collect/REVIEW-ROUND3.md`, A43, against the Apache Cassandra 3.11/4.0 code DSE 6 derives from and against this
+software. Q43.00 saved the host's kernel log of the window of A42's first failed write: the host's OOM killer fired
+one second after it, with the swap exhausted and the lab VMs partly swapped out, so the three failures of the 6.9.26
+run that happened while every running node was DSE all came from the host running out of memory (A42 entries updated
+with dated notes; the stage 11 verdict is unchanged). Of the source answers, most agree with the lineage: DSE always
+uses the legacy EC2 names (every upgraded node of an `Ec2Snitch` or `Ec2MultiRegionSnitch` cluster needs
+`ec2_naming_scheme=legacy`), does not compress inside a data center with `dc` (A12-v3 was wrong), and picks the first
+live replica of a remote data center as the forwarder (so an upgraded node can forward a DSE write). A seed whose
+shadow round gets no answer goes on without a message, so our A42 review's reason for saying that an upgraded seed
+answered a restarted DSE seed was wrong; the conclusion stands on the node's log timing. Contradicted: the counter
+verb's id, `preferred_ip`, the Paxos commit (it reaches every data center in the Apache lineage), the schema-pull
+rate, and the answer's own hints items. Two facts would change the procedure if confirmed: DSE 6.9.7+ would dial an
+upgraded node's TLS on `ssl_storage_port` whatever its own legacy setting, which one setting of ours cannot serve in
+both directions (internode TLS, one data center too), and the persistent hint window would stop DSE's hints for an
+upgraded node about three hours into the mixed phase. The answer broke rules (a retyped kernel line, DSE code
+fragments, drafting left in, 6.8.65 claimed checked and absent at once). Follow-ups: the TLS check in one data center,
+runbook items (the hint window, the EC2 names, the seeds symptom, the compression row, the private address), an
+unconditional EC2 warning and a TLS warning in the preflight, a host for the two-DC lab, and thirteen simple questions
+for a later round (Q45, proposed in the review).
