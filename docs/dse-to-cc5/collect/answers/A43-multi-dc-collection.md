@@ -120,3 +120,60 @@ The private address is stored in `MessagingService` (the connection endpoint map
 
 ---
 
+
+### Q43.05 — Seeds and the shadow round
+
+**Answer.**
+
+#### 1. When does a DSE seed answer a shadow-round SYN with its states vs an empty ack?
+
+A shadow-round SYN is a `GossipDigestSyn` with an empty digest list.
+
+When a DSE node receives a shadow-round SYN (`GossipVerbs.java:114-136`):
+- If the receiver **is itself in its shadow round** (i.e. `Gossiper.instance.isEnabled()` is false and `isInShadowRound()` is true, line 121): it replies with an empty ack (`ack(from, emptyList, emptyMap)`, line 134).
+- Otherwise (gossip is enabled or the receiver is not in a shadow round): the receiver treats the SYN as a normal one. Since the digest list is empty, `examineGossiper` detects an empty list (line 1565–1574) and synthesises digests for **all** known endpoints, then replies with its full endpoint state map.
+
+The `ack` method (line 170–186) **always** adds `DSE_GOSSIP_STATE` for the local node's entry in the `epStateMap` before sending the ack, if the local entry exists and does not already have `DSE_GOSSIP_STATE` (lines 175–179). So a non-shadow-round reply carries the sender's `DSE_GOSSIP_STATE`.
+
+In the shadow-round case (empty ack, line 134), the `epStateMap` is empty, so no `DSE_GOSSIP_STATE` is included in the reply.
+
+#### 2. Does DSE treat seeds of its own DC differently from seeds of other DCs?
+
+No. `Gossiper.doShadowRound()` (`bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1764-1828`) contacts `seeds` (the complete configured seed list, built by `buildSeedsList` at line 1766) without filtering by DC. The `seeds` set is flat — all seeds, regardless of DC, receive the shadow-round SYN.
+
+`maybeFinishShadowRound` (lines 2062–2100) exits the shadow round as soon as **any** non-shadow-round ack is received from a node that passes `sufficientForStartupSafetyCheck`. The respondent need not be in the same DC. The `seedsInShadowRound` tracking (line 2092–2097) collects all seeds, not only local ones, before declaring all-seeds-in-shadow-round.
+
+#### 3. A DSE node of DC A starts while every seed of A runs HCD 2.0 and seeds of DC B are DSE nodes
+
+The DSE node sends shadow-round SYNs to all configured seeds (DC A seeds are HCD 2.0, DC B seeds are DSE). The shadow round requires one non-empty ack that passes `sufficientForStartupSafetyCheck`.
+
+An upgraded seed (HCD 2.0) can answer in two ways per the questionnaire:
+- (a) Empty ack (upgraded seed itself in shadow round): DSE's `maybeFinishShadowRound` receives a completely empty ack (both `gDigestList` and `epStateMap` empty, line 249 of `GossipVerbs.java`). It calls `maybeFinishShadowRound(from, true, emptyMap)`. DSE records that respondent in `seedsInShadowRound` (line 2092) and checks if all seeds are in SR; if not, it keeps waiting.
+- (b) Full endpoint state (upgraded seed not in shadow round): the ack carries all endpoint states at DSE ordinals, including a `DSE_GOSSIP_STATE` with `dse_version=6.8.1` and `NET_VERSION=12`. DSE's `maybeFinishShadowRound` receives `isInShadowRound=false` (since the ack has states). It then calls `sufficientForStartupSafetyCheck` (line 2069). If that passes, DSE copies the received states into `endpointShadowStateMap` and exits the shadow round (lines 2081–2082).
+
+So: if at least one seed in DC B (a DSE node) responds with a full ack, the DSE node's shadow round completes using that ack. The DC A seeds (upgraded) contribute only if they send a full-state ack (case b). An upgraded DC B seed answering in case (b) is also sufficient.
+
+#### 4. After the shadow round: upgraded node answering a gossip SYN with digests-only
+
+An upgraded node not in shadow round answers a normal DSE gossip SYN (which has non-zero digests) by processing the SYN through its own gossip handler and replying with an ack carrying its state deltas. If the upgraded node is the one that was queried (not itself in shadow round), it does send a normal ack with endpoint states.
+
+For DSE receiving such an ack during **normal gossip** (post-shadow-round): DSE's `AckHandler` (line 228–285 of `GossipVerbs.java`) calls `Gossiper.instance.applyStateLocally(epStateMap)` to integrate the states, then sends an ACK2 with any state delta the upgraded node needs. There is no DSE-specific logging for receiving an upgraded-node ack.
+
+#### 5. Timeouts and log messages when no seed answers
+
+`doShadowRound` (`Gossiper.java:1806–1818`) checks `slept > shadowRoundDelay` every second. For a non-seed node, `shadowRoundDelay = StorageService.RING_DELAY * 2`; for a seed, `shadowRoundDelay = StorageService.RING_DELAY` (line 1775).
+
+`RING_DELAY` is set by `StorageService` from `cassandra.ring_delay_ms` (default 30 000 ms). So a non-seed waits up to 60 s; a seed waits up to 30 s.
+
+When `shadowRoundDelay` is exceeded and the node is **not** a seed: throws `RuntimeException("Unable to gossip with any peers")` (line 1815), which aborts startup.
+
+When `shadowRoundDelay` is exceeded and the node **is** a seed: sets `inShadowRound=false` and returns an empty map (lines 1817–1818). No exception is thrown; startup continues.
+
+Log messages: the SYN sends are logged at `TRACE` level (`"Sending shadow round GOSSIP DIGEST SYN to seeds …"`). There is no `WARN` or `INFO` log when no seed answers within the window for a seed node. For a non-seed the stack trace from `RuntimeException` is the signal.
+
+**DSE 6.8.65:** Checked. The same `doShadowRound`, `maybeFinishShadowRound` and `GossipVerbs` shadow-round logic exists. No structural difference found.
+
+**Confidence.** HIGH
+
+---
+
