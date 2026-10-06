@@ -1,0 +1,12 @@
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns    Host ID                               Rack
+UN  192.168.57.11  329.94 KiB  8            ?       4572c2f3-2cf4-40e9-88b6-97502b8863fb  rack1
+UN  192.168.57.12  321.84 KiB  8            ?       75f76683-c26b-42a0-8d10-893371580461  rack2
+UN  192.168.57.13  704.26 KiB  8            ?       d1ead812-5c93-475a-bfbc-9aceca77ec43  rack3
+
+Note: Non-system keyspaces don't have the same replication settings. Please specify a keyspace to see effective data ownership information.
+active
+inactive

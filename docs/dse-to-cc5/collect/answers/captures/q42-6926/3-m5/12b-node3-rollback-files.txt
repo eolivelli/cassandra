@@ -1,0 +1,22 @@
+/var/lib/cassandra/rollback/20261006T050355Z
+-rw-r--r--. 1 root root   0 Oct  6 08:45 /var/lib/cassandra/rollback/hold
+
+/etc/systemd/system/dse.service.d/:
+total 12
+drwxr-xr-x.  2 root root   52 Oct  6 05:04 .
+drwxr-xr-x. 14 root root 4096 Oct  6 05:04 ..
+-rw-r--r--.  1 root root  182 Oct  6 05:04 hcd-upgraded.conf
+-rw-r--r--.  1 root root  773 Oct  5 15:15 override.conf
+
+/var/lib/cassandra/rollback/20261006T050355Z:
+total 36
+drwxr-x---. 2 root root  171 Oct  6 05:04 .
+drwxr-x---. 4 root root   80 Oct  6 08:45 ..
+-rw-r-----. 1 root root  284 Oct  5 15:15 cassandra-rackdc.properties
+-rw-r-----. 1 root root 4359 Oct  5 15:25 cassandra.yaml
+-rw-r-----. 1 root root 3095 Oct  5 15:15 dse.yaml
+-rw-r--r--. 1 root root 3069 Oct  6 05:04 gossipinfo.txt
+-rw-r--r--. 1 root root  117 Oct  6 05:04 hints.txt
+-rw-r--r--. 1 root root  728 Oct  5 17:32 local
+-rw-r--r--. 1 root root  617 Oct  6 05:04 nodetool-status.txt
+-rw-r--r--. 1 root root  953 Oct  5 17:32 peers
