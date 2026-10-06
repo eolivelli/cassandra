@@ -494,3 +494,64 @@ UNANSWERED. The DSE 6.8.65 `bdp/` tree is not present in this repository. The `O
 
 ---
 
+
+### Q43.08 — DSE 6.9's schema pull scheduling
+
+**Answer.**
+
+#### Contradiction resolution (A35 vs A41)
+
+A35 says: unbounded queue, no de-duplication per endpoint. A41 says: coalesces per endpoint, at most `MAX_PULL_REQUESTS_CONCURRENCY` at a time.
+
+Reading `PullRequestScheduler` (`bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java`):
+
+- Each call to `schedulePullRequest` or `submitPullRequest` creates a **new** `PullRequestFuture` and adds it to `pendingPullRequests` or `scheduledPullRequests`. There is **no de-duplication**: if endpoint E generates two gossip events, two `PullRequestFuture` objects are created for E (lines 83, 95).
+- However, `maybeSendNext` (line 106-133) skips any pending entry whose endpoint **already has an in-flight pull**: `if (inFlightPullRequests.containsKey(endpoint)) continue` (line 117). So at most one pull is in-flight per endpoint at a time — but the second pending pull stays in `pendingPullRequests` until the first completes.
+
+**A35 was right** that a new pull is queued for every gossip event (no de-duplication of the pending queue). **A41 was wrong** to say it "coalesces" — it does not merge pending requests. But A41 was right about the at-most-`MAX_PULL_REQUESTS_CONCURRENCY` in-flight limit. A35's "unbounded queue" claim is also correct: `pendingPullRequests` is an unbounded `LinkedHashMap`.
+
+#### 1. Second pending pull when one is already pending
+
+A **second** pending pull is added to `pendingPullRequests` (line 102). It is not merged into the first. The `inFlightPullRequests` check (line 117) only delays the second pull from being sent until the first in-flight completes. So A35's statement (adds a second pending pull) is correct; A41's "coalesces" statement is **wrong**.
+
+#### 2. Which gossip events queue a pull
+
+Three gossip events trigger `scheduleSchemaPull` in `StorageService` (`bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java`):
+1. `onChange` when the peer's `SCHEMA` application state changes (line 2888–2890): calls `scheduleSchemaPull` with reason `"gossip schema version change to ..."`.
+2. `onJoin` (line 3812): calls `scheduleSchemaPull` with reason `"endpoint joined"`.
+3. `onAlive` (line 3817): calls `scheduleSchemaPull` with reason `"endpoint alive"`.
+
+Delay:
+- If DSE schema is empty or the node started less than `INITIAL_MIGRATION_DELAY_IN_MS` ago: immediate submit (`submitPullRequest`).
+- Otherwise: scheduled with delay `MIGRATION_DELAY_IN_MS` (default 60 000 ms = 60 s, from JVM property `cassandra.migration_delay_in_ms`, `MigrationManager.java:59`).
+
+#### 3. `MAX_PULL_REQUESTS_CONCURRENCY` and what it limits
+
+`MAX_PULL_REQUESTS_CONCURRENCY = 3` by default, overridable by JVM property `dse.schema.max_pull_requests_concurrency` (`PullRequestScheduler.java:43`).
+
+It limits the number of **in-flight** (sent but not yet completed) SCHEMA PULL requests at any one time. At most `maxConcurrency` pulls can be sent concurrently across all endpoints (`PullRequestScheduler.java:123-124`).
+
+#### 4. What happens when the answer has no schema
+
+`sendPullRequest` (`PullRequestScheduler.java:204-260`) checks `migration.isCompatible` in the completion handler (line 245). If the response's `isCompatible` flag is false (the peer's schema is incompatible — e.g. a pre-6.0.3 format), the pull is silently ignored: a `DEBUG` log is written and the pull completes without applying. No retry is scheduled (`SchemaMigration.java:43-48`).
+
+If the schema is compatible but empty, `SchemaManager.mergeAndAnnounceVersion` is still called and will apply an empty migration.
+
+#### 5. Bound for number of pulls per hour
+
+With `N` DSE nodes and `M` upgraded nodes, each gossip round can trigger a `SCHEMA` state change event per peer per gossip cycle. The gossip interval is 1 second. Each upgraded node gossips its `SCHEMA` state regularly. With default `MIGRATION_DELAY_IN_MS=60000`, each gossip event causes one pull after 60 s. An upgraded node that is alive generates `onAlive` once, and `onChange` for each `SCHEMA` state change.
+
+Upper bound: if every upgraded node's `SCHEMA` state changes every gossip round (~1 s), and there are `M` upgraded nodes, DSE schedules up to `M` pulls per second, but with 60 s delay. In practice the pull rate is bounded by `MAX_PULL_REQUESTS_CONCURRENCY=3` in-flight at once, and only one pull is sent per endpoint at a time. A practical upper bound for a steady state (no schema changes) is: a few pulls per hour per upgraded node (from `onAlive` or occasional `SCHEMA` changes).
+
+#### 6. Does DSE pull from peers of other DCs?
+
+Yes. `shouldPullSchemaFrom` (`MigrationManager.java:124-134`) checks only that the schema is compatible and the peer is not a gossip-only member. There is no DC filter. All reachable peers in all DCs can trigger a pull.
+
+#### 7. DSE 6.8 differences
+
+UNANSWERED. The DSE 6.8.65 `bdp/` source is not in this repository. The `PullRequestScheduler` class and `MigrationManager.scheduleSchemaPull` structure may differ. Looking at what is available: the 6.9 `MigrationManager.java` was substantially rewritten with the `PullRequestScheduler` for 6.9; in earlier DSE versions the schema pull used a simpler `SubmitMigrationTask`. The details of 6.8 cannot be stated from the available source.
+
+**Confidence.** HIGH (6.9.26); UNANSWERED (6.8 differences — source not available)
+
+---
+
