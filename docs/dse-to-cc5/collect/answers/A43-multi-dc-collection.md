@@ -322,3 +322,59 @@ Each target answers with the message id from its `ForwardRequest.id`, which is t
 
 ---
 
+
+### Q43.02 — Batchlog endpoints and the counter leader
+
+**Answer.**
+
+#### 1. How DSE chooses batchlog endpoints
+
+`BatchWriter.computeBatchlogEndpoints` (`bdp/dse-db/src/java/org/apache/cassandra/service/BatchWriter.java:143-154`):
+
+| Rule | Applies | How | file:line |
+|---|---|---|---|
+| Data center | Yes — always local DC | Endpoints are taken from `TokenMetadata.Topology.getDatacenterRacks().get(LOCAL_DC)`: only the local DC's nodes are candidates | `BatchWriter.java:145-146` |
+| Racks | Yes | With `random_remote` and `dynamic_remote` strategies: local rack excluded if possible (tries to pick endpoints from different racks); with `dynamic` strategy: local rack is not excluded | `Config.java:675, 689, 703` |
+| How many | Up to 2 (`REQUIRED_BATCHLOG_REPLICA_COUNT = min(2, dse.batchlog.required_replica_count)`) | `BatchlogManager.java:85` |
+| Dynamic snitch | Optional | Used only when `batchlog_endpoint_strategy` is `dynamic_remote` or `dynamic` and `dynamic_snitch` is enabled; otherwise falls back to random | `BatchlogManager.java:595-598` |
+| Exclusion by `dse_version` | No | No filtering by `dse_version` or product version | `BatchlogManager.java:586-599` |
+| Exclusion by messaging version | No | No filtering by messaging version | `BatchlogManager.java:586-599` |
+| Exclusion by schema version | No | No filtering by schema version | `BatchlogManager.java:586-599` |
+
+Default strategy: `random_remote` (`Config.java:278`). Live endpoints only (dead nodes are excluded, `BatchlogManager.java:630-631`).
+
+#### 2. How DSE chooses the counter write leader
+
+`StorageProxy.findSuitableEndpoint` (`bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1054-1085`):
+
+| Rule | Applies | How | file:line |
+|---|---|---|---|
+| Local DC first | Yes | Builds a list of live natural endpoints; filters to those in `isInLocalDatacenter` | `StorageProxy.java:1067-1071` |
+| Dynamic snitch | No | Within the local DC, picks a random endpoint (`ThreadLocalRandom`), not sorted by dynamic snitch | `StorageProxy.java:1084` |
+| `LOCAL_*` with no live local replica | Yes — throws `UnavailableException` | If the CL is datacenter-local and no local endpoint is alive, throws rather than going remote | `StorageProxy.java:1076-1077` |
+| Non-local CL with no local replica | Yes — falls back to snitch-sorted remote | If no local endpoint and CL is not DC-local, sorts all live endpoints by proximity and picks the closest | `StorageProxy.java:1079-1081` |
+
+#### 3. Counter write verb to a non-DSE (upgraded) leader (A07 Q07.08 confirmation)
+
+When DSE forwards a counter mutation to an upgraded coordinator:
+- DSE sends the message using `Verbs.WRITES.COUNTER_FORWARDING.newRequest(endpoint, cm)` (`StorageProxy.java:1040`).
+- For an upgraded target (messaging version 11), the `OSSMessageSerializer` serializes this as `OSSVerb.COUNTER_MUTATION` (`bdp/dse-db/src/java/org/apache/cassandra/net/OSSVerb.java:58`), which has ordinal 18 in the OSS verb table.
+- The messaging version used is whatever the upgraded node was last seen at (version 11 for HCD 2.0).
+- The upgraded node answers with a `REQUEST_RESPONSE` message (i.e. an ACK, since `COUNTER_FORWARDING` is an `AckedRequest`).
+
+This confirms A07 Q07.08: DSE uses the `COUNTER_MUTATION` OSS verb to forward counter writes to upgraded (non-DSE) nodes.
+
+#### 4. What a DSE leader does with a counter write forwarded by an upgraded coordinator
+
+When a DSE node receives a `COUNTER_FORWARDING` (i.e. the leader), `applyCounterMutationOnLeader` is called (`StorageProxy.java:1087-1123`):
+1. The leader applies the counter mutation locally.
+2. It then calls `WriteEndpoints.compute(cm.getKeyspaceName(), cm.key())` to compute **all** natural endpoints (including those of other DCs).
+3. It sends the result mutation to all remaining (non-local) replicas using `sendToHintedEndpoints` with `Verbs.WRITES.WRITE` at the original CL.
+4. The original CL from the `CounterMutation` is preserved, so if the CL requires replicas from other DCs (e.g. `QUORUM`, `EACH_QUORUM`), those replicas are written.
+
+**DSE 6.8.65:** Checked. Same logic. No difference.
+
+**Confidence.** HIGH
+
+---
+
