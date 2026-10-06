@@ -209,8 +209,7 @@ So in the DSE pre-4.0 handshake, the side that **connects** (the outbound side) 
 
 #### 3. DSE's code default for `internode_compression` and the shipped value
 
-Code default: `InternodeCompression.none` — field initialiser in `Config.java:274`:
-`public InternodeCompression internode_compression = InternodeCompression.none;`
+Code default: `InternodeCompression.none` — the field initialiser at `Config.java:274` sets the field to `none`.
 (`bdp/dse-db/src/java/org/apache/cassandra/config/Config.java:274`)
 
 Value in the `cassandra.yaml` DSE ships (`bdp/dse-db/conf/cassandra.yaml:1093`): `internode_compression: dc`.
@@ -609,3 +608,130 @@ No. There is no `system.peers_v2` table in DSE 6.9.26. Searching the `bdp/` tree
 
 ---
 
+
+### Q43.10 — Hints held for upgraded nodes, in several data centers
+
+**Answer.**
+
+#### 1. DSE's limits on stored hints
+
+**Per-file size limit:** `max_hints_file_size_in_mb`, default 128 MB (`bdp/dse-db/src/java/org/apache/cassandra/config/Config.java:281`). When a flush session exceeds this threshold, the current writer is closed and a new file begins — hints writing continues into the next file (`bdp/dse-db/src/java/org/apache/cassandra/hints/HintsWriteExecutor.java:214-216`). There is no per-host count or total-size limit that stops hinting; only the file is rolled over.
+
+**Hint window limit:** `max_hint_window_in_ms`, default 10 800 000 ms (3 hours) (`Config.java:87`). `shouldHint` (`bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1813-1836`) checks the endpoint's downtime via `Gossiper.getEndpointDowntime`; if `downtime > maxHintWindow`, new hints are not written for that endpoint (returns false). With `hint_window_persistent_enabled=true` (default, `Config.java:89`), the window is measured from the earliest stored hint for the host, not from the last down-time.
+
+When the hint window expires, DSE stops writing new hints to that endpoint; it does not delete already-stored hint files at that point.
+
+#### 2. TTL of a hint and when DSE drops expired hints
+
+`Hint.ttl()` (`bdp/dse-db/src/java/org/apache/cassandra/hints/Hint.java:135-138`): the TTL is `min(gcgs_at_creation, current_smallestGCGS_of_tables)` in seconds. `Hint.expirationInMillis` (line 160-163): `creationTime + min(ttl, maxHintTTL)` where `maxHintTTL` defaults to `Integer.MAX_VALUE` (line 68).
+
+DSE drops expired hints **at dispatch time**: `HintSerializer.deserializeIfLive` (line 211-222) skips and discards a hint during reading if `isLive(creationTime, now, gcgs)` returns false. Hints are not deleted at write time.
+
+For **hint files** (coarser granularity): `HintsStore.deleteExpiredHints` (line 197-228) estimates file expiry as `file.lastModified() + min(largestGcgs_of_all_tables, maxHintTTL)` and deletes the whole file when that threshold passes. This is run by `HintsCleanupTrigger` every hour (`HintsService.java:122`), and only for orphaned stores (host no longer in the ring, `HintsCleanupTrigger.java:52`).
+
+#### 3. Does the schema-version condition apply to peers of other data centers?
+
+Yes. `HintsDispatchTrigger.run` (line 65 of `bdp/dse-db/src/java/org/apache/cassandra/hints/HintsDispatchTrigger.java`) filters stores by `SchemaManager.instance.isSameVersion(Gossiper.instance.getSchemaVersion(store.address()))`. There is no DC filter; every peer whose schema version differs is held back, regardless of data center.
+
+#### 4. Does DSE write a new hint for a live upgraded node whose dispatch is held back?
+
+`shouldHint` (`StorageProxy.java:1791-1842`) checks only whether hinted handoff is enabled and whether the hint window has expired — not whether the peer's schema version matches. If the write times out for a live peer (the peer is up, so downtime is 0, far within the window), `shouldHint` returns true, and a new hint is written. The schema-version gate only blocks dispatch, not hint creation.
+
+#### 5. From when is `max_hint_window_in_ms` measured and what does it affect?
+
+With `hint_window_persistent_enabled=true` (default, `Config.java:89`): the window is measured from the earliest hint stored for that host (`HintsService.instance.getEarliestHintForHost`, `StorageProxy.java:1822-1826`). When `now - maxHintWindow > earliestHint`, `shouldHint` returns false, stopping new hints.
+
+With `hint_window_persistent_enabled=false`: the window is measured from `Gossiper.getEndpointDowntime(ep)` — i.e. from the last time the endpoint was seen down. If the node is alive (downtime = 0), the window never expires and hints are always written.
+
+The hint window check only prevents **new** hints from being written. It does not delete stored hint files. The A07 statement ("it expires them") refers to the fact that `shouldHint` stops new hints, which effectively bounds the window — but stored files are expired separately by `HintsCleanupTrigger` via the gcgs-based file TTL logic, not by `max_hint_window_in_ms` directly.
+
+**DSE 6.8.65:** The same `HintsDispatchTrigger`, `HintsStore`, and `shouldHint` structure exists; `max_hints_file_size_in_mb=128` and `max_hint_window_in_ms=10800000` are the same defaults. No structural difference found in the available source.
+
+**Confidence.** HIGH
+
+---
+
+### Q43.11 — `EACH_QUORUM` and materialized views across data centers
+
+**Answer.**
+
+#### 1. DSE-specific path for EACH_QUORUM writes and reads
+
+**Writes:** `WriteHandler.Builder.makeHandler` (`bdp/dse-db/src/java/org/apache/cassandra/service/WriteHandler.java:213-214`) creates a `DatacenterSyncHandler` when the consistency level is `EACH_QUORUM` and the replication strategy is `MultiDatacentersStrategy`.
+
+`DatacenterSyncHandler` (`bdp/dse-db/src/java/org/apache/cassandra/service/WriteHandlers.java:110-160`):
+- At construction (lines 129-138): builds a `responses` map, one `AtomicInteger` per DC, initialised to the quorum for that DC (`RF/2 + 1`). Pending endpoints increment their DC's counter.
+- On each ack (lines 141-153): decrements the DC's counter; when all DCs have their counter at 0 or below, completes.
+- The write is sent to all DCs' quorum endpoints simultaneously; the handler blocks until every DC reaches its local quorum.
+
+**Reads:** `validateForRead` (`ConsistencyLevel.java:420-427`) does not reject `EACH_QUORUM` — only `ANY` is rejected for reads. `filterForEachQuorum` (`ConsistencyLevel.java:305-327`) selects, for each DC, the first `localQuorumFor(dc)` live endpoints. Speculative retry is disabled for `EACH_QUORUM` (`AbstractReadExecutor.java:231-234`) to prevent miscounting DC responses. There is no dedicated read handler for `EACH_QUORUM`; the standard data / digest flow is used, contacting quorum-per-DC replicas.
+
+#### 2. How DSE pairs a base replica with its view replica
+
+`ViewUtils.getViewNaturalEndpoint` (`bdp/dse-db/src/java/org/apache/cassandra/db/view/ViewUtils.java:62-102`):
+1. Builds `baseEndpoints`: the natural endpoints of the base token, **filtered to the local DC only** when the replication strategy is `MultiDatacentersStrategy` (lines 71-74).
+2. Builds `viewEndpoints`: the natural endpoints of the view token, filtered likewise (lines 86-88); self is returned immediately if found (lines 79-80).
+3. Finds `baseIdx = baseEndpoints.indexOf(localNode)` (line 95); if not found, returns `Optional.empty()`.
+4. Returns `viewEndpoints.get(baseIdx)` — the view endpoint at the same cardinality as the local node in the local DC.
+
+The paired view replication is **local DC only** for `MultiDatacentersStrategy`. Endpoints from other DCs are excluded from both lists at lines 71-72 and 86-87.
+
+#### 3. What DSE does when the paired view replica is in another DC, or missing
+
+The filtering at lines 71-72 and 86-88 means the pairing algorithm never selects a remote-DC endpoint as the view replica. If the view replica set in the local DC is empty (no local-DC view replicas), or if `baseIdx` is not found (the current node is not a base replica), `getViewNaturalEndpoint` returns `Optional.empty()`.
+
+`ViewBatchWriter.computePairedViewReplica` (line 101-109): when `endpoints.isEmpty()`, it logs a `WARN` (`NON_BASE_REPLICA`) and returns the empty endpoint set — the view mutation is not sent to any paired replica. For non-write-path view updates (`opts.usePairedViewReplication=false`) or old-entry deletions (`viewMutation.isOldEntryDeletion=true`), `WriteEndpoints.compute(mutation)` is used instead, which sends to **all** natural endpoints across all DCs (`ViewBatchWriter.java:94-97`).
+
+#### 4. Whether view updates go through the batchlog
+
+`ViewBatchWriter.computeBatchlogEndpoints` (`ViewBatchWriter.java:69-77`):
+- If any mutation's endpoints are **not** local-only: uses `LOCAL_BATCHLOG` — one local batchlog endpoint.
+- If all mutations are local-only: uses `NO_BATCHLOG` — batchlog is skipped.
+
+View mutations never use the multi-DC remote batchlog; they always use the local batchlog or skip it entirely. The `ViewBatchWriter` constructor passes `ConsistencyLevel.ONE` and `false` (do not use multi-DC batchlog) (`ViewBatchWriter.java:53-54`).
+
+#### 5. Verb and messaging version of a view update to an upgraded paired replica
+
+The view update is sent via `Verbs.WRITES.VIEW_WRITE` (`bdp/dse-db/src/java/org/apache/cassandra/db/WriteVerbs.java:84, 184`). For an upgraded target (messaging version 11), `OSSMessageSerializer` maps `VIEW_WRITE` to `OSSVerb.MUTATION` (ordinal 0 in the OSS verb table, line 68 of `OSSMessageSerializer.java`). The messaging version used is 11 (the upgraded node's negotiated version).
+
+**DSE 6.8.65:** The same `ViewUtils.getViewNaturalEndpoint`, `ViewBatchWriter`, and `DatacenterSyncHandler` structure exists. No structural difference found.
+
+**Confidence.** HIGH
+
+---
+
+### Q43.12 — Read repair across data centers
+
+**Answer.**
+
+#### 1. Which replicas are read-repaired per consistency level
+
+`BlockingPartitionRepair.sendInitialRepairs` (`bdp/dse-db/src/java/org/apache/cassandra/service/reads/repair/BlockingPartitionRepair.java:78-92`) sends a repair mutation to each endpoint in the `sources` array (the set of replicas that responded to the read). `shouldBlockOn` (lines 94-97) determines whether the repair is blocking: it blocks on local-DC endpoints always, and on remote-DC endpoints only if the consistency level is not DC-local.
+
+The `sources` come from the replicas contacted by the read executor, which are determined by `ConsistencyLevel.filterForQuery` / `populateForQuery` (`ConsistencyLevel.java:250-265`):
+
+| Consistency level | Replicas contacted (and thus read-repaired if they respond) | Remote DCs included |
+|---|---|---|
+| `QUORUM` | `blockFor(strategy)` live endpoints, snitch-sorted; uses all DCs in `MultiDatacentersStrategy` up to global quorum | Yes — remote DCs are included up to the global quorum count |
+| `LOCAL_QUORUM` | Local-DC endpoints only, sorted by local comparator; `blockFor` = local quorum | No |
+| `EACH_QUORUM` | `localQuorumFor(dc)` endpoints per DC, for all DCs (`filterForEachQuorum`) | Yes — all DCs contribute their local quorum endpoints |
+
+Read repair mutations are sent to each responding source. For DC-local CLs (`LOCAL_QUORUM`), only local endpoints are blocked on; remote-DC endpoints (if included for any reason) are not awaited.
+
+#### 2. Verb and messaging version of a repair mutation to an upgraded replica
+
+`sendMutationInternal` (`BlockingPartitionRepair.java:173-179`) uses `Verbs.WRITES.READ_REPAIR.newRequest(destination, mutation)`. For an upgraded target (messaging version 11), `OSSMessageSerializer` maps `READ_REPAIR` to `OSSVerb.READ_REPAIR` (ordinal 2 in the OSS verb table, `OSSVerb.java:36`). The messaging version used is 11 (the upgraded node's negotiated version).
+
+#### 3. Is a repair mutation to a remote DC forwarded or sent directly?
+
+Sent directly. `sendMutationInternal` calls `MessagingService.instance().send(request, ...)` addressed to `destination` without any `FWD_TO` or forwarding flags (`BlockingPartitionRepair.java:176-177`). There is no forwarding step for read repair mutations.
+
+#### 4. `read_repair_chance` and `dclocal_read_repair_chance` in DSE 6.8 and 6.9
+
+Both columns are present in the schema table but are **no longer functional** in both 6.8 and 6.9. `SchemaKeyspace.java:713-716` forces the stored values to `0.0` with the comment "read repair changes options have been removed, but to not break drivers, we've kept the columns". `TableAttributes.java:59-62` lists them as `obsoleteKeywords` — they are accepted in DDL but ignored. No background read repair triggered by these chances exists in DSE 6.9.26. The read repair that does happen is the in-read-path blocking repair described above.
+
+**DSE 6.8.65:** The same treatment exists; `read_repair_chance` is already deprecated and always stored as `0.0`. No background read repair mechanism is present.
+
+**Confidence.** HIGH
+
+---
