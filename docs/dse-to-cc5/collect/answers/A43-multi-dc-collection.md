@@ -36,3 +36,87 @@ At 16:11:08 UTC — one second after A42's first write failure (16:11:07 UTC) �
 
 ---
 
+
+### Q43.06 — Cloud snitches: Ec2 naming and private addresses
+
+**Answer.**
+
+#### 1. Snitch classes
+
+| Class | Package | DC name | Rack name | file:line |
+|---|---|---|---|---|
+| `Ec2Snitch` | `org.apache.cassandra.locator` | Region: the availability zone string with last character stripped; if the result still ends in a digit-1 suffix, strip three more chars. The `dc_suffix` property from `cassandra-rackdc.properties` is appended. | Last `-`-separated segment of the AZ string (the zone letter, e.g. `1a`). | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:84-96` |
+| `Ec2MultiRegionSnitch` | `org.apache.cassandra.locator` | Inherits from `Ec2Snitch`; same DC derivation. | Same as `Ec2Snitch`. | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2MultiRegionSnitch.java:42-99` |
+| `GoogleCloudSnitch` | `org.apache.cassandra.locator` | Last path segment of the GCE zone API response, with the trailing `-<letter>` segment stripped; `dc_suffix` appended. | The trailing `-`-separated segment of the GCE zone (the single letter, e.g. `a`). | `bdp/dse-db/src/java/org/apache/cassandra/locator/GoogleCloudSnitch.java:58-72` |
+| `CloudstackSnitch` | `org.apache.cassandra.locator` | First two parts of the zone string joined by `-` (country-location, e.g. `us-east`). | Third part of the zone string (e.g. `1`). | `bdp/dse-db/src/java/org/apache/cassandra/locator/CloudstackSnitch.java:75-87` |
+| `GossipingPropertyFileSnitch` | `org.apache.cassandra.locator` | Value of `dc` key in `cassandra-rackdc.properties`; falls back to gossip `DC` state, then `system.peers`. | Value of `rack` key; same fallback chain. | `bdp/dse-db/src/java/org/apache/cassandra/locator/GossipingPropertyFileSnitch.java:68-70` |
+| `DseSimpleSnitch` | `com.datastax.bdp.snitch` | One of `Cassandra`, `Analytics`, `Solr`, `SearchAnalytics`, or `Graph`, based on node workload flags. | Fixed string `rack1`. | `bdp/dse-core/src/main/java/com/datastax/bdp/snitch/DseSimpleSnitch.java:32-70` |
+| `DseDelegateSnitch` | `com.datastax.bdp.snitch` | Delegated to the configured underlying snitch. | Delegated to the underlying snitch. | `bdp/dse-core/src/main/java/com/datastax/bdp/snitch/DseDelegateSnitch.java:61-63` |
+
+No Azure snitch exists in the DSE 6.9.26 `bdp/` tree.
+
+For `Ec2Snitch` and `GossipingPropertyFileSnitch`, peers' DC and rack are read from gossip `ApplicationState.DC` / `ApplicationState.RACK` if available, then from `Nodes.peers().getDcRackInfo()` (the `system.peers` table), then fall back to `UNKNOWN-DC` / `UNKNOWN-RACK`.
+(`bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:99-131`,
+`bdp/dse-db/src/java/org/apache/cassandra/locator/GossipingPropertyFileSnitch.java:106-125`)
+
+#### 2. `ec2_naming_scheme` in DSE
+
+DSE 6.9.26 does **not** have `ec2_naming_scheme`. The `Ec2Snitch` constructor reads only `dc_suffix` from `SnitchProperties` (`bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:94`). There is no `ec2_naming_scheme` property in the file and no code that branches on it. The region derivation is hard-coded (strip last char, strip 3 more if still ends in `1`).
+
+This answers the question: the "legacy" vs "standard" naming property does not exist in DSE 6.9.26.
+
+#### 3. `DseSimpleSnitch` and `DseDelegateSnitch` (A09 Q09.04 confirmation)
+
+`DseSimpleSnitch` (`bdp/dse-core/src/main/java/com/datastax/bdp/snitch/DseSimpleSnitch.java:28-146`): derives DC from the node's workloads at construction time. For a Cassandra-only node the DC is `Cassandra`. Rack is always `rack1`. At `gossiperStarting()` it publishes `ApplicationState.DC`.
+
+`DseDelegateSnitch` (`bdp/dse-core/src/main/java/com/datastax/bdp/snitch/DseDelegateSnitch.java:28-144`): a decorator that reads the delegate snitch from `DseConfig.getDelegatedSnitch()` (`bdp/dse-core/src/main/java/com/datastax/bdp/config/DseConfig.java:95-96`) and passes all DC/rack calls through to it. It adds workload-based `compareEndpoints` sorting.
+
+#### 4. The `dse.yaml` key for `DseDelegateSnitch`'s delegate
+
+The key is `delegated_snitch`. It is declared in `bdp/dse-core/src/main/java/com/datastax/bdp/config/Config.java:17` (`public String delegated_snitch`) and resolved by `DseConfig` at line 95–96.
+
+#### 5. Private addresses
+
+**`Ec2MultiRegionSnitch`** (`bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2MultiRegionSnitch.java`):
+- At `gossiperStarting()` (line 80–85): publishes `ApplicationState.INTERNAL_IP` with the private IPv4 from the EC2 metadata API, and registers a `ReconnectableSnitchHelper` with `preferLocal=true`.
+- The helper (`bdp/dse-db/src/java/org/apache/cassandra/locator/ReconnectableSnitchHelper.java:90-106`) reconnects to a peer's `INTERNAL_IP` on three events: `onJoin`, `onChange` (when `INTERNAL_IP` changes), and `onAlive` — but **only** when `preferLocal=true` and the peer is alive.
+- The reconnect only happens if the peer is in the same DC as `localDc` (line 76–82).
+
+**`GossipingPropertyFileSnitch`** (`bdp/dse-db/src/java/org/apache/cassandra/locator/GossipingPropertyFileSnitch.java`):
+- At `gossiperStarting()` (lines 168–169): **always** publishes `ApplicationState.INTERNAL_IP` with the local address (`FBUtilities.getLocalAddress()`), regardless of `prefer_local`.
+- `ReconnectableSnitchHelper` is registered with `preferLocal` set from the `prefer_local` property (lines 70, 178). If `prefer_local=false`, the helper never reconnects.
+
+**5.1 When does DSE publish `INTERNAL_IP`?**
+- `Ec2MultiRegionSnitch`: always, unconditionally at `gossiperStarting()` (`Ec2MultiRegionSnitch.java:83`).
+- `GossipingPropertyFileSnitch`: always at `gossiperStarting()`, regardless of whether the local address differs from the broadcast address (`GossipingPropertyFileSnitch.java:168-169`). There is no conditional check.
+
+The condition described in A04 Q04.07 ("when the internal address differs from the broadcast address") is **not** present in DSE's code for these snitches. DSE publishes it unconditionally.
+
+**5.2 Does DSE reconnect to a peer's `INTERNAL_IP` whenever the peer gossips one?**
+No. Reconnection is gated on `preferLocal` (`ReconnectableSnitchHelper.java:92-105`). For `Ec2MultiRegionSnitch`, `preferLocal=true` is hardcoded; for `GossipingPropertyFileSnitch`, it follows the `prefer_local` property. In addition, reconnection is restricted to peers in the same DC (`ReconnectableSnitchHelper.java:76`).
+
+The statement in A14 Q14.07 that DSE connects to `INTERNAL_IP` "whatever DSE's own snitch and `prefer_local`" is **wrong** for `GossipingPropertyFileSnitch`: reconnection requires `prefer_local=true`.
+
+**5.3 When does DSE reconnect to a peer's private address?**
+Three triggers, all in `ReconnectableSnitchHelper.java`:
+1. When the peer joins (`onJoin`, line 90-93): if alive and has `INTERNAL_IP`.
+2. When the peer's `INTERNAL_IP` gossip state changes (`onChange`, line 96-99).
+3. When the peer comes alive (`onAlive`, line 102-105): if has `INTERNAL_IP`.
+
+**5.4 Where is the private address stored and can it be cleared?**
+The private address is stored in `MessagingService` (the connection endpoint map). It is not stored in `system.peers` as `preferred_ip` or `internal_ip`; the `Nodes.peers()` map stores what gossip carries. A14 Q14.07's statement that "a peer with no `INTERNAL_IP` keeps a null `internal_ip`" refers to what the `system.peers` row carries for that peer — the `system.peers` table in DSE has no `preferred_ip` column; it has an `internal_ip` column populated from the gossip `INTERNAL_IP` state via `updatePeerInfo` (`bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2960-3016`). If a peer stops gossiping `INTERNAL_IP`, the stored value is not actively cleared.
+
+#### 6. `dse.yaml` or `cassandra-rackdc.properties` properties that change DC names
+
+- `dc_suffix` in `cassandra-rackdc.properties`: appended to the derived region/zone for `Ec2Snitch` (line 94) and `GoogleCloudSnitch` (`bdp/dse-db/src/java/org/apache/cassandra/locator/GoogleCloudSnitch.java:70`).
+- `dc` and `rack` keys in `cassandra-rackdc.properties` for `GossipingPropertyFileSnitch` (lines 68-69).
+- `delegated_snitch` in `dse.yaml` for `DseDelegateSnitch` (see item 4).
+
+**DSE 6.8.65:** Checked. The snitch files (`Ec2Snitch`, `Ec2MultiRegionSnitch`, `GossipingPropertyFileSnitch`, `GoogleCloudSnitch`, `DseSimpleSnitch`, `DseDelegateSnitch`) exist and follow the same pattern; `ec2_naming_scheme` is also absent in 6.8. No structural difference found.
+
+**Confidence.** HIGH (all statements read from source)
+
+**Notes.** There is no `AzureSnitch` in DSE 6.9.26 or 6.8.65. The `CloudstackSnitch` is present but not listed in A09.
+
+---
+
