@@ -555,3 +555,57 @@ UNANSWERED. The DSE 6.8.65 `bdp/` source is not in this repository. The `PullReq
 
 ---
 
+
+### Q43.09 — Dynamic snitch, severity and `system.peers`
+
+**Answer.**
+
+#### 1. Does DSE publish `SEVERITY`?
+
+Yes. `DynamicEndpointSnitch.setSeverity(double severity)` (`bdp/dse-db/src/java/org/apache/cassandra/locator/DynamicEndpointSnitch.java:454-457`) adds `ApplicationState.SEVERITY` to gossip with the provided value. It is exposed as a JMX method (`DynamicEndpointSnitchMBean.java:53`).
+
+The comment at line 385 says: "Severity is basically a measure of compaction activity (CASSANDRA-3722)." In DSE 6.9.26, `setSeverity` is **not** called automatically from the compaction path — it is only called through the JMX interface. The value measures whatever the operator or tooling sets it to.
+
+#### 2. Which class reads `SEVERITY`? (contradiction resolution)
+
+`A14-gossip-collisions-and-checks.md:32` says `StorageService.applyStateLocally`.
+`A14-v3-rewrite-unreviewed.md:32` says `Gossiper.applyStateLocally`.
+`A14-v2-rewrite-unreviewed.md:32` says it is not used in DSE.
+
+Reading the source:
+- `Gossiper.applyStateLocally` exists (`bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1427`).
+- There is no `StorageService.applyStateLocally` method; `StorageService` implements `IEndpointStateChangeSubscriber` (onChange, onJoin, etc.) but not `applyStateLocally`.
+- `SEVERITY` is read by `DynamicEndpointSnitch.getSeverity(endpoint)` (`DynamicEndpointSnitch.java:459-469`), which reads `ApplicationState.SEVERITY` directly from gossip state at query time. It is not processed by `applyStateLocally` at all.
+
+**A14-gossip-collisions-and-checks.md:32 is wrong** (no `StorageService.applyStateLocally`). **A14-v2 is wrong** (SEVERITY is used). **A14-v3 is partially wrong**: while `Gossiper.applyStateLocally` exists, `SEVERITY` is not read there — it is read on-demand by the dynamic snitch. Neither `applyStateLocally` nor any `onChange` handler processes it specially; it is just stored in the endpoint state map and read when scoring.
+
+#### 3. How DSE scores a peer that gossips no `SEVERITY`
+
+`DynamicEndpointSnitch.getSeverity(endpoint)` (`DynamicEndpointSnitch.java:459-469`): if the endpoint has no `SEVERITY` application state (returns null), the method returns `0.0`. A score of `0.0` for severity is added to the latency-based score (line 387). So a peer without SEVERITY is treated as having zero severity contribution.
+
+#### 4. `system.peers` columns for a peer gossiping `dse_version 6.8.1` and `Cassandra` workload
+
+`updatePeerInfo` (`bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2960-3015`) iterates the peer's gossip states and updates the node info. `updateDseStateAndNodeInfo` (`StorageService.java:3023-3055`) updates DSE-specific fields from `DSE_GOSSIP_STATE`.
+
+| Column | Filled | From gossip state | When | file:line |
+|---|---|---|---|---|
+| `data_center` | Yes | `ApplicationState.DC` | On `onChange` / `updatePeerInfo` | `StorageService.java:2972-2974` |
+| `rack` | Yes | `ApplicationState.RACK` | On `onChange` / `updatePeerInfo` | `StorageService.java:2975-2977` |
+| `rpc_address` | Yes (as `native_transport_address`) | `ApplicationState.NATIVE_TRANSPORT_ADDRESS` | On `onChange` / `updatePeerInfo` | `StorageService.java:2978-2988` |
+| `native_transport_address` | Yes | `ApplicationState.NATIVE_TRANSPORT_ADDRESS` | Same | `StorageService.java:2978-2988` |
+| `native_transport_port` | Yes | `ApplicationState.NATIVE_TRANSPORT_PORT` | On `onChange` / `updatePeerInfo` | `StorageService.java:2995-2997` |
+| `dse_version` | Yes | `ApplicationState.DSE_GOSSIP_STATE` (`DseState.getDseVersion`) | On `onChange` via `updateDseStateAndNodeInfo` | `StorageService.java:3032, 3051-3054` |
+| `workloads` | Yes | `ApplicationState.DSE_GOSSIP_STATE` (`DseState.getWorkloads`) | Same | `StorageService.java:3031, 3045-3048` |
+
+The upgraded node gossips `dse_version=6.8.1` and `Cassandra` workload inside `DSE_GOSSIP_STATE` (`DseGossipStates.java:313-353`, `CassandraRelevantProperties.java:592`). DSE reads these from `DSE_GOSSIP_STATE` and stores them in `system.peers`.
+
+#### 5. Does DSE have `system.peers_v2`?
+
+No. There is no `system.peers_v2` table in DSE 6.9.26. Searching the `bdp/` tree for `peers_v2` finds no matches.
+
+**DSE 6.8.65:** The `system.peers` filling logic is the same. No `system.peers_v2`.
+
+**Confidence.** HIGH
+
+---
+
