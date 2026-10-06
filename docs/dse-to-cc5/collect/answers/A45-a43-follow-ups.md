@@ -138,3 +138,23 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 **Confidence.** HIGH
 
 ---
+
+### Q45.4 — Private address: which address DSE dials
+
+1. The method that gives the address DSE dials for a peer is `Nodes.peers().getPreferredIP(peer)`, called in `MessagingService.getMessagingConnection`. It returns the stored `preferred_ip` for the peer if one is set in `nodes/peers`, otherwise the peer's broadcast address. Class: `Nodes.Peers`, method: `getPreferredIP`. `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/Nodes.java:871-875`, `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1153`.
+
+2. Table. The peer gossips `INTERNAL_IP` in every row.
+
+| case | address DSE dials | file:line |
+|---|---|---|
+| (a) `GossipingPropertyFileSnitch`, `prefer_local=false`, same DC | broadcast address (no reconnect: `ReconnectableSnitchHelper` registered with `preferLocal=false` never fires `reconnectWithNewIp`) | `bdp/dse-db/src/java/org/apache/cassandra/locator/ReconnectableSnitchHelper.java:92,98,104` |
+| (b) `GossipingPropertyFileSnitch`, `prefer_local=true`, same DC | `internal_ip` (reconnect fires via `ReconnectableSnitchHelper` on join/change/alive; `reconnectWithNewIp` stores `internal_ip` as `preferred_ip`) | `bdp/dse-db/src/java/org/apache/cassandra/locator/ReconnectableSnitchHelper.java:76-82`, `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:694` |
+| (c) `GossipingPropertyFileSnitch`, peer in another DC | broadcast address (the reconnect checks `snitch.getDatacenter(peer).equals(localDc)` and skips a peer in a different DC, for either value of `prefer_local`) | `bdp/dse-db/src/java/org/apache/cassandra/locator/ReconnectableSnitchHelper.java:76` |
+| (d) `Ec2MultiRegionSnitch`, `preferLocal=true` (hardcoded), same DC | `internal_ip` (reconnect fires as in case b) | `bdp/dse-db/src/java/org/apache/cassandra/locator/Ec2MultiRegionSnitch.java:85-86`, `bdp/dse-db/src/java/org/apache/cassandra/locator/ReconnectableSnitchHelper.java:76-82` |
+| (e) `Ec2MultiRegionSnitch`, peer in another DC | broadcast address (reconnect skips different-DC peers regardless of `prefer_local`) | `bdp/dse-db/src/java/org/apache/cassandra/locator/ReconnectableSnitchHelper.java:76` |
+
+3. A14 Q14.07 was wrong. A43 Q43.06.5.2 was right about the reconnect helper being the mechanism, but did not describe the initial connection path via `getPreferredIP`. Neither was complete: A14 said `internal_ip` is used for every peer that gossips one regardless of `prefer_local`, which is wrong; A43 described only the reconnect helper and missed the `getMessagingConnection` path.
+
+**Confidence.** HIGH
+
+---
