@@ -278,3 +278,17 @@ The function returns true (sufficient) if any of conditions 1, 2 or 3 holds; fal
 **Confidence.** HIGH
 
 ---
+
+### Q45.10 — The counter verb's id on the wire
+
+1. One-row table:
+
+| name | position in DSE's `OSSVerb` enum, counting from 0 | id written on the wire in the pre-4.0 dialect | file:line of the enum entry | file:line where the id is written |
+|---|---|---|---|---|
+| `COUNTER_MUTATION` | 24 | 24 | `bdp/dse-db/src/java/org/apache/cassandra/net/OSSVerb.java:58` | `bdp/dse-db/src/java/org/apache/cassandra/net/OSSMessageSerializer.java:141` |
+
+2. A43 Q43.02.3 was wrong: it said "ordinal 18", which is the position of `DEFINITIONS_UPDATE`. The wire id is 24 (`out.writeInt(ossVerb.ordinal())`). A03 and A13 were right.
+
+**Confidence.** HIGH
+
+---
