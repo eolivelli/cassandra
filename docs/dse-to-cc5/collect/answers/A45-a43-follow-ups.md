@@ -1,0 +1,98 @@
+# Answers to Q45 — A43 follow-ups: source questions (stage 14 collection)
+
+| | |
+|---|---|
+| Questionnaire | `Q45-a43-follow-ups.md` |
+| DSE version inspected | `6.9.26` (tag `6.9.26`, commit `0c77b67`) |
+| Secondary version (if any) | `6.8.65` (tag `6.8.65`, commit `4a7b9ebba46f7a58048ebd13f501b06c5bebaeb5`) |
+| Comparison baseline | n/a (source questions only) |
+| Collector | bob |
+| Date | 2026-10-06 |
+| Completeness | IN PROGRESS |
+
+---
+
+### Q45.0
+
+In `A43-v2-multi-dc-collection.md`.
+
+---
+
+### Q45.1 — The DSE 6.8.65 source
+
+**Item 0.** While writing A43 I did not open a DSE 6.8.65 source tree. The A43 header says "6.8.65 tree is not present in this repository". The ten "Checked, no difference" statements in A43 were not read from the 6.8.65 source; they were inferred.
+
+**Item 1.** The clone exists at `$HOME/dev/bdp`.
+```
+OK
+```
+
+**Item 2.** After `git -C $HOME/dev/bdp fetch --all --tags`:
+```
+git -C $HOME/dev/bdp tag -l '*6.8.65*'
+```
+```
+6.8.65
+6.8.65-rc1
+6.8.65-rc2
+```
+```
+git -C $HOME/dev/bdp branch -a | grep -E '6\.8'
+```
+(remote branches listed; includes `remotes/origin/6.8.65-rel`)
+
+Tag picked: `6.8.65`.
+
+**Item 3.** Worktree added at `$HOME/dev/bdp-6.8.65` with:
+```
+T=6.8.65
+git -C $HOME/dev/bdp worktree add --detach $HOME/dev/bdp-6.8.65 "$T"
+cat $HOME/dev/bdp-6.8.65/VERSION.txt
+git -C $HOME/dev/bdp-6.8.65 log -1 --format='%H %cd'
+```
+```
+6.8.65
+4a7b9ebba46f7a58048ebd13f501b06c5bebaeb5 Fri Jul 17 15:46:06 2026 +0200
+```
+Tag: `6.8.65`. Commit: `4a7b9ebba46f7a58048ebd13f501b06c5bebaeb5`, date: `Fri Jul 17 15:46:06 2026 +0200`. `VERSION.txt` prints `6.8.65`.
+
+**Item 4.**
+
+| # | A43 line | A43 section and statement | 6.8.65 | What differs (one sentence; empty if same) | 6.8.65 file:line |
+|---|---|---|---|---|---|
+| 1 | 115 | Q43.06: the snitch classes; no `ec2_naming_scheme` | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/locator/Ec2Snitch.java:80-96` |
+| 2 | 119 | Q43.06 Notes: no Azure snitch | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/locator/` (no Azure snitch file) |
+| 3 | 174 | Q43.05: the shadow round | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1740-1818` |
+| 4 | 219 | Q43.03: `internode_compression` code default `none`, shipped `cassandra.yaml` `dc` | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/config/Config.java:274`, `bdp-6.8.65/dse-db/conf/cassandra.yaml:1073` |
+| 5 | 318 | Q43.01: write forwarding | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/net/MessageTargets.java:87` |
+| 6 | 374 | Q43.02: batchlog endpoints, counter leader | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/batchlog/BatchlogManager.java:85`, `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:1054` |
+| 7 | 423 | Q43.07: `LOCAL_SERIAL` participants | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:400-421` |
+| 8 | 605 | Q43.09: the `system.peers` columns; no `peers_v2` | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2952-3015` |
+| 9 | 648 | Q43.10: hint file size 128 MB, window 3 h | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/config/Config.java:87,281` |
+| 10 | 642 (a 6.9.26 fact) | Q43.10.5: `hint_window_persistent_enabled` exists, default true | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/config/Config.java:89` |
+| 11 | 697 | Q43.11: view pairing, `DatacenterSyncHandler` | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/service/WriteHandler.java:214`, `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/db/view/ViewUtils.java:62` |
+| 12 | 731, 733 | Q43.12.4: `read_repair_chance` stored as 0 | same | | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/schema/SchemaKeyspace.java:707-710` |
+
+**Item 5.** Q43.04.6 from the 6.8.65 tree.
+
+The field `enable_legacy_ssl_storage_port` does not exist in the 6.8.65 `EncryptionOptions` class. The 6.8.65 `MessagingService.listen` method opens sockets based solely on the `internode_encryption` setting: one TLS socket on `ssl_storage_port` when encryption is not `none`, and one plain socket on `storage_port` when encryption is not `all`. There is no separate `enable_legacy_ssl_storage_port` flag.
+
+| item | answer | 6.8.65 file:line |
+|---|---|---|
+| (a) `enable_legacy_ssl_storage_port` exists and its default | does not exist in 6.8.65 | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/config/EncryptionOptions.java` (field absent) |
+| (b) ports DSE 6.8.65 listens on with `internode_encryption: all` and defaults | `ssl_storage_port` only | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:556-565` |
+| (c) port DSE 6.8.65 connects to with TLS for a peer with stored version 11 | `ssl_storage_port` (the only TLS port, returned by `portFor(true)`) | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1166-1169` |
+
+**Item 6.** Q43.08.7 from the 6.8.65 tree.
+
+The `PullRequestScheduler` class exists in 6.8.65. The limit and the three triggering events are the same as 6.9.26.
+
+| item | answer | 6.8.65 file:line |
+|---|---|---|
+| (a) schema pull class (is it `PullRequestScheduler`?) | yes, `PullRequestScheduler` | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:1` |
+| (b) limit of in-flight pulls and its value | `MAX_PULL_REQUESTS_CONCURRENCY`, default 3, settable by JVM property `dse.schema.max_pull_requests_concurrency` | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:43` |
+| (c) gossip events that queue a pull, and the delay | `onChange` on `SCHEMA` state change, `onJoin`, `onAlive`; delay `MIGRATION_DELAY_IN_MS` (60 s) unless bootstrapping | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2882,3804,3809` |
+
+**Confidence.** HIGH
+
+---
