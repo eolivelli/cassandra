@@ -218,3 +218,43 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 **Confidence.** HIGH
 
 ---
+
+### Q45.8 — Schema pulls: who makes so many
+
+1. Command run from the repository root:
+```
+grep -rn -E 'scheduleSchemaPull|schedulePullRequest|submitPullRequest' bdp/ --include='*.java'
+```
+Output (declarations and test files excluded; only callers from the `bdp/` tree):
+```
+bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java:69:    public void scheduleSchemaPull(InetAddress endpoint, EndpointState state, String reason)
+bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java:112:            scheduler.submitPullRequest(endpoint);
+bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java:118:            scheduler.schedulePullRequest(endpoint, MIGRATION_DELAY_IN_MS, TimeUnit.MILLISECONDS);
+bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:81:    synchronized void schedulePullRequest(InetAddress endpoint, long delay, TimeUnit timeUnit)
+bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:84:        schedulePullRequest(endpoint, pullRequestFuture, delay, timeUnit);
+bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:87:    private synchronized void schedulePullRequest(InetAddress endpoint, PullRequestFuture pullRequestFuture, long delay, TimeUnit timeUnit)
+bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:93:    synchronized void submitPullRequest(InetAddress endpoint)
+bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:144:                schedulePullRequest(endpoint, pullRequestFuture, delayBeforeNextRetry, TimeUnit.MILLISECONDS)
+bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2890:                        MigrationManager.instance.scheduleSchemaPull(endpoint, epState, String.format("gossip schema version change to %s", value.value));
+bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:3812:        MigrationManager.instance.scheduleSchemaPull(endpoint, epState, "endpoint joined");
+bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:3817:        MigrationManager.instance.scheduleSchemaPull(endpoint, state, "endpoint alive");
+```
+
+Table of callers (excluding method declarations and internal scheduler re-scheduling):
+
+| # | file:line | calling method | event or situation | delay |
+|---|---|---|---|---|
+| 1 | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2890` | `onChange` (for `SCHEMA` state) | a peer's `SCHEMA` gossip state has a higher gossip version | `MIGRATION_DELAY_IN_MS` (60 s) unless the schema is empty or the node is bootstrapping |
+| 2 | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:3812` | `onJoin` | a peer joins the ring | same |
+| 3 | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:3817` | `onAlive` | a peer transitions to alive | same |
+| 4 | `bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:144` | `onCompletePullRequest` (internal retry) | a pull request failed with an error | exponential backoff up to `MAX_RETRIES` (3) |
+
+2. When DSE receives a `SCHEMA` gossip state for a peer with the same UUID value but a higher gossip version counter: yes, `onChange` fires and queues a pull. In `applyNewStates`, all states from the remote endpoint that have a higher gossip version than the local copy are included in `remoteStates` and each triggers `doOnChangeNotifications`, regardless of whether the UUID value changed. `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:1507-1521`.
+
+3. Row 1 in the table above (caller: `onChange` for `SCHEMA`). The gossip version counter of an upgraded node's `SCHEMA` state increments in each gossip round in which that state is re-gossiped, even when the schema UUID has not changed. Each increment triggers another queued pull toward the upgraded node with a 60 s delay.
+
+4. When DSE gets a pull answer that carries no schema mutations (schema-compatible, empty mutations list): `mergeAndAnnounceVersion` is called, which calls `merge` (a no-op for an empty mutation set) and then `updateVersionAndAnnounce`, which re-gossips DSE's own schema with an incremented gossip version. The pull completes; no further pull is scheduled by the scheduler. At DEBUG level, DSE logs "Merged schema migration response from {}". `bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:248-254`, `bdp/dse-db/src/java/org/apache/cassandra/schema/SchemaManager.java:920-926`. Does it queue another pull? no. Does it log anything? yes, at DEBUG level: "Got schema migration response from {}" and "Merged schema migration response from {}".
+
+**Confidence.** HIGH
+
+---
