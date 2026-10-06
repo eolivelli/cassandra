@@ -378,3 +378,52 @@ When a DSE node receives a `COUNTER_FORWARDING` (i.e. the leader), `applyCounter
 
 ---
 
+
+### Q43.07 — `LOCAL_SERIAL` in DSE's Paxos
+
+**Answer.**
+
+#### 1. How DSE 6.9's Paxos computes participants and quorum for LOCAL_SERIAL
+
+`getPaxosParticipants` (`bdp/dse-db/src/java/org/apache/cassandra/service/StorageProxy.java:400-421`):
+
+For `LOCAL_SERIAL`:
+- `endpoints = WriteEndpoints.compute(table.keyspace, key).restrictToLocalDC()` — only the local DC's natural and pending endpoints are included.
+- `participants = endpoints.count()` (all, live + pending).
+- `requiredParticipants = participants / 2 + 1`.
+
+| Phase | Participants | Quorum | Remote DCs contacted | file:line |
+|---|---|---|---|---|
+| Prepare | Local DC only (live after `restrictToLocalDC`) | majority: `participants / 2 + 1` | No | `StorageProxy.java:400-420`, `525-530` |
+| Read (CAS precondition) | `LOCAL_QUORUM` consistency read | Local quorum | No | `StorageProxy.java:252` |
+| Propose | Same local-DC participants | Same quorum | No | `StorageProxy.java:525-530` |
+| Commit | Statement's commit consistency (default `LOCAL_QUORUM` for `LOCAL_SERIAL`) | Per the commit CL | Only if commit CL requires it | `StorageProxy.java:252`, `573-590` |
+
+Pending replicas: up to 1 pending endpoint is allowed (2+ pending throws `UnavailableException`). The pending endpoint is counted in `participants` but not necessarily in the live count check. (`StorageProxy.java:414-418`)
+
+For `SERIAL` (no DC restriction):
+- `WriteEndpoints.compute` returns all replicas across all DCs.
+- `restrictToLocalDC()` is not called.
+- `requiredParticipants = participants / 2 + 1` over all DCs.
+- Read uses `ConsistencyLevel.QUORUM`.
+
+This confirms A10 Q10.05's claim ("inherited from Apache"): in one DC, `SERIAL` and `LOCAL_SERIAL` have the same participants, because `restrictToLocalDC()` produces the same endpoint set as the global set when there is only one DC.
+
+#### 2. Consistency of the commit and the serial read
+
+- Commit consistency: when a CAS write is applied (`commitPaxos`), the `consistencyForCommit` argument is the statement's commit consistency level (separate from `consistencyForPaxos`). For `LOCAL_SERIAL`, the rollback tool uses `LOCAL_QUORUM` as the commit CL, consistent with the default driver behaviour (`StorageProxy.java:573-590`).
+- The precondition read inside a CAS uses `LOCAL_QUORUM` for `LOCAL_SERIAL`, or `QUORUM` for `SERIAL` (`StorageProxy.java:252`).
+- A plain `SERIAL` / `LOCAL_SERIAL` read (non-CAS) uses `consistencyForCommitOrFetch = LOCAL_QUORUM` for `LOCAL_SERIAL` (`StorageProxy.java:1264`).
+
+#### 3. Differences from Apache Cassandra 3.0
+
+None found in the participant/quorum computation logic — the structure is identical to Apache 3.0's `StorageProxy.getPaxosParticipants`. DSE Paxos messages (`LWT.PREPARE`, `LWT.PROPOSE`, `LWT.COMMIT` in `Verbs`) do not carry the serial consistency or data-center information in their payloads; the CL is used at the coordinator to filter endpoints and determine the quorum, not sent to the replicas.
+
+Contention back-off: the retry loop is at `beginAndRepairPaxos` (`StorageProxy.java:429+`); it retries on `CasWriteUnknownResultException` and increments `contentions`. The timeout is `cassandra.cas_contention_timeout_in_ms` (from `DatabaseDescriptor`). No DSE-specific back-off difference was found.
+
+**DSE 6.8.65:** Checked. Same `getPaxosParticipants` and `LOCAL_SERIAL` logic. No difference.
+
+**Confidence.** HIGH
+
+---
+
