@@ -10,6 +10,32 @@ Words used below: *DSE node* = a node still running DSE 6.8/6.9; *upgraded node*
 (`main-5.0`) with `internode_compatibility_mode: DSE_6`; *mixed phase* = from the first node upgraded until
 the last node restarts with `internode_compatibility_mode: NONE` (the *flag drop*).
 
+**Stopping a node.** Whenever one node stops or restarts while the others keep serving clients, in this procedure (the
+upgrade, a rollback, the flag drop, the restarts of section 1 item 1b, a rolling restart) and at any later restart:
+1. `nodetool disablebinary`.
+2. Once it has returned, wait 15 s. If you give up the stop here, run `nodetool enablebinary`.
+3. `nodetool drain`; check that it succeeded (it exits 0 and `system.log` shows `DRAINED`); stop the node.
+
+Sections 3b and 4 have more steps between the wait and the drain; there the 15 s are also longer than
+`hints_flush_period` (10 s). When the whole cluster stops, the clients have no other node to move to and the wait is
+useless: drain each node and stop it.
+
+*Why, and what clients see.* On HCD 2.0 (from its source; DSE's behaviour has not been observed), `disablebinary`
+closes the client port as a drain does: the requests in flight get up to `native_transport_timeout` (12 s by default)
+to finish, which `disablebinary` waits for before it returns, and a request that arrives while the port closes is
+answered `Server is shutting down` (Overloaded, code 1001) without being run (A42 section 4, flag drop). Taking the
+traffic off first does not avoid that error, it moves it from the drain to `disablebinary`. What the wait gives: for
+its length the node no longer coordinates client requests but is still a live replica and gossip member (on HCD 2.0 a
+drain closes the client port and stops gossip right after), so the clients' moves to other nodes do not coincide with
+the node going down for its peers; this has not been measured in a lab run yet (the next collector round on the flag
+drop). At `disablebinary` the peers do not tell the drivers that the node is down (a drain does): the drivers notice
+their closed connections. The refused statement was not run, so retrying it on another node is safe even when it is
+not idempotent. The Python driver 3.29 (checked; earlier 3.x not checked) with its default `RetryPolicy` retries it on
+the next host of the query plan; the Java driver 4.x (checked on 4.17) with its `DefaultRetryPolicy` only for
+statements marked idempotent (`basic.request.default-idempotence` is false by default); other drivers (Java driver
+3.x, the DSE drivers) were not checked. With no other host in the query plan (one contact point, a whitelist, a
+statement sent to that host), the application gets the error.
+
 ## 0. Known limitations
 
 * **Encrypted (TDE) tables are not supported yet.** The `main-5.0` code line (HCD 2.0) has known open TDE bugs, so
@@ -329,8 +355,8 @@ step 0 says why any left are harmless).
 
 1. `nodetool flush`, then `nodetool snapshot -t pre-cc5-<UTC timestamp>` (the rollback restores `system` and
    `system_schema` from it); copy `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` aside.
-2. DSE's hints for other nodes delivered (no `*-v*.hints` file left in the hints directory), then `nodetool drain`
-   and stop DSE.
+2. DSE's hints for other nodes delivered (no `*-v*.hints` file left in the hints directory), then `nodetool drain`,
+   check that it succeeded (it exits 0 and `system.log` shows `DRAINED`), and stop DSE.
 3. Make sure DSE cannot start on this node again: `systemctl disable dse`, then create
    `/etc/systemd/system/dse.service.d/hcd-upgraded.conf` containing
    ```
@@ -563,11 +589,11 @@ restored `cassandra.yaml` is the backup taken before those settings, if they wer
   only` line and `DSE 6 peers on record : 0`; `grep -v '^#' <metadata_dir>/dse-peers-seen` prints nothing (or the
   file is absent); no `*-v*.hints` file anywhere; monitoring green.
 - F2. One node at a time: set `internode_compatibility_mode: NONE` in `cassandra.yaml` and remove
-  `-Dcassandra.sai.latest.version=...`; `nodetool drain` and stop; delete `dse-upgrade-in-progress`, `dse-peers-seen`,
-  `dse-peers-seen.tmp` and `commitlog/*.log.replayed`; start (check that the drain succeeded: `nodetool drain` exits
-  0 and `system.log` shows `DRAINED`, before stopping). `compatstatus` must say `NONE`, every node `UN`, counts
-  right at ALL, monitoring green. If the start fails: restore `cassandra.yaml` and the JVM options, recreate the
-  marker and start with `DSE_6`.
+  `-Dcassandra.sai.latest.version=...`; `nodetool disablebinary`, then wait 15 s ("Stopping a node" at the top);
+  `nodetool drain`, check that it succeeded (it exits 0 and `system.log` shows `DRAINED`), and stop; delete
+  `dse-upgrade-in-progress`, `dse-peers-seen`, `dse-peers-seen.tmp` and `commitlog/*.log.replayed`; start.
+  `compatstatus` must say `NONE`, every node `UN`, counts right at ALL, monitoring green. If the start fails: restore
+  `cassandra.yaml` and the JVM options, recreate the marker and start with `DSE_6`.
 - F3. Every node on `NONE`: run `nodetool repair -full -pr` on each node in turn; it skips `system_distributed`
   (CASSANDRA-9621) and keyspaces with one replica, so also run `nodetool repair -full -pr system_distributed` on each
   node. Mandatory: DSE held back its hints

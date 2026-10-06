@@ -42,17 +42,22 @@ log lines, the canary), never on assumptions about timing.
    that node. Protocol v4 pinned.
 5. **Per-node upgrade** (repeat, one node at a time, seeds first or as configured):
    wait until cluster is healthy (all `UN`, schema agreed, canary error-free for N seconds, no
-   pending compactions above a threshold, hints for this node below a threshold) → `nodetool drain`
-   → stop DSE → install CC5 → write config with `internode_compatibility_mode: DSE_6` → start →
-   wait for: process up, `UN` on every other node, schema agreement everywhere, per-peer messaging
-   versions as expected (`nodetool compatstatus`), no `ERROR` in its log, canary green through this
-   node as coordinator → mark node done in the state file.
-6. **Post-upgrade**: verify all nodes CC5, canary report, `nodetool compatstatus` on every node shows
-   zero DSE peers; then rolling restart with `internode_compatibility_mode: NONE`; then optional
-   storage mode advancement (`UPGRADING` → `NONE`, `upgradesstables`) as separate commands.
-7. **Rollback node**: drain → stop CC5 → move aside artefacts DSE refuses (per WP9) → restore config
-   → start DSE 6.9 → wait `UN` + schema agreement + canary green. Also **rollback cluster** = rollback
-   node for every upgraded node, in reverse order.
+   pending compactions above a threshold, hints for this node below a threshold) → batches check
+   (`RUNBOOK.md` §3b) → `nodetool disablebinary`, wait 15 s → hints check, flush + snapshot, DSE
+   hints delivered (`RUNBOOK.md` §3b steps 0-2) → `nodetool drain` → stop DSE → install CC5 → write
+   config with `internode_compatibility_mode: DSE_6` → start → wait for: process up, `UN` on every
+   other node, schema agreement everywhere, per-peer messaging versions as expected (`nodetool
+   compatstatus`), no `ERROR` in its log, canary green through this node as coordinator → mark node
+   done in the state file.
+6. **Post-upgrade**: verify all nodes CC5, canary report, `nodetool compatstatus` on every node
+   shows zero DSE peers; then rolling restart with `internode_compatibility_mode: NONE` (each node:
+   `RUNBOOK.md` §5 F2, with `nodetool disablebinary` and a 15 s wait before the drain); then
+   optional storage mode advancement (`UPGRADING` → `NONE`, `upgradesstables`) as separate commands.
+7. **Rollback node**: batches check (`RUNBOOK.md` §4 step 0) → `nodetool disablebinary`, wait 15 s →
+   pending hints delivered (`RUNBOOK.md` §4 steps 2-3) → drain → stop CC5 → Paxos rollback steps
+   (`RUNBOOK.md` §4 steps 5-6) → move aside artefacts DSE refuses (per WP9) → restore config → start
+   DSE 6.9 → wait `UN` + schema agreement + canary green. Also **rollback cluster** = rollback node
+   for every upgraded node, in reverse order.
 8. **Report**: one Markdown/JSON report per run: inventory, preflight results, timeline per node,
    canary statistics per phase, versions before/after, anything skipped, and the exact commands
    executed on each host.

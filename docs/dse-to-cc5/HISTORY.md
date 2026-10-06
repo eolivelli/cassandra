@@ -1003,3 +1003,18 @@ still off and restores the saved maps only when it is abandoned for good. Follow
 the collector round after Q43: the `nodesync` and `gc_grace_seconds` ALTERs on DSE's own tables and a DSE restart,
 the whole user-table procedure (base tables of views, counter and SAI-indexed tables included), whether DSE 6.8 sets
 the flag by default, and whether a NodeSync user validation can stand in for a repair.
+
+## 2026-10-06 — Runbook F2 and lab drains: client traffic off before `nodetool drain`
+
+A42 section 4 (flag drop on the DSE 6.9.26 lab): during `drop-compat.yml`, which drained each node with `nodetool
+drain` alone, a canary read coordinated by HCD 2.0 on node 3 got `Server is shutting down` (Overloaded, code 1001).
+HCD 2.0 refuses so, without running it, a request that reaches its client port while it closes, at `nodetool
+disablebinary` or at a drain alike: taking the traffic off first moves that refusal, it does not remove it. The
+runbook now has a "Stopping a node" rule at the top (`nodetool disablebinary`, wait 15 s, then drain and stop,
+whenever one node stops while the others serve clients; what the wait gives, not yet measured in a lab run; what a
+client sees and which drivers retry), and §5 F2 follows it, as §3b step 0 and §4 step 1 already did;
+`plan/upgrade-automation.md` has the same steps, while the older design notes (`plan/compat-mode-design.md`,
+`plan/implementation-plan.md` WP9) are left as written. The lab (commit `0644cca`) takes the traffic off in the
+`drain_stop` tasks of the `dse` and `cc5` roles and in `m1-prepare.yml` (`upgrade-node.yml` run on its own does it
+after the snapshot, the reverse of §3b, as its header says), and its canary, which has no retry policy, counts the
+refusal as `coordinator_unavailable` and logs it as a `coordinator_refused` event.
