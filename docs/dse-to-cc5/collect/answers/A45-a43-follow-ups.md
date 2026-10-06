@@ -311,3 +311,13 @@ The rule: the rack is the last `-`-separated segment of the AZ string. The data 
 **Confidence.** HIGH
 
 ---
+
+### Q45.12 — Read repair: extra replicas
+
+1. Yes, DSE sends the repair mutation to a replica it did not read from when a contacted replica is slow. The `maybeSendAdditionalWrites` method schedules a speculative write after a delay; when it fires, `doSpeculativeWrite` sends the repair to all live replicas that were not in the original read's `participants` set. The delay is `cfs.sampleWriteLatencyNanos` — the column family's sampled write latency. `bdp/dse-db/src/java/org/apache/cassandra/service/reads/repair/BlockingPartitionRepair.java:198-260`, `bdp/dse-db/src/java/org/apache/cassandra/service/reads/repair/BlockingReadRepair.java:83`.
+
+2. Only those that differ. `sendInitialRepairs` sends a repair mutation only to each participant for which `repairs[i]` is non-null, meaning a repair is needed (the participant's answer differed from the merged result). Participants whose answers matched the merge receive no repair. `bdp/dse-db/src/java/org/apache/cassandra/service/reads/repair/BlockingPartitionRepair.java:78-93`.
+
+**Confidence.** HIGH
+
+---
