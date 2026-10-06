@@ -158,3 +158,25 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 **Confidence.** HIGH
 
 ---
+
+### Q45.5 — `preferred_ip` or `internal_ip`
+
+1. Table:
+
+| | column of `system.peers` | field of DSE's `nodes/peers` file | file:line of the column or field list |
+|---|---|---|---|
+| `preferred_ip` | yes | yes | `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/virtual/LegacySystemKeyspaceToNodes.java:178,181`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/virtual/PeersSystemView.java:35`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/PeerInfo.java:32` |
+| `internal_ip` | no | no | (not found in the `bdp/` tree as a column or field name) |
+
+2. Table. (`NodeInfo.setInternalIP` from A14 does not exist in the source; the correct method is in `PeerInfo`.)
+
+| method | column or field it writes or reads | file:line |
+|---|---|---|
+| `PeerInfo.setPreferredIp` | `preferred_ip` field of `PeerInfo`, written to `nodes/peers` files | `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/PeerInfo.java:38-44` |
+| `PeerInfo.getPreferredIp` | `preferred_ip` field of `PeerInfo`, read from `nodes/peers` files | `bdp/dse-db/src/java/com/datastax/bdp/db/nodes/PeerInfo.java:32-36` |
+
+3. A04 Q04.11 was right: DSE 6.9's `system.peers` (via `LegacySystemKeyspaceToNodes`) and `nodes/peers` files (via `PeersSystemView`) have a `preferred_ip` column. A43 Q43.06.5.4 was wrong: it said neither `preferred_ip` nor `internal_ip` is stored in `system.peers`, and that the column is `internal_ip`; neither claim is supported by the source.
+
+**Confidence.** HIGH
+
+---
