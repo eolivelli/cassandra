@@ -1,4 +1,4 @@
-dse-node-1.lab (DSE_6): ready
-dse-node-2.lab (DSE_6): ready
-dse-node-3.lab (DSE_6): ready
+dse-node-1.lab (NONE): ready
+dse-node-2.lab (NONE): ready
+dse-node-3.lab (NONE): ready
 (the canary gate runs only once every node passed: captures/<tag>/canary-dc-preflight.txt)

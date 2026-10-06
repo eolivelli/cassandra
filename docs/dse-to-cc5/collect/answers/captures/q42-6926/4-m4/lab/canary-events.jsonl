@@ -15,3 +15,15 @@
 {"time": "2026-10-06T09:33:36Z", "kind": "coordinator_down", "coordinator": "dse-node-1.lab"}
 {"time": "2026-10-06T09:35:37Z", "kind": "coordinator_up", "coordinator": "dse-node-1.lab"}
 {"time": "2026-10-06T09:45:43Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-06T09:46:54Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-06T09:47:45Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-06T09:49:47Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-06T09:59:03Z", "kind": "coordinator_down", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-06T09:59:25Z", "kind": "hcd_schema_changed", "coordinator": "dse-node-2.lab", "schema": "b27be151-5de4-3841-9b6c-dbbf1112bc57", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-06T09:59:34Z", "kind": "coordinator_up", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-06T10:00:55Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-06T10:01:26Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-06T10:02:03Z", "kind": "read_failure", "coordinator": "dse-node-3.lab", "product": "hcd", "key": 270, "error": "<Error from server: code=1001 [Coordinator node overloaded] message=\"Server is shutting down\">"}
+{"time": "2026-10-06T10:02:03Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-06T10:02:34Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-06T10:42:23Z", "kind": "stop", "state": "stopped"}

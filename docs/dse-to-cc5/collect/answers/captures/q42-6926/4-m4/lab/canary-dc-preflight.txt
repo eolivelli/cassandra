@@ -1,10 +1,10 @@
-canary run 36a8d213, state running, started 2026-10-05T16:07:14Z, last status 2026-10-06T09:58:54Z (4 s ago), counted since mark last-gate (2026-10-06T09:50:26Z)
+canary run 36a8d213, state running, started 2026-10-05T16:07:14Z, last status 2026-10-06T10:32:15Z (1 s ago), counted since mark last-gate (2026-10-06T10:30:55Z)
 consistency QUORUM, table lab.canary, keys 500
-totals: writes=8607, reads=8607, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+totals: writes=1386, reads=1386, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
 per coordinator (same window):
-  dse-node-1.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 009eaed4-3d57-31b2-b698-4d0bd1fb5606  writes=2869, reads=2869, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
-  dse-node-2.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 009eaed4-3d57-31b2-b698-4d0bd1fb5606  writes=2869, reads=2868, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
-  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 009eaed4-3d57-31b2-b698-4d0bd1fb5606  writes=2869, reads=2870, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-1.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema b27be151-5de4-3841-9b6c-dbbf1112bc57  writes=462, reads=462, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema b27be151-5de4-3841-9b6c-dbbf1112bc57  writes=462, reads=462, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema b27be151-5de4-3841-9b6c-dbbf1112bc57  writes=462, reads=462, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
 writer -> reader pairs (whole run):
   dse:dse-node-1.lab->dse:dse-node-1.lab               writes=166327, reads=166328, write_failures=2, read_failures=1
   dse:dse-node-1.lab->dse:dse-node-2.lab               writes=166331, reads=166332
@@ -19,20 +19,21 @@ writer -> reader pairs (whole run):
   dse:dse-node-3.lab->dse:dse-node-2.lab               writes=85810, reads=85810
   dse:dse-node-3.lab->dse:dse-node-3.lab               writes=85811, reads=85811
   hcd:dse-node-1.lab->dse:dse-node-2.lab               writes=1229, reads=1228
-  hcd:dse-node-1.lab->hcd:dse-node-1.lab               writes=3062, reads=3062
-  hcd:dse-node-1.lab->hcd:dse-node-2.lab               writes=1025, reads=1025
-  hcd:dse-node-1.lab->hcd:dse-node-3.lab               writes=3063, reads=3064
-  hcd:dse-node-2.lab->hcd:dse-node-1.lab               writes=1025, reads=1025
-  hcd:dse-node-2.lab->hcd:dse-node-2.lab               writes=1025, reads=1025
-  hcd:dse-node-2.lab->hcd:dse-node-3.lab               writes=1025, reads=1025
+  hcd:dse-node-1.lab->hcd:dse-node-1.lab               writes=6931, reads=6931
+  hcd:dse-node-1.lab->hcd:dse-node-2.lab               writes=4772, reads=4772
+  hcd:dse-node-1.lab->hcd:dse-node-3.lab               writes=6813, reads=6813, read_failures=1
+  hcd:dse-node-2.lab->hcd:dse-node-1.lab               writes=4774, reads=4774
+  hcd:dse-node-2.lab->hcd:dse-node-2.lab               writes=4896, reads=4896
+  hcd:dse-node-2.lab->hcd:dse-node-3.lab               writes=4778, reads=4778
   hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=9909, reads=9909
   hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=11647, reads=11647
-  hcd:dse-node-3.lab->hcd:dse-node-1.lab               writes=3062, reads=3062
-  hcd:dse-node-3.lab->hcd:dse-node-2.lab               writes=1025, reads=1025
-  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=13480, reads=13480
+  hcd:dse-node-3.lab->hcd:dse-node-1.lab               writes=6813, reads=6813
+  hcd:dse-node-3.lab->hcd:dse-node-2.lab               writes=4779, reads=4779
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=17355, reads=17355
 DSE schema baseline 6990ea2b-b2ec-3a26-8823-24b141bbfe7a; changed: None
-HCD 2.0 schema versions seen: ['009eaed4-3d57-31b2-b698-4d0bd1fb5606']
-events logged 20 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+HCD 2.0 schema versions seen: ['009eaed4-3d57-31b2-b698-4d0bd1fb5606', 'b27be151-5de4-3841-9b6c-dbbf1112bc57']
+events logged 28 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+NOTE: the HCD 2.0 schema version changed during the run: ['009eaed4-3d57-31b2-b698-4d0bd1fb5606', 'b27be151-5de4-3841-9b6c-dbbf1112bc57']
 RESULT: GREEN
-marked dc-preflight at 2026-10-06T09:58:54Z (run 36a8d213, writes 1169469, reads 1169470)
-marked last-gate at 2026-10-06T09:58:54Z (run 36a8d213, writes 1169469, reads 1169470)
+marked dc-preflight at 2026-10-06T10:32:15Z (run 36a8d213, writes 1203588, reads 1203588)
+marked last-gate at 2026-10-06T10:32:15Z (run 36a8d213, writes 1203588, reads 1203588)

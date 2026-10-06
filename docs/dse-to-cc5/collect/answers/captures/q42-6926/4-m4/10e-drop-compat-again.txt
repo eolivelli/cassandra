@@ -1,0 +1,358 @@
+
+PLAY [Fix the capture directory] ***********************************************
+
+TASK [Fix the capture tag] *****************************************************
+ok: [localhost]
+
+TASK [Fix the capture directory as a fact (read by every play through hostvars['localhost'])] ***
+ok: [localhost]
+
+TASK [Create the capture directory] ********************************************
+ok: [localhost]
+
+PLAY [Refusals (nothing is changed before every node passes)] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Refuse a run limited to part of the cluster (allowed with lab_drop_compat_check_only=true)] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the state of the DSE service] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the ring] ***********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Read the schema versions] ************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Read the compatibility status] *******************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Read the record of DSE peers the NONE start checks] **********************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [List the DSE hints files left] *******************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [Read the running compatibility mode] *************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Collect the reasons to refuse] *******************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Save the refusal report] *************************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Refuse on any reason found on this node] *********************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Canary gate (since lab_canary_since or the run start; starts the chain of marks)] ***
+included: canary for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [canary : Canary gate since last-gate] ************************************
+ok: [dse-node-1.lab -> tools-node-1.lab(192.168.57.101)]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Refuse unless the canary is running and green] ***************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Record that this node passed the refusals] *******************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Start the chain of canary marks] *****************************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab: ready for the flag drop (already on NONE)"
+}
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab: ready for the flag drop (already on NONE)"
+}
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab: ready for the flag drop (already on NONE)"
+}
+
+TASK [Stop here (lab_drop_compat_check_only)] **********************************
+skipping: [dse-node-1.lab]
+
+PLAY [Rolling restart with internode_compatibility_mode NONE] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [Stop unless the refusals passed on this node in this run] ****************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-1.lab]
+
+TASK [Skip a node already running NONE] ****************************************
+
+PLAY [Rolling restart with internode_compatibility_mode NONE] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [Stop unless the refusals passed on this node in this run] ****************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-2.lab]
+
+TASK [Skip a node already running NONE] ****************************************
+
+PLAY [Rolling restart with internode_compatibility_mode NONE] ******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Stop unless the refusals passed on this node in this run] ****************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-3.lab]
+
+TASK [Skip a node already running NONE] ****************************************
+
+PLAY [Every node runs without the compatibility mode] **************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-1.lab]
+
+TASK [Read the compatibility status] *******************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [Assert NONE] *************************************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Full repair, node by node] ***********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-1.lab]
+
+TASK [Run nodetool repair -full -pr] *******************************************
+changed: [dse-node-1.lab]
+
+TASK [Save the repair output (captures/<tag>/repair-<node>.txt)] ***************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab: 12 repair command(s) (one per keyspace) completed in 0:00:04.048653; [2026-10-06 10:32:28,379] Repair completed successfully"
+}
+
+PLAY [Full repair, node by node] ***********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-2.lab]
+
+TASK [Run nodetool repair -full -pr] *******************************************
+changed: [dse-node-2.lab]
+
+TASK [Save the repair output (captures/<tag>/repair-<node>.txt)] ***************
+changed: [dse-node-2.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab: 12 repair command(s) (one per keyspace) completed in 0:00:04.619826; [2026-10-06 10:32:35,116] Repair completed successfully"
+}
+
+PLAY [Full repair, node by node] ***********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [End here in check-only mode] *********************************************
+skipping: [dse-node-3.lab]
+
+TASK [Run nodetool repair -full -pr] *******************************************
+changed: [dse-node-3.lab]
+
+TASK [Save the repair output (captures/<tag>/repair-<node>.txt)] ***************
+changed: [dse-node-3.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab: 12 repair command(s) (one per keyspace) completed in 0:00:03.956370; [2026-10-06 10:32:41,299] Repair completed successfully"
+}
+
+PLAY [Rebuild system_auth.resource_role_permissons_index from system_auth.role_permissions] ***
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [End here in check-only mode] *********************************************
+skipping: [tools-node-1.lab]
+
+TASK [Fix the capture tag as a fact (an include variable may not refer to itself)] ***
+ok: [tools-node-1.lab]
+
+TASK [Rebuild the index] *******************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/mixed-check.yml for tools-node-1.lab
+
+TASK [Install the canary configuration (coordinators, credentials)] ************
+included: canary for tools-node-1.lab
+
+TASK [canary : Create the canary directories] **********************************
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary)
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary/run)
+
+TASK [canary : Install the canary client] **************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Write the canary configuration (it holds the CQL credentials)] ***
+ok: [tools-node-1.lab]
+
+TASK [canary : Install the canary service] *************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Reload systemd] *************************************************
+skipping: [tools-node-1.lab]
+
+TASK [Copy the check scripts] **************************************************
+ok: [tools-node-1.lab] => (item=labcql.py)
+changed: [tools-node-1.lab] => (item=rebuild_permissions_index.py)
+
+TASK [Mark the canary before the checks] ***************************************
+changed: [tools-node-1.lab]
+
+TASK [Run rebuild_permissions_index.py] ****************************************
+changed: [tools-node-1.lab]
+
+TASK [Report the canary over the checks] ***************************************
+ok: [tools-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [Save the output on the controller] ***************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "RESULT: 3 passed, 0 failure(s), 0 known issue(s)"
+    ]
+}
+
+TASK [Assert every check passed] ***********************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Final canary gate, over the repair and the rebuild] **********************
+included: canary for tools-node-1.lab
+
+TASK [canary : Canary gate since dc-preflight] *********************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Save the gate report] *******************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Assert the canary stayed green] ******************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=32   changed=4    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=26   changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=26   changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+localhost                  : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+tools-node-1.lab           : ok=20   changed=5    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+

@@ -33,30 +33,31 @@
    "ip": "192.168.57.11",
    "product": "hcd",
    "release": "5.0.7.0-SNAPSHOT",
-   "schema": "009eaed4-3d57-31b2-b698-4d0bd1fb5606",
+   "schema": "b27be151-5de4-3841-9b6c-dbbf1112bc57",
    "up": true
   },
   "dse-node-2.lab": {
    "ip": "192.168.57.12",
-   "product": "dse",
-   "release": "4.0.0.6926",
-   "schema": "6990ea2b-b2ec-3a26-8823-24b141bbfe7a",
-   "up": false
+   "product": "hcd",
+   "release": "5.0.7.0-SNAPSHOT",
+   "schema": "b27be151-5de4-3841-9b6c-dbbf1112bc57",
+   "up": true
   },
   "dse-node-3.lab": {
    "ip": "192.168.57.13",
    "product": "hcd",
    "release": "5.0.7.0-SNAPSHOT",
-   "schema": "009eaed4-3d57-31b2-b698-4d0bd1fb5606",
+   "schema": "b27be151-5de4-3841-9b6c-dbbf1112bc57",
    "up": true
   }
  },
  "dse_schema_baseline": "6990ea2b-b2ec-3a26-8823-24b141bbfe7a",
  "dse_schema_changed": null,
  "events_dropped": 0,
- "events_logged": 17,
+ "events_logged": 29,
  "hcd_schemas_seen": [
-  "009eaed4-3d57-31b2-b698-4d0bd1fb5606"
+  "009eaed4-3d57-31b2-b698-4d0bd1fb5606",
+  "b27be151-5de4-3841-9b6c-dbbf1112bc57"
  ],
  "pairs": {
   "dse:dse-node-1.lab->dse:dse-node-1.lab": {
@@ -102,9 +103,9 @@
   "dse:dse-node-2.lab->dse:dse-node-2.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 167977,
+   "reads": 168068,
    "write_failures": 0,
-   "writes": 167976,
+   "writes": 168067,
    "wrong_reads": 0
   },
   "dse:dse-node-2.lab->dse:dse-node-3.lab": {
@@ -118,17 +119,17 @@
   "dse:dse-node-2.lab->hcd:dse-node-1.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 1138,
+   "reads": 1229,
    "write_failures": 0,
-   "writes": 1138,
+   "writes": 1229,
    "wrong_reads": 0
   },
   "dse:dse-node-2.lab->hcd:dse-node-3.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 11555,
+   "reads": 11646,
    "write_failures": 0,
-   "writes": 11555,
+   "writes": 11646,
    "wrong_reads": 0
   },
   "dse:dse-node-3.lab->dse:dse-node-1.lab": {
@@ -158,25 +159,57 @@
   "hcd:dse-node-1.lab->dse:dse-node-2.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 1137,
+   "reads": 1228,
    "write_failures": 0,
-   "writes": 1138,
+   "writes": 1229,
    "wrong_reads": 0
   },
   "hcd:dse-node-1.lab->hcd:dse-node-1.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 1396,
+   "reads": 8082,
    "write_failures": 0,
-   "writes": 1396,
+   "writes": 8082,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-1.lab->hcd:dse-node-2.lab": {
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 5924,
+   "write_failures": 0,
+   "writes": 5924,
    "wrong_reads": 0
   },
   "hcd:dse-node-1.lab->hcd:dse-node-3.lab": {
    "coordinator_unavailable": 0,
-   "read_failures": 0,
-   "reads": 1397,
+   "read_failures": 1,
+   "reads": 7965,
    "write_failures": 0,
-   "writes": 1396,
+   "writes": 7965,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-2.lab->hcd:dse-node-1.lab": {
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 5926,
+   "write_failures": 0,
+   "writes": 5926,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-2.lab->hcd:dse-node-2.lab": {
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 6048,
+   "write_failures": 0,
+   "writes": 6048,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-2.lab->hcd:dse-node-3.lab": {
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 5930,
+   "write_failures": 0,
+   "writes": 5930,
    "wrong_reads": 0
   },
   "hcd:dse-node-3.lab->dse:dse-node-1.lab": {
@@ -190,66 +223,74 @@
   "hcd:dse-node-3.lab->dse:dse-node-2.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 11556,
+   "reads": 11647,
    "write_failures": 0,
-   "writes": 11556,
+   "writes": 11647,
    "wrong_reads": 0
   },
   "hcd:dse-node-3.lab->hcd:dse-node-1.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 1396,
+   "reads": 7965,
    "write_failures": 0,
-   "writes": 1396,
+   "writes": 7965,
+   "wrong_reads": 0
+  },
+  "hcd:dse-node-3.lab->hcd:dse-node-2.lab": {
+   "coordinator_unavailable": 0,
+   "read_failures": 0,
+   "reads": 5930,
+   "write_failures": 0,
+   "writes": 5930,
    "wrong_reads": 0
   },
   "hcd:dse-node-3.lab->hcd:dse-node-3.lab": {
    "coordinator_unavailable": 0,
    "read_failures": 0,
-   "reads": 11814,
+   "reads": 18507,
    "write_failures": 0,
-   "writes": 11814,
+   "writes": 18507,
    "wrong_reads": 0
   }
  },
  "per_coordinator": {
   "dse-node-1.lab": {
-   "coordinator_unavailable": 1,
+   "coordinator_unavailable": 2,
    "read_failures": 1,
-   "reads": 432306,
+   "reads": 451578,
    "write_failures": 2,
-   "writes": 432308,
+   "writes": 451578,
    "wrong_reads": 0
   },
   "dse-node-2.lab": {
-   "coordinator_unavailable": 1,
+   "coordinator_unavailable": 3,
    "read_failures": 0,
-   "reads": 432812,
+   "reads": 450987,
    "write_failures": 0,
-   "writes": 432809,
+   "writes": 450986,
    "wrong_reads": 0
   },
   "dse-node-3.lab": {
-   "coordinator_unavailable": 4,
-   "read_failures": 0,
-   "reads": 292107,
+   "coordinator_unavailable": 5,
+   "read_failures": 1,
+   "reads": 311389,
    "write_failures": 0,
-   "writes": 292107,
+   "writes": 311390,
    "wrong_reads": 0
   }
  },
  "pid": 9952,
  "run_id": "36a8d213",
  "started": "2026-10-05T16:07:14Z",
- "state": "running",
+ "state": "stopped",
  "totals": {
-  "coordinator_unavailable": 6,
-  "read_failures": 1,
-  "reads": 1157225,
+  "coordinator_unavailable": 10,
+  "read_failures": 2,
+  "reads": 1213954,
   "write_failures": 2,
-  "writes": 1157224,
+  "writes": 1213954,
   "wrong_reads": 0
  },
- "updated": "2026-10-06T09:46:44Z",
- "updated_epoch": 1791280004.7047362
+ "updated": "2026-10-06T10:42:23Z",
+ "updated_epoch": 1791283343.7154686
 }
