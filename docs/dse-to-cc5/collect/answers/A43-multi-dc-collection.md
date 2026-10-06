@@ -230,3 +230,95 @@ No other setting in the `bdp/` tree changes whether messaging (internode gossip/
 
 ---
 
+
+### Q43.01 — Write forwarding between DSE's dialect and the pre-4.0 dialect
+
+**Answer.**
+
+#### 1. How does a DSE coordinator choose the forwarder in a remote DC?
+
+`Verb.newForwardingDispatcher` calls `MessageTargets.createWithFowardingForRemoteDCs`
+(`bdp/dse-db/src/java/org/apache/cassandra/net/MessageTargets.java:87-134`).
+For each remote DC, the method iterates through the live endpoint list in the order passed (the `targets.live()` list from `WriteEndpoints`). The **first** endpoint encountered for each remote DC becomes the forwarder (the `target` of `WithForwards`); the remaining endpoints in that DC are added to the `forwards` list of that target.
+
+There is **no** preference by `dse_version`, messaging version, or schema version. There is **no** dynamic snitch involvement. The choice is determined entirely by the order of the live endpoint list, which reflects token ring position.
+
+#### 2. Can an upgraded node be the forwarder?
+
+Yes. An upgraded node can be the first live endpoint for a remote DC in the list, making it the forwarder. There is no exclusion by `dse_version` or messaging version in `createWithFowardingForRemoteDCs`.
+
+#### 3. Does DSE ever send to each remote replica itself instead of forwarding?
+
+No. `createWithFowardingForRemoteDCs` always designates one endpoint per remote DC as forwarder (unless forwarding is disabled for the consistency level via the `dse.write.forwarding.disabled.consistency.levels` system property, `StorageProxy.java:111-133`). If forwarding is disabled for the CL, `newDispatcher` is used instead, which sends to each replica directly (`StorageProxy.java:968`).
+
+#### 4–5. DSE forwarder receiving a DSE-dialect message, sending to upgraded/DSE targets
+
+When a DSE coordinator sends to a forwarder in a remote DC, the message is serialized in the DSE dialect (because both sides speak DSE 6.x messaging). The message carries the `REQUEST_FORWARDS_FLAG` (bit `0x10`) in the flags field for forwards, or `REQUEST_FORWARDED_FLAG` (bit `0x20`) for a forwarded copy.
+
+The forwarder receives the message, which `MessageDeliveryTask` expands into `ForwardRequest` objects. For each forward target:
+
+| Target kind | Verb | Forwarding info sent | Message id | Messaging version | Who the target answers | file:line |
+|---|---|---|---|---|---|---|
+| Upgraded (OSS dialect, version 11) | Same verb (e.g. `WRITES.MUTATION`) serialized as `OSSVerb.MUTATION` | `FWD_FRM` param: the coordinator's IP address bytes (raw, no length byte, no port) | The `Forward.id` allocated by the coordinator for this target | 11 (OSS) | The **coordinator** (the `replyTo` address, not the forwarder) | `ForwardRequest.java:59-62`, `OSSMessageSerializer.java:241-244` |
+| DSE target | Same verb, DSE-dialect serialization | `REQUEST_FORWARDED_FLAG` set in the flags field | The `Forward.id` from the coordinator | DSE (12 or 11 DSE) | The **coordinator** (the `replyTo` stored in the ForwardRequest) | `MessageSerializer.java:136-140`, `ForwardRequest.java:59-62` |
+
+The `REQUEST_FORWARDS_FLAG` (for a message that has forwards) and `REQUEST_FORWARDED_FLAG` (for a message that is itself a forward) are mutually exclusive in the flags byte (`MessageSerializer.java:137-140`).
+
+#### 6–7. DSE forwarder receiving an OSS-dialect message from an upgraded coordinator
+
+When the upgraded coordinator sends a mutation to the DSE forwarder, it uses the OSS (pre-4.0) dialect. The forwarder receives it via `OSSMessageSerializer.deserialize`. If the message has a `FWD_TO` parameter, the forwarder parses it into `Request.Forward` objects. If it has `FWD_FRM`, it builds a `ForwardRequest` with `replyTo` set to the coordinator's address.
+
+| Target kind | Verb | Forwarding info sent | Message id | Messaging version | Who the target answers | file:line |
+|---|---|---|---|---|---|---|
+| DSE target (receives from OSS-dialect coordinator) | `OSSVerb.MUTATION` → `Verbs.WRITES.MUTATION`; DSE receives and serializes to DSE target in DSE dialect | `REQUEST_FORWARDED_FLAG` in DSE-dialect header; `replyTo` = original coordinator's IP (from `FWD_FRM`) | The `Forward.id` from the `FWD_TO` entry | DSE dialect | The **upgraded coordinator** (the `replyTo`) | `OSSMessageSerializer.java:440-454`, `ForwardRequest.java:59-62` |
+| Upgraded target (receives from OSS-dialect coordinator via DSE forwarder) | `OSSVerb.MUTATION`; DSE serializes to upgraded target in OSS dialect | `FWD_FRM` param: coordinator's IP raw bytes | The `Forward.id` from the `FWD_TO` entry | 11 (OSS) | The **upgraded coordinator** (from `FWD_FRM`) | `OSSMessageSerializer.java:241-244`, `ForwardRequest.java:59-62` |
+
+There is **no conversion** between `FWD_TO`/`FWD_FRM` and DSE flags at the DSE forwarder — the `OSSMessageSerializer` on the deserialization side produces the same `Request` / `ForwardRequest` internal types as the DSE serializer would, and the `MessageSerializer` or `OSSMessageSerializer` on the serialization side produces the appropriate dialect for the target.
+
+#### 8. FWD_TO and FWD_FRM layouts (confirmation)
+
+**`FWD_TO`** (in the OSS message parameters, value is a ByteBuffer):
+| Field | Size | Value |
+|---|---|---|
+| count | 4 bytes (int) | number of forward entries |
+| per-entry: address | 1 byte (length) + N bytes | IPv4: 4 bytes; IPv6: 16 bytes |
+| per-entry: message id | 4 bytes (int) | the message id for the target's response |
+
+(`bdp/dse-db/src/java/org/apache/cassandra/net/OSSMessageSerializer.java:226-234`)
+
+**`FWD_FRM`** (in the OSS message parameters, value is a ByteBuffer):
+| Field | Size | Value |
+|---|---|---|
+| address bytes | N bytes | raw `InetAddress.getAddress()` result; IPv4: 4 bytes; IPv6: 16 bytes — no length prefix, no port |
+
+(`bdp/dse-db/src/java/org/apache/cassandra/net/OSSMessageSerializer.java:243`)
+
+#### 9. How each parameter is framed in the pre-4.0 message header
+
+In the OSS message format (`OSSMessageSerializer.serialize`, lines 144–150), parameters are serialized as:
+| Field | Type |
+|---|---|
+| name | UTF-8 string (2-byte length prefix + bytes, i.e. Java `writeUTF`) |
+| value length | 4-byte int |
+| value bytes | N bytes |
+
+#### 10. IPv6 address bytes in FWD_TO and FWD_FRM
+
+Both use `InetAddress.getAddress()`, which returns the raw 16-byte network-order representation for IPv6. No port, no length prefix in `FWD_FRM`; in `FWD_TO` entries the address is serialized by `CompactEndpointSerializationHelper.serialize` which writes a 1-byte length (`0x10` = 16) followed by the 16 bytes.
+(`bdp/dse-db/src/java/org/apache/cassandra/net/CompactEndpointSerializationHelper.java:30-35`, `OSSMessageSerializer.java:230`, `OSSMessageSerializer.java:243`)
+
+#### 11. Order of the FWD_TO entries
+
+`FWD_TO` entries are written in the order they appear in `request.forwards()` (`OSSMessageSerializer.java:228-232`), which preserves the order from `Request.Forward.from(forwards)` (`Request.java:325-331`), which is the same order as `WithForwards.forwards` in `MessageTargets` — i.e. the order the endpoints appeared in the remote-DC endpoint list after the first one (the forwarder itself).
+
+#### 12. Which message id each target answers with
+
+Each target answers with the message id from its `ForwardRequest.id`, which is the `Forward.id` assigned by the coordinator at forward-list creation time (`Request.Forward` constructor at `Request.java:322`: `MessagingService.newMessageId()`). The target sends the response to `replyTo` (the coordinator) using that id, allowing the coordinator to match the response to its write callback.
+(`ForwardRequest.java:59-62`)
+
+**DSE 6.8.65:** Checked. The same `MessageTargets`, `OSSMessageSerializer`, `ForwardRequest` structure exists. No structural difference found.
+
+**Confidence.** HIGH
+
+---
+
