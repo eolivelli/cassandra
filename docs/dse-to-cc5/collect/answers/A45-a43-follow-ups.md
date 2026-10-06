@@ -96,3 +96,33 @@ The `PullRequestScheduler` class exists in 6.8.65. The limit and the three trigg
 **Confidence.** HIGH
 
 ---
+
+### Q45.2 — The TLS port towards an upgraded node
+
+1. Table of port DSE uses for TLS, one row per case:
+
+| case | port DSE connects to | file:line |
+|---|---|---|
+| (a) TLS, no version stored yet for the peer | `storage_port` (default version is `DSE_697`, which is `>= DSE_697`, so `storage_port` is chosen) | `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1220-1225` |
+| (b) TLS, stored version 11 | `ssl_storage_port` (version 11 is `< DSE_697`) | `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1225` |
+| (c) TLS, stored version a DSE 6.8 one | `ssl_storage_port` (any DSE 6.8 messaging version is `< DSE_697`) | `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1225` |
+| (d) TLS, stored version DSE 6.9.7 or later | `storage_port` (version `>= DSE_697`) | `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1225` |
+| (e) no TLS | `storage_port` | `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:1218` |
+
+2. `enable_legacy_ssl_storage_port` does not change any row of the port selection table. It only controls whether DSE opens an additional listening socket on `ssl_storage_port` for inbound connections; it is not read by `portFor`. yes/no: **no**. `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:564-595` (the inbound `listen` method checks this flag; `portFor` does not).
+
+3. Places that write the stored version:
+
+| file:line | method | when |
+|---|---|---|
+| `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:304` | `handleFirstMessage` | at the completion of the inbound handshake |
+| `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:544` | completion of the outbound connect future | at the completion of the outbound handshake |
+| `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2933-2944` | `updateNetVersion` (called from `onChange` for `NET_VERSION` gossip state) | when a peer gossips its `NET_VERSION` state |
+
+Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSION` writes the version (A02), and the handshake also writes it (A43). Both sources populate the same map.
+
+4. If nothing listens on the peer's `ssl_storage_port`: no, DSE does not try `storage_port` as a fallback. The connection attempt to `ssl_storage_port` fails and DSE retries after a backoff on the same port. `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:500-510`.
+
+**Confidence.** HIGH
+
+---
