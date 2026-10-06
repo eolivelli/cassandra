@@ -126,3 +126,15 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 **Confidence.** HIGH
 
 ---
+
+### Q45.3 — TLS: DSE's inbound side
+
+1. With `internode_encryption: dc`, DSE's inbound encryption check evaluates **DSE's own** broadcast address. The check at line 86 calls `isEncryptionRequired(localBroadcastAddress)` where `localBroadcastAddress = FBUtilities.getBroadcastAddress()`. `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:85-86`.
+
+2. With `internode_encryption: all` and `optional: false`: yes, DSE accepts on `storage_port` a TLS connection whose first handshake message asks for messaging version 11. The `storage_port` listener has a required `SslHandler` (not `OptionalSslHandler`) in its pipeline; the TLS handshake completes at the SSL layer before the messaging handler sees the version 11 first message. With the channel encrypted, `isChannelEncrypted(ctx)` returns true and the check at line 86 does not reject the connection. `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:242-250`, `InboundHandshakeHandler.java:86`.
+
+3. Same setting, a plain connection on `storage_port`: refused. The required `SslHandler` at the head of the pipeline rejects the plain connection at the TLS layer; the connection is closed. If the plain bytes reach `InboundHandshakeHandler` despite `isChannelEncrypted` being false, DSE logs `"peer {} attempted to establish an unencrypted connection (broadcast address {})"` at WARN and closes the channel. `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:242-250`, `InboundHandshakeHandler.java:86-92`.
+
+**Confidence.** HIGH
+
+---
