@@ -634,20 +634,20 @@ the owner says the rest is done; nothing in stages 0–12 depends on it.
 Owner requirement 2026-10-05. Almost every production DSE cluster has several data centers, and the target clusters
 have tens to hundreds of nodes. The first version (decision 3q) covers one data center with three racks, one node
 each, and is not for production; this stage lifts the data-center limit and validates the procedure at scale. The
-owner wants it worked on with the collector in parallel: the collection starts now (Q43 is drafted now and sent
-after Q42 is wrapped up, owner decision 2026-10-05; it needs no lab), while stages 11 and 12 finish;
+owner wants it worked on with the collector in parallel: the collection starts now (Q43, READY 2026-10-06 and sent
+now that Q42 is wrapped up, owner decision 2026-10-05; it needs no lab), while stages 11 and 12 finish;
 the code, tools, runbook and lab work follow stage 12. DSE 6.9 is the target (decision 3k): several data centers on
 DSE 6.8 are out of scope as a gate; our 6.8.65 lab hosts a second data center only where it can, for development runs.
 
 Content:
-* **Collection (starts now, a Q/A round like Q30): Q43** (`collect/round2/Q43-multi-dc-collection.md`, draft), source
-  questions on DSE 6.9 (6.8 where it differs): forwarding between DSE's dialect and the pre-4.0 dialect; batchlog
-  endpoints and the choice of the counter leader; `internode_compression: dc`; internode TLS per data center; seeds
-  and the shadow round across data centers; the Ec2 naming scheme and `prefer_local` reconnection; `LOCAL_SERIAL` in
-  DSE's Paxos; DSE 6.9's schema pull scheduling; the dynamic snitch's severity and DSE's `system.peers` rows; hints
-  held for upgraded nodes; `EACH_QUORUM` and materialized-view pairing; read repair across data centers. Its lab
-  part (the two-DC lab below) comes after stage 12. Replica placement with several racks is asked in Q42 (stages 11
-  and 12).
+* **Collection (starts now, a Q/A round like Q30): Q43** (`collect/round2/Q43-multi-dc-collection.md`, READY
+  2026-10-06, with a section Q43.00 for the A42 host log), source questions on DSE 6.9 (6.8 where it differs):
+  forwarding between DSE's dialect and the pre-4.0 dialect; batchlog endpoints and the choice of the counter leader;
+  `internode_compression: dc`; internode TLS per data center; seeds and the shadow round across data centers; the Ec2
+  naming scheme and `prefer_local` reconnection; `LOCAL_SERIAL` in DSE's Paxos; DSE 6.9's schema pull scheduling; the
+  dynamic snitch's severity and DSE's `system.peers` rows; hints held for upgraded nodes; `EACH_QUORUM` and
+  materialized-view pairing; read repair across data centers. Its lab part (the two-DC lab below) comes after
+  stage 12. Replica placement with several racks is asked in Q42 (stages 11 and 12).
 * **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
   wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
   (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already
@@ -934,7 +934,8 @@ not.
    (Q41, Q42), on 6.9.26. The first version is for the owner's team to review and never goes to production, so the
    preflight tool has no gate on several data centers; runbook §0 says so. Stage 14 lifts the data-center limit and
    validates the procedure at scale (tens to hundreds of nodes); its collection with the collector starts now, in
-   parallel (Q43; sent after Q42 is wrapped up, owner decision 2026-10-05), its code and lab come after stage 12.
+   parallel (Q43; READY 2026-10-06 and sent now that Q42 is wrapped up, owner decision 2026-10-05), its code and lab
+   come after stage 12.
 3r. (2026-10-05) **`AGENTS.md` stays** (owner), replacing the 2026-09-25 decision to delete it in the final commit;
    its third line now says that it holds the collector's standing rules for the project.
 3s. (2026-10-05) **Racks** (owner): both labs already run three racks, one node each (the collector's 6.9.26 lab:

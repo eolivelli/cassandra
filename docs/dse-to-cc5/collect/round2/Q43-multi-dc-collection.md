@@ -1,10 +1,50 @@
 # Q43 — Several data centers: source questions (stage 14 collection)
 
-**Status: DRAFT (2026-10-05), not READY: do not start it yet.** Owner decision 2026-10-05: Q42 is wrapped up first;
-Q43 is sent after it, once our review marks it READY. This is the collection part of stage 14 of `plan/stages.md`
-(several data centers and large clusters, owner requirement 2026-10-05). It has **source questions only: no lab and
-no DDL**. The two-DC lab comes later, in its own questionnaire, after stage 12. Replica placement with several racks
-is in Q42, not here.
+**Status: READY (2026-10-06).** Q42 is wrapped up (review in `collect/REVIEW-ROUND3.md`, section A42). This is the
+collection part of stage 14 of `plan/stages.md` (several data centers and large clusters, owner requirement
+2026-10-05). It has **source questions only: no lab work and no DDL**, apart from the read-only block of Q43.00.
+The two-DC lab comes later, in its own questionnaire. Keep the lab cluster as Q42 left it (three nodes on HCD 2.0 in
+`NONE`); do not start, stop or rebuild anything for this round.
+
+**Host memory.** From now on every lab session follows the host memory rule of `AGENTS.md` (section "The lab host"),
+added after A42, where the host ran out of memory (the kernel's OOM killer at 06:47:03 UTC killed a 5.8 GB process,
+swap full), which froze two lab nodes for about 40 s and caused two of the canary failures. Q43 has no lab work, so
+the rule does not apply to it: Q43.00 needs no `free -m`. It applies from your next lab round.
+
+### Q43.00 — The host kernel log, read only (A42 follow-up)
+This saves the host's kernel log of 2026-10-05 16:05–16:15 UTC: the window of A42's first accepted write failure
+(16:11:07 UTC, about 80 minutes before your manual DSE stop) and of the SSH/sudo timeout of the first upgrade of node
+3 (about 16:09). Run it on the host. First go to your clone of this repository (the directory that holds `AGENTS.md`
+and `docs/`; not the lab directory) and check it; if it prints `STOP`, stop and report:
+```
+test -f AGENTS.md -a -d docs/dse-to-cc5/lab && echo OK || echo "STOP: wrong directory"
+```
+Then run these two lines, then the block below as it is:
+```
+J=journalctl
+F=docs/dse-to-cc5/collect/answers/captures/q43/host-kernel-20261005-1605.txt
+```
+```
+mkdir -p docs/dse-to-cc5/collect/answers/captures/q43
+$J _TRANSPORT=kernel --utc --since "2026-10-05 16:05 UTC" --until "2026-10-05 16:15 UTC" --no-pager > $F 2>&1
+echo "== memory killer service" >> $F; $J -u systemd-oomd --utc --since "2026-10-05 16:05 UTC" --until "2026-10-05 16:15 UTC" --no-pager >> $F 2>&1
+echo "== boots" >> $F; $J --list-boots --utc --no-pager 2>&1 | tail -15 >> $F
+echo "== last line before the window" >> $F; $J --utc --no-pager -n 1 --until "2026-10-05 16:05 UTC" >> $F 2>&1
+head -20 $F; wc -l $F
+sed '/^== boots/,$d' $F | grep -ciE 'oom|out of memory|blocked for more than|hung_task|free swap'
+sed '/^== boots/,$d' $F | grep -iE 'oom|out of memory|blocked for more than|hung_task|free swap' | head -10
+```
+Check the file in this order. First: if it says `insufficient permissions` or `not seeing messages` anywhere, run
+`J="sudo journalctl"` in the same terminal, then the block again (all of it). Second: the kernel lines at the top
+start with `Oct 05 16:` (UTC times); if they start with `Oct 05 18:`, stop and report.
+If the top of the file says `-- No entries --`, write in the answer only "no kernel lines in the window" (do not say
+why: the last two sections of the file let us decide). In the answer, under Q43.00, write the number printed by the
+first `grep` line and paste the lines printed by the second (or "none"). Do not interpret them. Then commit the
+capture alone, before you start the other questions:
+```
+git add docs/dse-to-cc5/collect/answers/captures/q43 && git commit -m "A43: Q43.00 host kernel log" && git push
+```
+Nothing else in Q43 touches the lab.
 
 **How to answer.**
 * Answer in `collect/answers/A43-multi-dc-collection.md`, starting with the header block of
@@ -14,13 +54,15 @@ is in Q42, not here.
 * Where a question flags a contradiction between your earlier answers, say which statement was wrong.
 * DSE 6.9.26 first; for DSE 6.8.65, give only the differences (or say that you checked and found none).
 * Facts, constants and layouts as tables; behaviour as numbered steps. **No DSE code**, not even snippets.
-* Before sending, run the final check of `collect/README.md` §6. Commit only the answer file.
+* Before sending, run the final check of `collect/README.md` §6. Then commit only the answer file (the Q43.00 capture
+  is already committed): `git add docs/dse-to-cc5/collect/answers/A43-multi-dc-collection.md && git commit -m "A43"
+  && git push`.
 * The file and line references to this repository are to branch `dse-to-cc5-integration` at `c0a51a67db`; the
   plan, the collection files and the runbook are on branch `dse-to-cc5`.
 
-**Order:** Q43.06 first (the preflight's Ec2 warning, stage 12b), then Q43.05 (the runbook's seed precaution applies
-to the first version), Q43.03 (a contradiction in A12), Q43.01, Q43.02, Q43.07, Q43.04, Q43.08, Q43.09, Q43.10,
-Q43.11, Q43.12.
+**Order:** Q43.00 first, then Q43.06 (the preflight's Ec2 warning, stage 12b), then Q43.05 (the runbook's seed
+precaution applies to the first version), Q43.03 (a contradiction in A12), Q43.01, Q43.02, Q43.07, Q43.04, Q43.08,
+Q43.09, Q43.10, Q43.11, Q43.12.
 
 ### Q43.01 — Write forwarding between DSE's dialect and the pre-4.0 dialect
 A03 Q03.04 says that DSE's own dialect carries forwarding in the `REQUEST_FORWARDS`/`REQUEST_FORWARDED` flags and the

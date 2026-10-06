@@ -6,9 +6,9 @@ This file holds the collector's standing rules for the DSE 6.9 → CC5 upgrade p
 
 1. `git pull` first (branch `dse-to-cc5`, remote `eolivelli`). The branch moves after each of your
    deliveries: reviews and new questionnaires are added by the engineering side.
-2. Read `docs/dse-to-cc5/collect/REVIEW-ROUND1.md` and `REVIEW-ROUND2.md` for the verdicts on your
-   previous answers. Contradicted items must be resolved in your next answer by saying which
-   earlier sentence was wrong.
+2. Read every `docs/dse-to-cc5/collect/REVIEW-ROUND*.md` for the verdicts on your previous answers.
+   Contradicted items must be resolved in your next answer by saying which earlier sentence was
+   wrong.
 3. The prompt you receive names the questionnaires to answer and their order. Questionnaires live
    in `docs/dse-to-cc5/collect/` (round 1: `Q01`–`Q11`) and `docs/dse-to-cc5/collect/round2/`.
 
@@ -54,3 +54,29 @@ no exceptions: describe what the code does, never show it.
 `git submodule update --init docs/dse-to-cc5/lab`, run things inside it, but never commit inside it and
 never commit the submodule pointer; only the project owner changes it. Tarballs, `ansible/artifacts/`,
 `captures/` and VM state stay out of git.
+
+## The lab host (2026-10-06)
+In A42 the host ran out of memory: its OOM killer killed a 5.8 GB process with swap full, two lab
+nodes froze for about 40 s and requests failed. For every lab session, run no other heavy workload
+on the host (browsers with many tabs, IDEs, builds, other VMs), and before each section save and
+check the host's memory (replace `<dir>` with the section's capture directory):
+```
+free -m > <dir>/host-free.txt; cat <dir>/host-free.txt
+```
+* Before creating or starting the lab VMs, the `available` column of the `Mem:` line must be at
+  least 18432 (the VMs take about 14 GB once they are busy).
+* With the VMs running, `available` must be at least 4096 (this replaces the 2048 of Q42
+  guidance 1).
+* The `used` column of the `Swap:` line must be below 512.
+* If a check fails, close other workloads and check again. If it still fails, stop and report. Do
+  not turn swap off and on.
+
+On any failed request or stall, save the host's kernel log and the log of `systemd-oomd` (Fedora's
+own memory killer) of the window. The host's journal prints local time unless `--utc` is given, so
+always use this form, with UTC times:
+```
+journalctl _TRANSPORT=kernel --utc --since "<start> UTC" --until "<end> UTC" --no-pager > <file> 2>&1
+journalctl -u systemd-oomd --utc --since "<start> UTC" --until "<end> UTC" --no-pager >> <file> 2>&1
+```
+The lines must show the UTC times you asked for. If the file says `insufficient permissions` or
+`not seeing messages`, repeat both lines with `sudo` in front of `journalctl`.

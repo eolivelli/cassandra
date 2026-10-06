@@ -845,6 +845,8 @@ exceptions.
    host's kernel journal of the window with explicit UTC (`journalctl -k --utc --since … --until …`). In the next
    collector round's section 0 (Q43, which goes first): the host's kernel journal of 2026-10-05 16:05–16:15 UTC, if
    still kept (failure 1 and the SSH timeout).
+   *Done 2026-10-06:* the standing rule is in `AGENTS.md` ("The lab host"; criterion: available ≥ 18432 before
+   the VMs start, ≥ 4096 with them running, swap used < 512); the journal is Q43.00.
 2. **MEDIUM (runbook, first version)** — §4: the time from the drain to DSE's start should stay under
    `max_hint_window` (3 h by default); past it, a repair of the user tables after DSE starts, and DSE's own tables are
    not repaired by DSE (NodeSync flag) until F3 or, after an abandoned upgrade, NodeSync turned back on.
