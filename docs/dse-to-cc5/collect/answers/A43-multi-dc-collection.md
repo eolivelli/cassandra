@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (source questions only) |
 | Collector | lab |
 | Date | 2026-10-06 |
-| Completeness | Q43.00 answered; Q43.01–Q43.12 in progress |
+| Completeness | Complete — Q43.00 through Q43.12 answered |
 
 ---
 
