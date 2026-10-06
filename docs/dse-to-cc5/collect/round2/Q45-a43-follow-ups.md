@@ -196,7 +196,7 @@ the 6.8.65 tree, then check those statements.
 
 **Item 1, the clone.** Run:
 ```
-test -d $HOME/dev/bdp/.git && echo OK || echo STOP
+test -e $HOME/dev/bdp/.git && echo OK || echo STOP
 ```
 If it prints `STOP`: answer item 0, write "no clone at `$HOME/dev/bdp`", write `not checked` in every row of item 4
 and `UNANSWERED (no 6.8.65 source)` for items 5 and 6, commit, and go to Q45.2.
