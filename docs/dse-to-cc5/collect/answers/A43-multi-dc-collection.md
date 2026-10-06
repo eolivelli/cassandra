@@ -427,3 +427,70 @@ Contention back-off: the retry loop is at `beginAndRepairPaxos` (`StorageProxy.j
 
 ---
 
+
+### Q43.04 — Internode TLS per data center
+
+**Answer.**
+
+#### 0. Confirmation of (a), (b), (c), (d)
+
+**(a) Single `storage_port` since DSE 6.9.7:**
+`MessagingService.listen` (`bdp/dse-db/src/java/org/apache/cassandra/net/MessagingService.java:564-598`) always opens exactly one listening socket on `DatabaseDescriptor.getStoragePort()` (line 586). This is the single port that accepts both plain and TLS connections, depending on the `SecurityLevel`.
+
+**(b) Accept plain connections when `optional` is set:**
+`NettyFactory.InboundInitializer.initChannel` (`NettyFactory.java:239-243`): when `encryptionOptions.isOptional()` is true, an `OptionalSslHandler` is added to the pipeline first, which auto-detects whether the incoming connection is TLS or plain. `isOptional()` returns true when: the explicit `optional` field is set, OR `internode_encryption` is `dc` or `rack` (`EncryptionOptions.java:379-383`).
+
+**(c) Legacy `ssl_storage_port` only with `enable_legacy_ssl_storage_port: true`:**
+`MessagingService.listen:570`: the legacy socket (on `ssl_storage_port`) is only opened when `serverEncryptionOptions.isEnabled() && serverEncryptionOptions.isEnableLegacySslStoragePort()`. Default of `enable_legacy_ssl_storage_port` is `false` (`EncryptionOptions.java:222`).
+
+**(d) Port of a peer picked from its gossiped version (`maybeUpdateConnectionId`):**
+`OutboundMessagingConnection.maybeUpdateConnectionId` (`OutboundMessagingConnection.java:445-458`): when the peer's protocol version differs from the current target, the method calls `MessagingService.instance().portFor(address)`, which uses `MessagingService.portFor(address, secure)` (line 1215-1225). For secure connections, the port is `ssl_storage_port` if the peer's known messaging version is earlier than DSE 6.9.7 (`DSE_697`), otherwise `storage_port`. The version is taken from the `versions` map, populated when a connection is established.
+
+#### 1. How DSE decides a peer needs TLS
+
+`MessagingService.isEncryptedConnection(address)` calls `DatabaseDescriptor.getServerEncryptionOptions().shouldEncrypt(address)` (`MessagingService.java:1237-1239`).
+
+`shouldEncrypt` (`EncryptionOptions.java:413-434`):
+
+| `internode_encryption` | Condition for TLS | file:line |
+|---|---|---|
+| `none` | Never | `EncryptionOptions.java:418-419` |
+| `all` | Always | `EncryptionOptions.java:420-421` |
+| `dc` | Peer's DC (snitch) differs from local DC | `EncryptionOptions.java:422-424` |
+| `rack` | Peer's rack or DC differs from local rack/DC | `EncryptionOptions.java:426-430` |
+
+The snitch is called at connection time for the peer's IP. If the peer's DC is not yet known (returns `isDefaultDC`), the peer is treated as local → no TLS required with `dc`.
+
+#### 2. Port used to connect with TLS to an upgraded peer (messaging version 11 stored)
+
+`MessagingService.portFor(address)` (line 1209-1226): if `isEncryptedConnection(address)` is true, calls `portFor(address, secure=true)`. For the upgraded node, the known version is `MessagingVersion` for version 11 (not DSE). `version.compareTo(DSE_697)`: since DSE 6.9.7 messaging version is `DSE_697` and the upgraded node's version is 11 (OSS), which is `< DSE_697` in the comparison, `portFor` returns `DatabaseDescriptor.getSSLStoragePort()` (i.e. `ssl_storage_port = 7001`).
+
+With `enable_legacy_ssl_storage_port=true` (the legacy port is also open): DSE connects to the SSL storage port (7001). Without it (default): DSE also connects to the SSL storage port (7001) based on the version logic — the port selection is based on messaging version, not on whether the legacy port was opened.
+
+Actually: let me re-read. The `portFor` logic uses `MessagingService.current_version` as the default when the peer's version is unknown, not `DSE_697`. Wait — line 1220: `MessagingVersion version = versions.getOrDefault(address, DSE_697)`. So if the version is unknown, it defaults to DSE_697, meaning it uses `storage_port`. If the version IS known as version 11, it uses `ssl_storage_port`.
+
+**Summary for upgraded peer (version 11 stored):**
+- Both with and without `enable_legacy_ssl_storage_port`: DSE connects to `ssl_storage_port` (7001) for an upgraded peer whose stored version is < DSE_697.
+
+#### 3. Which gossip state gives DSE the port
+
+No gossip state directly gives the port. `MessagingService.portFor` derives the port from the stored messaging version (populated when the handshake completes). DSE does not use `STORAGE_PORT` (ordinal 17) or `STORAGE_PORT_SSL` (ordinal 18) gossip states for this determination — it uses the negotiated messaging version.
+
+#### 4. Inbound: does DSE refuse a plain connection from another DC with `dc` and `optional=false`?
+
+No. With `internode_encryption=dc`, `isOptional()` returns `true` implicitly (line 383). The `OptionalSslHandler` is installed on the inbound side and auto-detects whether the connection is TLS or plain; both are accepted. Furthermore, `InboundHandshakeHandler.isEncryptionRequired` (line 130-132) checks `isEncryptionRequired(localBroadcastAddress)` — the **local** node's address — not the remote peer's address. With `dc`, `shouldEncrypt(localNode)` is false (local node is in its own DC). So the check at line 86 never fires with `dc`, and plain cross-DC connections are not refused by the inbound side.
+
+#### 5. Defaults (A01 confirmation)
+
+`enable_legacy_ssl_storage_port=false`: `EncryptionOptions.ServerEncryptionOptionsDto.enable_legacy_ssl_storage_port` field, line 222.
+
+`optional=false`: `EncryptionOptions.ServerEncryptionOptionsDto.optional` field, line 221.
+
+#### 6. `enable_legacy_ssl_storage_port` and single-port model in DSE 6.8
+
+UNANSWERED. The DSE 6.8.65 `bdp/` tree is not present in this repository. The `OutboundMessagingConnection.maybeUpdateConnectionId` and `MessagingService.listen` with `enable_legacy_ssl_storage_port` were introduced in DSE 6.9.7; in DSE 6.8.x the messaging layer used Netty-based connections with a separate SSL port. The exact field names and defaults in 6.8 cannot be stated without reading the 6.8 source.
+
+**Confidence.** HIGH (items 0-5); UNANSWERED (item 6 — 6.8 source not in `bdp/`)
+
+---
+
