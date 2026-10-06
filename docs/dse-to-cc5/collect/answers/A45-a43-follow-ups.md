@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (source questions only) |
 | Collector | bob |
 | Date | 2026-10-06 |
-| Completeness | IN PROGRESS |
+| Completeness | 13 answered / 13 total (Q45.0–Q45.12), 0 UNANSWERED |
 
 ---
 
@@ -133,7 +133,7 @@ Both A02 Q02.08 and A43 Q43.04.0 (d) are partially right: the gossip `NET_VERSIO
 
 2. With `internode_encryption: all` and `optional: false`: yes, DSE accepts on `storage_port` a TLS connection whose first handshake message asks for messaging version 11. The `storage_port` listener has a required `SslHandler` (not `OptionalSslHandler`) in its pipeline; the TLS handshake completes at the SSL layer before the messaging handler sees the version 11 first message. With the channel encrypted, `isChannelEncrypted(ctx)` returns true and the check at line 86 does not reject the connection. `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:242-250`, `InboundHandshakeHandler.java:86`.
 
-3. Same setting, a plain connection on `storage_port`: refused. The required `SslHandler` at the head of the pipeline rejects the plain connection at the TLS layer; the connection is closed. If the plain bytes reach `InboundHandshakeHandler` despite `isChannelEncrypted` being false, DSE logs `"peer {} attempted to establish an unencrypted connection (broadcast address {})"` at WARN and closes the channel. `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:242-250`, `InboundHandshakeHandler.java:86-92`.
+3. Same setting, a plain connection on `storage_port`: refused. The required `SslHandler` at the head of the pipeline rejects the plain connection at the TLS layer; the connection is closed. If the plain bytes reach `InboundHandshakeHandler` despite `isChannelEncrypted` being false, DSE logs a WARN naming the peer and the broadcast address, and closes the channel. `bdp/dse-db/src/java/org/apache/cassandra/net/async/NettyFactory.java:242-250`, `InboundHandshakeHandler.java:86-92`.
 
 **Confidence.** HIGH
 
@@ -253,7 +253,7 @@ Table of callers (excluding method declarations and internal scheduler re-schedu
 
 3. Row 1 in the table above (caller: `onChange` for `SCHEMA`). The gossip version counter of an upgraded node's `SCHEMA` state increments in each gossip round in which that state is re-gossiped, even when the schema UUID has not changed. Each increment triggers another queued pull toward the upgraded node with a 60 s delay.
 
-4. When DSE gets a pull answer that carries no schema mutations (schema-compatible, empty mutations list): `mergeAndAnnounceVersion` is called, which calls `merge` (a no-op for an empty mutation set) and then `updateVersionAndAnnounce`, which re-gossips DSE's own schema with an incremented gossip version. The pull completes; no further pull is scheduled by the scheduler. At DEBUG level, DSE logs "Merged schema migration response from {}". `bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:248-254`, `bdp/dse-db/src/java/org/apache/cassandra/schema/SchemaManager.java:920-926`. Does it queue another pull? no. Does it log anything? yes, at DEBUG level: "Got schema migration response from {}" and "Merged schema migration response from {}".
+4. When DSE gets a pull answer that carries no schema mutations (schema-compatible, empty mutations list): `mergeAndAnnounceVersion` is called, which calls `merge` (a no-op for an empty mutation set) and then `updateVersionAndAnnounce`, which re-gossips DSE's own schema with an incremented gossip version. The pull completes; no further pull is scheduled by the scheduler. `bdp/dse-db/src/java/org/apache/cassandra/schema/PullRequestScheduler.java:248-254`, `bdp/dse-db/src/java/org/apache/cassandra/schema/SchemaManager.java:920-926`. Does it queue another pull? no. Does it log anything? yes, at DEBUG level: two messages naming the endpoint, one on receipt and one after the merge.
 
 **Confidence.** HIGH
 
@@ -273,7 +273,7 @@ The function returns true (sufficient) if any of conditions 1, 2 or 3 holds; fal
 
 2. Yes, the shadow round ends, with no state, once every listed seed has answered with an empty ack (indicating it is itself in a shadow round). When `seedsInShadowRound.containsAll(seeds)` is true, `inShadowRound` is set to false and `seedsInShadowRound` is cleared. `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2090-2097`.
 
-3. Yes, DSE logs a WARN when a shadow-round answer comes from a node that is not a seed. The message text is: `"Received an ack from {}, who isn't a seed. Ensure your seed list includes a live node. Exiting shadow round"`. `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2076-2078`.
+3. Yes, DSE logs a WARN when a shadow-round answer comes from a node that is not a seed. The message names the non-seed respondent and advises checking the seed list; it ends with "Exiting shadow round". `bdp/dse-db/src/java/org/apache/cassandra/gms/Gossiper.java:2076-2078`.
 
 **Confidence.** HIGH
 
