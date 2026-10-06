@@ -26,13 +26,13 @@ expected result, stop and report.**
 ### H1 — State before
 ```
 for n in 1 2 3; do echo "== node $n"; on $n 'systemctl is-active dse cc5'; done 2>&1 | tee $C/3-m5/12b-services-before.txt
-on 3 'R=$(sudo cat /var/lib/cassandra/rollback/LATEST); echo "LATEST=$R"; sudo ls -la "$R" /etc/systemd/system/dse.service.d/ /var/lib/cassandra/rollback/hold; sudo grep -nE "^internode_compression:|^nodesync:|^  enabled:" "$R/cassandra.yaml" "$R/dse.yaml"' > $C/3-m5/12b-node3-rollback-files.txt 2>&1
+on 3 'R=$(sudo cat /var/lib/cassandra/rollback/LATEST); echo "LATEST=$R"; sudo ls -la "$R" /etc/systemd/system/dse.service.d/ /var/lib/cassandra/rollback/hold; sudo grep -n "^internode_compression:" "$R/cassandra.yaml"; sudo grep -n -A3 "^nodesync:" "$R/cassandra.yaml" "$R/dse.yaml"' > $C/3-m5/12b-node3-rollback-files.txt 2>&1
 ```
 Expected: nodes 1 and 2 `active` / `inactive`; node 3 `inactive` / `inactive`. In `12b-node3-rollback-files.txt`:
 `LATEST=/var/lib/cassandra/rollback/20261006T050355Z` (any other value: stop), that directory holding
 `cassandra.yaml`, `dse.yaml` and `cassandra-rackdc.properties`; the file `hcd-upgraded.conf` in `dse.service.d`; the
-hold file (you touched it at 08:45); `internode_compression: all` in `cassandra.yaml` and `enabled: false` under
-`nodesync:`.
+hold file (you touched it at 08:45); `internode_compression: all` in `cassandra.yaml`, and a `nodesync:` line followed
+by `  enabled: false` (the three lines after `nodesync:` are printed).
 
 ### H2 — Finish the rollback (the playbook's remaining tasks)
 ```
@@ -58,12 +58,17 @@ Expected: all three nodes `UN` in both `status` outputs; `describecluster` lists
 `UN` after 15 minutes, stop and report, with `on 3 'sudo journalctl -u dse --no-pager -n 60'` and the last 100 lines of
 node 3's `/var/log/cassandra/system.log`.
 
+### In the answer
+In A42 section 3 step 8, add: the timeout, this guidance (`Q42-guidance-2-hold-timeout.md`), and the results of H1–H2
+with their files.
+
 ### H3 — Commit, then continue
-Commit now (`git add` the answer file and the captures, `-m "A42: section 3-m5 guidance 2"`), then continue with Q42
+After writing the answer above, commit (from the Setup shell):
+```
+git -C ../.. add collect/answers/A42-m4-m5-on-6926.md collect/answers/captures/q42-6926 && git -C ../.. commit -m "A42: section 3-m5 guidance 2" && git -C ../.. push
+```
+Then continue with Q42
 section 3 **step 12** ("While node 3 runs DSE") and every following step as written, with the canary rule of guidance
 1 (exactly the one accepted write failure). Step 12's ERROR check applies as written: no ERROR line dated after the
 start of step 8 (06:11 UTC) on any node; on node 3 this includes the DSE start of H2.
 
-### In the answer
-In A42 section 3 step 8, add: the timeout, this guidance (`Q42-guidance-2-hold-timeout.md`), and the results of H1–H2
-with their files.
