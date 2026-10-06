@@ -1,0 +1,61 @@
+usage: dsepreflight [options]                     inspect this DSE node
+       dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster
+       dsepreflight --paxos-rollback [options]   list the open Paxos rounds of a node to roll back to DSE
+
+Inspects a DSE 6.8/6.9 node, read-only, before its upgrade to HCD 2.0; see the preflight section of the upgrade runbook.
+With --paxos-rollback, lists the open Paxos rounds of a node to roll back to DSE and writes their serial reads; see
+section 4 of the runbook.
+
+     --aggregate <dir>                      check the JSON reports (*.json) of the nodes of a cluster in this directory,
+                                            instead of inspecting this node
+     --cassandra-yaml <file>                DSE's cassandra.yaml; default <conf dir>/cassandra.yaml
+     --commitlog-dir <dir>                  instead of commitlog_directory of cassandra.yaml
+     --conf-dir <dir>                       DSE's Cassandra configuration directory; default /etc/dse/cassandra, else
+                                            <dse home>/resources/cassandra/conf
+     --cql <file>                           with --paxos-rollback: write the SERIAL reads to this file and the
+                                            LOCAL_SERIAL reads to <file>-local-serial.cql (<file> without its .cql), for
+                                            cqlsh -f
+     --data-dir <dir>                       a data directory, instead of data_file_directories of cassandra.yaml (repeat
+                                            for each)
+     --dc <name>                            with --paxos-rollback: this node's data center; default from nodes/local,
+                                            else cassandra-rackdc.properties
+     --dse-home <dir>                       the DSE installation directory (ds_version.txt); default DSE_HOME, else
+                                            /opt/dse, else /usr/share/dse
+     --dse-yaml <file>                      DSE's dse.yaml; default /etc/dse/dse.yaml, else <dse
+                                            home>/resources/dse/conf/dse.yaml
+  -h,--help                                 print this help
+     --hints-dir <dir>                      instead of hints_directory of cassandra.yaml
+     --json <file>                          also write the report as JSON to this file
+     --metadata-dir <dir>                   instead of metadata_directory of cassandra.yaml
+     --nodetool <path>                      DSE's nodetool, to collect the live state of the running node (read-only
+                                            commands)
+     --nodetool-arg <arg>                   an argument passed to every nodetool command before it, written
+                                            --nodetool-arg=<arg> when it starts with a dash, such as --nodetool-arg=-h
+                                            --nodetool-arg=10.0.0.1 (repeat for each)
+     --nodetool-timeout <seconds>           the time limit of each nodetool command; default 120
+     --not-restored                         with --paxos-rollback: state that system has not been restored from the
+                                            snapshot yet, when the system.paxos sstables of the data directories are all
+                                            in the snapshot (HCD 2.0 wrote none on this node, and dropped none or only
+                                            fully expired ones); no effect when they hold an sstable the snapshot lacks;
+                                            refused with --paxos-dir
+     --paxos-dir <dir>                      with --paxos-rollback: one more directory of system.paxos sstables to read,
+                                            laid out as <...>/system/paxos-<id>; required after the restore of system,
+                                            with the directories HCD 2.0's sstables were moved to (repeat for each).
+                                            Only the directory given is read, not its subdirectories: one that holds no
+                                            system.paxos sstable, such as <quarantine> or <quarantine>/system, is a
+                                            problem of the report
+     --paxos-rollback                       instead of inspecting a DSE node: on a node to roll back to DSE, with HCD
+                                            2.0 stopped after its drain and DSE not started, list the partitions with an
+                                            open Paxos round in system.paxos of HCD 2.0 and of the pre-cc5 snapshot, and
+                                            write the serial reads that complete them (runbook section 4, steps 5 and 6)
+     --rackdc <file>                        DSE's cassandra-rackdc.properties; default next to cassandra.yaml
+     --serial-consistency <keyspace=level>  with --paxos-rollback: the serial consistency (SERIAL or LOCAL_SERIAL) the
+                                            tables of a keyspace are written at, needed where the two are different
+                                            quorums (a keyspace with replicas outside this node's data center); keyspace
+                                            * for every keyspace not named (repeat for each keyspace)
+     --snapshot <tag>                       with --paxos-rollback: the snapshot the rollback restores; default the only
+                                            pre-cc5-* snapshot of the node
+
+Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error. With
+--paxos-rollback: 0 no open round, or every one covered by the reads listed (or needing none), 1 open rounds that cannot
+be protected or need a decision, or problems (see the report), 2 usage or inspection error.
