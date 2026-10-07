@@ -1,0 +1,2 @@
+c21d9df514520c7d6cd4bf66f7e330ece4ceccc6f1aa3e459d370332278077eb  /home/eolivelli/hcd-q44-build/build/dse-db-5.0.7.0-SNAPSHOT-bin.tar.gz
+c21d9df514520c7d6cd4bf66f7e330ece4ceccc6f1aa3e459d370332278077eb  artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz
