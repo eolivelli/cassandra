@@ -281,3 +281,40 @@ Node 2 other lines (whole log):
 Refused requests (step 9, from `16b-refused-events.txt`): **0 coordinator_refused events**. The 7 `coordinator_unavailable` events were all `coordinator_down` kind (node went down during upgrade/drain/flag-drop switches), not refused requests.
 
 **Step 5.10** — Canary stopped: `failed=0` — as expected.
+
+---
+
+## Section 6 — Source questions (NodeSync and repair)
+
+### Q6.1 — The flag on new tables in DSE 6.8
+
+| Question | Answer | file:line |
+|---|---|---|
+| In 6.8.66, does a table created without a `nodesync` option get `'enabled': 'true'`? (yes / no / depends: on what) | yes | `6.8.66:dse-db/src/java/org/apache/cassandra/schema/NodeSyncParams.java:79` (method `defaultForNewTables` returns `true` when the system property `dse.nodesync.disable_on_new_tables` is false, which is its default); `6.8.66:dse-db/src/java/org/apache/cassandra/cql3/statements/schema/CreateTableStatement.java:212` (the call to `applyNewTableDefaults`) |
+| The same for a materialized view in 6.8.66 | no — a view does not get `'enabled': 'true'` by default | `6.8.66:dse-db/src/java/org/apache/cassandra/cql3/statements/schema/CreateViewStatement.java` — `applyNewTableDefaults` is not called anywhere in that file |
+| The same for a table in 6.8.65 (the release of our lab) | yes — same code | `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/schema/NodeSyncParams.java:79`; `bdp-6.8.65/dse-db/src/java/org/apache/cassandra/cql3/statements/schema/CreateTableStatement.java:212` |
+| The same for a table in 6.9.26 (the lab saw yes) | yes — same code | `bdp/dse-db/src/java/org/apache/cassandra/schema/NodeSyncParams.java:79`; `bdp/dse-db/src/java/org/apache/cassandra/cql3/statements/schema/CreateTableStatement.java:212` |
+
+### Q6.2 — A NodeSync user validation instead of a repair
+
+| Question | Answer | file:line |
+|---|---|---|
+| What a user validation does with a difference it finds between replicas: writes the missing data to the replica that lacks it, or only records it | writes the missing data — differences are repaired by the read-repair mechanism | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/Validator.java:74` ("it repairs any found inconsistencies which, in practice, is done automatically by the read-repair mechanism") |
+| Does it run while the NodeSync service is not running? | no — it throws `NodeSyncNotRunningException` | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/NodeSyncService.java:718` |
+| Does it run on a table whose `nodesync` flag is `'enabled': 'false'`? | yes — it runs on any table regardless of the flag | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/UserValidationProposer.java:50` ("it doesn't check if the table has NodeSync enabled or not; it runs on any table irrespective of that setting") |
+| Where its result is recorded (keyspace, table, columns) | `system_distributed.nodesync_user_validations`; columns: `id`, `keyspace_name`, `table_name`, `node`, `status`, `incremental`, `validated_ranges`, `started_at`, `ended_at`, `segments_to_validate`, `segments_validated`, `outcomes`, `metrics` | `bdp/dse-db/src/java/org/apache/cassandra/repair/SystemDistributedKeyspace.java:248-266` (table definition); `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/UserValidationProposer.java:186` (write call) |
+
+### Q6.3 — Whether NodeSync was keeping up
+
+| Question | Answer | file:line |
+|---|---|---|
+| The table and columns where NodeSync records, per table and range, when it last validated it successfully | `system_distributed.nodesync_status`; columns `last_successful_validation` and `last_unsuccessful_validation` (keyed by `keyspace_name`, `table_name`, `range_group`, `start_token`, `end_token`) | `bdp/dse-db/src/java/org/apache/cassandra/repair/SystemDistributedKeyspace.java:220-234` |
+| The command an operator runs to see, per table, how long ago every range was last validated (name the command; no output needed) | UNANSWERED — looked in `bdp/dse-db/src/java/com/datastax/bdp/db/tools/nodesync/` (lists `SubmitValidation`, `ListValidations`, `EnableNodeSync`, `DisableNodeSync`, `Toggle`, `TracingStatus`, `ShowTracing`, `EnableTracing`, `DisableTracing`, `CancelValidation`) and `bdp/dse-db/src/java/org/apache/cassandra/tools/nodetool/nodesync/` (lists `Status`, `Enable`, `Disable`, `GetRate`, `SetRate`, `RateSimulatorCmd`); no command that shows per-table or per-range last-validated time was found | |
+| The setting or option that holds NodeSync's target time per table (`deadline_target_sec`?), and its default | the per-table option `deadline_target_sec`; default is `max(gc_grace_seconds, 4 days)` | `bdp/dse-db/src/java/org/apache/cassandra/schema/NodeSyncParams.java:82` (`MIN_DEFAULT_DEADLINE_TARGET_SEC` = 4 days) and `:103` ("null if unset, in which case it defaults to max(gc_grace, 4 days)") |
+
+### Q6.4 — The consistency level of the repair history
+
+| Question | Answer | file:line |
+|---|---|---|
+| The consistency level DSE writes `system_distributed.parent_repair_history` with | `ONE` | `bdp/dse-db/src/java/org/apache/cassandra/repair/SystemDistributedKeyspace.java:602` (all writes go through `processSilentBlocking`, which calls `QueryProcessor.process` with `ConsistencyLevel.ONE`) |
+| The consistency level DSE writes `system_distributed.repair_history` with | `ONE` | `bdp/dse-db/src/java/org/apache/cassandra/repair/SystemDistributedKeyspace.java:602` (same `processSilentBlocking` path, called from `startRepairs` at line 511, `successfulRepairJob` at line 530, and `failedRepairJob` at line 544) |
