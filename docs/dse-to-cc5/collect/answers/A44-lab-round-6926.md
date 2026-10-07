@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-07 |
-| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight answered so far |
+| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight, 4-node3 answered so far |
 
 **Note (sections 3–5):** Sections 3 to 5 run on a schema where DSE's own replicated tables have
 `nodesync = {'enabled': 'false'}` and five of them have `gc_grace_seconds = 864000`, set in section 2
@@ -137,3 +137,82 @@ Repair history rows after repair-start (`2026-10-07 17:23:41`): three rows for `
 Keyspaces repaired after repair-start (from `parent_repair_history`): `system_auth`, `dse_system`, `dse_leases`, `solr_admin`, `dse_insights`, `system_backups`, `lab`, `dse_perf`, `system_traces`, `dse_security`, `system_distributed` — all DSE tables whose nodesync flag was turned off in section 2 were repaired **(report and continue)**.
 
 No keyspace was skipped in the section 3 repair.
+
+---
+
+## Section 4 — Node 3 upgraded; one hour of schema pulls
+
+Steps run: 2026-10-07 (UTC).
+
+**Step 4.1** — `MEMORY OK` (available 10994 MB, swap 52 MB) — as expected.
+
+**Step 4.2** — Canary: `failed=0`, `RESULT: GREEN` — as expected.
+
+**Step 4.3** — Batches on node 3: `(0 rows)` — as expected.
+
+**Step 4.4** — Upgrade node 3: `failed=0`, `Upgraded 1 node(s): ['dse-node-3.lab']`; both `RESULT: GREEN` lines — as expected.
+
+**Step 4.5** — P7/P9 and log levels:
+- `compatstatus` grep: `Internode compatibility mode : DSE_6`, `192.168.57.11:7000 … 11 (pre-4.0 dialect)`, `192.168.57.12:7000 … 11 (pre-4.0 dialect)`, `SAI version pinned : ca, derived from DSE 6.9 (…)` — 4 lines as expected.
+- `describecluster` on node 1: shows two schema versions — `b8e0da61-f6c4-3949-a3d2-8fd357a09ca6` for nodes 11 and 12 (the pre-upgrade schema from step 3.4) and `fc258416-10da-383c-9dcf-67ff1e981a53` for node 13 (upgraded) — as expected.
+- Log levels nodes 1 and 2: `org.apache.cassandra DEBUG` on each — as expected.
+
+**Step 4.6** — Soak start: `2026-10-07 17:29:52 UTC`. `compatstatus` starts with `Internode compatibility mode : DSE_6` — as expected.
+
+**Step 4.7** — Waited 60 minutes (17:29:52 to 18:30:20 UTC).
+
+**Step 4.8** — Soak end: `2026-10-07 18:30:20 UTC`. `compatstatus` starts with `Internode compatibility mode : DSE_6`; `MEMORY OK` (available 11513 MB, swap 47 MB) — as expected.
+
+**Step 4.9** — Script line count: `31` — as expected.
+
+**Step 4.10** — Schema pull counts **(report and continue)**:
+
+Node 1 — whole log:
+
+| Count | Date | Hour | Peer | Reason |
+|---|---|---|---|---|
+| 3 | 2026-10-07 | 17h | /192.168.57.12 | endpoint alive |
+| 3 | 2026-10-07 | 17h | /192.168.57.12 | endpoint joined |
+| 62 | 2026-10-07 | 17h | /192.168.57.12 | gossip schema version change |
+| 4 | 2026-10-07 | 17h | /192.168.57.13 | endpoint alive |
+| 4 | 2026-10-07 | 17h | /192.168.57.13 | endpoint joined |
+| 62 | 2026-10-07 | 17h | /192.168.57.13 | gossip schema version change |
+
+Node 1 — other lines (whole log):
+
+| Text | Hour | Count |
+|---|---|---|
+| Immediately submitting migration task for | 17h | (none) |
+| Not pulling schema from | 17h | 133 |
+| Scheduling schema pull request from | 17h | 5 |
+| Pulling schema from endpoint | 17h | 4 |
+| Cancelling pull request to | 17h | 1 |
+| Can't send schema pull request | 17h | (none) |
+
+Node 2 — whole log:
+
+| Count | Date | Hour | Peer | Reason |
+|---|---|---|---|---|
+| 3 | 2026-10-07 | 17h | /192.168.57.11 | endpoint alive |
+| 3 | 2026-10-07 | 17h | /192.168.57.11 | endpoint joined |
+| 55 | 2026-10-07 | 17h | /192.168.57.11 | gossip schema version change |
+| 4 | 2026-10-07 | 17h | /192.168.57.13 | endpoint alive |
+| 4 | 2026-10-07 | 17h | /192.168.57.13 | endpoint joined |
+| 60 | 2026-10-07 | 17h | /192.168.57.13 | gossip schema version change |
+
+Node 2 — other lines (whole log):
+
+| Text | Hour | Count |
+|---|---|---|
+| Immediately submitting migration task for | 17h | 3 |
+| Not pulling schema from | 17h | 106 |
+| Scheduling schema pull request from | 17h | 20 |
+| Pulling schema from endpoint | 17h | 4 |
+| Cancelling pull request to | 17h | 14 |
+| Can't send schema pull request | 17h | 5 |
+
+Soak hour (17:29:52 to 18:30:20 UTC): both nodes 1 and 2 show zero counts under every heading — no schema pulls during the soak.
+
+Node 3 `schema pull (answered with no schema)` count: 6 at soak start (`06-compatstatus-start.txt`), 6 at soak end (`07-compatstatus-end.txt`).
+
+**Step 4.11** — Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` — allowed RED reason, as expected.

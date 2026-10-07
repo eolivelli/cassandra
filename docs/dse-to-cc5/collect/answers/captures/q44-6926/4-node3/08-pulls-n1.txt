@@ -1,0 +1,16 @@
+      3 2026-10-07 17h /192.168.57.12 endpoint alive
+      3 2026-10-07 17h /192.168.57.12 endpoint joined
+     62 2026-10-07 17h /192.168.57.12 gossip schema version change
+      4 2026-10-07 17h /192.168.57.13 endpoint alive
+      4 2026-10-07 17h /192.168.57.13 endpoint joined
+     62 2026-10-07 17h /192.168.57.13 gossip schema version change
+== Immediately submitting migration task for
+== Not pulling schema from
+    133 2026-10-07 17h
+== Scheduling schema pull request from
+      5 2026-10-07 17h
+== Pulling schema from endpoint
+      4 2026-10-07 17h
+== Cancelling pull request to
+      1 2026-10-07 17h
+== Can't send schema pull request
