@@ -34,3 +34,44 @@ dse-db/src/java/org/apache/cassandra/config/Config.java:274:internode_compressio
 **Confidence.** HIGH
 
 ---
+
+### Q46.2 — Which DSE 6.9 releases have `enable_legacy_ssl_storage_port`
+
+```
+6.9.0 0 0 3
+6.9.0-early-preview 0 0 3
+6.9.0-early-preview.1 0 0 3
+6.9.1 0 0 3
+6.9.2 0 0 3
+6.9.3 0 0 3
+6.9.4 0 0 3
+6.9.5 0 0 3
+6.9.6 0 0 3
+6.9.7 1 2 5
+6.9.8 1 2 5
+6.9.9 1 2 5
+6.9.10 1 2 5
+6.9.11 1 2 5
+6.9.11-core 1 2 5
+6.9.12 1 2 5
+6.9.13 1 2 5
+6.9.14 1 2 5
+6.9.15 1 2 5
+6.9.16 1 2 5
+6.9.17 1 2 5
+6.9.18 1 2 5
+6.9.19 1 2 5
+6.9.20 1 2 5
+6.9.21 1 2 5
+6.9.22 1 2 5
+6.9.23 1 2 5
+6.9.24 1 2 5
+6.9.25 1 2 5
+6.9.26 1 2 5
+```
+
+First 6.9 tag whose first number is above 0: `6.9.7`
+
+**Confidence.** HIGH
+
+---
