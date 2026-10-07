@@ -523,6 +523,9 @@ configuration that fails is a defect of the fix (`collect/REVIEW-ROUND3.md`, A46
 the owner keeps the earlier releases in scope (A47 follow-up 2), a run on one of them with a slowed upgraded node, to
 see the DSE nodes' hints grow and the delivery after a rollback (A47 follow-up 4); and, for the collector's next
 round, one paste counting per tag the DSE files that name `getEarliestHintForHost` (A47 follow-up 3).
+*Update (2026-10-07, decision 3w):* the owner requires the latest DSE 6.8 or 6.9 patch release, so the earlier
+releases are out of scope: both items of the previous update are dropped as unnecessary (no run on a release without
+the window, no `getEarliestHintForHost` paste).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -608,6 +611,13 @@ release has `enable_legacy_ssl_storage_port`, so §0's TLS rule covers every 6.8
 stage 15 and checks views too (`collect/REVIEW-ROUND3.md`, A47 §1, §2). Owner decisions open (A47 follow-up 2): a
 preflight warning for the releases without the window (stage 12b if decided), and whether to require DSE 6.8.65+ or
 6.9.23+.
+*Update (2026-10-07, decisions 3w and 3x):* decided: the runbook requires the latest DSE 6.8 or 6.9 patch release (as
+of this version 6.8.66 or 6.9.26), in the docs only, with no preflight warning or check. `RUNBOOK.md`: the header
+("From", "Version", "Not validated", "Scope"), "The procedure in brief", §0 (a bullet for the required release, with
+why older releases are out of scope; KMIP named unsupported in the TDE bullet), §1 "Required DSE release" with order of
+work step 0 and step 2b (`hint_window_persistent_enabled: false` removed at DSE's rolling restart), P3, and the hint
+passages of §3b "Expected load", step 7 and §4 written for the persistent window only (the hints-directory check kept
+as a general check at each gate and after a rollback).
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -704,7 +714,8 @@ not landed on `dse-to-cc5-s12b-preflight` at the review; the rule is restated fr
 * `54a35e2a53` **`EC2_NAMING`** whenever the snitch DSE runs with (`endpoint_snitch`, or `delegated_snitch` behind
   `DseDelegateSnitch`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, by its simple name or in
   `org.apache.cassandra.locator` (A45 §3 said "package prefix ignored"; a class of that name in another package is not
-  taken for it, since nothing says how it names data centers), with DSE's `dc_suffix` in the remedy, the settings to
+  taken for it, since nothing says how it names data centers; *accepted by the owner, decision 3v*), with DSE's
+  `dc_suffix` in the remedy, the settings to
   carry and the runbook steps; and a `DSE_6` startup WARN (`StartupChecks.checkDse6Ec2NamingScheme`, before
   `checkDatacenter`) when an EC2 snitch runs with the standard names: a warning, since `checkDatacenter` and
   `checkRack` already refuse a node whose names changed.
@@ -880,7 +891,8 @@ Content:
   (2026-10-07, A46):* probably our own full-state gossip answers, fixed in stage 8 `8b35773dbc`, counted per reason in
   Q44 and in the two-DC lab (A46 §3); the hints
   DSE holds per upgraded node are bounded by about three hours of its hints for it, the persistent window; *update
-  (2026-10-07, A47):* only in DSE 6.8.65+ and 6.9.23+, with earlier releases they are not bounded); gossip and
+  (2026-10-07, A47):* only in DSE 6.8.65+ and 6.9.23+, with earlier releases they are not bounded; *those are out of
+  scope, decision 3w*); gossip and
   handshakes with hundreds of peers; the time per node versus the `gc_grace_seconds` deadline (runbook §1 item 6: N
   nodes × minutes per node, plus the repairs); the hints DSE holds for upgraded nodes (it sends hints only to peers
   with its schema version): disk space, DSE's hints size limits, the hint window and TTL against `gc_grace_seconds`,
@@ -935,16 +947,18 @@ MultiDC support". So this stage follows stage 14 (several data centers). It lift
 scope) once its gate is met; until then runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` stay as they
 are.
 
-* **(a) Sync with the latest `origin/main-5.0`.** Rebase or merge: decided when the stage starts, from the size of the
-  gap and the conflicts. Count the gap with
-  `git rev-list --count $(git merge-base eolivelli/dse-to-cc5-integration origin/main-5.0)..origin/main-5.0`: 17
-  commits on 2026-10-07, among them the TDE follow-ups HCD-601 and the encryption fixes of DSP-25176.
-  The sync coincides with the planned port of this work to another repository (owner, 2026-10-06; for that reason the
-  runbook carries no commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM
-  suites, the `NONE` invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build, before any TDE work;
-  the runbook's build requirement (§1) and its header row "Build required" are re-dated to the synced build. The
-  6.9.26 results (A41, A42) were taken with a build before the sync: whether the collector re-runs M1 (or more) on
-  6.9.26 with the synced build is decided with the sync, from what it changed in the paths `DSE_6` uses.
+* **(a) Sync with the latest `origin/main-5.0`.** *A merge (decision 3y, 2026-10-07):* `origin/main-5.0` is merged into
+  `dse-to-cc5-integration` (and into the stage branches that need it); the stage branches are not rebased. Count the gap
+  with `git rev-list --count $(git merge-base eolivelli/dse-to-cc5-integration origin/main-5.0)..origin/main-5.0`: 17
+  commits on 2026-10-07, among them the TDE follow-ups HCD-601 and the encryption fixes of DSP-25176. The sync coincides
+  with the planned port of this work to another repository (owner, 2026-10-06; for that reason the runbook carries no
+  commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM suites, the `NONE`
+  invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build, before any TDE work; the runbook's build
+  requirement (§1) and its header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42)
+  were taken with a build before the sync; the collector does not re-run them with the synced build (decision 3y). No
+  lab run on DSE 6.8.66, the 6.8 release the runbook now requires (decision 3w), is planned (both labs run 6.8.65 and
+  6.9.26): an open question for the owner. KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative
+  on its own branch, decision 3x); it is not implemented in this project.
 * **(b) Collection (the collector, simple form like Q46/Q47; DSE source and the labs' DSE installations):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
     `cassandra.yaml`, A09 Q09.02 in `dse.yaml`: to confirm which file holds it; the key file line, A16 Q16.05 and
@@ -969,8 +983,8 @@ are.
     the collection finds they can occur; the key provider factory alias from DSE's
     `com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory` to
     `org.apache.cassandra.crypto.LocalFileSystemKeyProviderFactory` (`REVIEW-ROUND2.md`, A16); KMIP: no KMIP
-    provider in this tree or in `origin/main-5.0` as of 2026-10-07, so either support or a preflight block (owner
-    decision);
+    provider in this tree or in `origin/main-5.0` as of 2026-10-07; *decided (decision 3x): unsupported (runbook §0)
+    until the separate initiative lands it on `main-5.0` and the sync brings it; this project does not implement it*;
   * key file and system key compatibility: same line format (`<cipher>:<strength>:<base64>`, A16), the paths HCD 2.0
     reads them from (on `origin/main-5.0` the system key directory comes from the system property
     `cassandra.system_key_directory`, default `/etc/cassandra/conf`, not from `cassandra.yaml`), the key aliases
@@ -1210,6 +1224,34 @@ not; until stage 15, encrypted (TDE) tables are not.
    `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster to set `ec2_naming_scheme=legacy` and carry `dc_suffix`; the preflight
    warns `EC2_NAMING`, and a `DSE_6` node on the standard names logs a WARN at startup (not a refusal: the data center
    and rack checks already refuse it). EC2 is not validated in the lab.
+3v. (2026-10-07) **EC2 snitch matching stays narrow** (owner, answering the stage 12b note): `EC2_NAMING` and the
+   `DSE_6` startup WARN take a snitch for `Ec2Snitch` or `Ec2MultiRegionSnitch` only by its simple class name or in the
+   `org.apache.cassandra.locator` package; a class of the same name in another package is not treated as an EC2 snitch
+   (nothing says how it names data centers; runbook §1 item 0 tells the operator to check it). The deviation from A45
+   §3 ("package prefix ignored") noted at stage 12b's delivery is accepted; no change.
+3w. (2026-10-07) **Required DSE release: the latest 6.8 or 6.9 patch release, in the docs only** (owner, answering
+   A47 follow-up 2), verbatim: "require latest DSE version, only in docs. it is already expected that the cluster to be
+   upgraded has the latest version of 6.8, 6.9 whatever it will be at that time. mention those version in the docs.
+   no need to make a preflight check for the version". `RUNBOOK.md` (header, §0, §1 "Required DSE release", order of
+   work step 0, P3) requires the latest DSE 6.8 or 6.9 patch release at the time of the upgrade: as of this version
+   DSE 6.8.66 and 6.9.26 (the newest tags of A47); validated in the labs on 6.8.65 and 6.9.26; DSE is upgraded to that
+   release first, with DSE's own procedure. No preflight check (no release gate and no `HINT_WINDOW` warning, A47
+   follow-up 2(a) dropped). The required releases have the persistent hint window (6.8.65+, 6.9.23+), so the runbook's
+   hint text by release collapses to that case, with one note that older releases are out of scope and why (no
+   persistent window: a DSE node never stops writing hints for an upgraded node that is up); the hints-directory check
+   stays as a general check at each gate of step 7 and after a rollback; `hint_window_persistent_enabled: false` on DSE
+   is removed at the DSE rolling restart of §1. Dropped as unnecessary: the collector paste counting
+   `getEarliestHintForHost` per tag (A47 follow-up 3) and the lab run on a release without the window (A47 follow-up
+   4).
+3x. (2026-10-07) **KMIP unsupported for now** (owner), verbatim: "mark it as unsupported for now. the feature will
+   come from rebasing on latest origin/main-5.0 when it is supported". A separate initiative adds KMIP to HCD 2.0
+   (`main-5.0`) on its own branch; this project gets it through stage 15's sync and does not implement it. Runbook §0
+   (and the header's scope): a DSE cluster that uses a KMIP key provider for TDE is not supported in this version
+   (TDE as a whole is already out of scope, decision 3i).
+3y. (2026-10-07) **Stage 15's sync is a merge, with no 6.9.26 lab re-run** (owner), verbatim: "no need to re-run. I
+   think that you can merge, because rebasing all the patches will be a pain". Stage 15 (a) merges `origin/main-5.0`
+   into `dse-to-cc5-integration` (and into the stage branches that need it) instead of rebasing the stage branches;
+   the collector does not re-run M1 or other milestones on 6.9.26 after the sync.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

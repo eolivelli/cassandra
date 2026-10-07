@@ -1517,6 +1517,7 @@ First version (stage 12's next runbook revision, stage 12b, the next lab round):
    taken for these snitches: nothing says how it names data centers); `dc_suffix` given as DSE's file has it (quoted
    when it begins or ends with spaces); also a `DSE_6` startup WARN for an EC2 snitch on the standard names; runbook
    §1 item 0, appendices A.2, A.11 and B.*
+   *2026-10-07: the narrow match accepted by the owner (decision 3v); closed.*
 4. **LOW (runbook)** — §3, seeds: A43 follow-up 4 with the precision that only seeds that do not answer at all leave
    a non-seed DSE node without gossip. *Done (2026-10-07): runbook §3b "Seeds".*
 5. **Closed** — A43 follow-up 9 (private address): no requirement (§3).
@@ -1941,14 +1942,20 @@ First version (runbook, stage 12; owner decisions):
 2. **Owner decisions** — (a) a preflight warning (for example `HINT_WINDOW`) for the releases without the persistent
    window, telling the operator to watch the hints directories; not in the code, so not in the runbook; (b) whether
    to require, or only recommend, DSE 6.8.65+ or 6.9.23+ before the upgrade (a DSE patch upgrade, a rolling restart
-   on DSE), given that 6.9 is preferred (decision 3k) and the labs ran 6.8.65 and 6.9.26 only.
+   on DSE), given that 6.9 is preferred (decision 3k) and the labs ran 6.8.65 and 6.9.26 only. *Decided
+   (2026-10-07, decision 3w): (b) the latest DSE 6.8 or 6.9 patch release is required, in the docs only (as of now
+   6.8.66 or 6.9.26), so the earlier releases are out of scope; (a) dropped as unnecessary, no preflight check of the
+   release either. The runbook's hint text now covers the persistent window only.*
 
 Collector and lab:
 3. **LOW (collector, next round)** — confirm §1's premise (no window without the setting) in the code: one paste
    counting, per tag, the files that name `getEarliestHintForHost` (expected: the same releases as the setting).
+   *Dropped (2026-10-07, decision 3w): unnecessary, the releases without the setting are out of scope.*
 4. **LOW (Q44 or later)** — a mixed phase on a release without the window is not validated in any lab (both labs run
    persistent releases); if follow-up 2(b) keeps those releases, a run on one of them with a slowed upgraded node
-   shows the growth and the delivery after a rollback.
+   shows the growth and the delivery after a rollback. *Dropped (2026-10-07, decision 3w): those releases are out of
+   scope.*
 
 To the first-version runbook (stage 12): follow-up 1 (done). To the owner, then stage 12b if decided: 2. To the
-collector's next round: 3. To Q44 or a later lab round (stage 11): 4.
+collector's next round: 3. To Q44 or a later lab round (stage 11): 4. *2026-10-07: 2 decided, 3 and 4 dropped (decision
+3w).*

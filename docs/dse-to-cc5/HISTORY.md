@@ -1198,3 +1198,16 @@ among them; it coincides with the port of this work to another repository the ow
 the runbook carries no commit ids), then TDE in the upgrade (collection, compatibility, preflight, runbook steps for
 keys, a lab with encrypted tables on 6.8.65 and 6.9.26, the rollback included). Decision 3i stands until that stage's
 gate.
+
+## 2026-10-07 — Owner decisions after stage 12b and A47: the required DSE release, KMIP, the stage 15 merge
+
+The owner answered the questions left open (decisions 3v to 3y in `plan/stages.md`). The EC2 snitch match of the
+preflight tool and the startup WARN stays narrow (simple class name or `org.apache.cassandra.locator`). The upgrade
+requires the latest DSE 6.8 or 6.9 patch release at the time, in the docs only, with no preflight check: as of this
+runbook version DSE 6.8.66 or 6.9.26, validated in the labs on 6.8.65 and 6.9.26. The required releases have DSE's
+persistent hint window, so the runbook's hint passages lose their branch for older releases, which are now out of
+scope (a DSE node without the window never stops hinting a live upgraded node); the hints-directory check stays as a
+general check. The collector paste on `getEarliestHintForHost`, a lab run on a release without the window and a
+preflight `HINT_WINDOW` warning are dropped. A DSE cluster using a KMIP key provider for TDE is not supported in this
+version: KMIP comes later from `main-5.0`, through stage 15's sync, which is a merge of `origin/main-5.0` with no
+6.9.26 lab re-run after it.
