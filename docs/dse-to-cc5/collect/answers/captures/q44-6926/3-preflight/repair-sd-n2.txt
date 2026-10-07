@@ -1,0 +1,5 @@
+[2026-10-07 17:24:00,169] Starting repair command #11 (e2756cd0-c273-11f1-b0fe-69a099f05115), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-07 17:24:00,645] Repair session e275e200-c273-11f1-b0fe-69a099f05115 for range [(-3620961295550760295,-2965256636649266515], (-7447412959398942926,-6925866705036622109], (-798766944451801155,-124913239329938823], (8368247761320021469,9071425891777090140], (5479433392914383202,6495918626560884277], (1730883498239807532,2206009938393328879], (7314956730269161012,8368247761320021469], (3878648042800793305,4508477004010089486]] finished (progress: 8%)
+[2026-10-07 17:24:00,650] Repair completed successfully
+[2026-10-07 17:24:00,653] Repair command #11 finished in 0 seconds
+exit=0

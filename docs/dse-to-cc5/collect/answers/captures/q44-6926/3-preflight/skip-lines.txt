@@ -1,0 +1,21 @@
+== node 1
+INFO  [Repair-Task:1] 2026-10-07 17:07:22,568  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_auth.role_members, system_auth.role_permissions, system_auth.roles].
+INFO  [Repair-Task:1] 2026-10-07 17:07:24,977  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_distributed.backup_task_state, system_distributed.backups, system_distributed.nodesync_status, system_distributed.nodesync_user_validations, system_distributed.parent_repair_history, system_distributed.repair_history, system_distributed.restore_task_state, system_distributed.view_build_status].
+INFO  [Repair-Task:1] 2026-10-07 17:07:27,441  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_traces.events, system_traces.sessions].
+INFO  [Repair-Task:1] 2026-10-07 17:07:30,187  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_security.digest_tokens, dse_security.role_options, dse_security.spark_security].
+INFO  [Repair-Task:1] 2026-10-07 17:07:32,506  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_leases.leases, dse_leases.logs].
+INFO  [Repair-Task:1] 2026-10-07 17:07:34,773  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_perf.node_slow_log].
+== node 2
+INFO  [Repair-Task:1] 2026-10-07 17:07:37,483  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_auth.role_members, system_auth.role_permissions, system_auth.roles].
+INFO  [Repair-Task:1] 2026-10-07 17:07:39,731  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_distributed.backup_task_state, system_distributed.backups, system_distributed.nodesync_status, system_distributed.nodesync_user_validations, system_distributed.parent_repair_history, system_distributed.repair_history, system_distributed.restore_task_state, system_distributed.view_build_status].
+INFO  [Repair-Task:1] 2026-10-07 17:07:42,190  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_traces.events, system_traces.sessions].
+INFO  [Repair-Task:1] 2026-10-07 17:07:44,964  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_security.digest_tokens, dse_security.role_options, dse_security.spark_security].
+INFO  [Repair-Task:1] 2026-10-07 17:07:47,944  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_leases.leases, dse_leases.logs].
+INFO  [Repair-Task:1] 2026-10-07 17:07:50,296  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_perf.node_slow_log].
+== node 3
+INFO  [Repair-Task:1] 2026-10-07 17:07:53,286  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_auth.role_members, system_auth.role_permissions, system_auth.roles].
+INFO  [Repair-Task:1] 2026-10-07 17:07:56,240  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_distributed.backup_task_state, system_distributed.backups, system_distributed.nodesync_status, system_distributed.nodesync_user_validations, system_distributed.parent_repair_history, system_distributed.repair_history, system_distributed.restore_task_state, system_distributed.view_build_status].
+INFO  [Repair-Task:1] 2026-10-07 17:07:59,285  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [system_traces.events, system_traces.sessions].
+INFO  [Repair-Task:1] 2026-10-07 17:08:01,559  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_security.digest_tokens, dse_security.role_options, dse_security.spark_security].
+INFO  [Repair-Task:1] 2026-10-07 17:08:03,845  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_leases.leases, dse_leases.logs].
+INFO  [Repair-Task:1] 2026-10-07 17:08:06,536  RepairRunnable.java:236 - Skipping anti-entropy repair on tables with NodeSync enabled: [dse_perf.node_slow_log].

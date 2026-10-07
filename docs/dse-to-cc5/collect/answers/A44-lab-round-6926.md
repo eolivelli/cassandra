@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-07 |
-| Completeness | sections 0-build, 1-fresh, 2-nodesync answered so far |
+| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight answered so far |
 
 **Note (sections 3–5):** Sections 3 to 5 run on a schema where DSE's own replicated tables have
 `nodesync = {'enabled': 'false'}` and five of them have `gc_grace_seconds = 864000`, set in section 2
@@ -108,3 +108,32 @@ Steps run: 2026-10-07 (UTC).
 **View `wide_by_v` nodesync (step 3):** `null` (no nodesync map set on the view).
 
 **Conclusion:** DSE accepted all 25 nodesync ALTERs and kept them across the restart. The two `gc_grace_seconds` ALTERs on `system_traces` were rejected with `Unauthorized: Operation not allowed on distributed system keyspace system_traces`. The three `gc_grace_seconds` ALTERs on `dse_insights.insights_config`, `dse_insights.tokens`, and `dse_perf.node_slow_log` were accepted and kept.
+
+---
+
+## Section 3 — Preflight with the new build, and the full repair
+
+Steps run: 2026-10-07 (UTC).
+
+**Step 3.1** — `MEMORY OK` (available 10992 MB, swap 67 MB) — as expected.
+
+**Step 3.2** — JDK 17 and tool: `/usr/lib/jvm/jre-17-openjdk` and `/tmp/hcd/tools/bin/dsepreflight` printed for each of nodes 1, 2, 3 — as expected.
+
+**Step 3.3** — Preflight on each node:
+- Node 1: `Result: READY`, `exit=0`, warnings `AUTH_CONFIG_CHANGE` and `PROXY_GRANT` — as expected.
+- Node 2: `Result: READY`, `exit=0`, warnings `AUTH_CONFIG_CHANGE` and `PROXY_GRANT` — as expected.
+- Node 3: `Result: READY`, `exit=0`, warnings `AUTH_CONFIG_CHANGE` and `PROXY_GRANT` — as expected.
+
+**Step 3.4** — Aggregate: `Result: READY`, `exit=0` — as expected. Schema version from all three nodes: `b8e0da61-f6c4-3949-a3d2-8fd357a09ca6` (three identical lines).
+
+**Step 3.5** — Full repair: repair start time `2026-10-07 17:23:41 UTC`. All six repair files (three `-pr`, three `-sd`) show `Repair command #N finished` lines for each keyspace and `exit=0` — as expected.
+
+**Step 3.6** — Skip lines and repair history:
+
+The `skip-lines.txt` file contains skip entries only from the section 2 rolling restart (timestamp 17:07 UTC, before the nodesync flag was turned off). The section 3 repair (17:23 UTC) produced no skip lines at all — all tables ran. No table of `lab` in any skip line — as expected.
+
+Repair history rows after repair-start (`2026-10-07 17:23:41`): three rows for `lab`, each listing all nine tables plus `wide_by_v` in `columnfamily_names` — as expected (gate passed).
+
+Keyspaces repaired after repair-start (from `parent_repair_history`): `system_auth`, `dse_system`, `dse_leases`, `solr_admin`, `dse_insights`, `system_backups`, `lab`, `dse_perf`, `system_traces`, `dse_security`, `system_distributed` — all DSE tables whose nodesync flag was turned off in section 2 were repaired **(report and continue)**.
+
+No keyspace was skipped in the section 3 repair.
