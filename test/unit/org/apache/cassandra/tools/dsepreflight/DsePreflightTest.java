@@ -1211,6 +1211,90 @@ public class DsePreflightTest
         assertThat(delegated.codes(Finding.Severity.WARNING)).doesNotContain("IDENTITY_MISMATCH");
     }
 
+    /**
+     * EC2_NAMING: DSE names data centers and racks with the legacy EC2 names only, so every Ec2Snitch and
+     * Ec2MultiRegionSnitch node is warned, whatever its names, the snitch named directly or delegated to, with the
+     * dc_suffix of DSE's cassandra-rackdc.properties carried when it sets one.
+     */
+    @Test
+    public void ec2SnitchesWarnOfTheLegacyNames() throws IOException
+    {
+        for (String snitch : List.of("Ec2Snitch", "org.apache.cassandra.locator.Ec2MultiRegionSnitch"))
+        {
+            DseNodeFixture direct = node();
+            direct.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", snitch));
+            Files.write(direct.conf.resolve("cassandra-rackdc.properties"), "dc_suffix=_live\n".getBytes(StandardCharsets.UTF_8));
+            Run directRun = assertReady(run(direct));
+            String names = "here dc=" + directRun.report.node.dataCenter + ", rack=" + directRun.report.node.rack + " from nodes/local";
+            assertThat(directRun.findings("EC2_NAMING")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(directRun.messages("EC2_NAMING"))
+            .isEqualTo("DSE derives the data center and rack of " + snitch + " with the legacy EC2 names only (" + names + "); HCD 2.0 defaults " +
+                       "to ec2_naming_scheme=standard and refuses to start on a ring with legacy names");
+            assertThat(directRun.findings("EC2_NAMING").get(0).remedy)
+            .isEqualTo("set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix=_live " +
+                       "(DSE's value) (runbook section 1, item 0)");
+            assertThat(directRun.report.upgradePath.settings.get("cassandra-rackdc.properties"))
+            .isEqualTo("ec2_naming_scheme=legacy, dc_suffix=_live (DSE's names here: dc=" + directRun.report.node.dataCenter + ", rack=" +
+                       directRun.report.node.rack + ')');
+            assertThat(directRun.report.upgradePath.runbookSteps)
+            .contains("Section 1, item 0 (EC2 names): set ec2_naming_scheme=legacy, dc_suffix=_live in the cassandra-rackdc.properties of HCD 2.0 " +
+                      "on every node (see EC2_NAMING)");
+
+            DseNodeFixture delegate = node();
+            delegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+            delegate.editYaml("dse.yaml", yaml -> yaml.put("delegated_snitch", snitch));
+            Files.write(delegate.conf.resolve("cassandra-rackdc.properties"), "dc=dc1\nrack=rack1\n".getBytes(StandardCharsets.UTF_8));
+            Run delegated = assertReady(run(delegate));
+            assertThat(delegated.messages("EC2_NAMING")).startsWith("DSE derives the data center and rack of " + snitch + " with the legacy EC2 names only");
+            assertThat(delegated.findings("EC2_NAMING").get(0).remedy)
+            .isEqualTo("set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix if DSE's " +
+                       "cassandra-rackdc.properties sets one (it sets none here) (runbook section 1, item 0)");
+            assertThat(delegated.report.upgradePath.settings.get("cassandra-rackdc.properties")).startsWith("ec2_naming_scheme=legacy (DSE's names here: ");
+
+            // a dc_suffix ending with a space: java.util.Properties keeps it, and so does the data center name, so it is shown quoted
+            DseNodeFixture spaced = node();
+            spaced.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", snitch));
+            Files.write(spaced.conf.resolve("cassandra-rackdc.properties"), "dc_suffix= _live \n".getBytes(StandardCharsets.UTF_8));
+            Run spacedRun = assertReady(run(spaced));
+            assertThat(spacedRun.findings("EC2_NAMING").get(0).remedy)
+            .contains("and carry dc_suffix='_live ' (DSE's value; quoted here because its spaces are part of the data center name: copy DSE's " +
+                      "dc_suffix line as it is)");
+            assertThat(spacedRun.report.upgradePath.settings.get("cassandra-rackdc.properties"))
+            .startsWith("ec2_naming_scheme=legacy, dc_suffix='_live ' (quoted: copy DSE's dc_suffix line as it is; DSE's names here: ");
+            assertThat(spacedRun.report.upgradePath.runbookSteps)
+            .contains("Section 1, item 0 (EC2 names): set ec2_naming_scheme=legacy, dc_suffix='_live ' in the cassandra-rackdc.properties of " +
+                      "HCD 2.0 on every node (quoted: copy DSE's dc_suffix line as it is; see EC2_NAMING)");
+
+            // without the file, dc_suffix is not known: a warning, and the remedy says so
+            DseNodeFixture unreadable = node();
+            unreadable.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", snitch));
+            Files.delete(unreadable.conf.resolve("cassandra-rackdc.properties"));
+            Run unreadableRun = assertReady(run(unreadable));
+            assertThat(unreadableRun.findings("UNREADABLE_INPUT")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(unreadableRun.messages("UNREADABLE_INPUT")).contains("the dc_suffix " + snitch + " adds to the data center is not known");
+            assertThat(unreadableRun.findings("EC2_NAMING").get(0).remedy)
+            .contains("and carry dc_suffix if DSE's cassandra-rackdc.properties sets one (it cannot be read here: see UNREADABLE_INPUT)");
+        }
+        // any other snitch: no warning
+        assertThat(assertReady(run(node())).codes(Finding.Severity.WARNING)).doesNotContain("EC2_NAMING");
+    }
+
+    @Test
+    public void ec2SnitchesAreRecognisedInTheLocatorPackageOnly()
+    {
+        assertThat(NodeInspector.isEc2Snitch("Ec2Snitch")).isTrue();
+        assertThat(NodeInspector.isEc2Snitch(" org.apache.cassandra.locator.Ec2MultiRegionSnitch ")).isTrue();
+        assertThat(NodeInspector.isEc2Snitch("org.apache.cassandra.locator.Ec2Snitch")).isTrue();
+        // a class of that name in another package: the tool cannot tell whether it names data centers as Ec2Snitch does
+        assertThat(NodeInspector.isEc2Snitch("com.example.Ec2Snitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("com.datastax.bdp.snitch.Ec2Snitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("org.apache.cassandra.locator.sub.Ec2Snitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("Ec2SnitchExtended")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("GoogleCloudSnitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("org.apache.cassandra.locator.GossipingPropertyFileSnitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch(null)).isFalse();
+    }
+
     @Test
     public void tokensAreCarried() throws IOException
     {

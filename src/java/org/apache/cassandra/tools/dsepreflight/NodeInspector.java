@@ -94,6 +94,8 @@ final class NodeInspector
     static final String GOSSIPING_PROPERTY_FILE_SNITCH = "GossipingPropertyFileSnitch";
     static final String DSE_SIMPLE_SNITCH = "DseSimpleSnitch";
     static final String DSE_DELEGATE_SNITCH = "DseDelegateSnitch";
+    /** The EC2 snitches: DSE has no {@code ec2_naming_scheme} and derives their data center and rack with the legacy names. */
+    static final Set<String> EC2_SNITCHES = Set.of("Ec2Snitch", "Ec2MultiRegionSnitch");
     static final String LOCATOR_PACKAGE = "org.apache.cassandra.locator.";
     /** The major version of HCD 2.0's releases, for a build whose release is not known (no version.properties). */
     static final int HCD_20_MAJOR = 5;
@@ -136,6 +138,7 @@ final class NodeInspector
         recordInputs();
         String snitch = dseSnitch();
         boolean rackdcUsed = snitch != null && snitch.endsWith(GOSSIPING_PROPERTY_FILE_SNITCH);
+        boolean ec2 = isEc2Snitch(snitch);
         String configuredSnitch = getString(layout.cassandraConf, "endpoint_snitch");
         String snitchNote;
         if (layout.unreadable.containsKey(NodeLayout.CASSANDRA_YAML))
@@ -152,6 +155,10 @@ final class NodeInspector
             if (what.equals(NodeLayout.RACKDC) && rackdcUsed)
                 findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the data center and rack are taken from nodes/local",
                                      "pass --rackdc <file>: with GossipingPropertyFileSnitch the data center and rack of HCD 2.0 come from it"));
+            else if (what.equals(NodeLayout.RACKDC) && ec2)
+                findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the dc_suffix " + snitch + " adds to the data center " +
+                                                         "is not known",
+                                     "pass --rackdc <file>: with " + snitch + " HCD 2.0 needs the dc_suffix of DSE's cassandra-rackdc.properties (EC2_NAMING)"));
             else if (what.equals(NodeLayout.RACKDC))
                 findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why + snitchNote));
             else
@@ -682,6 +689,15 @@ final class NodeInspector
                                      "cassandra-rackdc.properties says dc=" + dc + ", rack=" + rack + " but nodes/local records " + local.dataCenter + '/' + local.rack,
                                      "carry the data center and rack this node runs with into HCD 2.0 (check nodetool status); a different one moves its data"));
         }
+        if (isEc2Snitch(snitch))
+        {
+            String names = local == null ? "the data center and rack of nodes/local" : "here dc=" + local.dataCenter + ", rack=" + local.rack + " from nodes/local";
+            findings.add(warning("EC2_NAMING",
+                                 "DSE derives the data center and rack of " + snitch + " with the legacy EC2 names only (" + names + "); HCD 2.0 " +
+                                 "defaults to ec2_naming_scheme=standard and refuses to start on a ring with legacy names",
+                                 "set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix" +
+                                 dcSuffixNote() + " (runbook section 1, item 0)"));
+        }
         String clusterName = getString(yaml, "cluster_name");
         if (local != null && clusterName != null && local.clusterName != null && !clusterName.equals(local.clusterName))
             findings.add(warning("IDENTITY_MISMATCH",
@@ -697,6 +713,51 @@ final class NodeInspector
     private static boolean isDseClass(@Nullable String className)
     {
         return className != null && className.startsWith(DSE_CLASS_PREFIX);
+    }
+
+    /**
+     * Whether a snitch class is one of the {@link #EC2_SNITCHES}, named by its simple name or in full in
+     * {@code org.apache.cassandra.locator}. A class of that name in another package (DSE's own, or a third party's) is
+     * not taken for it: the tool cannot tell whether it derives its names as {@code Ec2Snitch} does.
+     */
+    @VisibleForTesting
+    static boolean isEc2Snitch(@Nullable String className)
+    {
+        if (className == null)
+            return false;
+        String trimmed = className.trim();
+        String simpleName = trimmed.startsWith(LOCATOR_PACKAGE) ? trimmed.substring(LOCATOR_PACKAGE.length()) : trimmed;
+        return EC2_SNITCHES.contains(simpleName);
+    }
+
+    /**
+     * What the remedy of {@code EC2_NAMING} says of {@code dc_suffix}: its value when DSE's {@code cassandra-rackdc.properties}
+     * sets one, that it sets none, or that the file cannot be read.
+     */
+    private String dcSuffixNote()
+    {
+        if (layout.unreadable.containsKey(NodeLayout.RACKDC))
+            return " if DSE's cassandra-rackdc.properties sets one (it cannot be read here: see UNREADABLE_INPUT)";
+        String suffix = layout.rackdcProperties.getProperty("dc_suffix");
+        if (suffix == null)
+            return " if DSE's cassandra-rackdc.properties sets one (it sets none here)";
+        return "=" + shownDcSuffix(suffix) + " (DSE's value" +
+               (needsQuotes(suffix) ? "; quoted here because its spaces are part of the data center name: copy DSE's dc_suffix line as it is)" : ")");
+    }
+
+    /**
+     * DSE's {@code dc_suffix} as the report shows it: as it is, or quoted when it begins or ends with spaces, which
+     * {@code java.util.Properties} keeps at the end of a value and HCD 2.0 adds to the data center name as they are.
+     */
+    private static String shownDcSuffix(String suffix)
+    {
+        return needsQuotes(suffix) ? "'" + suffix + "'" : suffix;
+    }
+
+    /** Whether a {@code dc_suffix} begins or ends with spaces, so that the report shows it quoted. */
+    private static boolean needsQuotes(String suffix)
+    {
+        return !suffix.equals(suffix.strip());
     }
 
     /** Whether a class named in a configuration, possibly by its simple name in {@code defaultPackage}, is in this software. */
@@ -1230,7 +1291,18 @@ final class NodeInspector
         String snitch = getString(yaml, "endpoint_snitch");
         String target = targetSnitch();
         settings.put("endpoint_snitch", target.equals(snitch) ? target : target + " (was " + (snitch == null ? "not set, DseSimpleSnitch" : snitch) + ')');
-        if (local != null)
+        if (isEc2Snitch(dseSnitch()))
+        {
+            List<String> notes = new ArrayList<>();
+            String quoteNote = ec2DcSuffixQuoteNote();
+            if (!quoteNote.isEmpty())
+                notes.add(quoteNote);
+            if (local != null)
+                notes.add("DSE's names here: dc=" + local.dataCenter + ", rack=" + local.rack);
+            settings.put("cassandra-rackdc.properties", "ec2_naming_scheme=legacy" + ec2DcSuffixSetting() +
+                                                        (notes.isEmpty() ? "" : " (" + String.join("; ", notes) + ')'));
+        }
+        else if (local != null)
             settings.put("cassandra-rackdc.properties", "dc=" + local.dataCenter + ", rack=" + local.rack);
         Object seeds = get(yaml, "seed_provider");
         if (seeds instanceof List && !((List<?>) seeds).isEmpty())
@@ -1269,6 +1341,12 @@ final class NodeInspector
 
         List<String> steps = path.runbookSteps;
         steps.add("Section 1, item 0: run this tool on every DSE node, collect the JSON reports and check them with dsepreflight --aggregate <directory>");
+        if (isEc2Snitch(dseSnitch()))
+        {
+            String quoteNote = ec2DcSuffixQuoteNote();
+            steps.add("Section 1, item 0 (EC2 names): set ec2_naming_scheme=legacy" + ec2DcSuffixSetting() + " in the cassandra-rackdc.properties of HCD 2.0 " +
+                      "on every node (" + (quoteNote.isEmpty() ? "" : quoteNote + "; ") + "see EC2_NAMING)");
+        }
         steps.add("Section 1, item 1 (security): " + (has("RESTRICT", "ROW_LEVEL_ACCESS") ? "resolve the blocking access control findings above"
                                                                                                          : "no DSE access control this software ignores was found"));
         steps.add("Section 1, item 1b (DSE core only): " + (has("NON_CORE_WORKLOAD", "NON_CORE_KEYSPACE", "GRAPH_KEYSPACE", "SEARCH_INDEX", "SOLR_DATA", "ADVANCED_REPLICATION", "DSEFS")
@@ -1299,6 +1377,24 @@ final class NodeInspector
         steps.add("Section 3b, step 0 (hints): " + (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));
         steps.add("Section 3b, step 1 (snapshot): nodetool flush, then nodetool snapshot -t pre-cc5-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
         steps.add("Section 3b, step 3: install HCD 2.0 with the settings to carry listed here");
+    }
+
+    /** The {@code dc_suffix} entry of the settings to carry for an EC2 snitch. */
+    private String ec2DcSuffixSetting()
+    {
+        if (layout.unreadable.containsKey(NodeLayout.RACKDC))
+            return ", dc_suffix as in DSE's cassandra-rackdc.properties (not read)";
+        String suffix = layout.rackdcProperties.getProperty("dc_suffix");
+        if (suffix == null)
+            return "";
+        return ", dc_suffix=" + shownDcSuffix(suffix);
+    }
+
+    /** What the settings and the runbook step add when DSE's {@code dc_suffix} is shown quoted; empty otherwise. */
+    private String ec2DcSuffixQuoteNote()
+    {
+        String suffix = layout.unreadable.containsKey(NodeLayout.RACKDC) ? null : layout.rackdcProperties.getProperty("dc_suffix");
+        return suffix != null && needsQuotes(suffix) ? "quoted: copy DSE's dc_suffix line as it is" : "";
     }
 
     private boolean has(String... codes)
