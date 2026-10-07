@@ -444,15 +444,17 @@ public class OutboundConnectionSettings
     }
 
     /**
-     * DSE 6 compatibility mode: when the cluster still uses the legacy {@code ssl_storage_port} (this node enables
-     * {@code legacy_ssl_storage_port_enabled}, mirroring the DSE setting), a peer speaking the pre-4.0 dialect is
-     * reached with TLS on that port, as HCD 1.2 does; otherwise DSE 6.9.7+ accepts optional TLS on {@code storage_port}
-     * (design WP2 §6). Returns these settings unchanged in every other case, including mode {@code NONE}.
+     * DSE 6 compatibility mode: an encrypted connection to a peer at a pre-4.0 version (a DSE 6 node, at the dialect)
+     * goes to {@code ssl_storage_port} when {@link DseTlsPorts#dialsSslStoragePort} says so: by the peer's DSE version
+     * when it is known (DSE 6.8 and 6.9 before 6.9.7 listen with TLS only there; DSE 6.9.7+ listens with TLS on
+     * {@code storage_port} whatever its {@code enable_legacy_ssl_storage_port}), else when this node enables
+     * {@code legacy_ssl_storage_port_enabled}. Returns these settings unchanged in every other case: an unencrypted
+     * connection, a peer at 4.0 or later, and mode {@code NONE}, where upstream has no pre-4.0 port choice.
      */
     public OutboundConnectionSettings withLegacyPortIfNecessary(int messagingVersion)
     {
-        if (!DseCompat.enabled() || messagingVersion >= MessagingService.VERSION_40
-            || encryption == null || !encryption.legacy_ssl_storage_port_enabled)
+        if (!DseCompat.enabled() || messagingVersion >= MessagingService.VERSION_40 || encryption == null
+            || !DseTlsPorts.dialsSslStoragePort(to, encryption.legacy_ssl_storage_port_enabled))
             return this;
 
         return withConnectTo(connectTo().withPort(DatabaseDescriptor.getSSLStoragePort()));

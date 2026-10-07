@@ -37,6 +37,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.google.common.base.Throwables;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -45,6 +46,8 @@ import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.EncryptionOptions;
+import org.apache.cassandra.config.YamlConfigurationLoader;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -59,6 +62,7 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.row;
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.section;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The preflight inspection run through its command line ({@link DsePreflight#run}) on a DSE 6.8.65 node laid out from
@@ -390,6 +394,11 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node), "TIERED_STORAGE");
         assertThat(run.messages("TIERED_STORAGE")).contains("lab.tiered (compaction class " + SchemaInspector.TIERED_COMPACTION_STRATEGY + ')')
                                                   .contains("tiered_storage_options [strategy1]");
+        // a compaction strategy both products have (UnifiedCompactionStrategy is not checked on DSE 6.8)
+        assertThat(run.findings("TIERED_STORAGE")).anyMatch(f -> f.remedy.contains("{'class': 'SizeTieredCompactionStrategy'} or {'class': " +
+                                                                                 "'LeveledCompactionStrategy'} (both strategies exist in DSE and " +
+                                                                                 "in HCD 2.0)"))
+                                                  .noneMatch(f -> f.remedy.contains("Unified"));
     }
 
     @Test
@@ -404,6 +413,8 @@ public class DsePreflightTest
         assertThat(run.messages("UNLOADABLE_CLASS")).contains("lab.custom_compaction: compaction class com.example.NoSuchCompactionStrategy")
                                                     .contains("lab.custom_compression: compression")
                                                     .contains("lab.wide.wide_custom (com.example.NoSuchIndex)");
+        assertThat(run.findings("UNLOADABLE_CLASS").get(0).remedy).contains("SizeTieredCompactionStrategy or LeveledCompactionStrategy")
+                                                                  .doesNotContain("Unified");
     }
 
     @Test
@@ -761,6 +772,8 @@ public class DsePreflightTest
         node.editYaml("dse.yaml", yaml -> section(yaml, "authentication_options").put("scheme_permissions", true));
         Run run = assertBlocked(run(node), "SCHEME_PERMISSIONS");
         assertThat(run.findings("SCHEME_PERMISSIONS").get(0).remedy).contains("set scheme_permissions: false");
+        // DSE's resources of the authentication schemes
+        assertThat(run.messages("SCHEME_PERMISSIONS")).contains("EXECUTE on (resources authentication_schemes/...)");
     }
 
     @Test
@@ -791,6 +804,8 @@ public class DsePreflightTest
                        row("lab", "wide_by_v").with("compaction", Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY)));
         Run run = assertBlocked(run(node), "TIERED_STORAGE");
         assertThat(run.messages("TIERED_STORAGE")).contains("materialized views using DSE tiered storage: lab.wide_by_v");
+        assertThat(run.findings("TIERED_STORAGE").get(0).remedy).contains("ALTER MATERIALIZED VIEW ... WITH compaction = {'class': " +
+                                                                          "'SizeTieredCompactionStrategy'}").doesNotContain("Unified");
     }
 
     @Test
@@ -1209,6 +1224,329 @@ public class DsePreflightTest
             .containsEntry("endpoint_snitch", "org.apache.cassandra.locator.Ec2Snitch (was com.datastax.bdp.snitch.DseDelegateSnitch)");
         // Ec2Snitch does not read cassandra-rackdc.properties' dc and rack: no comparison with nodes/local
         assertThat(delegated.codes(Finding.Severity.WARNING)).doesNotContain("IDENTITY_MISMATCH");
+    }
+
+    /**
+     * EC2_NAMING: DSE names data centers and racks with the legacy EC2 names only, so every Ec2Snitch and
+     * Ec2MultiRegionSnitch node is warned, whatever its names, the snitch named directly or delegated to, with the
+     * dc_suffix of DSE's cassandra-rackdc.properties carried when it sets one.
+     */
+    @Test
+    public void ec2SnitchesWarnOfTheLegacyNames() throws IOException
+    {
+        for (String snitch : List.of("Ec2Snitch", "org.apache.cassandra.locator.Ec2MultiRegionSnitch"))
+        {
+            DseNodeFixture direct = node();
+            direct.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", snitch));
+            Files.write(direct.conf.resolve("cassandra-rackdc.properties"), "dc_suffix=_live\n".getBytes(StandardCharsets.UTF_8));
+            Run directRun = assertReady(run(direct));
+            String names = "here dc=" + directRun.report.node.dataCenter + ", rack=" + directRun.report.node.rack + " from nodes/local";
+            assertThat(directRun.findings("EC2_NAMING")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(directRun.messages("EC2_NAMING"))
+            .isEqualTo("DSE derives the data center and rack of " + snitch + " with the legacy EC2 names only (" + names + "); HCD 2.0 defaults " +
+                       "to ec2_naming_scheme=standard and refuses to start on a ring with legacy names");
+            assertThat(directRun.findings("EC2_NAMING").get(0).remedy)
+            .isEqualTo("set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix=_live " +
+                       "(DSE's value) (runbook section 1, item 0)");
+            assertThat(directRun.report.upgradePath.settings.get("cassandra-rackdc.properties"))
+            .isEqualTo("ec2_naming_scheme=legacy, dc_suffix=_live (DSE's names here: dc=" + directRun.report.node.dataCenter + ", rack=" +
+                       directRun.report.node.rack + ')');
+            assertThat(directRun.report.upgradePath.runbookSteps)
+            .contains("Section 1, item 0 (EC2 names): set ec2_naming_scheme=legacy, dc_suffix=_live in the cassandra-rackdc.properties of HCD 2.0 " +
+                      "on every node (see EC2_NAMING)");
+
+            DseNodeFixture delegate = node();
+            delegate.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", "com.datastax.bdp.snitch.DseDelegateSnitch"));
+            delegate.editYaml("dse.yaml", yaml -> yaml.put("delegated_snitch", snitch));
+            Files.write(delegate.conf.resolve("cassandra-rackdc.properties"), "dc=dc1\nrack=rack1\n".getBytes(StandardCharsets.UTF_8));
+            Run delegated = assertReady(run(delegate));
+            assertThat(delegated.messages("EC2_NAMING")).startsWith("DSE derives the data center and rack of " + snitch + " with the legacy EC2 names only");
+            assertThat(delegated.findings("EC2_NAMING").get(0).remedy)
+            .isEqualTo("set ec2_naming_scheme=legacy in the cassandra-rackdc.properties of HCD 2.0 on every node, and carry dc_suffix if DSE's " +
+                       "cassandra-rackdc.properties sets one (it sets none here) (runbook section 1, item 0)");
+            assertThat(delegated.report.upgradePath.settings.get("cassandra-rackdc.properties")).startsWith("ec2_naming_scheme=legacy (DSE's names here: ");
+
+            // a dc_suffix ending with a space: java.util.Properties keeps it, and so does the data center name, so it is shown quoted
+            DseNodeFixture spaced = node();
+            spaced.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", snitch));
+            Files.write(spaced.conf.resolve("cassandra-rackdc.properties"), "dc_suffix= _live \n".getBytes(StandardCharsets.UTF_8));
+            Run spacedRun = assertReady(run(spaced));
+            assertThat(spacedRun.findings("EC2_NAMING").get(0).remedy)
+            .contains("and carry dc_suffix='_live ' (DSE's value; quoted here because its spaces are part of the data center name: copy DSE's " +
+                      "dc_suffix line as it is)");
+            assertThat(spacedRun.report.upgradePath.settings.get("cassandra-rackdc.properties"))
+            .startsWith("ec2_naming_scheme=legacy, dc_suffix='_live ' (quoted: copy DSE's dc_suffix line as it is; DSE's names here: ");
+            assertThat(spacedRun.report.upgradePath.runbookSteps)
+            .contains("Section 1, item 0 (EC2 names): set ec2_naming_scheme=legacy, dc_suffix='_live ' in the cassandra-rackdc.properties of " +
+                      "HCD 2.0 on every node (quoted: copy DSE's dc_suffix line as it is; see EC2_NAMING)");
+
+            // without the file, dc_suffix is not known: a warning, and the remedy says so
+            DseNodeFixture unreadable = node();
+            unreadable.editYaml("cassandra.yaml", yaml -> yaml.put("endpoint_snitch", snitch));
+            Files.delete(unreadable.conf.resolve("cassandra-rackdc.properties"));
+            Run unreadableRun = assertReady(run(unreadable));
+            assertThat(unreadableRun.findings("UNREADABLE_INPUT")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(unreadableRun.messages("UNREADABLE_INPUT")).contains("the dc_suffix " + snitch + " adds to the data center is not known");
+            assertThat(unreadableRun.findings("EC2_NAMING").get(0).remedy)
+            .contains("and carry dc_suffix if DSE's cassandra-rackdc.properties sets one (it cannot be read here: see UNREADABLE_INPUT)");
+        }
+        // any other snitch: no warning
+        assertThat(assertReady(run(node())).codes(Finding.Severity.WARNING)).doesNotContain("EC2_NAMING");
+    }
+
+    /**
+     * INTERNODE_TLS: whenever DSE encrypts internode traffic, a warning that it is not validated, with the settings to
+     * carry and no change asked of either legacy port setting; nothing with internode_encryption none (the lab node).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void internodeTlsIsWarnedWithTheSettingsToCarry() throws IOException
+    {
+        Run plain = assertReady(run(node()));
+        assertThat(plain.codes(Finding.Severity.WARNING)).doesNotContain("INTERNODE_TLS");
+        assertThat(plain.report.upgradePath.settings).containsEntry("server_encryption_options.internode_encryption", "none")
+                                                     .doesNotContainKey("server_encryption_options.legacy_ssl_storage_port_enabled");
+        assertThat(plain.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("INTERNODE_TLS"));
+
+        DseNodeFixture all = node();
+        all.editYaml("cassandra.yaml", yaml -> {
+            ((Map<String, Object>) yaml.get("server_encryption_options")).put("internode_encryption", "all");
+            yaml.put("ssl_storage_port", 7443);
+        });
+        Run allRun = assertReady(run(all));
+        assertThat(allRun.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+        assertThat(allRun.messages("INTERNODE_TLS"))
+        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options): internode TLS between DSE and HCD 2.0 is " +
+                   "not validated in the lab in this version (runbook section 0)");
+        assertThat(allRun.findings("INTERNODE_TLS").get(0).remedy)
+        .isEqualTo("carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
+                   "(internode_encryption: all, optional, require_client_auth, require_endpoint_verification, keystore, keystore_password, " +
+                   "truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, algorithm); give keystore: " +
+                   "resources/dse/conf/.keystore and truststore: resources/dse/conf/.truststore absolute paths (a relative path is resolved " +
+                   "from the directory the process starts in, which need not be the same for DSE and HCD 2.0); carry ssl_storage_port: " +
+                   "7443; leave legacy_ssl_storage_port_enabled false and do not carry " +
+                   "enable_legacy_ssl_storage_port, its old name; change nothing on DSE (its enable_legacy_ssl_storage_port, unset, may " +
+                   "stay): in DSE_6 mode HCD 2.0 listens with TLS on ssl_storage_port for the DSE nodes and dials each one on the port its " +
+                   "release listens on (runbook section 3b, step 3)");
+        assertThat(allRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7443")
+                                                      .containsEntry("server_encryption_options.internode_encryption", "all")
+                                                      .containsEntry("server_encryption_options.legacy_ssl_storage_port_enabled",
+                                                                     "false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)");
+        assertThat(allRun.report.upgradePath.runbookSteps)
+        .contains("Section 3b, step 3 (internode TLS, not validated): carry the keys of server_encryption_options HCD 2.0 accepts and " +
+                  "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
+
+        // DSE 6.9.7+ with its legacy port enabled, DSE's store types, absolute paths, and no ssl_storage_port in DSE's
+        // cassandra.yaml: the default of both
+        DseNodeFixture dc = node();
+        dc.editYaml("cassandra.yaml", yaml -> {
+            Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
+            encryption.put("internode_encryption", "dc");
+            encryption.put("enable_legacy_ssl_storage_port", true);
+            encryption.put("keystore_type", "JKS");
+            encryption.put("truststore_type", "JKS");
+            encryption.put("keystore", "/etc/dse/keystore");
+            encryption.put("truststore", "/etc/dse/truststore");
+            yaml.remove("ssl_storage_port");
+        });
+        Run dcRun = assertReady(run(dc));
+        assertThat(dcRun.messages("INTERNODE_TLS")).startsWith("DSE's cassandra.yaml sets internode_encryption: dc (server_encryption_options)");
+        assertThat(dcRun.findings("INTERNODE_TLS").get(0).remedy)
+        .contains("; leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one " +
+                  "store_type for both stores: set store_type: JKS); carry ssl_storage_port: 7001;")
+        .contains("change nothing on DSE (its enable_legacy_ssl_storage_port, true, may stay)")
+        .doesNotContain("absolute path");
+        assertThat(dcRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7001 (DSE's cassandra.yaml sets none: the default of both products)");
+    }
+
+    /** The keys of DSE's server_encryption_options HCD 2.0 refuses: only those it does not have, whatever the values. */
+    @Test
+    public void serverEncryptionKeysHcd20DoesNotHave()
+    {
+        Map<Object, Object> block = new LinkedHashMap<>();
+        block.put("internode_encryption", "all");
+        block.put("keystore", "/etc/dse/keystore");
+        block.put("keystore_password", "secret");
+        block.put("truststore", "/etc/dse/truststore");
+        block.put("truststore_password", "secret");
+        block.put("outbound_keystore", "/etc/dse/outbound");
+        block.put("store_type", "JKS");
+        block.put("require_client_auth", true);
+        block.put("require_endpoint_verification", false);
+        block.put("cipher_suites", List.of("TLS_AES_128_GCM_SHA256"));
+        block.put("protocol", "TLS");
+        // a name from a camel case setter, and one HCD 2.0 loads in server_encryption_options but ignores there
+        block.put("accepted_protocols", List.of("TLSv1.2"));
+        block.put("enabled", true);
+        // the old name of legacy_ssl_storage_port_enabled: HCD 2.0 accepts it
+        block.put("enable_legacy_ssl_storage_port", true);
+        // a dotted name of a nested property HCD 2.0 has
+        block.put("ssl_context_factory.class_name", "org.apache.cassandra.security.DefaultSslContextFactory");
+        block.put("truststore_type", "JKS");
+        block.put("keystore_type", "PKCS12");
+        // the values are not looked at: a known key with a value HCD 2.0 cannot read, or none, is not listed; an unknown one is
+        block.put("optional", "not a boolean");
+        block.put("algorithm", null);
+        block.put("require_dse_magic", null);
+        block.put("dse_only.nested", "x");
+        // a nested name HCD 2.0 does not resolve to the end, and a name of dots only
+        block.put("ssl_context_factory.bogus", "x");
+        block.put(".", "x");
+        // keys YAML 1.1 reads as a boolean or as null: named as written
+        block.put(Boolean.TRUE, "x");
+        block.put(null, "x");
+        assertThat(NodeInspector.keysHcd20DoesNotHave(block))
+        .containsExactly(".", "dse_only.nested", "keystore_type", "null (written ~, null, Null, NULL or nothing in DSE's file)", "require_dse_magic",
+                         "ssl_context_factory.bogus", "true (written on, yes or true, in lower case, capitalised or upper case, in DSE's file)",
+                         "truststore_type");
+        assertThat(NodeInspector.keysHcd20DoesNotHave(Map.of())).isEmpty();
+    }
+
+    /**
+     * The keys DSE's file sets to no value that HCD 2.0 refuses: not @Nullable, with a default, or one that cannot be read
+     * before the options are applied (optional, enabled); not the others.
+     */
+    @Test
+    public void emptyServerEncryptionKeysHcd20Refuses()
+    {
+        Map<Object, Object> block = new LinkedHashMap<>();
+        for (String key : new String[]{ "keystore", "truststore", "store_type", "require_client_auth", "internode_encryption",
+                                        "enable_legacy_ssl_storage_port", "algorithm", "protocol", "accepted_protocols", "cipher_suites",
+                                        "keystore_password", "truststore_password", "optional", "keystore_type" })
+            block.put(key, null);
+        block.put("truststore_type", "JKS");
+        assertThat(NodeInspector.emptyKeysHcd20Refuses(block))
+        .containsExactly("enable_legacy_ssl_storage_port", "internode_encryption", "keystore", "optional", "require_client_auth", "store_type",
+                         "truststore");
+        // for every name HCD 2.0 takes, the tool names it empty exactly when HCD 2.0's loader refuses it with no value, for
+        // one of these reasons: an object-typed setting with a default (the loader's null check: "are not valid"), a default
+        // that cannot be read before the options are applied (optional, enabled), or a primitive boolean under any name,
+        // which cannot hold no value, so that the loader fails while setting it, before its null check reports
+        for (String key : NodeInspector.hcd20ServerEncryptionKeys())
+        {
+            Map<Object, Object> empty = new LinkedHashMap<>();
+            empty.put(key, null);
+            boolean named = !NodeInspector.emptyKeysHcd20Refuses(empty).isEmpty();
+            Map<String, Object> single = new LinkedHashMap<>();
+            single.put(key, null);
+            Throwable refusal = null;
+            try
+            {
+                YamlConfigurationLoader.fromMap(single, true, EncryptionOptions.ServerEncryptionOptions.class);
+            }
+            catch (RuntimeException e)
+            {
+                refusal = e;
+            }
+            assertThat(named).as(key).isEqualTo(refusal != null);
+            if (refusal != null)
+            {
+                String messages = String.valueOf(refusal.getMessage()) + ' ' + String.valueOf(Throwables.getRootCause(refusal).getMessage());
+                assertThat(messages).as(key).doesNotContain("Please remove properties");
+                assertThat(messages.contains("Those properties [" + key + "] are not valid") || messages.contains("applyConfig must be called first")
+                           || messages.contains("to null value"))
+                .as(key + ": " + messages).isTrue();
+            }
+        }
+    }
+
+    /** Every name the tool takes as known is one HCD 2.0's configuration loader accepts in server_encryption_options. */
+    @Test
+    public void theKnownServerEncryptionKeysAreTheOnesHcd20Loads()
+    {
+        Set<String> known = NodeInspector.hcd20ServerEncryptionKeys();
+        assertThat(known).contains("internode_encryption", "keystore", "store_type", "optional", "protocol", "accepted_protocols",
+                                   "legacy_ssl_storage_port_enabled", "enable_legacy_ssl_storage_port");
+        for (String name : known)
+        {
+            Map<String, Object> single = new LinkedHashMap<>();
+            single.put(name, null);
+            try
+            {
+                YamlConfigurationLoader.fromMap(single, true, EncryptionOptions.ServerEncryptionOptions.class);
+            }
+            catch (RuntimeException e)
+            {
+                // a refused value is fine here; a refused name is not
+                assertThat(String.valueOf(e.getMessage())).as(name).doesNotContain("Please remove properties");
+            }
+        }
+        Map<String, Object> unknown = new LinkedHashMap<>();
+        unknown.put("keystore_type", "JKS");
+        assertThatThrownBy(() -> YamlConfigurationLoader.fromMap(unknown, true, EncryptionOptions.ServerEncryptionOptions.class))
+        .hasMessageContaining("Please remove properties [keystore_type]");
+    }
+
+    /** INTERNODE_TLS says what to do with DSE's two store types: the value when there is one, a conversion when they differ. */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void internodeTlsTellsWhatToDoWithDsesStoreTypes() throws IOException
+    {
+        DseNodeFixture differing = node();
+        differing.editYaml("cassandra.yaml", yaml -> {
+            Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
+            encryption.put("internode_encryption", "all");
+            encryption.put("keystore_type", "PKCS12");
+            encryption.put("truststore_type", "JKS");
+        });
+        assertThat(assertReady(run(differing)).findings("INTERNODE_TLS").get(0).remedy)
+        .contains("; leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one store_type " +
+                  "for both stores, and DSE's keystore_type PKCS12 and truststore_type JKS differ: convert one store to the type of the other " +
+                  "and set store_type to it);");
+
+        // one store type only, or two that differ in case only
+        for (String[] types : new String[][]{ { "PKCS12", null }, { null, "JKS" }, { "jks", "JKS" } })
+        {
+            DseNodeFixture node = node();
+            node.editYaml("cassandra.yaml", yaml -> {
+                Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
+                encryption.put("internode_encryption", "all");
+                if (types[0] != null)
+                    encryption.put("keystore_type", types[0]);
+                if (types[1] != null)
+                    encryption.put("truststore_type", types[1]);
+            });
+            String remedy = assertReady(run(node)).findings("INTERNODE_TLS").get(0).remedy;
+            if (types[0] == null)
+                assertThat(remedy).contains("(HCD 2.0 has one store_type for both stores: set store_type: JKS if DSE's keystore is of that type too, " +
+                                            "else convert the keystore to it; DSE's truststore_type names only its truststore)");
+            else if (types[1] == null)
+                assertThat(remedy).contains("(HCD 2.0 has one store_type for both stores: set store_type: PKCS12 if DSE's truststore is of that type " +
+                                            "too, else convert the truststore to it; DSE's keystore_type names only its keystore)");
+            else
+                assertThat(remedy).contains("(HCD 2.0 has one store_type for both stores: set store_type: jks)").doesNotContain("differ");
+        }
+
+        // an unknown key that is no store type, and a key DSE's file sets to no value
+        DseNodeFixture other = node();
+        other.editYaml("cassandra.yaml", yaml -> {
+            Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
+            encryption.put("internode_encryption", "all");
+            encryption.put("require_dse_magic", true);
+            encryption.put("algorithm", null);
+            encryption.put("keystore", null);
+        });
+        assertThat(assertReady(run(other)).findings("INTERNODE_TLS").get(0).remedy)
+        .contains("; leave out require_dse_magic, which HCD 2.0 does not have and refuses to start on; leave out keystore, which DSE's file " +
+                  "sets to no value: HCD 2.0 refuses no value for these settings;")
+        .doesNotContain("store_type for both")
+        .doesNotContain("leave out algorithm");
+    }
+
+    @Test
+    public void ec2SnitchesAreRecognisedInTheLocatorPackageOnly()
+    {
+        assertThat(NodeInspector.isEc2Snitch("Ec2Snitch")).isTrue();
+        assertThat(NodeInspector.isEc2Snitch(" org.apache.cassandra.locator.Ec2MultiRegionSnitch ")).isTrue();
+        assertThat(NodeInspector.isEc2Snitch("org.apache.cassandra.locator.Ec2Snitch")).isTrue();
+        // a class of that name in another package: the tool cannot tell whether it names data centers as Ec2Snitch does
+        assertThat(NodeInspector.isEc2Snitch("com.example.Ec2Snitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("com.datastax.bdp.snitch.Ec2Snitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("org.apache.cassandra.locator.sub.Ec2Snitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("Ec2SnitchExtended")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("GoogleCloudSnitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch("org.apache.cassandra.locator.GossipingPropertyFileSnitch")).isFalse();
+        assertThat(NodeInspector.isEc2Snitch(null)).isFalse();
     }
 
     @Test

@@ -263,6 +263,48 @@ public class ClusterAggregateTest
         assertThat(third.messages("MIXED_TOOL_BUILDS")).contains("0.0.1-a on 10.0.0.1").doesNotContain("this aggregate runs the build");
     }
 
+    /**
+     * INTERNODE_TLS: DSE nodes that differ in internode_encryption (absent: none; case ignored) or, with encryption, in
+     * ssl_storage_port (absent: 7001) are named; without encryption the port is not compared.
+     */
+    @Test
+    public void internodeTlsSettingsMustAgree() throws IOException
+    {
+        Path reports = cluster(3);
+        rewrite(reports.resolve("node1.json"), report -> {
+            report.upgradePath.settings.put("server_encryption_options.internode_encryption", "none");
+            report.upgradePath.settings.put("ssl_storage_port", "7001");
+        });
+        // the note a node report adds to a port DSE's cassandra.yaml does not set is not a difference
+        rewrite(reports.resolve("node2.json"), report -> report.upgradePath.settings.put("ssl_storage_port", "7001 (DSE's cassandra.yaml sets none: the default of both products)"));
+        // without encryption ssl_storage_port is not used, so it may differ
+        rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("ssl_storage_port", "7011"));
+        Aggregate agreeing = aggregate(reports);
+        assertThat(agreeing.exitCode).as(agreeing.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(agreeing.codes("WARNING")).doesNotContain("INTERNODE_TLS");
+
+        // the same mode written in another case
+        for (String file : List.of("node1.json", "node2.json", "node3.json"))
+            rewrite(reports.resolve(file), report -> report.upgradePath.settings.put("ssl_storage_port", "7001"));
+        rewrite(reports.resolve("node1.json"), report -> report.upgradePath.settings.put("server_encryption_options.internode_encryption", "ALL"));
+        rewrite(reports.resolve("node2.json"), report -> report.upgradePath.settings.put("server_encryption_options.internode_encryption", "all"));
+        rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("server_encryption_options.internode_encryption", " all"));
+        assertThat(aggregate(reports).codes("WARNING")).doesNotContain("INTERNODE_TLS");
+        rewrite(reports.resolve("node1.json"), report -> report.upgradePath.settings.put("server_encryption_options.internode_encryption", "none"));
+
+        rewrite(reports.resolve("node2.json"), report -> report.upgradePath.settings.put("server_encryption_options.internode_encryption", "all"));
+        rewrite(reports.resolve("node3.json"), report -> {
+            report.upgradePath.settings.put("server_encryption_options.internode_encryption", "all");
+            report.upgradePath.settings.put("ssl_storage_port", "7443");
+        });
+        Aggregate differing = aggregate(reports);
+        assertThat(differing.exitCode).as(differing.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(differing.codes("WARNING")).containsExactly("INTERNODE_TLS");
+        assertThat(differing.messages("INTERNODE_TLS"))
+        .isEqualTo("the DSE nodes differ in their internode TLS settings: internode_encryption all, ssl_storage_port 7001 on 10.0.0.2; " +
+                   "internode_encryption all, ssl_storage_port 7443 on 10.0.0.3; internode_encryption none on 10.0.0.1");
+    }
+
     @Test
     public void noGrantReadAnywhereWhileDseChecksPermissionsWarns() throws IOException
     {

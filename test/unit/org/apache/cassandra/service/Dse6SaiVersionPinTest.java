@@ -183,6 +183,10 @@ public class Dse6SaiVersionPinTest
         assertThat(Dse6SaiVersionPin.dseVersion(new CassandraVersion("4.0.0.68"))).isNull();
         assertThat(Dse6SaiVersionPin.dseVersion(new CassandraVersion("4.0.0.68650"))).isNull();
         assertThat(Dse6SaiVersionPin.dseVersion(new CassandraVersion("4.0.0.7065"))).isNull();
+        // no DSE 6 release at all
+        assertThat(Dse6SaiVersionPin.dseVersion(null)).isNull();
+        assertThat(Dse6SaiVersionPin.dseVersion(new CassandraVersion("4.0.11.0"))).isNull();
+        assertThat(Dse6SaiVersionPin.dseVersion(new CassandraVersion("5.0.4"))).isNull();
     }
 
     @Test

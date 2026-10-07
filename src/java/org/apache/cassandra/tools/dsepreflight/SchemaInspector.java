@@ -365,7 +365,8 @@ final class SchemaInspector
         if (!tiered.isEmpty())
             findings.add(blocking("TIERED_STORAGE",
                                   "tables using DSE tiered storage: " + list(tiered) + "; HCD 2.0 does not have it",
-                                  "ALTER TABLE ... WITH compaction = {'class': 'UnifiedCompactionStrategy'} (or another strategy HCD 2.0 has) on DSE, " +
+                                  "ALTER TABLE ... WITH compaction = {'class': 'SizeTieredCompactionStrategy'} or {'class': 'LeveledCompactionStrategy'} " +
+                                  "(both strategies exist in DSE and in HCD 2.0) on DSE, " +
                                   "and remove tiered_storage_options from dse.yaml"));
         if (!encrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
@@ -376,7 +377,8 @@ final class SchemaInspector
         if (!unloadableClasses.isEmpty())
             findings.add(blocking("UNLOADABLE_CLASS",
                                   "tables with a compaction or compression class HCD 2.0 cannot load: " + list(unloadableClasses),
-                                  "ALTER these tables on DSE to classes HCD 2.0 has (for example UnifiedCompactionStrategy, LZ4Compressor)"));
+                                  "ALTER these tables on DSE to classes DSE and HCD 2.0 both have (for example SizeTieredCompactionStrategy or " +
+                                  "LeveledCompactionStrategy, LZ4Compressor)"));
         if (!unloadableTables.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "tables HCD 2.0 cannot load: " + list(unloadableTables),
@@ -605,7 +607,8 @@ final class SchemaInspector
         if (!viewsTiered.isEmpty())
             findings.add(blocking("TIERED_STORAGE",
                                   "materialized views using DSE tiered storage: " + list(viewsTiered) + "; HCD 2.0 does not have it",
-                                  "ALTER MATERIALIZED VIEW ... WITH compaction = {'class': 'UnifiedCompactionStrategy'} (or another strategy HCD 2.0 has) on DSE"));
+                                  "ALTER MATERIALIZED VIEW ... WITH compaction = {'class': 'SizeTieredCompactionStrategy'} or {'class': " +
+                                  "'LeveledCompactionStrategy'} (both strategies exist in DSE and in HCD 2.0) on DSE"));
         if (!viewsEncrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
                                   "encrypted (TDE) materialized views: " + list(viewsEncrypted) + " (decision 3i, runbook section 0)",

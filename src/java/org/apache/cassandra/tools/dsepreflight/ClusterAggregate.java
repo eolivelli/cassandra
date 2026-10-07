@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -47,7 +48,8 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * nothing but the reports, so it runs anywhere, and in time linear in the number of nodes. The cluster is ready when:
  * every report reads and comes from this tool; no report has a blocking finding; every node runs the same DSE release,
  * with one schema version and one cluster name; no node is reported twice; and every node a report lists as a DSE peer
- * has a report of its own (a peer recorded with a release of this software is an upgraded node and needs none).
+ * has a report of its own (a peer recorded with a release of this software is an upgraded node and needs none). It warns
+ * when the DSE nodes differ in their internode TLS settings ({@code internode_encryption}, {@code ssl_storage_port}).
  */
 final class ClusterAggregate
 {
@@ -151,6 +153,7 @@ final class ClusterAggregate
         Map<String, List<String>> schemaVersions = new TreeMap<>();
         Map<String, List<String>> clusterNames = new TreeMap<>();
         Map<String, List<String>> builds = new TreeMap<>();
+        Map<String, List<String>> internodeTls = new TreeMap<>();
         boolean authorizationOn = false;
         long rolePermissionsRows = 0;
         Map<String, List<String>> hostIds = new TreeMap<>();
@@ -181,6 +184,8 @@ final class ClusterAggregate
             schemaVersions.computeIfAbsent(String.valueOf(report.node.schemaVersion), s -> new ArrayList<>()).add(node);
             clusterNames.computeIfAbsent(String.valueOf(report.node.clusterName), c -> new ArrayList<>()).add(node);
             builds.computeIfAbsent(String.valueOf(report.softwareVersion), b -> new ArrayList<>()).add(node);
+            if (report.upgradePath != null && report.upgradePath.settings != null)
+                internodeTls.computeIfAbsent(internodeTls(report.upgradePath.settings), t -> new ArrayList<>()).add(node);
             if (report.accessControls != null && Boolean.TRUE.equals(report.accessControls.authorizationEnabled))
                 authorizationOn = true;
             if (report.accessControls != null && report.accessControls.rolePermissionsRows != null)
@@ -219,6 +224,10 @@ final class ClusterAggregate
             findings.add(blocking("MIXED_TOOL_BUILDS", "the reports were written by the build " + builds.keySet().iterator().next() + " of the tool, and this " +
                                                        "aggregate runs the build " + build + ", whose rules may differ",
                                   "aggregate with the build that wrote the reports, or run the tool of this build on every node again"));
+        if (internodeTls.size() > 1)
+            findings.add(Finding.warning("INTERNODE_TLS", "the DSE nodes differ in their internode TLS settings: " + groups(internodeTls),
+                                         "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: HCD 2.0 uses " +
+                                         "its own ssl_storage_port for every DSE node, and DSE does the same"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
@@ -263,6 +272,22 @@ final class ClusterAggregate
         findings.sort(Comparator.comparing(f -> f.severity));
         aggregate.result = findings.stream().anyMatch(f -> f.severity == Finding.Severity.BLOCKING) ? NodeReport.BLOCKED : NodeReport.READY;
         return aggregate;
+    }
+
+    /**
+     * The internode TLS settings of a node report that must be equal on every DSE node, as one value to group by:
+     * {@code internode_encryption} (lower case) and, unless it is {@code none}, {@code ssl_storage_port}, which nothing
+     * uses without encryption.
+     */
+    private static String internodeTls(Map<String, String> settings)
+    {
+        String encryption = settings.getOrDefault("server_encryption_options.internode_encryption", "none").trim().toLowerCase(Locale.ROOT);
+        if (encryption.equals("none"))
+            return "internode_encryption none";
+        String port = settings.getOrDefault("ssl_storage_port", NodeInspector.DEFAULT_SSL_STORAGE_PORT).trim();
+        // the note the node report adds to a default port
+        int note = port.indexOf(' ');
+        return "internode_encryption " + encryption + ", ssl_storage_port " + (note < 0 ? port : port.substring(0, note));
     }
 
     private static String describe(Path file, NodeReport report)
