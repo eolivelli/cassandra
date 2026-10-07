@@ -2,14 +2,14 @@
 
 | | |
 |---|---|
-| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts) |
+| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release) |
 | Status | For review by the upgrade owner's team. **Not for production** (decision 3q). |
 | From | DataStax Enterprise 6.8 or 6.9, DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
 | Build required | An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of 2026-10-07, the date of this revision, run on JDK 17 (section 1, "Build requirement") |
 | Scope | One data center. Racks as tested: three racks of one node each. Clusters without encrypted (TDE) tables. |
 | Validated | DSE 6.8.65 (our lab, three nodes in three racks, earlier builds of this work): milestones M1–M5, the full rolling upgrade and the flag drop (M4, 2026-10-03), a rollback with `dsepreflight --paxos-rollback` (M5b, 2026-10-04). DSE 6.9.26 (the collector's lab, three nodes in three racks): M1 with an earlier build (A34, A35); with a build that meets the build requirement of section 1: M2 and M3 (A41, A42), M5 and M4 with the flag drop, F3 without its `system_distributed` repair, and F4 (A42, 2026-10-06), replica placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2 (decision 3s). The stage 11 gate on 6.9.26 is met with four documented exceptions, none a fault of HCD 2.0 (`collect/REVIEW-ROUND3.md`, A42). |
-| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS (the build handles DSE's TLS ports and section 0 gives the configuration; the lab check is pending); EC2 snitches (neither lab runs on EC2; section 1 item 0); compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; the whole user-table NodeSync procedure of section 1 item 6 and an abandoned upgrade; the flag drop with client traffic taken off before each drain; F3 as section 5 writes it (with `system_distributed`) on 6.9.26; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03). Each is marked where it applies. |
+| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS (the build handles DSE's TLS ports and section 0 gives the configuration; the lab check is pending); EC2 snitches (neither lab runs on EC2; section 1 item 0); compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; the whole user-table NodeSync procedure of section 1 item 6 and an abandoned upgrade; the flag drop with client traffic taken off before each drain; F3 as section 5 writes it (with `system_distributed`) on 6.9.26; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03); a DSE release without the persistent hint window (6.8.0 to 6.8.64, 6.9.0 to 6.9.22: section 3b, "Expected load"). Each is marked where it applies. |
 
 ## The procedure in brief
 
@@ -51,7 +51,9 @@ rule 4). Upgraded nodes refuse schema changes, topology changes and repair, but 
 refuse none of them: a schema change run through a DSE node is not prevented (section 0). The whole mixed phase, the
 flag drop and its repair must finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted
 from the start of that repair or, for the tables of DSE's own keyspaces, from when the NodeSync service was turned off
-(section 1 items 3 and 6). Every planned node stop follows "Stopping a node".
+(section 1 items 3 and 6). With DSE 6.8 before 6.8.65 and DSE 6.9 before 6.9.23, the DSE nodes keep writing hints
+for the upgraded nodes through the whole mixed phase: watch the size of their hints directories (section 3b, "Expected
+load"). Every planned node stop follows "Stopping a node".
 
 The whole procedure:
 
@@ -223,12 +225,14 @@ host), the application gets the error.
 * **Only DSE core.** DSE Search, Graph, Analytics, DSEFS/CFS and Advanced Replication are not supported by HCD 2.0 and
   never will be (decision 3j): appendix B lists what must be removed or disabled on DSE before the upgrade.
 
-* **Encrypted (TDE) tables are not supported yet** (decision 3i). The `main-5.0` code line (HCD 2.0) has known open
-  TDE bugs, so the upgrade of a cluster with TDE cannot be tested until they are fixed. This procedure applies only to
+* **Encrypted (TDE) tables are not supported yet** (decision 3i). The `main-5.0` code line (HCD 2.0) this build is
+  based on had known open TDE bugs, so the upgrade of a cluster with TDE could not be tested; they are fixed in later
+  `main-5.0` code, and TDE in the upgrade is stage 15 of `plan/stages.md`. This procedure applies only to
   clusters without encrypted tables and with `transparent_data_encryption_options` disabled; the preflight tool blocks
-  on both (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table uses the `Encryptor` compression class
-  (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`). TDE support is a follow-up, once the
-  TDE work on `main-5.0` is done.
+  on both (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table and no materialized view uses the
+  `Encryptor` compression class, or any class whose name contains `Encrypt` (`SELECT keyspace_name, table_name,
+  compression FROM system_schema.tables;` and `SELECT keyspace_name, view_name, compression FROM
+  system_schema.views;`).
 
 * **Internode TLS and compression.** The labs run `internode_encryption: none`, and `internode_compression: dc` (the
   default of both products; HCD 2.0 compresses nothing inside one data center with it; DSE's rule is asked in Q43.03)
@@ -236,12 +240,13 @@ host), the application gets the error.
   but `none`) is **not validated in the lab**, in one data center either: the next lab round checks it (Q44). The
   build handles DSE's TLS ports, and the configuration to use is known (A45, A46):
   * Every DSE 6 node encrypting a connection to an upgraded node dials its `ssl_storage_port`: DSE 6.8 and 6.9 before
-    6.9.7 always use that port for TLS (read in 6.8.65; 6.9.0 to 6.9.6 inferred from the settings their sources name,
-    their port code not read), and DSE 6.9.7+ uses it for every peer whose stored messaging version is below that of
-    DSE 6.9.7 (once it has stored one, from a handshake or from gossip), which an upgraded node always is, whatever
-    DSE's `enable_legacy_ssl_storage_port`. In `DSE_6` mode an upgraded node with internode encryption on therefore
-    listens with TLS on `ssl_storage_port` as well as on `storage_port`, even with `legacy_ssl_storage_port_enabled:
-    false` (unless the two ports are equal: then `storage_port` is the port DSE dials).
+    6.9.7 always use that port for TLS (read in 6.8.65; the other 6.8 releases and 6.9.0 to 6.9.6 inferred from the
+    settings their sources name, A46 and A47; their port code not read), and DSE 6.9.7+ uses it for every peer whose
+    stored messaging version is below that of DSE 6.9.7 (once it has stored one, from a handshake or from gossip),
+    which an upgraded node always is, whatever DSE's `enable_legacy_ssl_storage_port`. In `DSE_6` mode an upgraded
+    node with internode encryption on therefore listens with TLS on `ssl_storage_port` as well as on `storage_port`,
+    even with `legacy_ssl_storage_port_enabled: false` (unless the two ports are equal: then `storage_port` is the
+    port DSE dials).
   * An upgraded node dials each DSE node with TLS on the port its release listens on, as DSE 6.9.7+ does with its own
     peers: `ssl_storage_port` for DSE 6.8 and 6.9.0 to 6.9.6, `storage_port` for 6.9.7 and later. It reads the DSE
     version from the node's gossip, or from the release stored for it before the first gossip exchange. That DSE
@@ -749,7 +754,9 @@ batches as possible (section 4 step 0 says why any left are harmless).
    DSE fail.
 7. Gate before the next node: P1 and P2 on every node; table counts at ALL; P7 on the new node with one line at 11
    per remaining DSE node; no `Unexpected error while negotiating internode protocol handshake` on any DSE node since
-   step 0; monitoring green, with only this node briefly unavailable. Wait at least one minute before the next node.
+   step 0; monitoring green, with only this node briefly unavailable; with DSE 6.8 before 6.8.65 or DSE 6.9 before
+   6.9.23 (or `hint_window_persistent_enabled: false` on DSE), the hints check of "Expected load" below on every DSE
+   node. Wait at least one minute before the next node.
 
 **Starting an upgraded node while other replicas are down.** It reads DSE's access controls from `system_auth` at the
 authorizer's consistency level (`auth_read_consistency_level`, LOCAL_QUORUM by default) and waits up to
@@ -780,15 +787,45 @@ next lab round counts them by reason with a build that has it (Q44). Each pull i
 one INFO line at most every 10 minutes and otherwise only counts them), but the total grows with the number of DSE
 nodes times the number of upgraded nodes. Upgrade large clusters without long pauses between nodes. DSE also keeps the
 hints it holds for upgraded nodes (it sends hints only to peers with its own schema version) until that DSE node is
-itself upgraded: its first HCD 2.0 start converts and delivers them. A DSE node stops writing hints for an upgraded
-node about three hours after the oldest hint it holds for it (`max_hint_window_in_ms`, 10800000 by default, counted
-from the oldest stored hint because `hint_window_persistent_enabled` is true by default in DSE 6.8 and 6.9; read in
-6.8.65 and 6.9.26, not checked in other patch releases), even while the node is up. It holds those hints, never
-delivers them while the node runs HCD 2.0, and usually wrote the first while the node was down for its upgrade, so
-count about three hours from that node's stop. After that, a write through a DSE coordinator that times out on that
-node reaches it only through read repair or the repair after the flag drop (F3); reads at `QUORUM` are not affected;
-reads at `ONE` or `LOCAL_ONE` served by that node can miss it. DSE has no limit on the hints it stores per node, so
-what it holds for an upgraded node is about three hours of the hints it writes for it (disk space on the DSE nodes).
+itself upgraded: its first HCD 2.0 start converts and delivers them. DSE writes hints for an upgraded node while it
+sees the node down (its switch, any later restart or conviction) and, while the node is up, for each write DSE
+coordinates that times out on it. How long it goes on depends on the DSE release (`dse -v`) and on DSE's
+`cassandra.yaml`; what follows assumes DSE's defaults for `hinted_handoff_enabled`,
+`hinted_handoff_disabled_datacenters` and `max_hint_window_in_ms`:
+* **DSE 6.8.65 and later, DSE 6.9.23 and later** (the releases whose source names `hint_window_persistent_enabled`;
+  its default, true, read in 6.8.65 and 6.9.26), unless DSE's `cassandra.yaml` sets `hint_window_persistent_enabled:
+  false` (then the next bullet applies). A DSE node stops writing hints for an upgraded node about three hours after
+  the oldest hint it holds for it (`max_hint_window_in_ms`, 10800000 by default, counted from the oldest stored hint),
+  even while the node is up. It holds those hints, never delivers them while the node runs HCD 2.0, and usually wrote
+  the first while the node was down for its upgrade, so count about three hours from that node's stop. After that, a
+  write through a DSE coordinator that times out on that node reaches it only through read repair or the repair after
+  the flag drop (F3); reads at `QUORUM` are not affected; reads at `ONE` or `LOCAL_ONE` served by that node can miss
+  it. DSE has no limit on the hints it stores per node, so what it holds for an upgraded node is about three hours of
+  the hints it writes for it (disk space on the DSE nodes).
+* **DSE 6.8.0 to 6.8.64, DSE 6.9.0 to 6.9.22** (no persistent window, inferred from the setting's absence in their
+  source, their hint code not read: the window counts only the time the node is seen down, as in Apache Cassandra
+  before 4.1). A DSE node never stops writing hints for an upgraded node that is up: every write it coordinates that
+  times out on that node adds a hint, for the whole mixed phase, and it holds them all, with no limit per node, until
+  it is itself upgraded. Those writes are not lost: its first HCD 2.0 start converts and delivers them (within the
+  bound of section 1 item 6), and a large backlog makes that start longer (the conversion lines of step 4); until
+  then reads at `ONE` or `LOCAL_ONE` served by the upgraded node can miss them, reads at `QUORUM` are not affected.
+  The disk they take on each DSE node grows with the rate of the writes it coordinates that time out on upgraded
+  nodes, summed over the upgraded nodes, for as long as each has been upgraded: small on a healthy cluster (under the
+  6.8.65 lab's canary load, about 60 KB per DSE node for each switch, the writes missed while the node was down),
+  large if an upgraded node is overloaded, pauses or is slow to reach. On every DSE node, at each gate of step 7 and
+  every few hours while the upgrade pauses, check the hints directory (`hints_directory` in DSE's `cassandra.yaml`)
+  and the free space of its file system:
+  ```
+  du -sh <hints_dir>
+  ls -l <hints_dir> | grep -E ' <host id>-[0-9]+-v[0-9]+\.hints$'
+  df -h <hints_dir>
+  ```
+  with the host id of each upgraded node from `nodetool status` (DSE 6.9.26's nodetool has no `listpendinghints`,
+  A39); the `ls` line lists the hints files DSE holds for that node (not their `-Statistics.hints` companions), and
+  prints nothing when there are none. Keep free space on that file system for the growth seen so far, for the rest
+  of the mixed phase, and keep the mixed phase short. A size that keeps growing fast between checks means writes keep
+  timing out on an upgraded node: report it to the upgrade owner.
+
 Do not change the window on DSE (a DSE rolling restart; not validated).
 
 **Hints to DSE nodes.** On each upgraded node, watch `system.log` for `DSE 6 compatibility mode: hints not
@@ -813,16 +850,18 @@ matching values were written to different replicas by separate partial updates, 
 **Time limit.** A node rolled back stays down from its drain (step 4) until DSE starts on it. Keep that time under the
 hint window of the other nodes (`max_hint_window: 3h` on HCD 2.0 and `max_hint_window_in_ms: 10800000` on DSE by
 default): past it they stop storing hints for the node, and it misses the writes of the rest of its downtime until a
-repair. Reads at `QUORUM` are not affected; reads at `ONE` through that node can miss those writes. On a DSE node the
-window counts from the oldest hint it holds for the node rolled back, and for a node that ran HCD 2.0 that hint
-usually dates from its upgrade (section 3b, "Expected load"): if the node ran HCD 2.0 for more than about three hours,
-the DSE nodes stopped hinting it before this rollback, and the writes they coordinate during its downtime wait for a
-repair as well. The 3 h margin holds for the upgraded nodes' hints only. During the mixed phase that repair is
-refused: it comes with F3 (section 5), or, if the upgrade is abandoned and every node runs DSE again, with the repair
-on DSE of section 0 (which skips the tables whose NodeSync flag is on, DSE's keyspaces by default: section 1 item 6).
-If no node runs HCD 2.0 any more after this rollback, repair the user tables on DSE right after DSE starts (`nodetool
-repair -full` of their keyspaces, with their flag off). Prepare steps 0 to 6 (the tool, the files, a DSE coordinator
-for step 6) before step 1: they take minutes.
+repair. Reads at `QUORUM` are not affected; reads at `ONE` through that node can miss those writes. On a DSE node with
+the persistent window (DSE 6.8.65 and later, 6.9.23 and later: section 3b, "Expected load") the window counts from the
+oldest hint it holds for the node rolled back, and for a node that ran HCD 2.0 that hint usually dates from its upgrade:
+if the node ran HCD 2.0 for more than about three hours, the DSE nodes stopped hinting it before this rollback, and the
+writes they coordinate during its downtime wait for a repair as well. With those releases the 3 h margin holds for the
+upgraded nodes' hints only; with DSE 6.8.0 to 6.8.64 and 6.9.0 to 6.9.22 (or `hint_window_persistent_enabled: false`) a
+DSE node counts the window from the node's downtime alone, so the margin holds for the DSE nodes' hints too. During the
+mixed phase that repair is refused: it comes with F3 (section 5), or, if the upgrade is abandoned and every node runs
+DSE again, with the repair on DSE of section 0 (which skips the tables whose NodeSync flag is on, DSE's keyspaces by
+default: section 1 item 6). If no node runs HCD 2.0 any more after this rollback, repair the user tables on DSE right
+after DSE starts (`nodetool repair -full` of their keyspaces, with their flag off). Prepare steps 0 to 6 (the tool, the
+files, a DSE coordinator for step 6) before step 1: they take minutes.
 
 **First drain this node's hints.** The rollback deletes HCD 2.0's hints files, which DSE cannot read; they include
 the hints converted from DSE's own files at the upgrade, so any left would be lost.
@@ -965,7 +1004,14 @@ rather than written into `system.paxos`) *(several data centers: not validated, 
 soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its restored
 `cassandra.yaml` is the backup taken before those settings, if they were set later. Then check, with the node on DSE:
 P1, P2 and P4 (section 3a), table counts at ALL, serial reads of a few LWT partitions through every node, and no ERROR
-in its `system.log` since DSE started. The node can be upgraded again later with section 3 (a new snapshot).
+in its `system.log` since DSE started. With DSE 6.8 before 6.8.65 or DSE 6.9 before 6.9.23 (or
+`hint_window_persistent_enabled: false`), the hints each DSE node delivers to it can be every hint it wrote for the node
+since its upgrade (section 3b, "Expected load"); DSE sends them only once the node is `UN` with DSE's schema version
+(P2), at its `hinted_handoff_throttle_in_kb` (expected from DSE's rule of sending hints to peers with its own schema
+version; not checked in the labs). Before any other node is upgraded or rolled back, run the `ls` line of section 3b on
+each DSE node with the host id of this node until it prints nothing; if a DSE node's files for it do not shrink between
+two checks 10 minutes apart, report to the upgrade owner. The node can be upgraded again later with section 3 (a new
+snapshot).
 
 ## 5. After the last node: the flag drop
 

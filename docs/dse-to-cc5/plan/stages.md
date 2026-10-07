@@ -519,6 +519,10 @@ expected to work, with the upgraded node connected to DSE's `ssl_storage_port` (
 chosen by release matters). Expected in the upgraded node's log at most a few refused or failed connections to a DSE
 node in the first seconds (a DSE node whose version it did not know yet); write down whether any appear. A
 configuration that fails is a defect of the fix (`collect/REVIEW-ROUND3.md`, A46, the dated note of §1).
+*Update (2026-10-07, A47 review):* both labs run DSE releases with the persistent hint window (6.8.65, 6.9.26); if
+the owner keeps the earlier releases in scope (A47 follow-up 2), a run on one of them with a slowed upgraded node, to
+see the DSE nodes' hints grow and the delivery after a rollback (A47 follow-up 4); and, for the collector's next
+round, one paste counting per tag the DSE files that name `getEarliestHintForHost` (A47 follow-up 3).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -595,6 +599,15 @@ follow-up 4). The three product-text fixes listed in the removal ticket (two of 
 `3a9f4980b8`): the "following stages" texts, `SCHEME_PERMISSIONS` naming `authentication_schemes/...`, the compaction
 remedies naming size-tiered or leveled (appendix A.1 quotes the new WARN of the mode); the removal ticket has an
 addendum for the stage 12b code after `c0a51a67db`.
+*Update (2026-10-07, A47 review):* the persistent hint window exists only in DSE 6.8.65+ and 6.9.23+ (and only with
+DSE's `hint_window_persistent_enabled` left true); `RUNBOOK.md` gives the hint behaviour by DSE release: §3b
+"Expected load" (with the earlier releases DSE hints the upgraded nodes for the whole mixed phase: the DSE nodes'
+hints directories to watch with `du`, `ls` and `df`), step 7's gate, §4 "Time limit" and the delivery to a
+rolled-back node at the end of the restore, "The procedure in brief", the header ("Version", "Not validated"); no 6.8
+release has `enable_legacy_ssl_storage_port`, so §0's TLS rule covers every 6.8 release; §0's TDE bullet points to
+stage 15 and checks views too (`collect/REVIEW-ROUND3.md`, A47 §1, §2). Owner decisions open (A47 follow-up 2): a
+preflight warning for the releases without the window (stage 12b if decided), and whether to require DSE 6.8.65+ or
+6.9.23+.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -672,7 +685,8 @@ internode TLS is on (*done 2026-10-07, below*).
 with (`dseSnitch()`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, and `INTERNODE_TLS` whenever DSE's
 `internode_encryption` is not `none`, its fix chosen by DSE version and `enable_legacy_ssl_storage_port`
 (`collect/REVIEW-ROUND3.md`, A45 §1 and §3). *Update (2026-10-07, A46 review):* the "6.8" fix covers 6.8 and
-6.9.0–6.9.6 by `dse_version` (6.8.65 read; the other 6.8 releases by Q47); the listener change of A45 follow-up 7 had
+6.9.0–6.9.6 by `dse_version` (6.8.65 read; the other 6.8 releases by Q47; *2026-10-07, A47: no 6.8 release names
+`enable_legacy_ssl_storage_port`, so the 6.8 rule holds for all of them*); the listener change of A45 follow-up 7 had
 not landed on `dse-to-cc5-s12b-preflight` at the review; the rule is restated from the change that lands (A46 §1).
 *Delivered (2026-10-07, decision 3u; PR #34, four commits on `dse-to-cc5-s12b-preflight` after `2bc6d3e0e1`, umbrella
 `05d24b6052`):*
@@ -786,6 +800,8 @@ Content:
   the 6.8.65 binary; the TLS setting first appears in 6.9.7, so 6.9.0–6.9.6 follow 6.8's rule; DSE logs each schema
   pull request with its reason at DEBUG, on by default, and the pull rate is probably explained by stage 8's gossip fix.
   Q47 proposed: one paste (the releases with the persistent hint window).
+  *Status (2026-10-07):* A47 reviewed (`collect/REVIEW-ROUND3.md`, A47): the persistent hint window is in DSE
+  6.8.65–6.8.66 and 6.9.23–6.9.26 only; `enable_legacy_ssl_storage_port` in 6.9.7+ only, in no 6.8 release.
 * **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
   wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
   (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already
@@ -863,7 +879,8 @@ Content:
   that queue a pull are confirmed and the rate is unexplained: Q46.3, then counted per reason in the lab; *update
   (2026-10-07, A46):* probably our own full-state gossip answers, fixed in stage 8 `8b35773dbc`, counted per reason in
   Q44 and in the two-DC lab (A46 §3); the hints
-  DSE holds per upgraded node are bounded by about three hours of its hints for it, the persistent window); gossip and
+  DSE holds per upgraded node are bounded by about three hours of its hints for it, the persistent window; *update
+  (2026-10-07, A47):* only in DSE 6.8.65+ and 6.9.23+, with earlier releases they are not bounded); gossip and
   handshakes with hundreds of peers; the time per node versus the `gc_grace_seconds` deadline (runbook §1 item 6: N
   nodes × minutes per node, plus the repairs); the hints DSE holds for upgraded nodes (it sends hints only to peers
   with its schema version): disk space, DSE's hints size limits, the hint window and TTL against `gc_grace_seconds`,
@@ -909,6 +926,79 @@ Gate: the in-JVM two-DC tests green; M1–M5 green on the collector's two-DC 6.9
 and gossip under `internode_compression: dc` and TLS) with zero failed canary requests; the runbook's multi-DC
 sections reviewed by the owner. DSE 6.8 with several data centers is not part of the gate (decision 3k).
 
+### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
+
+Owner requirement 2026-10-07, verbatim: "we have fixed all the known TDE issues in HCD 2.0, in branch
+origin/main-5.0, please add to your task list to rebase (or merge) this work with latest origin/main-5 and add TDE
+related support tasks. now there is a hope that TDE will work smoothly during the upgrade. Consider this TDE task after
+MultiDC support". So this stage follows stage 14 (several data centers). It lifts decision 3i (encrypted tables out of
+scope) once its gate is met; until then runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` stay as they
+are.
+
+* **(a) Sync with the latest `origin/main-5.0`.** Rebase or merge: decided when the stage starts, from the size of the
+  gap and the conflicts. Count the gap with
+  `git rev-list --count $(git merge-base eolivelli/dse-to-cc5-integration origin/main-5.0)..origin/main-5.0`: 17
+  commits on 2026-10-07, among them the TDE follow-ups HCD-601 and the encryption fixes of DSP-25176.
+  The sync coincides with the planned port of this work to another repository (owner, 2026-10-06; for that reason the
+  runbook carries no commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM
+  suites, the `NONE` invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build, before any TDE work;
+  the runbook's build requirement (§1) and its header row "Build required" are re-dated to the synced build. The
+  6.9.26 results (A41, A42) were taken with a build before the sync: whether the collector re-runs M1 (or more) on
+  6.9.26 with the synced build is decided with the sync, from what it changed in the paths `DSE_6` uses.
+* **(b) Collection (the collector, simple form like Q46/Q47; DSE source and the labs' DSE installations):**
+  * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
+    `cassandra.yaml`, A09 Q09.02 in `dse.yaml`: to confirm which file holds it; the key file line, A16 Q16.05 and
+    A17); which file holds `transparent_data_encryption_options`, or both, and with what meaning (A16 Q16.05:
+    `cassandra.yaml`; A09 Q09.02 lists it in `dse.yaml` for sstable encryption; `TDE_COMMITLOG` reads DSE's
+    `cassandra.yaml` only, and must read `dse.yaml` too if the answer says so); the key providers (local file, KMIP:
+    `com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory`, `KmipKeyProviderFactory`), the `dse.yaml`
+    options (`system_info_encryption`, `kmip_hosts`, `config_encryption_active`), commit log and hints encryption (the
+    header parameters `encCipher`, `encKeyAlias`, `encIV`);
+  * the compressor class names a DSE 6.8/6.9 schema can hold for an encrypted table: A16 (confirmed in
+    `REVIEW-ROUND2.md`) gives `org.apache.cassandra.io.compress.Encryptor`, the class HCD 2.0 also has; whether the
+    older names `EncryptingLZ4Compressor`, `EncryptingDeflateCompressor` and `EncryptingSnappyCompressor` can still be
+    stored (tables created on older DSE releases) and how DSE maps them to `Encryptor` is not known: to collect, with
+    their fully qualified class names (their package is not known here) and the option keys of each;
+  * which sstable components and which other files DSE encrypts per format (`bb` data, partition index and
+    statistics, A16; SAI index files of an encrypted table; commit log segments; hints files; system tables with
+    `system_info_encryption`).
+* **(c) Compatibility (code audit and tests in this tree, after the sync):**
+  * HCD 2.0 reads DSE-encrypted `bb` sstables in place (data, index and metadata components) and writes encrypted
+    `bb` sstables in `DSE_6` mode that DSE reads back after a rollback;
+  * HCD 2.0 knows only `Encryptor`: a schema mapping (or a refusal with a clear text) for DSE's `Encrypting*` names if
+    the collection finds they can occur; the key provider factory alias from DSE's
+    `com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory` to
+    `org.apache.cassandra.crypto.LocalFileSystemKeyProviderFactory` (`REVIEW-ROUND2.md`, A16); KMIP: no KMIP
+    provider in this tree or in `origin/main-5.0` as of 2026-10-07, so either support or a preflight block (owner
+    decision);
+  * key file and system key compatibility: same line format (`<cipher>:<strength>:<base64>`, A16), the paths HCD 2.0
+    reads them from (on `origin/main-5.0` the system key directory comes from the system property
+    `cassandra.system_key_directory`, default `/etc/cassandra/conf`, not from `cassandra.yaml`), the key aliases
+    stored in sstables, commit log segments and hints files;
+  * DSE's encrypted commit log segments replayed at the first start and DSE's encrypted hints files converted
+    (decision 3l), with the configuration HCD 2.0 needs for DSE's keys: on `origin/main-5.0` commit log and hints
+    encryption use Apache's `transparent_data_encryption_options` with its `JKSKeyProvider`, a different key model
+    from DSE's system keys;
+  * behaviour in `DSE_6` mode and after the flag drop (whether `NONE` rewrites or keeps DSE's encrypted files as they
+    are; `nodetool upgradesstables` on encrypted tables);
+  * rollback with encrypted sstables written by HCD 2.0 (DSE must read them with its own key providers), and with
+    HCD 2.0's encrypted commit log and hints left behind (removed by runbook §4 today).
+* **(d) Preflight (`dsepreflight`, stage 12b):** `TDE_TABLE` and `TDE_COMMITLOG` turn from blocking findings into
+  checks: encrypted tables detected and listed, every key they need readable at the path HCD 2.0 expects (as the
+  user HCD 2.0 runs as), the key providers supported; a block only for what (c) finds unsupported.
+* **(e) Runbook:** the steps for keys (copy or keep the key files, permissions, the `cassandra.yaml` settings HCD 2.0
+  needs for them, in the preflight's "Settings to carry"), §0's TDE limitation and the header's scope restated, §4
+  with encrypted files.
+* **(f) Lab:** encrypted tables (and commit log encryption) on DSE 6.8.65 (this machine) and DSE 6.9.26 (the
+  collector): M1–M5 with encrypted tables, the rollback included (encrypted sstables written by HCD 2.0 read by DSE),
+  and the flag drop. Possible tooling: a separate private repository, `cassandra-tde-testing`, a TDE benchmark project
+  that already installs DSE 6.8.65 with encryption.
+
+Duration: one collector round for (b); 6 to 10 engineer-days for (a) and (c) to (e), to refine after the sync and the
+collection, plus the lab rounds.
+Gate: the sync green (suites and M1 as in (a)); the TDE tests of (c) green; M1–M5 and the rollback green with
+encrypted tables on 6.8.65 and 6.9.26; the owner lifts decision 3i.
+
 ## 3. Order, parallelism, total
 
 ```
@@ -921,16 +1011,20 @@ S0 fixtures ──┬── S1 flag ── S2 checks ── S6 handshake ── 
   ├── S12b preflight tool (after S9; before S12, whose preflight uses it)
   ├── S11 lab M2–M5 (Q41, Q42) ── S12 runbook, first version (one data center) ── S13 Docker tests (collector)
   └── S14 several data centers and scale: Q43 collection now, in parallel; audit, tools, runbook, lab after S12
+        └── S15 sync with origin/main-5.0, then TDE in the upgrade (after S14, owner 2026-10-07)
 ```
 
 Sequential path: S0 → S1 → S2 → S5 → S6 → S7 → S8 → S9 → S11 → S12 ≈ 33 engineer-days on this machine, plus S12b (4
 to 6 days, delivered) before S12: that is the first version, for one data center. Then S14 (10 to 14 engineer-days
 after S12, plus the two-DC lab rounds) and S13 by the collector in the private repository (the one-DC specification
-after S12, the two-DC scenario after S14's gate). S3, S4, S10 (≈ 6 days) interleave while waiting for reviews or the
-collector's lab runs. Total ≈ 50 engineer-days with S12b and S14, plus the collector's rounds.
+after S12, the two-DC scenario after S14's gate). Then S15 (owner, 2026-10-07: after S14): the sync with the latest
+`origin/main-5.0`, then TDE (6 to 10 engineer-days plus a collector round and the TDE lab rounds). S3, S4, S10 (≈ 6
+days) interleave while waiting for reviews or the collector's lab runs. Total ≈ 50 engineer-days with S12b and S14,
+≈ 58 with S15, plus the collector's rounds.
 The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playbook run), S8 (M1 on 6.9.26), S11 (M2–M5
 on 6.9.26: Q39–Q41, then Q42 with M4 and the replica placement and seed checks the first version needs), S12b (the
-6.9.26 run), S14 (Q43 now, the two-DC lab after S12) and S13; each is a Q/A round like Q30/Q31.
+6.9.26 run), S14 (Q43 now, the two-DC lab after S12), S15 (the TDE collection and the 6.9.26 TDE lab) and S13; each
+is a Q/A round like Q30/Q31.
 
 ## 4. Test plan summary
 
@@ -944,12 +1038,13 @@ on 6.9.26: Q39–Q41, then Q42 with M4 and the replica placement and seed checks
 | Soak | canary for 24 h mixed | once before M4 | 11 |
 | Docker upgrade tests | private HCD repository, coded by the collector from our specification | after stage 12 | 13 |
 | In-JVM and lab, two data centers | `test/distributed/.../dsecompat/` two-DC tests; the collector's two-DC 6.9.26 lab (Q43, then its lab round) | after stage 12 | 14 |
+| Unit, in-JVM and lab, TDE | DSE-encrypted fixtures and `DSE_6` tests after the sync; encrypted tables in the 6.8.65 and 6.9.26 labs, the rollback included | after stage 14 | 15 |
 
 What is deliberately **not** tested: streaming and repair with DSE peers (refused by design),
 schema exchange across the dialect (none by design), DSE-only features (removed before the
 upgrade). Compression inside one data center is validated with `all` (M1); until stage 14, several data centers
 (`internode_compression: dc` across them included), internode TLS and clusters larger than the labs' three nodes are
-not.
+not; until stage 15, encrypted (TDE) tables are not.
 
 ## 5. Decisions taken at review (2026-09-25)
 
@@ -1067,6 +1162,8 @@ not.
    tables restores (runbook §3b step 4).
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
+   *Update (2026-10-07, owner):* the known TDE issues are fixed on `origin/main-5.0`; TDE support becomes stage 15
+   (after stage 14), which starts with the sync with `origin/main-5.0`. The decision stands until stage 15's gate.
 3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every upgraded node runs exactly
    `v1` for the whole mixed phase, and after the flag drop until DSE's Paxos state has expired (runbook §5; a rule of
    the runbook, not enforced in `NONE`). `DSE_6` refuses every other variant at startup and at runtime, including
@@ -1332,6 +1429,7 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   LocalStrategy keyspace is left out), merged forward through stages 5 to 10; umbrella `39e06bfe6b`.
 * **TDE (owner, 2026-09-28): out of scope until the known TDE bugs of `main-5.0` are fixed**; it cannot be tested
   before. Recorded as a limitation in `RUNBOOK.md` §0; the upgrade applies to clusters without TDE tables.
+  *Update (2026-10-07, owner):* fixed on `origin/main-5.0`; stage 15 (after stage 14) syncs with it and adds TDE.
 * **Collector round 3 (2026-09-28), reviewed in `collect/REVIEW-ROUND3.md`: M1 reached on DSE 6.9.26** (A34: upgrade,
   data and views through both products, `SAI+ca+` files, restart, 145-minute soak, rollback without SAI rebuild).
   Soak caveat: the Q32 playbook drained and restarted services on node 3 during it (clean re-run asked, Q35.01).

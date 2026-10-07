@@ -1346,6 +1346,8 @@ down), so the three hours usually start then.
   2.0 for more than about three hours, the DSE nodes stopped hinting it long before this rollback, and the writes they
   coordinate during its downtime wait for a repair as well. The 3 h margin holds for the upgraded nodes' hints only."
   The bound of A42 follow-up 2 keeps its wording otherwise.
+*Note (2026-10-07, A47): both passages hold only for DSE 6.8.65+ and 6.9.23+; the runbook now gives the earlier
+releases their own text (A47 review §1, follow-up 1).*
 
 ### §3. The other first-version items
 
@@ -1493,7 +1495,8 @@ First version (stage 12's next runbook revision, stage 12b, the next lab round):
    nodes differ in `enable_legacy_ssl_storage_port`, `ssl_storage_port` or `internode_encryption`. With the code
    change of follow-up 7 the 6.9.7+ text becomes "keep `legacy_ssl_storage_port_enabled: false`; no change on DSE".
    Lab: §1's check, Q44. *2026-10-07: Q46.2 settled: "6.8" means 6.8 and 6.9.0–6.9.6, other 6.8 releases than 6.8.65
-   pending Q47 (A46 review §1, follow-up 1).* *Done (2026-10-07, stage 12b `410a7d888e`, with the code of follow-up 7,
+   pending Q47 (A46 review §1, follow-up 1).* *2026-10-07, A47: no 6.8 release names the setting; every 6.8 release
+   is in the "6.8" group (A47 review §2).* *Done (2026-10-07, stage 12b `410a7d888e`, with the code of follow-up 7,
    decision 3u): one configuration for every DSE version, so `INTERNODE_TLS` has one fix: carry the keys DSE sets in
    `server_encryption_options` under the names HCD 2.0 accepts, leave out the keys it does not have (DSE's
    `keystore_type` and `truststore_type` become one `store_type`), the keys DSE's file sets to no value that it would
@@ -1505,7 +1508,8 @@ First version (stage 12's next runbook revision, stage 12b, the next lab round):
 2. **MEDIUM (runbook)** — §2: the two passages, §3b "Expected load" and §4 "Time limit", as worded there.
    *2026-10-07: with "in DSE 6.8 and 6.9" (A46 review, follow-up 2).* *Done (2026-10-07): both passages in the
    runbook, with "true by default in DSE 6.8 and 6.9; read in 6.8.65 and 6.9.26, not checked in other patch
-   releases".*
+   releases".* *2026-10-07, A47: restated by DSE release, both passages applying to 6.8.65+ and 6.9.23+ only (A47
+   review, follow-up 1).*
 3. **MEDIUM (stage 12b)** — §3, EC2: the `EC2_NAMING` rule as worded there, and runbook §1 item 0 for every
    `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster. Replaces the pending stage 12b item. *Done (2026-10-07, stage 12b
    `54a35e2a53`): the rule as worded, except that only the simple names and the classes of
@@ -1620,11 +1624,12 @@ lab or binary of 6.9.0–6.9.6 here), so the rule is HIGH, not certain.
 
 After the last node, `legacy_ssl_storage_port_enabled` can go back to `false` in a rolling restart, not before (a
 rollback brings back a DSE node), as in the A45 review's §1. Preflight (`INTERNODE_TLS`, A45 follow-up 1): its "6.8"
-branch now covers 6.8 and 6.9.0–6.9.6 by `dse_version`, the other 6.8 releases pending Q47's second number. Q44's lab
-check (three configurations on 6.9.26, a development run on 6.8.65) is unchanged; it validates the "today" column, and
-the code change needs the same three configurations again. The right-hand column assumes the listener change alone, as
-A45 follow-up 7 specifies it: a change that also chose the outbound port by DSE release (`ssl_storage_port` below 6.9.7,
-`storage_port` from 6.9.7) would make `false` work for the 6.8 group too. Restate this table from the change that lands.
+branch now covers 6.8 and 6.9.0–6.9.6 by `dse_version`, the other 6.8 releases pending Q47's second number (*2026-10-07,
+A47: none of them names the setting, A47 review §2*). Q44's lab check (three configurations on 6.9.26, a development run
+on 6.8.65) is unchanged; it validates the "today" column, and the code change needs the same three configurations again.
+The right-hand column assumes the listener change alone, as A45 follow-up 7 specifies it: a change that also chose the
+outbound port by DSE release (`ssl_storage_port` below 6.9.7, `storage_port` from 6.9.7) would make `false` work for the
+6.8 group too. Restate this table from the change that lands.
 
 *Note (2026-10-07, stage 12b `cbca6167c7`, umbrella `05d24b6052`, decision 3u): the change that landed is the one of
 the last sentence: the listener change of A45 follow-up 7 and the outbound port by DSE release (the version from the
@@ -1657,6 +1662,10 @@ earlier 6.8 patch releases, and 6.9.0–6.9.25, are not checked (Q47). A release
 Apache 3.11 (window counted from the downtime only, as A45-v2 row 20 describes for the setting `false`), so it never
 stops hinting a live upgraded node: its hints for it grow through the whole mixed phase with no per-host limit (A45
 Q45.6 item 4).
+*Note (2026-10-07, A47): the setting is named in DSE 6.8.65–6.8.66 and 6.9.23–6.9.26 only; the earlier releases are
+taken to behave as this paragraph presumed (inferred from the setting's absence, their hint code not read: A47 review
+§1, follow-up 3), with the qualification of the A47 review's §1 (DSE writes a hint for a live node only while it sees
+it down or when a write to it times out). Runbook §3b and §4 now say it by release.*
 
 ### §3. The reason of each schema pull: the Q44 lab step (Q46.3)
 
@@ -1787,7 +1796,7 @@ Our documents (2026-10-07):
 * Runbook §3b "Expected load": the counts and "DSE 6.9 asks far more often than 6.8" come from builds before stage 8's
   fix (follow-up 3).
 * `RUNBOOK.md` and the preflight drafts: wherever the TLS rule says "6.8", it means 6.8 and 6.9.0–6.9.6 (§1; 6.8.65
-  read, the other 6.8 releases by Q47).
+  read, the other 6.8 releases by Q47). *2026-10-07, A47: every 6.8 release (A47 review §2).*
 
 ### Follow-ups, by severity
 
@@ -1799,7 +1808,8 @@ First version (stage 12's next runbook revision, stage 12b, Q44):
    restated in §1's dated note (one configuration for every version), and the runbook and `INTERNODE_TLS` use it.*
 2. **MEDIUM (runbook)** — §2: A45 §2's §3b sentence with "in DSE 6.8 and 6.9"; until Q47 answers, followed by "(read in
    DSE 6.8.65 and 6.9.26; not checked in earlier patch releases)". *Done (2026-10-07), with "other" for "earlier",
-   since the later 6.9 releases are not checked either.*
+   since the later 6.9 releases are not checked either.* *Superseded (2026-10-07, A47): the runbook gives the hint
+   behaviour by DSE release (A47 review, follow-up 1).*
 3. **MEDIUM (runbook)** — §3b "Expected load": replace "DSE 6.9 asks far more often than 6.8 (thousands per hour …)" by
    the counts with stage 8's fix (A41: 3, A42: 6, as those rounds read them), keeping the sentence on cost and scale,
    once Q44 step 2 confirms; until then, say the thousands were seen before a fix of this software. Replaces A45
@@ -1828,3 +1838,117 @@ Then two lines: "first 6.8 tag whose first number is above 0: `<tag>`" and "firs
 Otherwise the source collection for the first version is complete: what remains is the lab (Q44: the TLS check, the pull
 count, and the items stages.md lists for it). To the first-version runbook (stage 12): follow-ups 1, 2 and 3. To stage
 12b: 1. To Q44: 4 (and 3's confirmation). To stage 14: 5. To our questionnaires: 6.
+
+## A47 — the DSE releases with the persistent hint window and the legacy TLS setting (2026-10-07)
+
+**Verdict: Q47 is answered in full; the file is exactly what the block writes.** Answer commit: `9085cef972` ("A47:
+final", 10:55:10 CEST, 27 minutes after the questionnaire, `95bedc93f4`), one file, as the commit step says. Form:
+rebuilt here from the questionnaire's block, fed the pasted tag lines, the file is byte for byte the same (header
+rows, the Q47.1 heading and column text, the output, the three summary lines computed by `awk`); nothing else was
+written. The checks of the block, run here on the file: `73` 6.8 tags, `30` 6.9 tags, and `2` for the anchor pattern;
+the summary's third line says no tag had `0` in its last column, so every tag was scanned. 6.8.65 shows `2` files in
+the first column where A46 cited one line (`Config.java:89`): A46's command read `Config.java` alone, the scan counts
+every file, and the anchor pattern allowed `[1-9][0-9]*`. The 6.8.65 binary agrees: in its `dse-db-all` jar the
+string `hint_window_persistent_enabled` is held by `Config` and `DatabaseDescriptor` only (two classes), and no class
+holds `enable_legacy_ssl_storage_port`.
+
+### §1. The persistent hint window, by release, and what it changes
+
+**Facts.** The setting is named in DSE 6.8.65 and 6.8.66, and in 6.9.23 to 6.9.26 (2 files each); in no other tag:
+6.8.0 to 6.8.64 (operator and hotfix tags included) and 6.9.0 to 6.9.22 (early previews and `6.9.11-core` included).
+Consistent with A46 (6.8.65: the setting at `Config.java:89`, `enable_legacy_ssl_storage_port` absent) and with the
+A46 review's binary facts (§2: default true, read by `StorageProxy.shouldHint`). Only 6.8.65 (source and binary) and
+6.9.26 (A45 Q45.6) have the logic read; 6.8.66 and 6.9.23–6.9.25 have the name, and the other releases lack it. That
+a release without the name has no persistent window at all is HIGH, not certain: the scan counts the setting, not the
+code (follow-up 3).
+
+**Why DSE holds hints for upgraded nodes, and when it writes them.** Two separate rules of DSE's source, both reviewed:
+* it never *sends* them while the node runs HCD 2.0: DSE dispatches the hints of a peer only when the peer gossips its
+  own schema version (A33 Q33.03.3, `HintsDispatchTrigger`, CONFIRMED with the lab in this file's A33 table; A43
+  Q43.10.3, every data center alike), and an upgraded node never shares DSE's schema version: it freezes its schema
+  at its switch and does not exchange schemas with DSE (§2a of the A39 review, stage 9). Neither the pre-4.0 dialect
+  nor timed-out deliveries are the cause: because of the schema-version gate, DSE never attempts the dispatch. DSE's
+  sending side is otherwise known only from its source (it waits for an acknowledgement per hint: A33 Q33.03.2, A35
+  Q35.03); a HINT sent by DSE to HCD 2.0 stays untested (A39 review §2a, stage 7 `@Ignore`);
+* it *writes* a hint for an upgraded node while it sees the node down (its switch, any later restart or conviction),
+  and, while the node is up, only for a write DSE coordinates that times out on it (A43 Q43.10.4, DSE's
+  `StorageProxy.java:1791-1842`: `shouldHint` has no schema-version check; the item's conclusion was wrong only on the
+  window, A45 Q45.6 item 5). Writes that succeed leave no hint. The 6.8.65 lab saw about 60 KB per DSE node per switch
+  (stage 11 part A, the downtime's writes under the canary).
+
+**The consequence.** `shouldHint`'s checks (A45 Q45.6 item 1; A45-v2 rows 11–13): check 3 compares the downtime with
+`max_hint_window_in_ms`; check 4, only where `hint_window_persistent_enabled` exists and is true, compares the oldest
+hint stored for the host. For a live upgraded node the downtime is `0` (A45-v2 row 20), so:
+* 6.8.65+ and 6.9.23+: check 4 stops new hints about three hours after the oldest held hint, as runbook §3b said;
+* 6.8.0–6.8.64 and 6.9.0–6.9.22: there is no check 4 (inferred, see the facts above); check 3 never fires for a live
+  node, so DSE keeps writing a hint for every write that times out on an upgraded node for the whole mixed phase and
+  holds them all (no limit per host, A45 Q45.6 item 4; files deleted only for hosts that left, A43 Q43.10.2). This is
+  the Apache Cassandra 3.11 and 4.0 rule (the window from the downtime only); Apache added the persistent window in 4.1
+  (CASSANDRA-14309, under 4.1-alpha1 in this tree's `CHANGES.txt`). The A46 review's §2 presumed this; it is now the
+  case for those releases, as far as the setting's absence shows.
+
+So "with those releases DSE hints every upgraded node for the whole mixed phase" holds in time, not in volume: the hints
+directory of a DSE node grows with the writes it coordinates that time out on upgraded nodes, not with its whole write
+rate. Small on a healthy cluster, unbounded if an upgraded node is overloaded, pauses or is slow to reach. The other
+side: with no cut-off those writes are not lost, they are delivered at the holder's switch (decision 3l) within the
+`gc_grace_seconds` bound of runbook §1 item 6; reads at `ONE` served by the upgraded node can miss them until then. On a
+rollback, the DSE nodes then send the node all they held for it once it runs DSE again (the dispatch rule above; not
+checked in the labs): after a long mixed phase, a large delivery. And runbook §4's caveat (the window counted from a
+hint of the node's upgrade) applies to the persistent releases only: with the earlier ones the 3 h margin holds for the
+DSE nodes' hints too.
+
+### §2. The legacy TLS setting
+
+No 6.8 tag names `enable_legacy_ssl_storage_port` (summary line two: `none`); from 6.9.7 on, 1 file names it and 5
+name `ssl_storage_port`, in 6.9.0–6.9.6 0 and 3: the same counts as A46 Q46.2. So the "6.8" group of the
+TLS rule (A46 review §1, restated table) is every 6.8 release and 6.9.0–6.9.6, by the settings their sources name; the
+port code was read in 6.8.65 only. Nothing changes in the build (stage 12b chooses the port by release) or in the
+runbook's configuration; §0's parenthesis now says "the other 6.8 releases" too.
+
+### Verdicts
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q47.1 form | **MET** | Rebuilt from the block: identical; checks `73`, `30`, `2`; every tag scanned. |
+| Q47.1 hint window | **PLAUSIBLE (pasted), CONSISTENT WITH A46 AND THE 6.8.65 JAR** | 6.8.65–6.8.66, 6.9.23–6.9.26; absent before. 6.8.65's `2` matches the two classes of the jar that hold the name, `Config` and `DatabaseDescriptor`. §1. |
+| Q47.1 legacy TLS setting | **PLAUSIBLE (pasted), CONSISTENT WITH A46 Q46.2** | 6.9.7+ only; no 6.8 release. §2. |
+
+### Contradictions resolved and new
+
+| # | Statements | Resolution |
+|---|---|---|
+| 21 (new) | Runbook §3b and §4 ("true by default in DSE 6.8 and 6.9") against A47 (only 6.8.65+ and 6.9.23+) | closed: the runbook gives the behaviour by release (follow-up 1) |
+| 22 (new) | Stage notes and earlier wording "DSE holds hints for upgraded nodes" read as "DSE hints every write to them" | clarified (§1): DSE holds them because it never sends them (schema version); it writes them only while it sees the node down or on timeouts |
+| A43-7 | A35 and the labs (thousands of pulls an hour) against A43 (three events) | unchanged: probably explained (A46 §3); Q44 step 2 confirms |
+| 20 | A45-v2 row 7 against A45 Q45.4 item 1 | unchanged: open, LOW |
+
+### Errata
+
+Our documents (2026-10-07): runbook §3b and §4, the A45 review's §2 wording and the A46 review's follow-up 2 said "in
+DSE 6.8 and 6.9" for the persistent window; stage 14's scale bullet bounded the held hints by three hours for every
+release. Corrected or noted: the runbook; dated notes at the end of A45 §2, in A45 follow-ups 1 and 2, in A46 §1, §2,
+its errata and follow-up 2; stages.md stages 12, 12b and 14.
+
+### Follow-ups, by severity
+
+First version (runbook, stage 12; owner decisions):
+1. **MEDIUM (runbook)** — §3b "Expected load" and §4 "Time limit" by DSE release: the current text for 6.8.65+ and
+   6.9.23+; for 6.8.0–6.8.64 and 6.9.0–6.9.22, hints for the whole mixed phase, the disk to watch on DSE nodes (`du`,
+   `df`; DSE 6.9.26's nodetool has no `listpendinghints`), and the delivery after a rollback; "The procedure in brief"
+   and the header follow. *Done (2026-10-07): runbook §3b "Expected load" and step 7, §4 "Time limit" and the end of
+   the restore, "The procedure in brief", the header; also `hint_window_persistent_enabled: false` on DSE treated as
+   a release without the window.*
+2. **Owner decisions** — (a) a preflight warning (for example `HINT_WINDOW`) for the releases without the persistent
+   window, telling the operator to watch the hints directories; not in the code, so not in the runbook; (b) whether
+   to require, or only recommend, DSE 6.8.65+ or 6.9.23+ before the upgrade (a DSE patch upgrade, a rolling restart
+   on DSE), given that 6.9 is preferred (decision 3k) and the labs ran 6.8.65 and 6.9.26 only.
+
+Collector and lab:
+3. **LOW (collector, next round)** — confirm §1's premise (no window without the setting) in the code: one paste
+   counting, per tag, the files that name `getEarliestHintForHost` (expected: the same releases as the setting).
+4. **LOW (Q44 or later)** — a mixed phase on a release without the window is not validated in any lab (both labs run
+   persistent releases); if follow-up 2(b) keeps those releases, a run on one of them with a slowed upgraded node
+   shows the growth and the delivery after a rollback.
+
+To the first-version runbook (stage 12): follow-up 1 (done). To the owner, then stage 12b if decided: 2. To the
+collector's next round: 3. To Q44 or a later lab round (stage 11): 4.

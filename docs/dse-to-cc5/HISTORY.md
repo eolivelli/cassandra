@@ -1176,3 +1176,25 @@ seeds symptom, and the cause of the pull rate dropped (the counts kept, as seen 
 A45/A46 review notes follow the delivered behaviour; the removal ticket has an addendum. Reviewed before push: the
 code in six rounds (17, 11, 13, 9, 5 and 6 findings) and a final check, the docs in four rounds and a final check;
 every finding fixed.
+
+## 2026-10-07 — A47 reviewed: the hint window by DSE release; stage 15 (sync and TDE) planned
+
+Bob answered Q47 (`collect/answers/A47-release-scan.md`), reviewed in `collect/REVIEW-ROUND3.md`, A47: the answer is
+exactly what the questionnaire's block writes. DSE's persistent hint window (`hint_window_persistent_enabled`) exists
+only in 6.8.65–6.8.66 and 6.9.23–6.9.26; `enable_legacy_ssl_storage_port` only from 6.9.7, in no 6.8 release, so the
+internode TLS rule's "6.8" group is every 6.8 release and 6.9.0–6.9.6. DSE holds its hints for upgraded nodes because
+it sends hints only to peers with its own schema version, which an upgraded node never has; it writes them while the
+node is seen down and, while it is up, for each write that times out on it. With the persistent window it stops
+after about three hours; the earlier releases, whose source does not name the setting, are taken never to stop (their
+hint code not read), so the DSE nodes' hints directories grow, with the timed-out writes, for the whole mixed phase.
+The runbook now gives the hint behaviour by DSE release in §3b "Expected load", step 7 and §4 (the disk to watch with
+`du`, `ls` and `df`, the delivery to a rolled-back node), and "The procedure in brief" and the header say so. A
+preflight warning for those releases, and whether to require 6.8.65+ or 6.9.23+, are owner decisions.
+
+The owner reported (2026-10-07) that the known TDE issues are fixed on `origin/main-5.0` and asked for a sync with it
+and for TDE support after the several-data-center work. `plan/stages.md` gets stage 15, after stage 14: first the sync
+with the latest `origin/main-5.0` (rebase or merge decided then; 17 commits behind on 2026-10-07, the TDE follow-ups
+among them; it coincides with the port of this work to another repository the owner planned on 2026-10-06, the reason
+the runbook carries no commit ids), then TDE in the upgrade (collection, compatibility, preflight, runbook steps for
+keys, a lab with encrypted tables on 6.8.65 and 6.9.26, the rollback included). Decision 3i stands until that stage's
+gate.
