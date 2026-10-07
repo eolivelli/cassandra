@@ -1117,3 +1117,21 @@ names and read repair. One commit per question, since Bob's sessions stop. The "
 DSE's startup log in the labs, which run without internode TLS, is explained in the questionnaire from the Apache 4.0
 development code DSE's messaging derives from, which prints "enabled" whenever server encryption options are passed,
 which is always (DSE's own class was not read).
+
+## 2026-10-07 — A45 and A43-v2 reviewed: the TLS port mismatch confirmed, the hint window confirmed, 6.8.65 found
+
+Bob answered Q45 (`collect/answers/A45-a43-follow-ups.md`) and repaired A43 in `A43-v2-multi-dc-collection.md`,
+reviewed in `collect/REVIEW-ROUND3.md`, A45, against the Apache Cassandra 3.11 and 4.0 development code and this
+software. The repaired kernel lines now match the capture exactly. He found the DSE 6.8.65 source and said that A43's
+6.8.65 statements had been inferred; he has now read them (not checkable here). Confirmed: DSE 6.9.7+ connects with
+TLS to an upgraded node on `ssl_storage_port` whatever its own legacy setting (the Apache 4.0 development code of
+CASSANDRA-10404), while this software listens there and dials DSE's `ssl_storage_port` under one setting; so internode
+TLS cannot work in both directions with DSE's default, one data center too. A configuration should serve both (DSE's
+`enable_legacy_ssl_storage_port` and ours both on; ours alone on DSE 6.8), to be validated in the next lab round; a
+small code change (also listen on `ssl_storage_port` in `DSE_6` mode) would remove the DSE-side step, for stage 14.
+Also confirmed: the persistent hint window stops DSE's hints for an upgraded node about three hours after its oldest
+held hint (runbook text drafted), DSE's legacy EC2 names (the exact preflight rule written), the `LOCAL_SERIAL` commit
+to every data center, and read repair's extra writes. Closed: A14's private-address claim (no runbook requirement),
+`preferred_ip`, the counter verb id 24. Still open: the cause of the schema-pull rate (the answer's explanation was a
+wrong claim about this software). The answer again had DSE code fragments; our final check made it drop three log
+texts that were allowed. Four short questions are proposed as Q46.

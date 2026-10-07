@@ -494,6 +494,11 @@ and how long an upgraded node takes to see a restarted DSE node `UN`.
 *From the A43 review (2026-10-06):* internode TLS in one data center on 6.9.26 (`internode_encryption: all`, DSE's
 default `enable_legacy_ssl_storage_port: false`, one node upgraded, each setting of `legacy_ssl_storage_port_enabled`),
 for Q44 or the next lab round (`collect/REVIEW-ROUND3.md`, A43 follow-up 1).
+*Update (2026-10-07, A45 review):* the TLS check becomes three configurations on 6.9.26 (both legacy settings
+`false`; DSE's `false` and ours `true`; both `true` after a rolling restart of the DSE nodes), expected to fail in one
+direction each in the first two and to work in the third (`collect/REVIEW-ROUND3.md`, A45 §1), with a development run
+on 6.8.65 (ours `true`, expected to work; ours `false`, expected to fail); and DSE's schema pulls counted per reason
+once Q46.3 gives the log line.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -550,6 +555,10 @@ owner's review of this version. Gate: the owner's review.
 §3b "Expected load" and §4; section 1 item 0's EC2 instruction applies to every `Ec2Snitch` cluster; the symptom of a
 DSE non-seed with no answering seed in §3b "Seeds"; the compression row of the header; the private address with
 `GossipingPropertyFileSnitch` if Q45.4 confirms A14.
+*Update (2026-10-07, A45 review):* internode TLS stays excluded, with the reason now confirmed and the configuration
+to use once validated (A45 follow-up 1); the two hint-window passages are worded (A45 §2); the seeds symptom is
+refined (follow-up 4); the private address needs nothing (A14 was wrong; A43 follow-up 9 closed); §3b's cause of the
+pull rate is dropped, the counts kept (follow-up 6).
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -622,6 +631,10 @@ should name the data center and rack of `nodes/local` and tell to set `ec2_namin
 `cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. *Update
 (2026-10-06, A43 review, follow-ups 3 and 1):* DSE has no other naming, so the warning is unconditional for those
 snitches, `delegated_snitch` included, and also names `dc_suffix`; and a warning when DSE's internode TLS is on.
+*Update (2026-10-07, A45 review, follow-ups 1 and 3):* the exact rules: `EC2_NAMING` whenever the snitch DSE runs
+with (`dseSnitch()`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, and `INTERNODE_TLS` whenever DSE's
+`internode_encryption` is not `none`, its fix chosen by DSE version and `enable_legacy_ssl_storage_port`
+(`collect/REVIEW-ROUND3.md`, A45 §1 and §3).
 Also pending (2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only
 `nodesync.enabled` in DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at
 `c0a51a67db`), never the per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads
@@ -689,6 +702,12 @@ Content:
   code change, one data center too), the persistent hint window, the cause of the schema-pull rate, `preferred_ip`,
   and every 6.8.65 statement. *Q45* (`collect/round2/Q45-a43-follow-ups.md`, READY 2026-10-06): those questions as
   simple checklists, with the fixes of A43 (Q45.0, in an A43-v2 file) and the 6.8.65 source (Q45.1); no lab.
+  *Status (2026-10-07):* A45 and A43-v2 reviewed (`collect/REVIEW-ROUND3.md`, A45): DSE 6.9.7+ dials an upgraded
+  node's TLS on `ssl_storage_port` whatever its own setting (confirmed; code: also bind the TLS-only socket on
+  `ssl_storage_port` in `DSE_6` mode, A45 follow-up 7); the persistent hint window holds; the `LOCAL_SERIAL` commit
+  reaches every data center and read repair also writes to replicas it did not read from (in-JVM, follow-up 8); A14's
+  private-address claim was wrong; the schema-pull rate stays unexplained (Q46.3, then the lab); the 6.8.65 source
+  found and read (UNVERIFIED here). Q46 proposed: four short questions.
 * **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
   wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
   (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already
@@ -731,6 +750,9 @@ Content:
     (`InboundConnectionInitiator.java:510-519`); outbound TLS on DSE's legacy `ssl_storage_port` with
     `legacy_ssl_storage_port_enabled` (`OutboundConnectionSettings.java:452-459`, `withLegacyPortIfNecessary`); the
     labs run `internode_encryption: none`, so TLS is validated nowhere yet (runbook §0); TLS is on in the two-DC lab;
+    *update (2026-10-07, A45):* also the inbound side, DSE 6.9.7+ dialling an upgraded node's `ssl_storage_port`:
+    the code change binding the TLS-only socket on `ssl_storage_port` in `DSE_6` mode, with unit tests of the
+    bindings (`collect/REVIEW-ROUND3.md`, A45 §1 and follow-up 7);
   * cloud snitches: `Ec2Snitch` and `Ec2MultiRegionSnitch` name data centers with `ec2_naming_scheme`, `standard` by
     default here (`Ec2Snitch.java:111`); if DSE uses the legacy names, an upgraded node gets another data center name
     and refuses to start (Q43.06; the preflight warning is a stage 12b follow-up, it affects the first version too).
@@ -749,20 +771,24 @@ Content:
     `INTERNAL_IP` and `STORAGE_PORT`, otherwise on the change that completes `INTERNAL_ADDRESS_AND_PORT`
     (`DseGossipStates.java:578-635`), never from `INTERNAL_IP` alone (Q43.06.5); whether DSE dials an upgraded node's
     private address whenever it gossips one (A14 Q14.07), which matters in a multi-region cluster, is Q43.06.5 too;
+    *update (2026-10-07, A45 Q45.4):* closed: DSE dials the stored `preferred_ip`, which only its reconnection
+    helper writes (same data center, `prefer_local` or `Ec2MultiRegionSnitch`); A14 was wrong;
   * seeds per data center: the order of the seeds in the upgrade; a DSE node restarted or rolled back while every seed
     of its data center runs HCD 2.0 (the shadow round; Q42 restarts a DSE node in the one-DC case);
   * racks across data centers: the Q42 placement check (`nodetool getendpoints` through a DSE and an upgraded node) on
     a `NetworkTopologyStrategy` keyspace with replicas in both data centers and three racks in each.
 * **Scale**: what grows with the number of nodes in the mixed phase, measured or bounded: DSE 6.9's schema pulls (one
   per gossip event per peer with another schema version: DSE nodes × upgraded nodes, runbook §3 "Expected load"; A35;
-  A41 disagrees on de-duplication, Q43.08); gossip and handshakes with hundreds of peers; the time per node versus
-  the `gc_grace_seconds` deadline (runbook §1 item 6: N nodes × minutes per node, plus the repairs); the hints DSE
-  holds for upgraded nodes (it sends hints only to peers with its schema version): disk space, DSE's hints size
-  limits, the hint window and TTL against `gc_grace_seconds`, worst when a whole data center is upgraded first (every
-  DSE node of the others then keeps every hint it writes for that data center until it is upgraded itself); a data
-  center outage during the mixed phase; the gate steps at scale (table counts at `ALL` fail while a data center is
-  down, runbook §3b step 7; P7 prints one line per DSE node, hundreds on a large cluster); the preflight aggregate
-  over hundreds of reports.
+  A41 disagrees on de-duplication, Q43.08; *update (2026-10-07, A45):* that cause is unsupported, the three events
+  that queue a pull are confirmed and the rate is unexplained: Q46.3, then counted per reason in the lab; the hints
+  DSE holds per upgraded node are bounded by about three hours of its hints for it, the persistent window); gossip and
+  handshakes with hundreds of peers; the time per node versus the `gc_grace_seconds` deadline (runbook §1 item 6: N
+  nodes × minutes per node, plus the repairs); the hints DSE holds for upgraded nodes (it sends hints only to peers
+  with its schema version): disk space, DSE's hints size limits, the hint window and TTL against `gc_grace_seconds`,
+  worst when a whole data center is upgraded first (every DSE node of the others then keeps every hint it writes for
+  that data center until it is upgraded itself); a data center outage during the mixed phase; the gate steps at scale
+  (table counts at `ALL` fail while a data center is down, runbook §3b step 7; P7 prints one line per DSE node,
+  hundreds on a large cluster); the preflight aggregate over hundreds of reports.
 * **Runbook**: the order (one data center at a time, rack by rack, or one node per data center in turn) and how many
   nodes may be upgraded at once; gates per data center; applications at `LOCAL_QUORUM`/`LOCAL_SERIAL`; repairs per
   data center (`-pr` on every node or `-dc`); the rollback in a multi-DC cluster (§4 steps 5–6 at `LOCAL_SERIAL`,
