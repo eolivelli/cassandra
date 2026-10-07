@@ -115,9 +115,17 @@ address (A12 Q12.07). Peers behind NAT are out of scope (same as DSE ↔ DSE).
 * `CMP` bit set by DSE when `internode_compression: all`, or `dc` across DCs. We honour it with
   `FrameDecoderLegacyLZ4`/legacy encoder (lz4-java block stream, 64 KB, no checksum) from the first
   byte after msg3 (A12 Q12.05). Our own outbound pre-4.0 Initiate sets `CMP` under the same rule.
-* TLS: DSE 6.9.7+ uses the single `storage_port` with optional TLS; we connect to `storage_port`
-  and accept TLS per `server_encryption_options` as today. Legacy `ssl_storage_port` only if the DSE
-  cluster still enables `enable_legacy_ssl_storage_port` (preflight check).
+* TLS (revised 2026-10-07, stage 12b `cbca6167c7`, decision 3u; this bullet first said that DSE dials our `storage_port`
+  and that the legacy port is needed only when DSE enables `enable_legacy_ssl_storage_port`, which A45 showed
+  wrong): every DSE 6 node dials an upgraded node's `ssl_storage_port` for the connections it encrypts, DSE 6.9.7+
+  because our version (11 in the dialect, 12 gossiped) is below its `DSE_697` (A45 Q45.2), DSE 6.8 and 6.9.0–6.9.6
+  always (the Apache 3.11 rule; A45 Q45.1 item 5, A46 §1). So in `DSE_6` mode with internode encryption on we also
+  listen, TLS only, on `ssl_storage_port` whatever `legacy_ssl_storage_port_enabled` (not when it equals
+  `storage_port`), and we dial a DSE node with TLS on the port its release listens on: `ssl_storage_port` below
+  6.9.7, `storage_port` (which 6.9.7+ serves with TLS: read for `internode_encryption: all`, not for `dc` and
+  `rack`) from 6.9.7, the version taken from the gossiped `NET_VERSION` or the stored release; an unknown version
+  follows `legacy_ssl_storage_port_enabled` (`DseTlsPorts`). No DSE-side setting is needed; the preflight warns
+  `INTERNODE_TLS` with the settings to carry.
 
 ## 7. Tests
 

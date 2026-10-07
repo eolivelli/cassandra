@@ -506,6 +506,19 @@ for `org.apache.cassandra.schema.MigrationManager` and `.PullRequestScheduler`),
 `endpoint joined`, `endpoint alive`), then the dropped, scheduled and sent pulls, against the upgraded node's
 `compatstatus` count; no code needed. Expected: few requests, since stage 8's gossip fix (`collect/REVIEW-ROUND3.md`,
 A46 §3, with the commands).
+*Update (2026-10-07, stage 12b TLS fix, decision 3u):* with a build that has the fix (`cbca6167c7`, umbrella
+`05d24b6052`), the TLS check expects the three configurations on 6.9.26 to **work** in both directions, and the first,
+both legacy settings `false` (no DSE restart), is the one the runbook prescribes; capture, besides the logs and
+`nodetool status` on both sides, `ss -tn` showing the DSE nodes connected to the upgraded node's `ssl_storage_port`
+and the upgraded node connected to the DSE nodes' `storage_port`, and, in the runs with ours `false` (the first
+configuration and its `rack` repeat), the upgraded node's INFO `also listening for TLS-only internode connections on
+…`. Repeat the first configuration with `internode_encryption: rack` (every pair crosses racks in the lab), since DSE
+6.9.7+'s TLS on `storage_port` was read for `all` only. On the 6.8.65 lab, ours `false` and ours `true` are both
+expected to work, with the upgraded node connected to DSE's `ssl_storage_port` (capture `ss -tn` in both runs, ours
+`false` and ours `true`, and the INFO line in the run with ours `false`: that run is the one where the outbound port
+chosen by release matters). Expected in the upgraded node's log at most a few refused or failed connections to a DSE
+node in the first seconds (a DSE node whose version it did not know yet); write down whether any appear. A
+configuration that fails is a defect of the fix (`collect/REVIEW-ROUND3.md`, A46, the dated note of §1).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -570,6 +583,18 @@ pull rate is dropped, the counts kept (follow-up 6).
 the other (A46 §1); the hint-window sentence says "in DSE 6.8 and 6.9" (6.8.65 confirmed; earlier patch releases in
 Q47); §3b's pull counts come from builds before stage 8's gossip fix, to replace once Q44 counts them (A46 follow-ups
 1–3).
+*Update (2026-10-07, revision with stage 12b's TLS and EC2 code, decision 3u):* `RUNBOOK.md` revised (the build
+requirement now dated 2026-10-07): internode TLS stays "not validated in the lab" until Q44, with the configuration of
+the build: DSE's `server_encryption_options` and `ssl_storage_port` carried, `legacy_ssl_storage_port_enabled: false`,
+nothing changed on DSE, for every DSE version (§0, §1 build requirement, §3b steps 3 and 4, appendices A.9 and A.11);
+EC2 snitches in §1 item 0 for every `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster (`ec2_naming_scheme=legacy`, DSE's
+`dc_suffix`), with the startup WARN in appendix A.2 and the codes in appendices A.11 and B; the hint-window passages
+of A45 §2 in §3b "Expected load" and §4 with "DSE 6.8 and 6.9" (A46 follow-up 2); the cause of the pull rate dropped,
+the counts kept as seen before a fix of this software (A45 follow-up 6, A46 follow-up 3); the seeds symptom (A45
+follow-up 4). The three product-text fixes listed in the removal ticket (two of them named above) are done (stage 12b
+`3a9f4980b8`): the "following stages" texts, `SCHEME_PERMISSIONS` naming `authentication_schemes/...`, the compaction
+remedies naming size-tiered or leveled (appendix A.1 quotes the new WARN of the mode); the removal ticket has an
+addendum for the stage 12b code after `c0a51a67db`.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -639,15 +664,50 @@ another data center and refuse to start (`StartupChecks.java:1041`, `checkDatace
 `Ec2Snitch.java:115-160`, called at `StorageService.java:947`, also refuses the start when the data centers or racks
 of the ring have the legacy form); the snitch check (`NodeInspector.java:639-695`) does not look at it. The warning
 should name the data center and rack of `nodes/local` and tell to set `ec2_naming_scheme=legacy` in
-`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. *Update
-(2026-10-06, A43 review, follow-ups 3 and 1):* DSE has no other naming, so the warning is unconditional for those
-snitches, `delegated_snitch` included, and also names `dc_suffix`; and a warning when DSE's internode TLS is on.
+`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. *Update (2026-10-06,
+A43 review, follow-ups 3 and 1):* DSE has no other naming, so the warning is unconditional for those snitches,
+`delegated_snitch` included, and also names `dc_suffix` (*done 2026-10-07, below*); and a warning when DSE's
+internode TLS is on (*done 2026-10-07, below*).
 *Update (2026-10-07, A45 review, follow-ups 1 and 3):* the exact rules: `EC2_NAMING` whenever the snitch DSE runs
 with (`dseSnitch()`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, and `INTERNODE_TLS` whenever DSE's
 `internode_encryption` is not `none`, its fix chosen by DSE version and `enable_legacy_ssl_storage_port`
 (`collect/REVIEW-ROUND3.md`, A45 §1 and §3). *Update (2026-10-07, A46 review):* the "6.8" fix covers 6.8 and
 6.9.0–6.9.6 by `dse_version` (6.8.65 read; the other 6.8 releases by Q47); the listener change of A45 follow-up 7 had
 not landed on `dse-to-cc5-s12b-preflight` at the review; the rule is restated from the change that lands (A46 §1).
+*Delivered (2026-10-07, decision 3u; PR #34, four commits on `dse-to-cc5-s12b-preflight` after `2bc6d3e0e1`, umbrella
+`05d24b6052`):*
+* `cbca6167c7` **TLS ports** (A45 follow-up 7, moved from stage 14 by the owner): in `DSE_6` mode with
+  `internode_encryption` not `none`, the node also binds the TLS-only socket on `ssl_storage_port` when
+  `legacy_ssl_storage_port_enabled` is false (not when the two ports are equal), with an INFO line; and it dials a DSE
+  node, for an encrypted pre-4.0 connection, on the port its release listens on, as DSE 6.9.7+ dials its own peers:
+  `ssl_storage_port` below 6.9.7, `storage_port` from 6.9.7 (the DSE version from the gossiped `NET_VERSION`, else the
+  stored release; unknown: the legacy setting, as before). This goes beyond A45 §1 step 3, which kept the outbound
+  choice: with it, one configuration serves every DSE version (`false` on both sides, nothing on DSE), where the
+  listener change alone still needed `legacy_ssl_storage_port_enabled: true` for DSE 6.8 and 6.9.0–6.9.6 (A46 §1,
+  restated in its dated note). New class `DseTlsPorts`; DSE's build number read by one helper
+  (`DseDialectVersions.dse6MinorAndPatch`, also used by the SAI pin). Tests: `DseTlsPortsTest` (8), in-JVM
+  `Dse6InternodeTlsPortTest` (the inbound socket; the outbound choice waits for Q44, no in-JVM peer dials like DSE).
+* `54a35e2a53` **`EC2_NAMING`** whenever the snitch DSE runs with (`endpoint_snitch`, or `delegated_snitch` behind
+  `DseDelegateSnitch`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, by its simple name or in
+  `org.apache.cassandra.locator` (A45 §3 said "package prefix ignored"; a class of that name in another package is not
+  taken for it, since nothing says how it names data centers), with DSE's `dc_suffix` in the remedy, the settings to
+  carry and the runbook steps; and a `DSE_6` startup WARN (`StartupChecks.checkDse6Ec2NamingScheme`, before
+  `checkDatacenter`) when an EC2 snitch runs with the standard names: a warning, since `checkDatacenter` and
+  `checkRack` already refuse a node whose names changed.
+* `410a7d888e` **`INTERNODE_TLS`** whenever DSE's `internode_encryption` is not `none`: not validated in the lab;
+  carry the keys of `server_encryption_options` HCD 2.0 accepts (naming the keys it would refuse, such as DSE's
+  `keystore_type`, the empty values it would refuse, and relative store paths) and `ssl_storage_port`, keep
+  `legacy_ssl_storage_port_enabled: false`, change nothing on DSE; the aggregate warns when DSE nodes differ in
+  `internode_encryption` or, with encryption, in `ssl_storage_port`. The per-version fix texts planned in A45
+  follow-up 1 are not needed with the code above.
+* `3a9f4980b8` the three product-text fixes of stage 12.
+
+Reviewed before push: the code in six rounds (17, 11, 13, 9, 5 and 6 findings) and a final check, the docs in four
+rounds and a final check; every finding fixed. Tests: `DsePreflightTest` 77, `ClusterAggregateTest` 10,
+`Dse6StartupChecksTest` 31, `DseTlsPortsTest` 8, the in-JVM test, and the messaging, TLS, SAI pin and startup suites
+pass (the PR lists them; `Dse6SaiVersionPinTest` gains three assertions for the shared build-number reading,
+`Dse6ModeSmokeTest` asserts the new WARN of the mode).
+
 Also pending (2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only
 `nodesync.enabled` in DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at
 `c0a51a67db`), never the per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads
@@ -770,11 +830,13 @@ Content:
     labs run `internode_encryption: none`, so TLS is validated nowhere yet (runbook §0); TLS is on in the two-DC lab;
     *update (2026-10-07, A45):* also the inbound side, DSE 6.9.7+ dialling an upgraded node's `ssl_storage_port`:
     the code change binding the TLS-only socket on `ssl_storage_port` in `DSE_6` mode, with unit tests of the
-    bindings (`collect/REVIEW-ROUND3.md`, A45 §1 and follow-up 7);
+    bindings (`collect/REVIEW-ROUND3.md`, A45 §1 and follow-up 7); *done in stage 12b (2026-10-07, decision 3u),
+    with the outbound port chosen by DSE release; stage 14 keeps the lab with `dc` and `rack` across data centers*;
   * cloud snitches: `Ec2Snitch` and `Ec2MultiRegionSnitch` name data centers with `ec2_naming_scheme`, `standard` by
     default here (`Ec2Snitch.java:111`); if DSE uses the legacy names, an upgraded node gets another data center name
     and refuses to start (Q43.06; the preflight warning is a stage 12b follow-up, it affects the first version too).
-    *Update (2026-10-06, A43):* DSE always uses the legacy names.
+    *Update (2026-10-06, A43):* DSE always uses the legacy names. *`EC2_NAMING` and a startup WARN delivered in stage
+    12b, 2026-10-07.*
     `Ec2MultiRegionSnitch`, and `GossipingPropertyFileSnitch` (whatever `prefer_local` is), gossip the private address
     (`INTERNAL_ADDRESS_AND_PORT` and `INTERNAL_IP`, `Ec2MultiRegionSnitch.java:89-90`,
     `GossipingPropertyFileSnitch.java:140-143`; a DSE node receives `INTERNAL_IP` at 7 and the port as `STORAGE_PORT`
@@ -1041,6 +1103,16 @@ not.
    `:2349-2354`, `ErrorMessage.java:379-381` at `c0a51a67db`; seen at A41's first M3 run). In every case the client
    gets an error and no data. No fork change converts it; runbook §0 lists it among the known limitations. (DSE's
    `ReadTimeout` is what its coordinators answered in the labs; its code for this case has not been read.)
+3u. (2026-10-07) **TLS fix in the first version; EC2 legacy naming documented and warned** (owner, after the A45
+   review): the code of A45 follow-up 7 moves from stage 14 into stage 12b, so that internode TLS needs no DSE-side
+   restart: in `DSE_6` mode an upgraded node with internode encryption also listens with TLS on `ssl_storage_port`
+   (every DSE 6 node dials it there) and dials each DSE node on the port its release listens on (`ssl_storage_port`
+   below DSE 6.9.7, `storage_port` from 6.9.7), so one configuration serves DSE 6.8 and 6.9 (carry
+   `server_encryption_options` and `ssl_storage_port`, `legacy_ssl_storage_port_enabled: false`, nothing on DSE);
+   `NONE` stays upstream. Internode TLS stays "not validated in the lab" until Q44. EC2: the runbook tells every
+   `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster to set `ec2_naming_scheme=legacy` and carry `dc_suffix`; the preflight
+   warns `EC2_NAMING`, and a `DSE_6` node on the standard names logs a WARN at startup (not a refusal: the data center
+   and rack checks already refuse it). EC2 is not validated in the lab.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

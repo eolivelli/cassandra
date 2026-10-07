@@ -1153,3 +1153,26 @@ doing: stage 8's fix of 2026-10-02 (a DSE node now gets only the gossip states i
 thousands of pulls and those with a handful; A45's claim that DSE notifies only newer states was wrong. One short
 question is proposed as Q47 (which DSE releases have the persistent hint window); otherwise the source collection for
 the first version is complete and Q44, the lab round, is next.
+
+## 2026-10-07 — Stage 12b: internode TLS with no DSE-side change, EC2 names warned (decision 3u); runbook revised
+
+After the A45 review the owner moved the TLS code of A45 follow-up 7 into the first version and asked for the EC2
+names to be documented and warned (decision 3u). Four commits on PR #34 (`cbca6167c7`..`3a9f4980b8`, umbrella
+`05d24b6052`). In `DSE_6` mode with internode encryption on, an upgraded node now also listens with TLS on
+`ssl_storage_port`, where every DSE 6 node dials it, and dials each DSE node on the port its release listens on, the
+rule DSE 6.9.7+ applies to its own peers: `ssl_storage_port` below 6.9.7, `storage_port` from 6.9.7. The review had
+planned the listener alone; with the outbound choice too, one configuration serves DSE 6.8 and 6.9 alike: carry DSE's
+`server_encryption_options` and `ssl_storage_port`, keep `legacy_ssl_storage_port_enabled: false`, change nothing on
+DSE. `NONE` is unchanged. The preflight tool warns `INTERNODE_TLS` with those settings (and, in the aggregate, when
+DSE nodes differ in `internode_encryption` or `ssl_storage_port`) and `EC2_NAMING` for every `Ec2Snitch` or
+`Ec2MultiRegionSnitch` node, with DSE's `dc_suffix`; a `DSE_6` node on the standard EC2 names logs a WARN before the
+data center check refuses it. The three product texts left over from stage 12 are corrected. Internode TLS and EC2
+stay "not validated in the lab"; Q44's TLS configurations are now all expected to work, and Q44 adds a run with
+`internode_encryption: rack`, since DSE 6.9.7+'s TLS on `storage_port` was read for `all` only.
+
+The runbook is revised accordingly (build requirement dated 2026-10-07): the TLS configuration in §0 and §3b, the EC2
+instruction in §1 item 0, the hint-window passages of A45 §2 in §3b and §4 ("true by default in DSE 6.8 and 6.9"), the
+seeds symptom, and the cause of the pull rate dropped (the counts kept, as seen before stage 8's fix). WP2 §6 and the
+A45/A46 review notes follow the delivered behaviour; the removal ticket has an addendum. Reviewed before push: the
+code in six rounds (17, 11, 13, 9, 5 and 6 findings) and a final check, the docs in four rounds and a final check;
+every finding fixed.

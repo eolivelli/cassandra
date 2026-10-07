@@ -182,8 +182,8 @@ Configuration: `conf/cassandra.yaml` 2352-2375 and `conf/cassandra_latest.yaml` 
   `schema/SchemaConstants.java`, `db/Keyspace.java`, `dht/BootStrapper.java`,
   `service/PendingRangeCalculatorService.java`, `repair/consistent/admin/SchemaArgsParser.java`.
 * DSE resource names: `auth/Resources.java` (`tryFromName`).
-* The setting and the tool's environment: `config/Config.java` (its javadoc still says the internode behaviour comes
-  "with the following stages"), `config/CassandraRelevantEnv.java` (`DSE_HOME`).
+* The setting and the tool's environment: `config/Config.java` (its javadoc said the internode behaviour comes "with
+  the following stages", corrected 2026-10-07), `config/CassandraRelevantEnv.java` (`DSE_HOME`).
 * Commit log, Paxos: `db/SystemKeyspace.java`, `db/commitlog/AbstractCommitLogSegmentManager.java`,
   `db/commitlog/CommitLogDescriptor.java`, `db/commitlog/CommitLogSegmentManagerCDC.java` (replayed DSE segments moved
   aside).
@@ -210,4 +210,25 @@ upgrade support` (`DatabaseDescriptor.java:1882`), the javadoc of `Config.intern
 sentence in `conf/cassandra.yaml:2364-2365` and `conf/cassandra_latest.yaml:2270-2271` (`cassandra_latest.yaml` also
 lacks the SAI-pin sentence of `cassandra.yaml`). The preflight's `SCHEME_PERMISSIONS` text names DSE's resources
 `scheme/...` (`NodeInspector.java:554`); DSE calls them `authentication_schemes/<scheme>` (A21). Its remedies for
-tiered storage and unloadable classes name `UnifiedCompactionStrategy`, not checked on DSE 6.8.
+tiered storage and unloadable classes name `UnifiedCompactionStrategy`, not checked on DSE 6.8. *Done (2026-10-07,
+stage 12b `3a9f4980b8`): all of these texts are corrected, and `cassandra_latest.yaml` has the SAI-pin sentence.*
+
+## Addendum (2026-10-07): stage 12b code after `c0a51a67db`
+
+From stage 12b `cbca6167c7` to `3a9f4980b8` (umbrella `05d24b6052`).
+* New files: `net/DseTlsPorts.java`; tests `net/DseTlsPortsTest.java`, `locator/Ec2Snitches.java` (a test helper) and
+  the in-JVM `distributed/test/Dse6InternodeTlsPortTest.java`.
+* Existing tests extended: `tools/dsepreflight/DsePreflightTest.java`, `tools/dsepreflight/ClusterAggregateTest.java`,
+  `service/Dse6StartupChecksTest.java`, `service/Dse6SaiVersionPinTest.java`, and the in-JVM
+  `distributed/test/dsecompat/Dse6ModeSmokeTest.java` (it asserts the WARN of the mode).
+* Guarded call sites: `net/InboundSockets.java` (`addBindings`: the TLS-only socket on `ssl_storage_port` for DSE 6
+  nodes); `net/OutboundConnectionSettings.java` (`withLegacyPortIfNecessary`: the TLS port of a DSE node by its
+  release; its caller's comment in `net/OutboundConnection.java` reworded); `service/StartupChecks.java`
+  (`checkDse6Ec2NamingScheme`, in the list of default checks before `checkDatacenter`).
+* Texts of the mode rewritten by the corrections above: the class javadoc of `config/InternodeCompatibilityMode.java`,
+  the javadoc of `DatabaseDescriptor.isDse6CompatibilityMode`; in `conf/cassandra.yaml` and
+  `conf/cassandra_latest.yaml`, the comment of `legacy_ssl_storage_port_enabled` (what `DSE_6` mode does with it)
+  besides the comment of `internode_compatibility_mode`.
+* Supporting changes without a guard: `net/DseDialectVersions.java` (`dse6MinorAndPatch`, DSE's build number, shared
+  with `service/Dse6SaiVersionPin.java`), `locator/Ec2Snitch.java` (the accessor `usesLegacyNaming()`, revert or
+  keep), the `EC2_NAMING` and `INTERNODE_TLS` checks of `tools/dsepreflight` (deleted with the tool).

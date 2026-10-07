@@ -1287,7 +1287,8 @@ whatever we set, and for DSE 6.8 unless `legacy_ssl_storage_port_enabled: true`.
    6.9.7+ first set `enable_legacy_ssl_storage_port: true` on every DSE node (a rolling restart, before the first
    upgrade), then the same on the upgraded nodes. After the last node the HCD 2.0 setting can go back to `false` in a
    rolling restart (upgraded nodes connect to each other on `storage_port`), not before: a rollback brings back a DSE
-   node.
+   node. *2026-10-07: superseded by stage 12b (decision 3u): with that build no legacy port setting changes on either
+   side; the configuration is in the dated note of the A46 review's §1.*
 2. **Preflight warning (stage 12b):** rule below (follow-up 1).
 3. **Code (before any release that claims internode TLS; stage 14 unless the owner moves it earlier):** in `DSE_6`
    mode with internode encryption on, also bind the TLS-only socket on `ssl_storage_port` when
@@ -1312,7 +1313,9 @@ node is a seed (the labs list every node), it starts after its shadow round with
 the other `DN`; if it is not a seed, its startup aborts with "Unable to gossip with any peers" after about 60 s. (c)
 works (M1 and the canary green). Capture `ss -tn` on both sides (which ports are connected), `nodetool status` from a
 DSE node and from the upgraded node, and both logs. On the 6.8.65 lab, a development run: `all` with ours `true`
-should work, with `false` fail.
+should work, with `false` fail. *2026-10-07: superseded by stage 12b (decision 3u): with that build all three
+configurations, and both 6.8.65 runs, are expected to work, plus a run with `rack` (stages.md, stage 11 update of
+2026-10-07; the dated note of the A46 review's §1).*
 
 ### §2. The persistent hint window (A43 follow-up 2)
 
@@ -1468,8 +1471,10 @@ Our documents (2026-10-07):
   log text as `<x>` (as the runbook quotes logs) and keeps the check; `collect/README.md` §6 gets the same sentence at
   its next revision. Q45.8 item 1 asked for a paste whose lines are DSE code: no questionnaire asks for raw `grep`
   lines of DSE sources again; `grep -c`, `grep -l` or `grep -n -o` with a name only (Q46.0 replaces that paste).
-* Runbook §3b "Expected load", the cause of the pull rate (contradiction 18; follow-up 6).
+* Runbook §3b "Expected load", the cause of the pull rate (contradiction 18; follow-up 6). *Done 2026-10-07 (runbook
+  revision; A46 follow-up 3's interim wording).*
 * `plan/wp2-handshake-design.md` §6 and the javadoc of `withLegacyPortIfNecessary`: the inbound direction (§1).
+  *Done 2026-10-07 (stage 12b `cbca6167c7`).*
 * A43 review: dated notes added to the rows and follow-ups this section closes or changes (2026-10-07).
 
 ### Follow-ups, by severity
@@ -1481,28 +1486,50 @@ First version (stage 12's next runbook revision, stage 12b, the next lab round):
    validated (§1, conclusion step 1). Stage 12b warning, code `INTERNODE_TLS`: when DSE's `cassandra.yaml` has
    `server_encryption_options.internode_encryption` other than `none`, always warn "internode TLS: not validated in
    this version"; the fix by DSE version (`nodes/local`): 6.8 (and 6.9 before 6.9.7, pending Q46.2) "set
-   `legacy_ssl_storage_port_enabled: true` (under `server_encryption_options`) and `ssl_storage_port: <DSE's value>` in
-   the `cassandra.yaml` of HCD 2.0"; 6.9.7+ with `enable_legacy_ssl_storage_port` false or absent "first set
+   `legacy_ssl_storage_port_enabled: true` (under `server_encryption_options`) and `ssl_storage_port: <DSE's value>`
+   in the `cassandra.yaml` of HCD 2.0"; 6.9.7+ with `enable_legacy_ssl_storage_port` false or absent "first set
    `enable_legacy_ssl_storage_port: true` on every DSE node (rolling restart), then the 6.8 settings on HCD 2.0";
-   6.9.7+ with it true "the 6.8 settings on HCD 2.0"; listed in "Settings to carry"; the aggregate warns when DSE nodes
-   differ in `enable_legacy_ssl_storage_port`, `ssl_storage_port` or `internode_encryption`. With the code change of
-   follow-up 7 the 6.9.7+ text becomes "keep `legacy_ssl_storage_port_enabled: false`; no change on DSE". Lab: §1's
-   check, Q44. *2026-10-07: Q46.2 settled: "6.8" means 6.8 and 6.9.0–6.9.6, other 6.8 releases
-   than 6.8.65 pending Q47 (A46 review §1, follow-up 1).*
+   6.9.7+ with it true "the 6.8 settings on HCD 2.0"; listed in "Settings to carry"; the aggregate warns when DSE
+   nodes differ in `enable_legacy_ssl_storage_port`, `ssl_storage_port` or `internode_encryption`. With the code
+   change of follow-up 7 the 6.9.7+ text becomes "keep `legacy_ssl_storage_port_enabled: false`; no change on DSE".
+   Lab: §1's check, Q44. *2026-10-07: Q46.2 settled: "6.8" means 6.8 and 6.9.0–6.9.6, other 6.8 releases than 6.8.65
+   pending Q47 (A46 review §1, follow-up 1).* *Done (2026-10-07, stage 12b `410a7d888e`, with the code of follow-up 7,
+   decision 3u): one configuration for every DSE version, so `INTERNODE_TLS` has one fix: carry the keys DSE sets in
+   `server_encryption_options` under the names HCD 2.0 accepts, leave out the keys it does not have (DSE's
+   `keystore_type` and `truststore_type` become one `store_type`), the keys DSE's file sets to no value that it would
+   refuse, and `enable_legacy_ssl_storage_port`, give the stores absolute paths, carry `ssl_storage_port`, keep
+   `legacy_ssl_storage_port_enabled` false, change nothing on DSE; the aggregate warns when DSE nodes differ in
+   `internode_encryption` or, with encryption, in `ssl_storage_port` (`enable_legacy_ssl_storage_port` no longer
+   matters); runbook header, §0 and §3b step 3 give the configuration, TLS still "not validated in the lab" until
+   Q44.*
 2. **MEDIUM (runbook)** — §2: the two passages, §3b "Expected load" and §4 "Time limit", as worded there.
-   *2026-10-07: with "in DSE 6.8 and 6.9" (A46 review, follow-up 2).*
+   *2026-10-07: with "in DSE 6.8 and 6.9" (A46 review, follow-up 2).* *Done (2026-10-07): both passages in the
+   runbook, with "true by default in DSE 6.8 and 6.9; read in 6.8.65 and 6.9.26, not checked in other patch
+   releases".*
 3. **MEDIUM (stage 12b)** — §3, EC2: the `EC2_NAMING` rule as worded there, and runbook §1 item 0 for every
-   `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster. Replaces the pending stage 12b item.
+   `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster. Replaces the pending stage 12b item. *Done (2026-10-07, stage 12b
+   `54a35e2a53`): the rule as worded, except that only the simple names and the classes of
+   `org.apache.cassandra.locator` match (a class of that name in another package, DSE's or a third party's, is not
+   taken for these snitches: nothing says how it names data centers); `dc_suffix` given as DSE's file has it (quoted
+   when it begins or ends with spaces); also a `DSE_6` startup WARN for an EC2 snitch on the standard names; runbook
+   §1 item 0, appendices A.2, A.11 and B.*
 4. **LOW (runbook)** — §3, seeds: A43 follow-up 4 with the precision that only seeds that do not answer at all leave
-   a non-seed DSE node without gossip.
+   a non-seed DSE node without gossip. *Done (2026-10-07): runbook §3b "Seeds".*
 5. **Closed** — A43 follow-up 9 (private address): no requirement (§3).
 6. **LOW (runbook)** — §3b "Expected load": keep the observed counts of pulls, drop the cause ("at every gossip
    event"; contradiction 18) until Q46.3 and Q44 find it. *2026-10-07: superseded by the A46 review's follow-up 3.*
+   *Done (2026-10-07): the cause dropped; the counts given as seen before a fix of this software, A46 follow-up 3's
+   interim wording.*
 
 Stage 14 (and before any release that claims internode TLS), and the collector:
 7. **HIGH (code)** — §1 conclusion step 3: in `DSE_6` mode with internode encryption on, bind the TLS-only socket on
    `ssl_storage_port` whatever `legacy_ssl_storage_port_enabled`; fix the javadoc and design WP2 §6; unit tests; the
    lab with the configurations of §1 again; then follow-up 1's 6.9.7+ text. The owner may move it before stage 14.
+   *Done (2026-10-07, stage 12b `cbca6167c7`, moved into the first version by decision 3u): the listener change, and
+   also the outbound port chosen by DSE release (`ssl_storage_port` below 6.9.7, `storage_port` from 6.9.7), so that
+   DSE 6.8 and 6.9.0–6.9.6 need no setting either; javadoc and WP2 §6 fixed; unit tests and an in-JVM test of the
+   inbound socket. Left: the lab (Q44, expectations restated in stages.md, stage 11) and, at stage 14, TLS with `dc`
+   and `rack` (follow-up 9).*
 8. **MEDIUM (in-JVM)** — a DSE-dialect `LOCAL_SERIAL` LWT committing to upgraded replicas of a remote data center,
    with a dead replica (hint held); a DSE-dialect read with a slow replica, so that the additional repair write goes
    to an uncontacted upgraded replica (Q45.12); `EACH_QUORUM` and views as before (A43 follow-up 6).
@@ -1598,6 +1625,23 @@ check (three configurations on 6.9.26, a development run on 6.8.65) is unchanged
 the code change needs the same three configurations again. The right-hand column assumes the listener change alone, as
 A45 follow-up 7 specifies it: a change that also chose the outbound port by DSE release (`ssl_storage_port` below 6.9.7,
 `storage_port` from 6.9.7) would make `false` work for the 6.8 group too. Restate this table from the change that lands.
+
+*Note (2026-10-07, stage 12b `cbca6167c7`, umbrella `05d24b6052`, decision 3u): the change that landed is the one of
+the last sentence: the listener change of A45 follow-up 7 and the outbound port by DSE release (the version from the
+gossiped `NET_VERSION`, else the release stored for the peer; unknown, for a DSE node of which this node has neither a
+gossiped `NET_VERSION` nor a stored DSE release: the legacy setting, as before). Restated table, with any
+`internode_encryption` but `none`:*
+
+| DSE | HCD 2.0 (every upgraded node) | On DSE | DSE → upgraded | upgraded → DSE |
+|---|---|---|---|---|
+| 6.8, 6.9.0–6.9.6 | carry the keys of `server_encryption_options` HCD 2.0 accepts and `ssl_storage_port`; `legacy_ssl_storage_port_enabled: false` (`true` works too) | nothing | our `ssl_storage_port` (the new TLS-only socket) | DSE's `ssl_storage_port` |
+| 6.9.7+, `enable_legacy_ssl_storage_port: false` (default) | the same | nothing | our `ssl_storage_port` | DSE's `storage_port` (TLS: A45 Q45.3 item 2, read for `all` with `optional: false`; `dc` and `rack` not read) |
+| 6.9.7+, `enable_legacy_ssl_storage_port: true` | the same | nothing (it may stay `true`) | our `ssl_storage_port` | DSE's `storage_port` |
+
+*No "after the last node" step: the setting stays `false` throughout, and after the flag drop the extra socket is not
+bound. Q44's three configurations on 6.9.26 and the two on 6.8.65 are now all expected to work, plus a run with
+`internode_encryption: rack` (stages.md, stage 11, update of 2026-10-07); internode TLS stays "not validated" until
+then.*
 
 ### §2. The hint window in DSE 6.8 (Q46.1)
 
@@ -1751,13 +1795,16 @@ First version (stage 12's next runbook revision, stage 12b, Q44):
 1. **HIGH (runbook, preflight)** — §1's table, "today" column, as the configuration for internode TLS once Q44 validates
    it; A45 follow-up 1's `INTERNODE_TLS` fix text with "6.8 and 6.9.0–6.9.6" for "6.8 (and 6.9 before 6.9.7, pending
    Q46.2)". When the listener change lands, the 6.9.7+ rows take the right-hand column, or the table is restated from
-   the change if it does more (§1).
+   the change if it does more (§1). *Done (2026-10-07, stage 12b, decision 3u): the change does more, the table is
+   restated in §1's dated note (one configuration for every version), and the runbook and `INTERNODE_TLS` use it.*
 2. **MEDIUM (runbook)** — §2: A45 §2's §3b sentence with "in DSE 6.8 and 6.9"; until Q47 answers, followed by "(read in
-   DSE 6.8.65 and 6.9.26; not checked in earlier patch releases)".
+   DSE 6.8.65 and 6.9.26; not checked in earlier patch releases)". *Done (2026-10-07), with "other" for "earlier",
+   since the later 6.9 releases are not checked either.*
 3. **MEDIUM (runbook)** — §3b "Expected load": replace "DSE 6.9 asks far more often than 6.8 (thousands per hour …)" by
    the counts with stage 8's fix (A41: 3, A42: 6, as those rounds read them), keeping the sentence on cost and scale,
    once Q44 step 2 confirms; until then, say the thousands were seen before a fix of this software. Replaces A45
-   follow-up 6's "until Q46.3 and Q44 find it".
+   follow-up 6's "until Q46.3 and Q44 find it". *2026-10-07: the interim wording is in the runbook (about two thousand
+   per hour, with builds before the fix); the later counts wait for Q44.*
 4. **MEDIUM (Q44)** — §3's three-step count of pull requests per reason, with §1's TLS check (unchanged).
 
 Stage 14 and the collector:
