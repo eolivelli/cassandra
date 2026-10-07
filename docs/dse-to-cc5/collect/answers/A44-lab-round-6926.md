@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-07 |
-| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight, 4-node3 answered so far |
+| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight, 4-node3, 5-m4 answered so far |
 
 **Note (sections 3–5):** Sections 3 to 5 run on a schema where DSE's own replicated tables have
 `nodesync = {'enabled': 'false'}` and five of them have `gc_grace_seconds = 864000`, set in section 2
@@ -216,3 +216,68 @@ Soak hour (17:29:52 to 18:30:20 UTC): both nodes 1 and 2 show zero counts under 
 Node 3 `schema pull (answered with no schema)` count: 6 at soak start (`06-compatstatus-start.txt`), 6 at soak end (`07-compatstatus-end.txt`).
 
 **Step 4.11** — Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` — allowed RED reason, as expected.
+
+---
+
+## Section 5 — Nodes 1 and 2; DSE restart; flag drop; F3
+
+Steps run: 2026-10-07 (UTC).
+
+**Step 5.1** — `MEMORY OK` (available 11547 MB, swap 47 MB) — as expected.
+
+**Step 5.2** — Batches on node 1: `(0 rows)`. Upgrade node 1: `failed=0`, `Upgraded 1 node(s): ['dse-node-1.lab']`; both `RESULT: GREEN` — as expected.
+
+**Step 5.3** — Restart time: `2026-10-07 18:35:26 UTC`. `restart command exit=0` — as expected.
+
+UN poll from `04-un-poll.txt`:
+- 18:36:14 — node1-sees=DN, node3-sees=DN (first time node 2 not UN, from both upgraded nodes)
+- 18:36:24 — node2-sees=UN (node 2 sees itself UN first, 58 s after restart)
+- 18:36:45 — node1-sees=UN, node3-sees=UN, node2-sees=UN (all three UN, 79 s after restart; 1 min 19 s)
+Last line: `node1-sees=UN node3-sees=UN node2-sees=UN` — as expected.
+
+**Step 5.4** — All three status files show `:3` UN; `Unable to gossip` count = 0; canary totals `write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED` with only coordinator unavailable reasons — as expected. `marked last-gate` with `WARNING: mark last-gate saved over a red report` — as expected.
+
+**Step 5.5** — Node 2 log levels: `org.apache.cassandra DEBUG` — already at DEBUG after restart, no set needed.
+
+Node 2 schema pulls (whole log):
+
+| Count | Date | Hour | Peer | Reason |
+|---|---|---|---|---|
+| 3 | 2026-10-07 | 17h | /192.168.57.11 | endpoint alive |
+| 3 | 2026-10-07 | 17h | /192.168.57.11 | endpoint joined |
+| 55 | 2026-10-07 | 17h | /192.168.57.11 | gossip schema version change |
+| 4 | 2026-10-07 | 17h | /192.168.57.13 | endpoint alive |
+| 4 | 2026-10-07 | 17h | /192.168.57.13 | endpoint joined |
+| 60 | 2026-10-07 | 17h | /192.168.57.13 | gossip schema version change |
+| 2 | 2026-10-07 | 18h | /192.168.57.11 | endpoint alive |
+| 2 | 2026-10-07 | 18h | /192.168.57.11 | endpoint joined |
+| 2 | 2026-10-07 | 18h | /192.168.57.11 | gossip schema version change |
+| 1 | 2026-10-07 | 18h | /192.168.57.13 | endpoint alive |
+| 1 | 2026-10-07 | 18h | /192.168.57.13 | endpoint joined |
+| 1 | 2026-10-07 | 18h | /192.168.57.13 | gossip schema version change |
+
+Node 2 other lines (whole log):
+
+| Text | Hour | Count |
+|---|---|---|
+| Immediately submitting migration task for | 17h | 3 |
+| Not pulling schema from | 17h | 106 |
+| Scheduling schema pull request from | 17h | 20 |
+| Pulling schema from endpoint | 17h | 4 |
+| Cancelling pull request to | 17h | 14 |
+| Can't send schema pull request | 17h | 5 |
+| Not pulling schema from | 18h | 6 |
+| Scheduling schema pull request from | 18h | 3 |
+| Pulling schema from endpoint | 18h | 3 |
+
+**Step 5.6** — Batches on node 2: `(0 rows)`. Upgrade node 2: `failed=0`, `Upgraded 1 node(s): ['dse-node-2.lab']`; both `RESULT: GREEN` — as expected.
+
+**Step 5.7** — Flag drop: `failed=0`; three `ready for the flag drop` lines; `Set internode_compatibility_mode NONE` on each node; `resource-role-permissions-index.txt` has no FAIL line (`RESULT: 3 passed, 0 failure(s)`); `RESULT: GREEN` in `canary-dc-preflight.txt`, all three `canary-after-none-*.txt` files and `canary-final.txt`; `grep -c` = 3 — as expected.
+
+**Step 5.8** — F3: all three repair files `exit=0`, no error lines — as expected.
+
+**Step 5.9** — Gate: verify passed; final canary `totals: write_failures=0, read_failures=0, wrong_reads=0` since the run start — gate passed; refused count = 0 **(report and continue)**; m1-logs `failed=0`.
+
+Refused requests (step 9, from `16b-refused-events.txt`): **0 coordinator_refused events**. The 7 `coordinator_unavailable` events were all `coordinator_down` kind (node went down during upgrade/drain/flag-drop switches), not refused requests.
+
+**Step 5.10** — Canary stopped: `failed=0` — as expected.

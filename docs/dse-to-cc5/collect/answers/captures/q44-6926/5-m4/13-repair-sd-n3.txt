@@ -1,0 +1,7 @@
+[2026-10-07 18:47:28,702] Starting repair command #11 (8bc58990-c27f-11f1-89b3-1bcbf3d1f9a8), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-07 18:47:29,145] Repair session 8bc73740-c27f-11f1-89b3-1bcbf3d1f9a8 for range [(-8240742962056315765,-7447412959398942926], (-6029858713297188292,-5087982373011264492], (-4439854160783289654,-3620961295550760295], (-1842685412570132282,-798766944451801155], (-124913239329938823,525795349069429089], (2967664546671767151,3878648042800793305], (1031990788488393135,1730883498239807532], (9071425891777090140,-8688195724349759066]] finished (progress: 57%)
+[2026-10-07 18:47:29,159] Repair completed successfully
+[2026-10-07 18:47:29,159] Repair command #11 finished in 0 seconds
+[2026-10-07 18:47:29,165] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-07 18:47:29,165] Repair completed successfully
+exit=0
