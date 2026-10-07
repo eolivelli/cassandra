@@ -75,3 +75,29 @@ First 6.9 tag whose first number is above 0: `6.9.7`
 **Confidence.** HIGH
 
 ---
+
+### Q46.3 — Does DSE log why it pulls the schema
+
+`MigrationManager.scheduleSchemaPull` calls `maybeScheduleSchemaPull`, which logs the reason at DEBUG level.
+
+| Question | Answer |
+|---|---|
+| Is the reason written to a log? | yes, `bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java:83` |
+| If yes: the log level | DEBUG |
+| If yes: the logger's class | `MigrationManager` |
+| If yes: the text, with `<x>` for each placeholder | Schema <x> pull from <x> has been requested due to <x> |
+| If yes: logged on every call, or only when a pull is scheduled? | on every call where the endpoint is not the local node and the schema version is not null (i.e. before `scheduleSchemaPull` returns early); `bdp/dse-db/src/java/org/apache/cassandra/schema/MigrationManager.java:69-75,83` |
+| Every `logback.xml` in `bdp/` outside test directories: its path, and whether that level is enabled for that class | one line per file |
+
+| file:line | DEBUG enabled for `MigrationManager`? |
+|---|---|
+| `bdp/dse-db/conf/logback.xml:99` | yes — `org.apache.cassandra` is set to DEBUG |
+| `bdp/resources/cassandra/conf/logback.xml:170` | yes — `org.apache.cassandra` is set to DEBUG |
+| `bdp/dse-dsefs/hadoop/conf/logback.xml` | no — root level is `warn` and no logger entry for this class |
+| `bdp/dse-dsefs/server/conf/logback.xml` | no — root level is `info` and no logger entry for this class |
+| `bdp/dse-dsefs/shell/conf/logback.xml` | no — root level is `INFO` and no logger entry for this class |
+| `bdp/demos/portfolio_manager/resources/WEB-INF/classes/logback.xml` | no — root level is `info` and no logger entry for this class |
+
+**Confidence.** HIGH
+
+---
