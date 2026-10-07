@@ -566,7 +566,7 @@ final class NodeInspector
                 if (enabled && isTrue(get(dse, "authentication_options", "scheme_permissions")))
                     findings.add(blocking("SCHEME_PERMISSIONS",
                                           "authentication_options.scheme_permissions is true in dse.yaml: DSE lets a role log in only with the schemes it has " +
-                                          "EXECUTE on (resources scheme/...); HCD 2.0 ignores those grants, so a role DSE keeps out could log in after the upgrade " +
+                                          "EXECUTE on (resources authentication_schemes/...); HCD 2.0 ignores those grants, so a role DSE keeps out could log in after the upgrade " +
                                           "(the access control category of SECURITY.md section 1)",
                                           "on DSE, give the roles that must log in EXECUTE on their scheme and make the others unable to log in (ALTER ROLE ... " +
                                           "WITH LOGIN = false), then set scheme_permissions: false, before the upgrade"));

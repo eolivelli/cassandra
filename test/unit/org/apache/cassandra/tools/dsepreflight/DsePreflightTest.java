@@ -394,6 +394,11 @@ public class DsePreflightTest
         Run run = assertBlocked(run(node), "TIERED_STORAGE");
         assertThat(run.messages("TIERED_STORAGE")).contains("lab.tiered (compaction class " + SchemaInspector.TIERED_COMPACTION_STRATEGY + ')')
                                                   .contains("tiered_storage_options [strategy1]");
+        // a compaction strategy both products have (UnifiedCompactionStrategy is not checked on DSE 6.8)
+        assertThat(run.findings("TIERED_STORAGE")).anyMatch(f -> f.remedy.contains("{'class': 'SizeTieredCompactionStrategy'} or {'class': " +
+                                                                                 "'LeveledCompactionStrategy'} (both strategies exist in DSE and " +
+                                                                                 "in HCD 2.0)"))
+                                                  .noneMatch(f -> f.remedy.contains("Unified"));
     }
 
     @Test
@@ -408,6 +413,8 @@ public class DsePreflightTest
         assertThat(run.messages("UNLOADABLE_CLASS")).contains("lab.custom_compaction: compaction class com.example.NoSuchCompactionStrategy")
                                                     .contains("lab.custom_compression: compression")
                                                     .contains("lab.wide.wide_custom (com.example.NoSuchIndex)");
+        assertThat(run.findings("UNLOADABLE_CLASS").get(0).remedy).contains("SizeTieredCompactionStrategy or LeveledCompactionStrategy")
+                                                                  .doesNotContain("Unified");
     }
 
     @Test
@@ -765,6 +772,8 @@ public class DsePreflightTest
         node.editYaml("dse.yaml", yaml -> section(yaml, "authentication_options").put("scheme_permissions", true));
         Run run = assertBlocked(run(node), "SCHEME_PERMISSIONS");
         assertThat(run.findings("SCHEME_PERMISSIONS").get(0).remedy).contains("set scheme_permissions: false");
+        // DSE's resources of the authentication schemes
+        assertThat(run.messages("SCHEME_PERMISSIONS")).contains("EXECUTE on (resources authentication_schemes/...)");
     }
 
     @Test
@@ -795,6 +804,8 @@ public class DsePreflightTest
                        row("lab", "wide_by_v").with("compaction", Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY)));
         Run run = assertBlocked(run(node), "TIERED_STORAGE");
         assertThat(run.messages("TIERED_STORAGE")).contains("materialized views using DSE tiered storage: lab.wide_by_v");
+        assertThat(run.findings("TIERED_STORAGE").get(0).remedy).contains("ALTER MATERIALIZED VIEW ... WITH compaction = {'class': " +
+                                                                          "'SizeTieredCompactionStrategy'}").doesNotContain("Unified");
     }
 
     @Test

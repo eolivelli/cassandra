@@ -23,9 +23,9 @@ package org.apache.cassandra.config;
  * cluster. It keeps the node's on-disk output readable by DSE so that a node can be rolled back (trie
  * sstables of version {@link #DSE_6_TRIE_INDEX_FORMAT_VERSION} with numeric generations), and requires
  * {@code storage_compatibility_mode: HCD_1}, the {@code bti} sstable format and {@code paxos_variant: v1}.
- * Offline tools and clients inherit the on-disk half only. The internode behaviour of the mode (the pre-4.0
- * handshake and the Cassandra 3.0.14 messaging dialect DSE uses with non-DSE peers) is enabled by the
- * following stages of the upgrade support.
+ * Offline tools and clients inherit the on-disk half only. A node in the mode also speaks, with DSE 6 peers, the
+ * pre-4.0 handshake and the Cassandra 3.0.14 messaging dialect DSE uses with non-DSE peers, with DSE's gossip
+ * states, and refuses the operations a mixed cluster cannot run (the DSE 6 upgrade runbook lists them).
  * <p>
  * The mode is removed with a rolling restart once every node runs this software.
  */
