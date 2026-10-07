@@ -40,9 +40,14 @@ import javax.annotation.Nullable;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 import com.google.common.base.Throwables;
+import org.yaml.snakeyaml.introspector.Property;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.config.Properties;
+import org.apache.cassandra.config.Replacement;
+import org.apache.cassandra.config.Replacements;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
@@ -101,6 +106,8 @@ final class NodeInspector
     static final int HCD_20_MAJOR = 5;
     /** What DSE's nodetool answers for a command it does not have (DSE 6.8 has no listpendinghints). */
     static final String UNKNOWN_COMMAND = "Found unexpected parameters";
+    /** The default {@code ssl_storage_port} of DSE 6 and of HCD 2.0. */
+    static final String DEFAULT_SSL_STORAGE_PORT = "7001";
 
     private final NodeLayout layout;
     @Nullable
@@ -424,6 +431,7 @@ final class NodeInspector
                                   "UNRESTRICT ROWS on every restricted table, REVOKE the row-level grants, then set allow_row_level_security: false " +
                                   "(runbook section 1, item 1)"));
         checkSnitch(yaml, dse);
+        checkInternodeTls(yaml);
         String partitioner = getString(yaml, "partitioner");
         if (partitioner != null)
         {
@@ -708,6 +716,200 @@ final class NodeInspector
             findings.add(warning("IDENTITY_MISMATCH",
                                  "DSE's cassandra.yaml says num_tokens " + numTokens + " but nodes/local records " + local.tokenCount + " tokens for this node",
                                  "carry num_tokens " + local.tokenCount + " into HCD 2.0: a node does not start with another number of tokens than it owns"));
+    }
+
+    /**
+     * DSE's internode encryption ({@code server_encryption_options.internode_encryption} of its {@code cassandra.yaml}),
+     * {@code none} when it sets none.
+     */
+    private static String internodeEncryption(Map<String, Object> yaml)
+    {
+        String value = getString(yaml, "server_encryption_options", "internode_encryption");
+        return value == null ? "none" : value.trim();
+    }
+
+    /** DSE's {@code ssl_storage_port}, or its default (the default of HCD 2.0 too) when its {@code cassandra.yaml} sets none. */
+    private static String sslStoragePort(Map<String, Object> yaml)
+    {
+        Object value = yaml.get("ssl_storage_port");
+        return value == null ? DEFAULT_SSL_STORAGE_PORT : value.toString().trim();
+    }
+
+    /**
+     * Internode TLS with DSE: in {@code DSE_6} mode HCD 2.0 listens with TLS on {@code ssl_storage_port} for the DSE nodes
+     * and dials each one on the port its release listens on (DSE 6.8 and 6.9 before 6.9.7: {@code ssl_storage_port}; 6.9.7
+     * and later: {@code storage_port}), so neither DSE's {@code enable_legacy_ssl_storage_port} nor HCD 2.0's
+     * {@code legacy_ssl_storage_port_enabled} needs a change; the operator carries the TLS settings and
+     * {@code ssl_storage_port}. Warned whenever DSE encrypts internode traffic, since internode TLS between the two is
+     * not validated in the lab yet (runbook section 0).
+     */
+    private void checkInternodeTls(Map<String, Object> yaml)
+    {
+        String encryption = internodeEncryption(yaml);
+        if (yaml.isEmpty() || encryption.equalsIgnoreCase("none"))
+            return;
+        Object legacy = get(yaml, "server_encryption_options", "enable_legacy_ssl_storage_port");
+        Object options = yaml.get("server_encryption_options");
+        Map<?, ?> block = options instanceof Map ? (Map<?, ?>) options : Map.of();
+        List<String> unknown = keysHcd20DoesNotHave(block);
+        List<String> empty = emptyKeysHcd20Refuses(block);
+        List<String> relative = new ArrayList<>();
+        for (String store : List.of("keystore", "truststore"))
+        {
+            Object path = block.get(store);
+            if (path != null && !path.toString().trim().startsWith("/"))
+                relative.add(store + ": " + path.toString().trim());
+        }
+        findings.add(warning("INTERNODE_TLS",
+                             "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options): internode TLS between " +
+                             "DSE and HCD 2.0 is not validated in the lab in this version (runbook section 0)",
+                             "carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
+                             "(internode_encryption: " + encryption + ", optional, require_client_auth, require_endpoint_verification, keystore, " +
+                             "keystore_password, truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, " +
+                             "algorithm)" +
+                             (unknown.isEmpty() ? "" : "; leave out " + String.join(", ", unknown) + ", which HCD 2.0 does not have and refuses " +
+                                                       "to start on" + storeTypeNote(block)) +
+                             (empty.isEmpty() ? "" : "; leave out " + String.join(", ", empty) + ", which DSE's file sets to no value: HCD " +
+                                                     "2.0 refuses no value for these settings") +
+                             (relative.isEmpty() ? "" : "; give " + String.join(" and ", relative) + (relative.size() == 1 ? " an absolute path" : " absolute paths") +
+                                                        " (a relative path is resolved from the directory the process starts in, which need not " +
+                                                        "be the same for DSE and HCD 2.0)") +
+                             "; carry ssl_storage_port: " + sslStoragePort(yaml) + "; leave legacy_ssl_storage_port_enabled false and do not " +
+                             "carry enable_legacy_ssl_storage_port, its old name; change nothing on DSE (its enable_legacy_ssl_storage_port, " +
+                             (legacy == null ? "unset" : legacy.toString().trim()) + ", may stay): in DSE_6 mode HCD 2.0 listens with TLS on " +
+                             "ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook section 3b, step 3)"));
+    }
+
+    /**
+     * What the remedy of {@code INTERNODE_TLS} says of DSE's {@code keystore_type} and {@code truststore_type} (collection
+     * answer A02), which HCD 2.0 replaces with one {@code store_type}: the value to set, or what to do when they differ;
+     * empty when DSE sets neither.
+     */
+    private static String storeTypeNote(Map<?, ?> block)
+    {
+        Object keystoreType = block.get("keystore_type");
+        Object truststoreType = block.get("truststore_type");
+        if (keystoreType == null && truststoreType == null)
+            return "";
+        if (keystoreType != null && truststoreType != null && !keystoreType.toString().trim().equalsIgnoreCase(truststoreType.toString().trim()))
+            return " (HCD 2.0 has one store_type for both stores, and DSE's keystore_type " + keystoreType.toString().trim() + " and truststore_type " +
+                   truststoreType.toString().trim() + " differ: convert one store to the type of the other and set store_type to it)";
+        if (keystoreType != null && truststoreType != null)
+            return " (HCD 2.0 has one store_type for both stores: set store_type: " + keystoreType.toString().trim() + ')';
+        // DSE's default type of the store it does not name is not recorded: the operator checks it
+        String set = keystoreType != null ? "keystore" : "truststore";
+        String other = keystoreType != null ? "truststore" : "keystore";
+        Object type = keystoreType != null ? keystoreType : truststoreType;
+        return " (HCD 2.0 has one store_type for both stores: set store_type: " + type.toString().trim() + " if DSE's " + other + " is of that " +
+               "type too, else convert the " + other + " to it; DSE's " + set + "_type names only its " + set + ')';
+    }
+
+    /**
+     * The keys of DSE's {@code server_encryption_options} that HCD 2.0's {@code cassandra.yaml} does not have, such as
+     * DSE's {@code keystore_type} and {@code truststore_type} (collection answer A02): HCD 2.0 refuses to start on them.
+     * A key is known when it is one of {@link #hcd20ServerEncryptionKeys}, or a dotted name of nested properties whose
+     * every part HCD 2.0's loader resolves, as it does; the values are not looked at.
+     */
+    @VisibleForTesting
+    static List<String> keysHcd20DoesNotHave(Map<?, ?> serverEncryptionOptions)
+    {
+        Set<String> known = hcd20ServerEncryptionKeys();
+        Set<String> unknown = new TreeSet<>();
+        for (Object key : serverEncryptionOptions.keySet())
+        {
+            boolean isKnown = key instanceof String && (((String) key).contains(".") ? isNestedProperty((String) key) : known.contains(key));
+            if (!isKnown)
+                unknown.add(describeKey(key));
+        }
+        return new ArrayList<>(unknown);
+    }
+
+    /** Whether HCD 2.0's loader resolves every part of a dotted name from {@code ServerEncryptionOptions}, as it does. */
+    private static boolean isNestedProperty(String name)
+    {
+        Class<?> type = EncryptionOptions.ServerEncryptionOptions.class;
+        String[] parts = name.split("\\.");
+        // a name of dots only has no part, and the loader refuses it
+        if (parts.length == 0)
+            return false;
+        for (String part : parts)
+        {
+            Property property = Properties.defaultLoader().getProperties(type).get(part);
+            if (property == null)
+                return false;
+            type = property.getType();
+        }
+        return true;
+    }
+
+    /**
+     * The keys of DSE's {@code server_encryption_options} that are set to no value and that HCD 2.0's loader refuses so:
+     * a property it has (under that name or as an old name), not marked {@code @Nullable}, whose default is not null
+     * ({@code keystore}, {@code truststore}, {@code store_type}, the booleans, {@code internode_encryption}), or whose
+     * default cannot even be read before the options are applied ({@code optional}, {@code enabled}): the same rule as
+     * its loader, which fails the same way on those. An empty key HCD 2.0 accepts (a password, {@code algorithm}) is the
+     * same as no key. Dotted names of nested properties are not examined (DSE writes none).
+     */
+    @VisibleForTesting
+    static List<String> emptyKeysHcd20Refuses(Map<?, ?> serverEncryptionOptions)
+    {
+        Map<String, Property> properties = Properties.defaultLoader().getProperties(EncryptionOptions.ServerEncryptionOptions.class);
+        Map<String, Replacement> oldNames = Replacements.getNameReplacements(EncryptionOptions.ServerEncryptionOptions.class)
+                                                        .getOrDefault(EncryptionOptions.ServerEncryptionOptions.class, Map.of());
+        EncryptionOptions.ServerEncryptionOptions defaults = new EncryptionOptions.ServerEncryptionOptions();
+        Set<String> refused = new TreeSet<>();
+        serverEncryptionOptions.forEach((key, value) -> {
+            if (value != null || !(key instanceof String))
+                return;
+            String name = oldNames.containsKey(key) ? oldNames.get(key).newName : (String) key;
+            Property property = properties.get(name);
+            if (property == null || property.getAnnotation(Nullable.class) != null)
+                return;
+            Object defaultValue;
+            try
+            {
+                defaultValue = property.get(defaults);
+            }
+            catch (RuntimeException e)
+            {
+                // the loader reads the default the same way before it sets no value, and fails the same way
+                refused.add((String) key);
+                return;
+            }
+            if (defaultValue != null)
+                refused.add((String) key);
+        });
+        return new ArrayList<>(refused);
+    }
+
+    /**
+     * The names HCD 2.0's configuration loader takes in {@code server_encryption_options}: the properties of
+     * {@code ServerEncryptionOptions} its loader has (public fields and setters), and the old names it still reads
+     * ({@code @Replaces}, such as {@code enable_legacy_ssl_storage_port}). The same sources as
+     * {@code YamlConfigurationLoader}'s check, which refuses any other name.
+     */
+    @VisibleForTesting
+    static Set<String> hcd20ServerEncryptionKeys()
+    {
+        Set<String> known = new TreeSet<>(Properties.defaultLoader().getProperties(EncryptionOptions.ServerEncryptionOptions.class).keySet());
+        known.addAll(Replacements.getNameReplacements(EncryptionOptions.ServerEncryptionOptions.class)
+                                 .getOrDefault(EncryptionOptions.ServerEncryptionOptions.class, Map.of()).keySet());
+        return known;
+    }
+
+    /**
+     * A key of DSE's YAML as the report names it: the YAML reader the tool uses (SnakeYAML's YAML 1.1 rules) reads some
+     * unquoted keys as a boolean or as null, which HCD 2.0's loader takes as the text written (so it refuses {@code on},
+     * not {@code true}): those are named with the ways they can be written. Any other key is named as the reader read it.
+     */
+    private static String describeKey(@Nullable Object key)
+    {
+        if (key == null)
+            return "null (written ~, null, Null, NULL or nothing in DSE's file)";
+        if (key instanceof Boolean)
+            return key + ((Boolean) key ? " (written on, yes or true, in lower case, capitalised or upper case, in DSE's file)"
+                                        : " (written off, no or false, in lower case, capitalised or upper case, in DSE's file)");
+        return String.valueOf(key);
     }
 
     private static boolean isDseClass(@Nullable String className)
@@ -1327,6 +1529,11 @@ final class NodeInspector
         carry(settings, yaml, "internode_compression");
         if (get(yaml, "server_encryption_options", "internode_encryption") != null)
             settings.put("server_encryption_options.internode_encryption", getString(yaml, "server_encryption_options", "internode_encryption"));
+        if (!yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none"))
+        {
+            settings.putIfAbsent("ssl_storage_port", DEFAULT_SSL_STORAGE_PORT + " (DSE's cassandra.yaml sets none: the default of both products)");
+            settings.put("server_encryption_options.legacy_ssl_storage_port_enabled", "false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)");
+        }
         if (get(yaml, "client_encryption_options", "enabled") != null)
             settings.put("client_encryption_options.enabled", getString(yaml, "client_encryption_options", "enabled"));
         String authenticator = getString(yaml, "authenticator");
@@ -1377,6 +1584,9 @@ final class NodeInspector
         steps.add("Section 3b, step 0 (hints): " + (pendingHintsByTarget.isEmpty() ? "no DSE hints file pending" : pendingHintsByTarget.size() + " target(s) with DSE hints files pending; see the warning above"));
         steps.add("Section 3b, step 1 (snapshot): nodetool flush, then nodetool snapshot -t pre-cc5-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
         steps.add("Section 3b, step 3: install HCD 2.0 with the settings to carry listed here");
+        if (!yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none"))
+            steps.add("Section 3b, step 3 (internode TLS, not validated): carry the keys of server_encryption_options HCD 2.0 accepts and " +
+                      "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
     }
 
     /** The {@code dc_suffix} entry of the settings to carry for an EC2 snitch. */
