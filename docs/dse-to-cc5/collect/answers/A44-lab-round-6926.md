@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-07 |
-| Completeness | sections 0-build, 1-fresh answered so far |
+| Completeness | sections 0-build, 1-fresh, 2-nodesync answered so far |
 
 **Note (sections 3–5):** Sections 3 to 5 run on a schema where DSE's own replicated tables have
 `nodesync = {'enabled': 'false'}` and five of them have `gc_grace_seconds = 864000`, set in section 2
@@ -54,3 +54,57 @@ Steps run: 2026-10-07 (UTC).
 NodeSync turned off by the m1-prepare run at approximately 2026-10-07 17:11 UTC (runbook §1 item 3).
 
 **Step 1.3** — python3: `/usr/bin/python3` on each of nodes 1, 2, 3 — as expected.
+
+---
+
+## Section 2 — NodeSync: every user table, and DSE's own tables, with a DSE restart
+
+Steps run: 2026-10-07 (UTC).
+
+**Step 2.1** — `MEMORY OK` (available 10851 MB, swap 72 MB) — as expected.
+
+**Step 2.2** — Schema before: `(66 rows)`, `(1 rows)`, `(15 rows)` — as expected. Every table had `'enabled': 'true'` in `nodesync` (report and continue: as expected).
+
+**Step 2.3** — User tables: nine rows each `{'enabled': 'false'}` — as expected. View `wide_by_v` nodesync: `null` — **(reported and continued)**.
+
+**Step 2.4** — DSE's own tables: two `Unauthorized` errors for `system_traces` (lines 30–31 of the input: the `gc_grace_seconds = 864000` ALTERs for `system_traces.events` and `system_traces.sessions`). Message: `Operation not allowed on distributed system keyspace system_traces`. The nodesync ALTERs for those two tables were accepted (no error). All other 23 nodesync ALTERs and 3 gc_grace ALTERs were accepted without error.
+
+**Step 2.5** — Same three row counts — as expected.
+
+**Step 2.6** — Rolling restart: `failed=0` in all recaps; all three nodes `UN` — as expected.
+
+**Step 2.7** — `SAME` from both node 1 and node 3 — DSE kept all changes across the restart.
+
+### DSE's own tables — step 4 results
+
+| Keyspace | Table | ALTER accepted | nodesync before | nodesync after ALTER | nodesync after restart | gc_grace before | gc_grace after ALTER | gc_grace after restart |
+|---|---|---|---|---|---|---|---|---|
+| system_auth | role_members | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| system_auth | role_permissions | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| system_auth | roles | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| system_distributed | backup_task_state | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | backups | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | nodesync_status | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | nodesync_user_validations | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | parent_repair_history | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | repair_history | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | restore_task_state | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_distributed | view_build_status | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_traces | events | yes (nodesync only) | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 0 | 0 (gc_grace ALTER rejected: Unauthorized) | 0 |
+| system_traces | sessions | yes (nodesync only) | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 0 | 0 (gc_grace ALTER rejected: Unauthorized) | 0 |
+| system_backups | backup_configurations | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| system_backups | backup_stores | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 864000 | 864000 | 864000 |
+| dse_system | encrypted_keys | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| dse_leases | leases | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 1209600 | 1209600 | 1209600 |
+| dse_leases | logs | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 1209600 | 1209600 | 1209600 |
+| dse_insights | insights_config | yes | `{'deadline_target_sec': '1200', 'enabled': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 0 | 864000 | 864000 |
+| dse_insights | tokens | yes | `{'deadline_target_sec': '1200', 'enabled': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 0 | 864000 | 864000 |
+| dse_perf | node_slow_log | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 60 | 864000 | 864000 |
+| dse_security | digest_tokens | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| dse_security | role_options | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| dse_security | spark_security | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+| solr_admin | solr_resources | yes | `{'enabled': 'true', 'incremental': 'true'}` | `{'enabled': 'false'}` | `{'enabled': 'false'}` | 7776000 | 7776000 | 7776000 |
+
+**View `wide_by_v` nodesync (step 3):** `null` (no nodesync map set on the view).
+
+**Conclusion:** DSE accepted all 25 nodesync ALTERs and kept them across the restart. The two `gc_grace_seconds` ALTERs on `system_traces` were rejected with `Unauthorized: Operation not allowed on distributed system keyspace system_traces`. The three `gc_grace_seconds` ALTERs on `dse_insights.insights_config`, `dse_insights.tokens`, and `dse_perf.node_slow_log` were accepted and kept.

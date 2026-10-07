@@ -1,0 +1,2 @@
+<stdin>:30:Unauthorized: Error from server: code=2100 [Unauthorized] message="Operation not allowed on distributed system keyspace system_traces"
+<stdin>:31:Unauthorized: Error from server: code=2100 [Unauthorized] message="Operation not allowed on distributed system keyspace system_traces"

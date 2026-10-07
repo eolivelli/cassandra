@@ -1,0 +1,24 @@
+
+Warnings :
+Base table lab.wide has materialized views but NodeSync is not enabled. It is recommended to enable NodeSync on base tables with Materialized Views to ensure consistency between base and views after failures. Ignore this warning if repair is run manually or Repair Service is enabled on that table or set the system property -Ddse.disable_nodesync_mv_warning=true on the server to disable this warning.
+
+
+ table_name | nodesync
+------------+----------------------
+  batched_a | {'enabled': 'false'}
+  batched_b | {'enabled': 'false'}
+     canary | {'enabled': 'false'}
+   counters | {'enabled': 'false'}
+        lwt | {'enabled': 'false'}
+    scratch | {'enabled': 'false'}
+   ttl_tomb | {'enabled': 'false'}
+  types_all | {'enabled': 'false'}
+       wide | {'enabled': 'false'}
+
+(9 rows)
+
+ view_name | nodesync
+-----------+----------
+ wide_by_v |     null
+
+(1 rows)
