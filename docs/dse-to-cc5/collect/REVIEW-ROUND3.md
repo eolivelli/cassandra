@@ -1821,7 +1821,8 @@ First version (stage 12's next runbook revision, stage 12b, Q44):
    per hour, with builds before the fix); the later counts wait for Q44.*
 4. **MEDIUM (Q44)** — §3's three-step count of pull requests per reason, with §1's TLS check (unchanged).
    *2026-10-07: asked in Q44 sections 4 and 5 (script `tools/count-schema-pulls.sh`); the TLS check is Q44 section 7,
-   which waits for a lab update (`plan/stages.md`, stage 11).*
+   which waits for a lab update (`plan/stages.md`, stage 11). 2026-10-07, later: section 7 written with lab
+   `d8c6531` (`all` in the three configurations, `rack` with a rollback, `dc` in one data center).*
 
 Stage 14 and the collector:
 5. **LOW (scale)** — A45 follow-up 9's pulls per hour in the two-DC lab: the same three steps, per DSE node and per

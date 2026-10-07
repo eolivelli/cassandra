@@ -1,10 +1,10 @@
 # Q44 — Lab round on DSE 6.9.26 with the stage 12b build: schema pulls, NodeSync, the flag drop
 
-**Status: READY (2026-10-07) for sections 0 to 6. Section 7 (internode TLS) is NOT READY: it waits for a lab update;
-do not run anything for it.** Q44 is a checklist: run the steps in order, exactly as written, copying each command
-block whole. **If anything differs from the expected result, stop and report; do not recover or improvise.** Steps
-marked **(report and continue)** are the only exceptions. In the answer, for every step: its number, the UTC time
-(`date -u`) and "as expected" or what differed.
+**Status: READY (2026-10-07) for sections 0 to 7.** Section 7 (internode TLS) was added while sections 0 to 6 ran; it
+checks out a newer lab commit by hand (its step 0). Q44 is a checklist: run the steps in order, exactly as written,
+copying each command block whole. **If anything differs from the expected result, stop and report; do not recover or
+improvise.** Steps marked **(report and continue)** are the only exceptions. In the answer, for every step: its number,
+the UTC time (`date -u`) and "as expected" or what differed.
 
 **What it is for.** The first version of the runbook needs these lab facts (`plan/stages.md`, stage 11; the A45, A46
 and A47 reviews in `collect/REVIEW-ROUND3.md`):
@@ -15,16 +15,18 @@ and A47 reviews in `collect/REVIEW-ROUND3.md`):
 * the flag drop with lab `0644cca`, which takes the client traffic off a node before each drain: how many requests are
   refused, and zero failed requests (section 5); the runbook's F3 with `system_distributed`;
 * how long the upgraded nodes take to see a restarted DSE node `UN` (section 5);
-* four NodeSync and repair source questions (section 6).
+* four NodeSync and repair source questions (section 6);
+* internode TLS between DSE 6.9.26 and the stage 12b build, with lab `d8c6531`: the runbook's configuration
+  (`internode_encryption: all`, nothing changed on DSE), then DSE's and our legacy port settings changed, then `rack`
+  with a rollback, then `dc` in one data center (section 7).
 
 **On purpose against the runbook.** Section 2 also turns the NodeSync flag off on DSE's own tables and raises
 `gc_grace_seconds` on five of them, which runbook §1 item 6 tells operators not to do: it is the check that decides
 whether the runbook may allow it. Sections 3 to 5 therefore run on a schema where those tables have the flag off;
 say so at the top of the answer.
 
-**Left for later.** Internode TLS (section 7, after the lab update). Q48, after a lab change too: a DSE node that is
-not a seed restarted while every seed it lists runs HCD 2.0, and a rollback in that state (the lab makes every node a
-seed today).
+**Left for later.** Q48, after a lab change: a DSE node that is not a seed restarted while every seed it lists runs
+HCD 2.0, and a rollback in that state (the lab makes every node a seed today).
 
 **Answer** in `collect/answers/A44-lab-round-6926.md`, header from `collect/ANSWER-TEMPLATE.md` (questionnaire
 `Q44-lab-round-6926.md`; DSE version `6.9.26` with its tag and DSE commit; secondary version: HCD 2.0 with the commit
@@ -92,6 +94,13 @@ The newest `A44: section D` line is the last section committed: go on with the n
 session stops in this section" of the interrupted section. Files listed by `status` belong to the interrupted section:
 leave them, the steps you repeat rewrite them. The VMs and the canary keep running while your session is stopped: do
 not destroy or restart anything because of the stop.
+
+**Section 7** commits after each of its sub-runs (`A44: section 7 (c1)` and so on). If the newest line is one of these
+other than `A44: section 7 (dc)`, or is `A44: final` while no `A44: section 7 (dc)` line exists (End was run before
+section 7 was added), the interrupted section is 7: go on from its line "If the session stops in this section". From
+section 7's step 0 on, the lab must be at `d8c6531`, not `0644cca`: never run the setup's first block or `git submodule
+update` again. The `pull` above can put the lab back to `0644cca` (it does when git's `submodule.recurse` is set);
+section 7's restart rules start by checking out `d8c6531` again.
 
 ---
 
@@ -555,18 +564,556 @@ Q45.1) or `6.8.66:` followed by the path (tag `6.8.66` of your DSE clone, read w
 Commit (section `6`, answer only: `git -C ../.. add collect/answers/A44-lab-round-6926.md && git -C ../.. commit -m
 "A44: section 6" && git -C ../.. push`).
 
-### 7. Internode TLS — NOT READY (waits for a lab update; do not run)
-The lab cannot yet run HCD 2.0 with internode encryption: the upgraded node's configuration does not carry DSE's TLS
-settings, and DSE's encryption and its legacy port setting cannot be chosen per run. The lab is updated first; this
-section is then written with exact commands and expected results, on a new fresh cluster built with TLS from the
-start, and announced. What it will check (`plan/stages.md` stage 11, update of 2026-10-07): on DSE 6.9.26 with the
-build of section 0, `internode_encryption: all`, one node upgraded, three configurations (DSE's
-`enable_legacy_ssl_storage_port` and our `legacy_ssl_storage_port_enabled` both `false`, nothing changed on DSE, the
-runbook's configuration; DSE's `false` and ours `true`; both `true` after a rolling restart of the DSE nodes), all
-three expected to work in both directions, then the first one again with `internode_encryption: rack`; captured:
-the upgraded node's startup INFO `DSE 6 compatibility mode: also listening for TLS-only internode connections on …`
-(in the runs with ours `false`), `ss -tn` on both sides, `nodetool status` from both sides, the canary and
-`compatstatus`. Do not wait for it: answer sections 0 to 6 now.
+### 7. Internode TLS (runbook sections 0 and 3b step 3; plan stage 11, update of 2026-10-07)
+Directory `7-tls`, capture tags `q44-tls-all` (sub-runs c1, c2 and c3, steps 0 to 9), `q44-tls-rack` (sub-run rack,
+steps 10 to 14) and `q44-tls-dc` (sub-run dc, steps 15 to 18). Run it after section 6 is committed. It destroys the
+cluster of section 5 (nothing of it is needed any more) and builds three new ones with TLS, one after the other: the
+first two are each destroyed before the next is built (two clusters do not fit in the host's memory), the last is left
+running. It uses the HCD 2.0 tarball of section 0, which is still in `artifacts/`. If you have already committed `A44:
+final` (section 7 did not exist yet then), run section 7 all the same, then "End" again as it says. Five sub-runs, each
+committed and pushed at its end: c1 (steps 0 to 6), c2 (step 7), c3 (steps 8 and 9), rack (steps 10 to 14), dc (steps 15
+to 18).
+
+**The lab commit.** Section 7 needs lab commit `d8c6531` (internode TLS per run, `internode-tls-apply.yml`,
+`internode-tls-check.yml`), which the repository's submodule pointer does not name yet: the pointer stays at `0644cca`
+until Q44 is done, then the owner moves it. Step 0 checks `d8c6531` out by hand. **From step 0 on, never run the
+setup's first block or `git submodule update`**: they put the lab back to `0644cca`. `git status` then shows
+`docs/dse-to-cc5/lab` as modified: never add or commit it (the commit lines of this section name only
+`collect/answers/...`, as in the other sections). A `git pull` of the repository can also put the lab back to
+`0644cca` (it does when git's `submodule.recurse` is set): the restart rules below and the push fallback of each commit
+check the lab again.
+
+**On purpose against the runbook.** c2 and c3 change DSE's `enable_legacy_ssl_storage_port` on running DSE nodes; the
+runbook changes nothing on DSE. They check that the build also works when an operator has changed it.
+
+**DSE's stores stay where they are.** The upgraded node reads the keystore and truststore DSE uses, still under
+`/opt/dse/resources/cassandra/conf/certs/` (the lab carries their paths as runbook section 3b step 3 says). They must be
+moved, and the paths in HCD 2.0's `cassandra.yaml` changed, before DSE is uninstalled. Nothing in section 7 uninstalls
+DSE: neither `upgrade-cluster.yml` nor `rollback-node.yml` does, and neither the flag drop nor `dse-uninstall.yml` runs
+here. Never run `dse-uninstall.yml` in this section; each cluster is destroyed whole by `destroy.sh`.
+
+**The canary.** Each new cluster gets a new canary run (`canary_reset=true` at steps 5, 11 and 16): the rule of step
+4.2 ("the only `canary_reset` of Q44") covers sections 4 and 5. Never reset a canary inside a sub-run otherwise.
+
+**The TLS variables of the lab.** Each command line below sets the variables it needs itself; never `export` them.
+* `e2e.sh` reads `LAB_INTERNODE_ENCRYPTION` (the encryption of the new cluster: `all`, `rack` or `dc` here) and
+  `LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT` (left unset here: DSE's file then has no `enable_legacy_ssl_storage_port`,
+  DSE's default `false`, as on a cluster the runbook upgrades).
+* `internode-tls-apply.yml` (c2 and c3) reads `LAB_INTERNODE_ENCRYPTION`, `LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT` and
+  `LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED`. It refuses a value of `LAB_INTERNODE_ENCRYPTION` other than the one the
+  DSE nodes run with. With one of the other two unset it keeps that setting as it is on the nodes. It writes and
+  restarts only the nodes whose setting changes, one at a time.
+* The upgrade (`upgrade-cluster.yml`, which runs `upgrade-node.yml`) reads the ports and `server_encryption_options`
+  from the DSE node's own `cassandra.yaml` and sets our `legacy_ssl_storage_port_enabled` from
+  `LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED` (or `-e lab_cc5_legacy_ssl_storage_port_enabled=…`), `false` when unset:
+  this section sets neither at an upgrade (the runbook's `false`).
+* The other playbooks of this section do not use the TLS variables: `dataset.yml`, `m1-prepare.yml`, `verify.yml`, the
+  canary playbooks, `m1-logs.yml` and `rollback-node.yml`; `internode-tls-check.yml` reads the settings from each
+  node's `cassandra.yaml`. `LAB_PREFIX` stays unset (the default `dselab_`: the same lab as sections 0 to 5). Never
+  run `dse.yml` or `site.yml` by hand in this section (only `e2e.sh` runs `site.yml`, on new VMs): they refuse to
+  render a DSE node with other TLS values than it runs with.
+
+**What it checks**, with the build of section 0 (stage 12b) on DSE 6.9.26, node 3 upgraded:
+
+| Sub-run | `internode_encryption` | DSE's `enable_legacy_ssl_storage_port` | our `legacy_ssl_storage_port_enabled` | Expected |
+|---|---|---|---|---|
+| c1 (steps 0–6) | `all` | unset (DSE's default `false`; the runbook changes nothing on DSE) | `false` (the runbook's TLS configuration) | works in both directions; node 3 logs the INFO "also listening for TLS-only …" |
+| c2 (step 7) | `all` | `false`, written (rolling restart of nodes 1 and 2) | `true` (node 3 restarted) | works in both directions; no INFO line (the socket is opened the upstream way) |
+| c3 (steps 8–9) | `all` | `true` (rolling restart of nodes 1 and 2) | `true` (unchanged) | works in both directions; no INFO line |
+| rack (steps 10–14) | `rack` | unset | `false` | as c1 (every pair crosses racks: the lab has three racks of one node); then node 3 rolled back to DSE |
+| dc (steps 15–18) | `dc` | unset | `false` | works in plain text in both directions (one data center: no pair is encrypted); the INFO line, which names `(dc)` |
+
+"Works in both directions", for an encrypted pair (A45 and A46 reviews, §1, with the dated note of A46 §1; stages.md
+stage 11, update of 2026-10-07):
+* each DSE node is connected to node 3's `ssl_storage_port` (7001): DSE 6.9.7+ dials a peer whose messaging version is
+  below 6.9.7's on that port, whatever its own setting;
+* node 3 is connected to each DSE node's `storage_port` (7000): HCD 2.0 dials DSE 6.9.7+ on the port its release
+  listens on;
+* every node sees every node `UN`;
+* the canary has no failed request and no wrong read.
+
+For an unencrypted pair (dc), both connections are on `storage_port` (7000), in plain text.
+`playbooks/internode-tls-check.yml` asserts these connections on node 3, every node `UN` from every node, node 3
+listening on both ports, and the INFO line exactly when it is expected (ours `false`), and fails otherwise.
+
+**First runs.** Our lab ran c1 and the change of our setting on DSE 6.8.65 (green); these were never run anywhere, so
+section 7 is their first test:
+* a DSE 6.9.26 cluster built with internode TLS (`e2e.sh`, for `all`, `rack` and `dc`), the upgrade carrying 6.9.26's
+  `server_encryption_options` (it refuses a key HCD 2.0 does not have), and `internode-tls-check.yml` on 6.9.26.
+  Expected: as each step says. A failed build, a refused upgrade or a failed check: stop and report, with that output.
+  DSE's `enable_legacy_ssl_storage_port` shown as `false` where a step expects `unset` (the lab merges its keys onto
+  the block DSE ships, which may set it): **(report and continue)**;
+* changing DSE's `enable_legacy_ssl_storage_port` on DSE 6.9.7+ (c2, c3). Expected: DSE starts with the key written
+  and the cluster works as the table says. DSE refusing to start, or a configuration that does not work: stop and
+  report;
+* `rack` (DSE 6.9.7+'s TLS on `storage_port` was read for `all` only) and `dc` with one data center (every pair
+  unencrypted: plain text on `storage_port` both ways, while node 3 still opens its TLS-only socket). A configuration
+  that does not work: stop and report;
+* a rollback with TLS (step 14). Expected: node 3 back on DSE, every node `UN`, the canary without failures. The DSE
+  nodes stored version 11 for node 3 and may first dial its `ssl_storage_port`, where the restored DSE (setting unset)
+  does not listen: failed connections from nodes 1 and 2 to node 3 right after its start are **(report and
+  continue)**. The rollback failing, or a node not `UN`: stop and report.
+
+**Stop or continue.** Stop and report on: a recap with `failed` or `unreachable` above 0 (a failed check included); the
+lab not at `d8c6531`; a canary failure or wrong read; a RESULT line that is RED for a reason other than `coordinator
+dse-node-N.lab was unavailable N time(s)`; a `compatstatus` `grep` that does not print its two lines. **(report and
+continue)**, with the facts in the answer: the listening ports of the DSE nodes; in node 3's `Report` line, connections
+listed beyond the expected ones (the check asserts the expected ones; it does not forbid others); the refused or failed
+connections in node 3's log (a few in the first seconds after a start are expected: a DSE node whose release it did not
+know yet); the DSE nodes' warnings after the rollback, and a failed `m1-logs.yml` after the rollback (step 14 says
+which); other preflight warnings; the count of the `require_client_auth` WARN. The `grep -c` of node 3's connection
+errors counts log lines, not connection attempts, from node 3's last start in `system.log`; if `system.log` has rotated
+since that start it counts the whole current file: say so.
+
+*If the session stops in this section,* first run step 0's two lines in the new terminal (after the restart block); the
+first must print `d8c6531`. Then go on from the first case below that holds, in this order (`pb` as in the setup; "the
+`log` line" is the output of the restart block's `git log`, which lists the newest commits). If a `pb` line below prints
+`failed: …`, run the log-save line of the step that wrote that file, if it has one, then stop and report. If a node
+answers neither `nt N cc5 status` nor `nt N dse status`, save the logs with this line, then stop and report:
+```
+for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/restart-fail-n$n-log.txt; done
+```
+
+* The `log` line shows `A44: section 7 (dc)`: section 7 is done; go on with "End".
+* `pb 7-tls/74-canary-stop-dc` prints `finished: …`: write the dc part of the answer and run step 18's commit lines.
+* `pb 7-tls/67-upgrade-dc` prints a `finished: …` line: go on from step 16's `grep` lines, then steps 17 and 18.
+* `pb 7-tls/67-upgrade-dc` prints only `interrupted: …` lines: run step 16's **rerun line**, then go on as step 16
+  says.
+* `$C/7-tls/65-canary-start-dc.txt` exists: go on from step 16's second line (never run its canary line again).
+* `pb 7-tls/60-e2e-dc` prints `finished: …`: go on from step 15's third block.
+* The `log` line shows `A44: section 7 (rack)`: go on from step 15.
+* `pb 7-tls/55-canary-stop-rack` prints `finished: …`: write the rack part of the answer and run step 14's commit
+  lines.
+* `pb 7-tls/49-rollback-n3` prints `finished: …`: run step 14's **rerun poll** (it keeps `49b-un-poll.txt`), then go
+  on from step 14's third block.
+* `$C/7-tls/48-rollback-start.txt` exists: stop and report. Never run the rollback again and never start DSE or HCD
+  2.0 by hand.
+* `pb 7-tls/40-upgrade-rack` prints a `finished: …` line: go on from step 11's `grep` lines, then steps 12 to 14.
+* `pb 7-tls/40-upgrade-rack` prints only `interrupted: …` lines: run step 11's **rerun line**, then go on as step 11
+  says.
+* `$C/7-tls/37-canary-start-rack.txt` exists: go on from step 11's second line (never run its canary line again).
+* `pb 7-tls/30-e2e-rack` prints `finished: …`: go on from step 10's third block.
+* The `log` line shows `A44: section 7 (c3)`: go on from step 10.
+* `pb 7-tls/29-canary-stop` prints `finished: …`: write the c3 part of the answer and run step 9's commit lines.
+* `pb 7-tls/24-apply-c3` prints a `finished: …` line: go on from step 8's second block, then step 9.
+* `pb 7-tls/24-apply-c3` prints only `interrupted: …` lines: run step 8's **rerun line** (it restarts only what is
+  left), then go on as step 8 says.
+* The `log` line shows `A44: section 7 (c2)`: go on from step 8.
+* `pb 7-tls/18-apply-c2` prints a `finished: …` line: go on from step 7's second block.
+* `pb 7-tls/18-apply-c2` prints only `interrupted: …` lines: run step 7's **rerun line**, then go on as step 7 says.
+* The `log` line shows `A44: section 7 (c1)`: go on from step 7.
+* `pb 7-tls/10-upgrade-c1` prints a `finished: …` line: go on from step 5's `grep` lines, then step 6.
+* `pb 7-tls/10-upgrade-c1` prints only `interrupted: …` lines: run step 5's **rerun line**, then go on as step 5 says.
+* `$C/7-tls/09-canary-start.txt` exists: go on from step 5's second line (never run its canary line again).
+* `pb 7-tls/03-e2e` prints `finished: …`: go on from step 2's second block.
+* Otherwise: from step 1.
+
+**The commit lines of a sub-run** (`<run>` is `c1`, `c2`, `c3`, `rack` or `dc`; `<tag>` and `<lab>` as each step
+says). Write the sub-run's part of the answer **before** them. Expected: the push succeeds.
+```
+mkdir -p $C/7-tls/<lab> && cp -r ../captures/<tag>/. $C/7-tls/<lab>/
+find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
+git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (<run>)" && git -C ../.. push
+```
+If the push is rejected, run this once; expected: the push succeeds and the last line prints `d8c6531`. If it fails, or
+prints anything else, stop and report.
+```
+git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7
+```
+
+**Sub-run c1** (`all`, the runbook's configuration).
+
+0. The lab commit with internode TLS. Expected: the first line prints `d8c6531`; the second prints `unset unset unset
+   unset`.
+   ```
+   git -C $R/docs/dse-to-cc5/lab fetch -q origin && git -C $R/docs/dse-to-cc5/lab checkout -q d8c6531aaa597f07054dda73e301b06436992a7f && git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7
+   unset LAB_INTERNODE_ENCRYPTION LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED LAB_PREFIX; echo "${LAB_INTERNODE_ENCRYPTION:-unset} ${LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT:-unset} ${LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED:-unset} ${LAB_PREFIX:-unset}"
+   ```
+   If the first line prints anything else: stop and report.
+1. The cluster of section 5 destroyed, then memory. Expected: `destroy.sh` ends without an error; `MEMORY OK` with
+   18432.
+   ```
+   unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls 18432
+   ```
+2. A fresh DSE 6.9.26 cluster with `internode_encryption: all` (`<path>` as in section 1.1). First block. Expected:
+   the e2e file contains the line `SUCCESS — DSE 6.9.26 deployed.` and right after it `Internode encryption: all;
+   enable_legacy_ssl_storage_port: unset`; every recap in it has `failed=0`.
+   ```
+   LAB_INTERNODE_ENCRYPTION=all DSE_TARBALL=<path>/dse-6.9.26-0c77b67-bin.tar.gz LAB_MEM=4096 TOOLS_MEM=2048 ../test-env/scripts/e2e.sh 2>&1 | tee $C/7-tls/03-e2e.txt
+   ```
+   Second block: memory with the VMs running, the data set, NodeSync off and compression, counts. Expected as section
+   1.2 (`MEMORY OK` with 4096 included).
+   ```
+   mem 7-tls/vms 4096
+   ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/7-tls/04-dataset.txt
+   ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/7-tls/05-m1-prepare.txt
+   ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/06-verify.txt
+   ```
+3. DSE before any upgrade. Expected: `failed=0`, and three `Report` lines such as `dse-node-1.lab (dse 6.9.26):
+   internode_encryption all, enable_legacy_ssl_storage_port unset, listening on [7000], sees 3 node(s) UN;
+   captures/q44-tls-all/c0/tls-dse-node-1.lab.txt` (`6.9.26` is what `dse -v` prints). Other listening ports on a DSE
+   node, or `enable_legacy_ssl_storage_port false` in place of `unset` (here and in steps 4 and 5): **(report and
+   continue)**.
+   ```
+   ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-all/c0 2>&1 | tee $C/7-tls/07-check-c0.txt
+   ```
+4. The preflight on node 3 (the tool of section 3, on the new cluster). Expected: `Result: READY` and `exit=0`, and a
+   warning `INTERNODE_TLS` whose text contains `internode_encryption: all`, `leave out keystore_type,
+   truststore_type`, `set store_type: PKCS12`, `carry ssl_storage_port: 7001`, `leave legacy_ssl_storage_port_enabled
+   false and do not carry enable_legacy_ssl_storage_port` and `(its enable_legacy_ssl_storage_port, unset, may
+   stay)`. Also expected: `AUTH_CONFIG_CHANGE` and `PROXY_GRANT` (as in section 3; m1-prepare has written
+   `nodesync: enabled: false` into DSE's file, so no `NODESYNC` warning; the tables keep their `nodesync` flag on in
+   this section, which the tool does not report). Other warnings, or other keys after `leave out`: **(report and
+   continue)**. A blocking finding or another exit code: stop and report. The first line installs the JDK and the
+   tarball as section 3.2 does; expected: `/usr/lib/jvm/jre-17-openjdk` and `/tmp/hcd/tools/bin/dsepreflight`.
+   ```
+   { on 3 'sudo dnf -y -q install java-17-openjdk-headless && ls -d /usr/lib/jvm/jre-17-openjdk'; on 3 'rm -rf /tmp/hcd && mkdir -p /tmp/hcd && tar xzf - -C /tmp/hcd --strip-components=1' < artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz; on 3 'ls /tmp/hcd/tools/bin/dsepreflight'; } 2>&1 | tee $C/7-tls/08a-jdk-and-tool.txt
+   nt 3 dse flush system_schema; nt 3 dse flush system_auth; on 3 'sudo JAVA_HOME=/usr/lib/jvm/jre-17-openjdk /tmp/hcd/tools/bin/dsepreflight --nodetool /opt/dse/bin/nodetool; echo "exit=$?"' 2>&1 | tee $C/7-tls/08-preflight-n3.txt
+   ```
+5. **c1**: the canary (a new run on this cluster), then node 3 upgraded with the runbook's TLS configuration (nothing
+   changed on DSE, ours `false`). Expected:
+   * canary: `failed=0` and `RESULT: GREEN`;
+   * upgrade: `failed=0` and `Upgraded 1 node(s): ['dse-node-3.lab']`;
+   * the first `grep` prints two `RESULT: GREEN` lines;
+   * the second `grep` prints `dse-node-3.lab: storage_port 7000, ssl_storage_port 7001, internode_encryption all,
+     server_encryption_options keys carried: keystore, keystore_password, require_client_auth,
+     require_endpoint_verification, store_type, truststore, truststore_password (passwords not shown), DSE's
+     enable_legacy_ssl_storage_port unset not carried, legacy_ssl_storage_port_enabled false` (more keys carried, such
+     as `protocol`: **(report and continue)**).
+   ```
+   ansible-playbook $I playbooks/canary-start.yml -e canary_reset=true -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/09-canary-start.txt
+   date -u '+%F %T' | tee $C/7-tls/09b-t0.txt; ansible-playbook $I playbooks/upgrade-cluster.yml -e '{"lab_upgrade_order":["dse-node-3.lab"]}' -e lab_upgrade_limit=1 -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/10-upgrade-c1.txt
+   grep -h '^RESULT' ../captures/q44-tls-all/canary-preflight.txt ../captures/q44-tls-all/canary-after-dse-node-3.lab.txt
+   grep -h -o 'dse-node-3.lab: storage_port [^"]*' ../captures/q44-tls-all/upgrade-dse-node-3.lab.log
+   ```
+   **Rerun line** (only after a stop, as the restart rules say; it keeps the earlier files and writes a new one):
+   ```
+   ansible-playbook $I playbooks/upgrade-cluster.yml -e '{"lab_upgrade_order":["dse-node-3.lab"]}' -e lab_upgrade_limit=1 -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/10-upgrade-c1-rerun-$(date -u +%H%M%S).txt
+   ```
+   Expected on a rerun: `failed=0`, and `Upgraded 0 node(s): []` if node 3 was already upgraded (otherwise as above);
+   then the two `grep` lines, as above.
+   A configuration that does not work shows up here as a failed upgrade (node 3 not `UN` on both sides, or a red
+   gate). Then save the last 200 lines of each node's `system.log`, and stop and report:
+   ```
+   for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/10-fail-n$n-log.txt; done
+   ```
+6. c1 evidence. Expected:
+   * check: `failed=0`, and node 3's `Report` line `dse-node-3.lab (cc5): internode_encryption all,
+     legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present
+     (expected), connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000;
+     captures/q44-tls-all/c1/tls-dse-node-3.lab.txt`;
+   * nodes 1 and 2: as in step 3, with `captures/q44-tls-all/c1/…`;
+   * the first `grep` prints node 3's INFO line, ending `also listening for TLS-only internode connections on
+     /192.168.57.13:7001 (ssl_storage_port) although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes
+     connect to this node on ssl_storage_port whenever internode_encryption (all) encrypts the connection`;
+   * `compatstatus`: the two lines of section 4.5 (each DSE node at `11  (pre-4.0 dialect)`);
+   * canary: totals `write_failures=0, read_failures=0, wrong_reads=0`; RESULT GREEN, or RED only with `coordinator
+     dse-node-3.lab was unavailable N time(s)` (its switch);
+   * the last `grep -c` (refused or failed connections in node 3's log since its start): **(report and continue)**
+     whatever the number.
+   ```
+   ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-all/c1 2>&1 | tee $C/7-tls/11-check-c1.txt
+   grep -h -F 'also listening for TLS-only internode connections' ../captures/q44-tls-all/c1/tls-dse-node-3.lab.txt
+   nt 3 cc5 compatstatus > $C/7-tls/12-compatstatus-c1.txt; grep -E '^  192\.168\.57\.1[12]:7000 +11  \(pre-4\.0 dialect\)$' $C/7-tls/12-compatstatus-c1.txt
+   ansible-playbook $I playbooks/canary-report.yml -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/13-canary-c1.txt
+   on 3 "sudo awk '/Node configuration:\[/{n=NR} {l[NR]=\$0} END{for(i=n;i<=NR;i++) print l[i]}' /var/log/cassandra/system.log | grep -i -E 'failed to connect|Connection refused|SSLHandshakeException'" > $C/7-tls/14-n3-conn-errors-c1.txt; grep -c . $C/7-tls/14-n3-conn-errors-c1.txt
+   ```
+   Write the c1 part of the answer (steps 0 to 6), then the commit lines with `<lab>` = `lab-all`, `<tag>` =
+   `q44-tls-all`, `<run>` = `c1`:
+   ```
+   mkdir -p $C/7-tls/lab-all && cp -r ../captures/q44-tls-all/. $C/7-tls/lab-all/
+   find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
+   git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (c1)" && git -C ../.. push
+   ```
+
+**Sub-run c2** (DSE's setting written `false`, ours `true`).
+
+7. Memory, then DSE's `enable_legacy_ssl_storage_port: false` written (a rolling restart of nodes 1 and 2) and ours
+   `true` (node 3 restarted). First two blocks. Expected: `MEMORY OK` with 4096; `failed=0`, and the `Report` lines
+   * `dse-node-1.lab (dse): internode_encryption all, enable_legacy_ssl_storage_port false, restarted (settings
+     changed); sees every node UN`;
+   * the same for node 2;
+   * `dse-node-3.lab (cc5): legacy_ssl_storage_port_enabled true, restarted (settings changed); sees every node UN`.
+   ```
+   mem 7-tls/c2 4096
+   ```
+   Only after `MEMORY OK`:
+   ```
+   LAB_INTERNODE_ENCRYPTION=all LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=false LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED=true ansible-playbook $I playbooks/internode-tls-apply.yml 2>&1 | tee $C/7-tls/18-apply-c2.txt
+   ```
+   **Rerun line** (only after a stop, as the restart rules say). Expected: `failed=0`; the nodes already done report
+   `unchanged, not restarted`, a node left half done `restarted (pending from an interrupted run)` or `restarted
+   (settings changed)`:
+   ```
+   LAB_INTERNODE_ENCRYPTION=all LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=false LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED=true ansible-playbook $I playbooks/internode-tls-apply.yml 2>&1 | tee $C/7-tls/18-apply-c2-rerun-$(date -u +%H%M%S).txt
+   ```
+   If the apply fails (a node does not start, or is not `UN` everywhere), save the logs, then stop and report:
+   ```
+   for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/18-fail-n$n-log.txt; done
+   ```
+   Second block. Expected:
+   * check: `failed=0`; node 3 `dse-node-3.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled true,
+     listening on [7000, 7001], sees 3 node(s) UN, INFO line absent (not expected), connected from 192.168.57.11
+     192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000; …`;
+   * nodes 1 and 2: `… internode_encryption all, enable_legacy_ssl_storage_port false, listening on [7000], sees 3
+     node(s) UN; …` (their ports: **(report and continue)**);
+   * `compatstatus`: as in step 6;
+   * canary report: totals `write_failures=0, read_failures=0, wrong_reads=0`, and a RESULT line that is GREEN, or RED
+     only with `coordinator dse-node-N.lab was unavailable N time(s)` parts (the restarts);
+   * the `grep -c`: **(report and continue)**.
+   ```
+   ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-all/c2 2>&1 | tee $C/7-tls/19-check-c2.txt
+   nt 3 cc5 compatstatus > $C/7-tls/20-compatstatus-c2.txt; grep -E '^  192\.168\.57\.1[12]:7000 +11  \(pre-4\.0 dialect\)$' $C/7-tls/20-compatstatus-c2.txt
+   ansible-playbook $I playbooks/canary-report.yml -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/21-canary-c2.txt
+   on 3 "sudo awk '/Node configuration:\[/{n=NR} {l[NR]=\$0} END{for(i=n;i<=NR;i++) print l[i]}' /var/log/cassandra/system.log | grep -i -E 'failed to connect|Connection refused|SSLHandshakeException'" > $C/7-tls/23-n3-conn-errors-c2.txt; grep -c . $C/7-tls/23-n3-conn-errors-c2.txt
+   ```
+   Write the c2 part of the answer, then the commit lines with `lab-all`, `q44-tls-all` and `c2`:
+   ```
+   mkdir -p $C/7-tls/lab-all && cp -r ../captures/q44-tls-all/. $C/7-tls/lab-all/
+   find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
+   git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (c2)" && git -C ../.. push
+   ```
+
+**Sub-run c3** (both settings `true`).
+
+8. Memory, then DSE's `enable_legacy_ssl_storage_port: true` (a rolling restart of nodes 1 and 2), ours `true` (node 3
+   unchanged). First two blocks. Expected: `MEMORY OK` with 4096; `failed=0`; nodes 1 and 2 `…
+   enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN`; node 3 `dse-node-3.lab (cc5):
+   legacy_ssl_storage_port_enabled true, unchanged, not restarted; sees every node UN`.
+   ```
+   mem 7-tls/c3 4096
+   ```
+   Only after `MEMORY OK`:
+   ```
+   LAB_INTERNODE_ENCRYPTION=all LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED=true ansible-playbook $I playbooks/internode-tls-apply.yml 2>&1 | tee $C/7-tls/24-apply-c3.txt
+   ```
+   **Rerun line** (only after a stop, as the restart rules say; expected as step 7's rerun line):
+   ```
+   LAB_INTERNODE_ENCRYPTION=all LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED=true ansible-playbook $I playbooks/internode-tls-apply.yml 2>&1 | tee $C/7-tls/24-apply-c3-rerun-$(date -u +%H%M%S).txt
+   ```
+   If the apply fails, save the logs, then stop and report:
+   ```
+   for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/24-fail-n$n-log.txt; done
+   ```
+   Second block. Expected as step 7's second block, except: nodes 1 and 2 `…
+   enable_legacy_ssl_storage_port true, listening on [7000, 7001], …` (their ports: **(report and continue)**), and
+   node 3's `Report` line the same as in c2: still connected to the DSE nodes' 7000 (the check fails if it is not).
+   Node 3 is not restarted in c3: the last `grep -c` counts from its restart in c2.
+   ```
+   ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-all/c3 2>&1 | tee $C/7-tls/25-check-c3.txt
+   nt 3 cc5 compatstatus > $C/7-tls/26-compatstatus-c3.txt; grep -E '^  192\.168\.57\.1[12]:7000 +11  \(pre-4\.0 dialect\)$' $C/7-tls/26-compatstatus-c3.txt
+   ansible-playbook $I playbooks/canary-report.yml -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/27-canary-c3.txt
+   on 3 "sudo awk '/Node configuration:\[/{n=NR} {l[NR]=\$0} END{for(i=n;i<=NR;i++) print l[i]}' /var/log/cassandra/system.log | grep -i -E 'failed to connect|Connection refused|SSLHandshakeException'" > $C/7-tls/27b-n3-conn-errors-c3.txt; grep -c . $C/7-tls/27b-n3-conn-errors-c3.txt
+   ```
+9. The gate of the `all` cluster, then the canary stopped. Expected: verify passes (`Assert every counter holds the
+   expected value`); m1-logs `failed=0`; canary-stop `failed=0`, with totals `write_failures=0, read_failures=0,
+   wrong_reads=0` (no failed request since step 5).
+   ```
+   ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/28-verify.txt
+   ansible-playbook $I playbooks/m1-logs.yml -e capture_tag=q44-tls-all/logs -e "m1_since=\"$(cat $C/7-tls/09b-t0.txt)\"" 2>&1 | tee $C/7-tls/28b-m1-logs.txt
+   ansible-playbook $I playbooks/canary-stop.yml -e capture_tag=q44-tls-all 2>&1 | tee $C/7-tls/29-canary-stop.txt
+   ```
+   Write the c3 part of the answer (steps 8 and 9), then the commit lines with `lab-all`, `q44-tls-all` and `c3`:
+   ```
+   mkdir -p $C/7-tls/lab-all && cp -r ../captures/q44-tls-all/. $C/7-tls/lab-all/
+   find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
+   git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (c3)" && git -C ../.. push
+   ```
+
+**Sub-run rack** (`internode_encryption: rack`, the runbook's configuration, then a rollback). It destroys the `all`
+cluster first: a second cluster does not fit in the host's memory, and nothing of the first is needed any more.
+
+10. The lab checked, the `all` cluster destroyed, memory, then the new cluster. First block. Expected: `lab d8c6531`
+    (`LAB NOT AT d8c6531: stop`: stop and report, before the e2e block); `destroy.sh` ends without an error; `MEMORY
+    OK` with 18432.
+    ```
+    [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d8c6531 ] && echo "lab d8c6531" || echo "LAB NOT AT d8c6531: stop"
+    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/rack 18432
+    ```
+    Only after `MEMORY OK`, the new cluster. Expected: the e2e file contains `SUCCESS — DSE 6.9.26 deployed.` and right
+    after it `Internode encryption: rack; enable_legacy_ssl_storage_port: unset`; every recap has `failed=0`.
+    ```
+    LAB_INTERNODE_ENCRYPTION=rack DSE_TARBALL=<path>/dse-6.9.26-0c77b67-bin.tar.gz LAB_MEM=4096 TOOLS_MEM=2048 ../test-env/scripts/e2e.sh 2>&1 | tee $C/7-tls/30-e2e-rack.txt
+    ```
+    Third block. Expected as step 2's second block, then step 3's `Report` lines with `internode_encryption rack` and
+    `captures/q44-tls-rack/c0/…`.
+    ```
+    mem 7-tls/rack-vms 4096
+    ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/7-tls/31-dataset-rack.txt
+    ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/7-tls/32-m1-prepare-rack.txt
+    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/33-verify-rack.txt
+    ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-rack/c0 2>&1 | tee $C/7-tls/34-check-rack-c0.txt
+    ```
+11. The canary (a new run on this cluster), then node 3 upgraded (DSE's setting unset, ours `false`). Expected as
+    step 5, with `q44-tls-rack`, and `internode_encryption rack` in the carried line.
+    ```
+    ansible-playbook $I playbooks/canary-start.yml -e canary_reset=true -e capture_tag=q44-tls-rack 2>&1 | tee $C/7-tls/37-canary-start-rack.txt
+    date -u '+%F %T' | tee $C/7-tls/39-t0-rack.txt; ansible-playbook $I playbooks/upgrade-cluster.yml -e '{"lab_upgrade_order":["dse-node-3.lab"]}' -e lab_upgrade_limit=1 -e capture_tag=q44-tls-rack 2>&1 | tee $C/7-tls/40-upgrade-rack.txt
+    grep -h '^RESULT' ../captures/q44-tls-rack/canary-preflight.txt ../captures/q44-tls-rack/canary-after-dse-node-3.lab.txt
+    grep -h -o 'dse-node-3.lab: storage_port [^"]*' ../captures/q44-tls-rack/upgrade-dse-node-3.lab.log
+    ```
+    **Rerun line** (only after a stop, as the restart rules say; expected as step 5's rerun line):
+    ```
+    ansible-playbook $I playbooks/upgrade-cluster.yml -e '{"lab_upgrade_order":["dse-node-3.lab"]}' -e lab_upgrade_limit=1 -e capture_tag=q44-tls-rack 2>&1 | tee $C/7-tls/40-upgrade-rack-rerun-$(date -u +%H%M%S).txt
+    ```
+    A failed upgrade: save the logs, then stop and report:
+    ```
+    for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/40-fail-n$n-log.txt; done
+    ```
+12. rack evidence. Expected as step 6, with `internode_encryption rack`, `captures/q44-tls-rack/c1/…`, and the INFO
+    line ending `whenever internode_encryption (rack) encrypts the connection`; verify passes. Node 3's log also has,
+    at its start, the WARN `Setting require_client_auth is incompatible with 'rack' and 'dc' internode_encryption
+    values.` (HCD 2.0's own warning; `require_client_auth: true` is carried from DSE): its `grep -c` prints `1` or more
+    **(report and continue)**; write the number down.
+    ```
+    ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-rack/c1 2>&1 | tee $C/7-tls/41-check-rack.txt
+    grep -h -F 'also listening for TLS-only internode connections' ../captures/q44-tls-rack/c1/tls-dse-node-3.lab.txt
+    on 3 "sudo grep -c 'Setting require_client_auth is incompatible' /var/log/cassandra/system.log" | tee $C/7-tls/41b-n3-client-auth-warn.txt
+    nt 3 cc5 compatstatus > $C/7-tls/42-compatstatus-rack.txt; grep -E '^  192\.168\.57\.1[12]:7000 +11  \(pre-4\.0 dialect\)$' $C/7-tls/42-compatstatus-rack.txt
+    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/43-verify-rack.txt
+    on 3 "sudo awk '/Node configuration:\[/{n=NR} {l[NR]=\$0} END{for(i=n;i<=NR;i++) print l[i]}' /var/log/cassandra/system.log | grep -i -E 'failed to connect|Connection refused|SSLHandshakeException'" > $C/7-tls/44-n3-conn-errors-rack.txt; grep -c . $C/7-tls/44-n3-conn-errors-rack.txt
+    ```
+13. The canary and the logs before the rollback. Expected: totals `write_failures=0, read_failures=0,
+    wrong_reads=0`; RESULT GREEN, or RED only with `coordinator dse-node-3.lab was unavailable N time(s)`; m1-logs
+    `failed=0`.
+    ```
+    ansible-playbook $I playbooks/canary-report.yml -e capture_tag=q44-tls-rack 2>&1 | tee $C/7-tls/45-canary-rack.txt
+    ansible-playbook $I playbooks/m1-logs.yml -e capture_tag=q44-tls-rack/logs -e "m1_since=\"$(cat $C/7-tls/39-t0-rack.txt)\"" 2>&1 | tee $C/7-tls/46-m1-logs-rack.txt
+    ```
+14. **A rollback with TLS** (runbook section 4 as the lab automates it, without section 4 step 5: no
+    `dsepreflight --paxos-rollback` here; M5b checked it). First block, **once**: node 3 back to DSE. Expected:
+    `failed=0` (the playbook delivers node 3's hints first, waits up to 10 minutes for that, then restores DSE's
+    configuration saved at the upgrade and starts DSE until node 3 sees itself `UN`). If it fails or refuses: save the
+    logs with the line below, then stop and report; never run the rollback again, and never start DSE or HCD 2.0 by
+    hand.
+    ```
+    date -u '+%F %T' | tee $C/7-tls/48-rollback-start.txt; ansible-playbook $I playbooks/rollback-node.yml -e target=dse-node-3.lab 2>&1 | tee $C/7-tls/49-rollback-n3.txt
+    ```
+    Only if the rollback failed or refused, or the poll below does not end as expected:
+    ```
+    for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/49-fail-n$n-log.txt; done
+    ```
+    Second block, right after a rollback that ended with `failed=0`: how node 3 is seen from nodes 1, 2 and 3, every
+    10 to 15 s, until all three see it `UN` (at most about 30 minutes). Nodes 1 and 2 may take a while: they stored
+    version 11 for node 3 and may first dial its `ssl_storage_port`. Expected: the last line is `node1-sees=UN
+    node2-sees=UN node3-sees=UN`; how long it took is a result. If the last line is not that one: save the logs with
+    the line above, then stop and report.
+    ```
+    for i in $(seq 1 120); do a=$(nt 1 dse status 2>/dev/null | grep '192\.168\.57\.13 ' | cut -c1-2); b=$(nt 2 dse status 2>/dev/null | grep '192\.168\.57\.13 ' | cut -c1-2); c=$(nt 3 dse status 2>/dev/null | grep '192\.168\.57\.13 ' | cut -c1-2); echo "$(date -u +%T) node1-sees=$a node2-sees=$b node3-sees=$c"; [ "$a$b$c" = UNUNUN ] && break; sleep 10; done 2>&1 | tee $C/7-tls/49b-un-poll.txt
+    ```
+    **Rerun poll** (only after a stop, as the restart rules say; expected as the second block):
+    ```
+    for i in $(seq 1 120); do a=$(nt 1 dse status 2>/dev/null | grep '192\.168\.57\.13 ' | cut -c1-2); b=$(nt 2 dse status 2>/dev/null | grep '192\.168\.57\.13 ' | cut -c1-2); c=$(nt 3 dse status 2>/dev/null | grep '192\.168\.57\.13 ' | cut -c1-2); echo "$(date -u +%T) node1-sees=$a node2-sees=$b node3-sees=$c"; [ "$a$b$c" = UNUNUN ] && break; sleep 10; done 2>&1 | tee $C/7-tls/49c-un-poll.txt
+    ```
+    Third block. Expected:
+    * check: `failed=0`, and three `Report` lines `dse-node-N.lab (dse 6.9.26): internode_encryption rack,
+      enable_legacy_ssl_storage_port unset, listening on [7000], sees 3 node(s) UN; captures/q44-tls-rack/rollback/…`
+      (ports: **(report and continue)**);
+    * the WARN and ERROR lines of nodes 1 and 2 that name node 3 (`192.168.57.13`): **(report and continue)**; in the
+      answer, those dated after the time in `48-rollback-start.txt`, and their count;
+    * verify passes;
+    * canary report: totals `write_failures=0, read_failures=0, wrong_reads=0`; RESULT GREEN, or RED only with
+      `coordinator dse-node-3.lab was unavailable N time(s)` (its switches);
+    * m1-logs, which reads only the time from the rollback on: `failed=0`, or a failure whose only cause is
+      `handshake_errors` above 0 on a DSE node: **(report and continue)**, with that node's `logs-…` file from
+      `../captures/q44-tls-rack/logs-rollback/` pasted in the answer; any other failure: stop and report;
+    * canary-stop `failed=0` with the same totals.
+    ```
+    ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-rack/rollback 2>&1 | tee $C/7-tls/50-check-rollback.txt
+    for n in 1 2; do on $n "sudo grep -E '^(WARN|ERROR) ' /var/log/cassandra/system.log | grep -F '192.168.57.13' | tail -60" > $C/7-tls/51-n$n-warn-node3.txt; echo "node $n: $(grep -c . $C/7-tls/51-n$n-warn-node3.txt)"; done
+    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/52-verify-rollback.txt
+    ansible-playbook $I playbooks/canary-report.yml -e capture_tag=q44-tls-rack 2>&1 | tee $C/7-tls/53-canary-rollback.txt
+    ansible-playbook $I playbooks/m1-logs.yml -e capture_tag=q44-tls-rack/logs-rollback -e "m1_since=\"$(cat $C/7-tls/48-rollback-start.txt)\"" 2>&1 | tee $C/7-tls/54-m1-logs-rollback.txt
+    ansible-playbook $I playbooks/canary-stop.yml -e capture_tag=q44-tls-rack 2>&1 | tee $C/7-tls/55-canary-stop-rack.txt
+    ```
+    Write the rack part of the answer (steps 10 to 14), then the commit lines with `lab-rack`, `q44-tls-rack` and
+    `rack`:
+    ```
+    mkdir -p $C/7-tls/lab-rack && cp -r ../captures/q44-tls-rack/. $C/7-tls/lab-rack/
+    find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
+    git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (rack)" && git -C ../.. push
+    ```
+
+**Sub-run dc** (`internode_encryption: dc` in one data center: no pair is encrypted). It destroys the `rack` cluster
+first, for the same reason.
+
+15. As step 10, with `dc`. First block. Expected as step 10's first block.
+    ```
+    [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d8c6531 ] && echo "lab d8c6531" || echo "LAB NOT AT d8c6531: stop"
+    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/dc 18432
+    ```
+    Only after `MEMORY OK`, the new cluster. Expected as step 10's second block, with `Internode encryption: dc;
+    enable_legacy_ssl_storage_port: unset`.
+    ```
+    LAB_INTERNODE_ENCRYPTION=dc DSE_TARBALL=<path>/dse-6.9.26-0c77b67-bin.tar.gz LAB_MEM=4096 TOOLS_MEM=2048 ../test-env/scripts/e2e.sh 2>&1 | tee $C/7-tls/60-e2e-dc.txt
+    ```
+    Third block. Expected as step 2's second block, then step 3's `Report` lines with `internode_encryption dc` and
+    `captures/q44-tls-dc/c0/…` (ports: **(report and continue)**).
+    ```
+    mem 7-tls/dc-vms 4096
+    ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/7-tls/61-dataset-dc.txt
+    ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/7-tls/62-m1-prepare-dc.txt
+    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/63-verify-dc.txt
+    ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-dc/c0 2>&1 | tee $C/7-tls/64-check-dc-c0.txt
+    ```
+16. The canary (a new run on this cluster), then node 3 upgraded. Expected as step 5, with `q44-tls-dc`, and
+    `internode_encryption dc` in the carried line.
+    ```
+    ansible-playbook $I playbooks/canary-start.yml -e canary_reset=true -e capture_tag=q44-tls-dc 2>&1 | tee $C/7-tls/65-canary-start-dc.txt
+    date -u '+%F %T' | tee $C/7-tls/66-t0-dc.txt; ansible-playbook $I playbooks/upgrade-cluster.yml -e '{"lab_upgrade_order":["dse-node-3.lab"]}' -e lab_upgrade_limit=1 -e capture_tag=q44-tls-dc 2>&1 | tee $C/7-tls/67-upgrade-dc.txt
+    grep -h '^RESULT' ../captures/q44-tls-dc/canary-preflight.txt ../captures/q44-tls-dc/canary-after-dse-node-3.lab.txt
+    grep -h -o 'dse-node-3.lab: storage_port [^"]*' ../captures/q44-tls-dc/upgrade-dse-node-3.lab.log
+    ```
+    **Rerun line** (only after a stop, as the restart rules say; expected as step 5's rerun line):
+    ```
+    ansible-playbook $I playbooks/upgrade-cluster.yml -e '{"lab_upgrade_order":["dse-node-3.lab"]}' -e lab_upgrade_limit=1 -e capture_tag=q44-tls-dc 2>&1 | tee $C/7-tls/67-upgrade-dc-rerun-$(date -u +%H%M%S).txt
+    ```
+    A failed upgrade: save the logs, then stop and report:
+    ```
+    for n in 1 2 3; do on $n 'sudo tail -200 /var/log/cassandra/system.log' > $C/7-tls/67-fail-n$n-log.txt; done
+    ```
+17. dc evidence. Expected:
+    * check: `failed=0`, and node 3's `Report` line `dse-node-3.lab (cc5): internode_encryption dc,
+      legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present
+      (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.12:7000;
+      captures/q44-tls-dc/c1/tls-dse-node-3.lab.txt`: the list after `connected from` is empty (nothing on 7001: no
+      pair is encrypted), and the check has asserted, per DSE node, a connection from it to node 3's 7000 and one from
+      node 3 to its 7000 (a DSE node connected to node 3's 7001 anyway: **(report and continue)**);
+    * the INFO line as in step 6, ending `whenever internode_encryption (dc) encrypts the connection`;
+    * the WARN count, `compatstatus`, verify and the `grep -c` as in step 12.
+    ```
+    ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=q44-tls-dc/c1 2>&1 | tee $C/7-tls/68-check-dc.txt
+    grep -h -F 'also listening for TLS-only internode connections' ../captures/q44-tls-dc/c1/tls-dse-node-3.lab.txt
+    on 3 "sudo grep -c 'Setting require_client_auth is incompatible' /var/log/cassandra/system.log" | tee $C/7-tls/68b-n3-client-auth-warn-dc.txt
+    nt 3 cc5 compatstatus > $C/7-tls/69-compatstatus-dc.txt; grep -E '^  192\.168\.57\.1[12]:7000 +11  \(pre-4\.0 dialect\)$' $C/7-tls/69-compatstatus-dc.txt
+    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/70-verify-dc.txt
+    on 3 "sudo awk '/Node configuration:\[/{n=NR} {l[NR]=\$0} END{for(i=n;i<=NR;i++) print l[i]}' /var/log/cassandra/system.log | grep -i -E 'failed to connect|Connection refused|SSLHandshakeException'" > $C/7-tls/71-n3-conn-errors-dc.txt; grep -c . $C/7-tls/71-n3-conn-errors-dc.txt
+    ```
+18. Canary report and stop, m1-logs; leave the cluster as it is. Expected: canary totals `write_failures=0,
+    read_failures=0, wrong_reads=0` and RESULT as in step 13; `failed=0` in the three recaps.
+    ```
+    ansible-playbook $I playbooks/canary-report.yml -e capture_tag=q44-tls-dc 2>&1 | tee $C/7-tls/72-canary-dc.txt
+    ansible-playbook $I playbooks/m1-logs.yml -e capture_tag=q44-tls-dc/logs -e "m1_since=\"$(cat $C/7-tls/66-t0-dc.txt)\"" 2>&1 | tee $C/7-tls/73-m1-logs-dc.txt
+    ansible-playbook $I playbooks/canary-stop.yml -e capture_tag=q44-tls-dc 2>&1 | tee $C/7-tls/74-canary-stop-dc.txt
+    ```
+    Write the dc part of the answer (steps 15 to 18), then the commit lines with `lab-dc`, `q44-tls-dc` and `dc`:
+    ```
+    mkdir -p $C/7-tls/lab-dc && cp -r ../captures/q44-tls-dc/. $C/7-tls/lab-dc/
+    find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
+    git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (dc)" && git -C ../.. push
+    ```
+
+In the answer (each sub-run's part with its commit):
+* the lab commit printed by step 0;
+* one table, a row per sub-run (c1, c2, c3, rack, rack after the rollback, dc), with: node 3's and a DSE node's
+  listening ports; the connections of node 3's `Report` line (n/a after the rollback: node 3 runs DSE); the INFO line
+  present or absent; every node `UN` from every node (yes/no); the canary totals; node 3's refused or failed connections
+  since its start (the count and, when there are any, the first three lines with their times against node 3's start,
+  from the `Node configuration:` line);
+* the preflight's `INTERNODE_TLS` text (step 4), pasted whole;
+* the count of the `require_client_auth` WARN (steps 12 and 17);
+* for the rollback (step 14): its start time, how long it took (from its file), the time each node first shows node 3
+  `UN` in `49b-un-poll.txt`, and the warnings of nodes 1 and 2 that name node 3 after the start time.
 
 ### End
 Set the Completeness row of the answer's header, then search the answer file for `{`, `}`, `;` at line ends,
@@ -575,3 +1122,6 @@ fine; a hit in your own sentences means code: rewrite it. Then:
 ```
 git -C ../.. add collect/answers/A44-lab-round-6926.md && git -C ../.. commit -m "A44: final" && git -C ../.. push
 ```
+If you ran this End before section 7 was added: after section 7, set the Completeness row again (sections 0 to 7),
+repeat the search, and commit with the message `A44: final (section 7)` in place of `A44: final`. Once section 7 has
+run, if this push is rejected, use section 7's fallback line (it keeps the lab at `d8c6531`) in place of the setup's.

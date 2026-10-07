@@ -526,7 +526,7 @@ round, one paste counting per tag the DSE files that name `getEarliestHintForHos
 *Update (2026-10-07, decision 3w):* the owner requires the latest DSE 6.8 or 6.9 patch release, so the earlier
 releases are out of scope: both items of the previous update are dropped as unnecessary (no run on a release without
 the window, no `getEarliestHintForHost` paste).
-*Q44 (READY 2026-10-07 for sections 0–6, `collect/round2/Q44-lab-round-6926.md`; collector, DSE 6.9.26):* from a fresh
+*Q44 (READY 2026-10-07 for sections 0–7, `collect/round2/Q44-lab-round-6926.md`; collector, DSE 6.9.26):* from a fresh
 6.9.26 cluster built with the lab's rebuild path (Q42 section 1) and an HCD 2.0 tarball built by the collector from
 `dse-to-cc5-integration` at or after the stage 12b merge (section 0, in a separate git worktree): the NodeSync flag
 turned off on every user table and on every table of DSE's replicated keyspaces (with `gc_grace_seconds` raised on the
@@ -536,25 +536,18 @@ requests counted per hour, peer and reason on the DSE nodes (A46 §3, script `to
 restart (node 2, every other seed upgraded) timed from both upgraded nodes; nodes 1 and 2 upgraded, the flag drop with
 lab `0644cca` (refused requests counted, zero failures expected), F3 with `system_distributed`; four source questions
 (the flag on new 6.8.66 and 6.8.65 tables, a NodeSync user validation instead of a repair, how to tell whether NodeSync
-kept up, the consistency level of the repair history). **Section 7 (internode TLS) waits for a lab update**: lab
-`0644cca` cannot run HCD 2.0 with internode encryption. The lab needs: (1) `dse_internode_encryption` chosen per run (an
-environment variable like `LAB_INTERNODE_COMPRESSION`; today `none` is fixed in `inventories/vagrant/group_vars/all.yml`
-and `e2e.sh` passes no extra variables); (2) DSE's `enable_legacy_ssl_storage_port` as a variable, rendered for DSE
-6.9.7+ only (DSE 6.8 refuses unknown keys), and a way to apply a changed DSE `cassandra.yaml` with a rolling restart
-(`dse-rolling-restart.yml` only drains and starts); (3) the `cc5` role rendering the TLS keys of
-`server_encryption_options` (`keystore`, `keystore_password`, `truststore`, `truststore_password`, one `store_type` for
-DSE's two type keys, `require_client_auth`, `require_endpoint_verification`) and a variable for
-`legacy_ssl_storage_port_enabled` (default `false`); today it renders `internode_encryption` only; (4)
-`upgrade-node.yml` carrying the DSE node's settings into HCD 2.0's configuration as runbook §3b step 3 says
-(`internode_encryption`, the store files readable by the `cassandra` user, their passwords, `ssl_storage_port`); today
-it passes none, so an upgraded node would start with `internode_encryption: none`; (5) `upgrade-cluster.yml` forwarding
-the new variables to the `upgrade-node.yml` run it nests (it forwards only `lab_sai_version`, `uc_forward`). Both roles
-already deep-merge `dse_cassandra_yaml_group_extra`/`host_extra` and `cc5_cassandra_yaml_group_extra`/`host_extra`,
-which can carry the extra keys of (2) and (3), but the per-run choice, the store files and the carrying of (4) are
-missing. The same update serves the 6.8.65 development run in our own lab. The TLS section is written once the lab has
-these, on a new fresh cluster built with TLS. **Q48 (later):** a DSE node that is not a seed restarted while every seed
-it lists runs HCD 2.0, and a rollback in that state; the lab needs a way to make a node a non-seed (`gen-inventory.sh`
-makes every node a seed).
+kept up, the consistency level of the repair history). **Section 7 (internode TLS)**, added on 2026-10-07 while the
+collector ran sections 0–6: the lab gaps listed in the earlier version of this entry (internode encryption chosen per
+run, DSE's `enable_legacy_ssl_storage_port` for 6.9.7+ only and a way to change it on running nodes, the `cc5` role
+rendering `server_encryption_options` and `legacy_ssl_storage_port_enabled`, `upgrade-node.yml` carrying DSE's ports and
+TLS settings, `upgrade-cluster.yml` forwarding the new variables) are closed by lab `ca992d5` (encryption per run, the
+roles, `tasks/carry-tls.yml`) and `d8c6531` (`internode-tls-apply.yml`, `internode-tls-check.yml`), green on our 6.8.65
+lab with `all` and both settings of ours. Section 7 checks `d8c6531` out by hand in the submodule; the pointer stays at
+`0644cca` while Q44 runs and moves after it. On three new 6.9.26 clusters: `all` in the three configurations, `rack`
+with a rollback of the upgraded node, and `dc` in one data center (every pair unencrypted); first runs anywhere of the
+DSE-side setting change on 6.9.7+, of `rack` and `dc`, and of a rollback with TLS. **Q48 (later):** a DSE node that is
+not a seed restarted while every seed it lists runs HCD 2.0, and a rollback in that state; the lab needs a way to make a
+node a non-seed (`gen-inventory.sh` makes every node a seed).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -985,8 +978,8 @@ are.
   invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build, before any TDE work; the runbook's build
   requirement (§1) and its header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42)
   were taken with a build before the sync; the collector does not re-run them with the synced build (decision 3y). No
-  lab run on DSE 6.8.66, the 6.8 release the runbook now requires (decision 3w), is planned (both labs run 6.8.65 and
-  6.9.26): an open question for the owner. KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative
+  lab run on DSE 6.8.66, the 6.8 release the runbook now requires (decision 3w), is planned: 6.8.65 is enough for the
+  first version (decision 3z). KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative
   on its own branch, decision 3x); it is not implemented in this project.
 * **(b) Collection (the collector, simple form like Q46/Q47; DSE source and the labs' DSE installations):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -1281,6 +1274,10 @@ not; until stage 15, encrypted (TDE) tables are not.
    think that you can merge, because rebasing all the patches will be a pain". Stage 15 (a) merges `origin/main-5.0`
    into `dse-to-cc5-integration` (and into the stage branches that need it) instead of rebasing the stage branches;
    the collector does not re-run M1 or other milestones on 6.9.26 after the sync.
+3z. (2026-10-07) **No lab run on DSE 6.8.66 for the first version** (owner, answering stage 15's open question),
+   verbatim: "6.8.65 is enough". The runbook requires the latest 6.8 patch release (6.8.66 as of this version,
+   decision 3w), and the labs validate the 6.8 line on 6.8.65 only: no 6.8.66 lab run is planned for the first
+   version. `RUNBOOK.md` keeps 6.8.66 under "Not validated" and says that no lab run on it is planned.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

@@ -1224,3 +1224,18 @@ see a restarted DSE node `UN`, finishes the upgrade and the flag drop with the l
 NodeSync and repair source questions. The internode TLS check cannot run yet: the lab does not carry DSE's TLS
 settings into HCD 2.0's configuration nor choose DSE's encryption per run. `plan/stages.md` (stage 11) lists what the
 lab needs; the TLS section is written after that lab change. The non-seed checks wait for Q48.
+
+## 2026-10-07 — Q44 section 7: internode TLS in the collector's lab round; no 6.8.66 lab run
+
+The lab gained internode TLS (lab `ca992d5` and `d8c6531`): DSE's internode encryption chosen per new cluster, DSE's
+`enable_legacy_ssl_storage_port` written on 6.9.7+ only, a playbook that changes the legacy port settings on a running
+cluster one node at a time, the upgrade carrying DSE's ports and `server_encryption_options` into HCD 2.0's
+configuration as runbook section 3b step 3 says, and a check playbook that captures and asserts, per node, the listening
+ports, the connections in both directions, `nodetool status` and the upgraded node's TLS-only listener INFO line. Our
+6.8.65 lab ran it green with `internode_encryption: all` and both settings of `legacy_ssl_storage_port_enabled`. We then
+wrote Q44 section 7 while the collector ran sections 0 to 6: on DSE 6.9.26 with the stage 12b build, `all` in the three
+configurations of the A45/A46 reviews (the runbook's first, then DSE's and our legacy settings changed), `rack` with a
+rollback of the upgraded node, and `dc` in one data center, each sub-run committed on its own. The section checks the
+new lab commit out by hand; the submodule pointer stays at `0644cca` until Q44 is done. The owner decided that 6.8.65 is
+enough for the first version: no lab run on DSE 6.8.66 is planned (decision 3z); the runbook keeps 6.8.66 under "Not
+validated" and says so.
