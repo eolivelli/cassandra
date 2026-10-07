@@ -44,6 +44,7 @@ import org.apache.cassandra.dht.RandomPartitioner;
 import org.apache.cassandra.io.compress.CompressionMetadata;
 import org.apache.cassandra.io.compress.Encryptor;
 import org.apache.cassandra.io.compress.EncryptorTest;
+import org.apache.cassandra.io.compress.RotatingKeyProviderFactory;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -179,6 +180,48 @@ public class MetadataSerializerTest
             byte[] sought = sensitiveKey.getBytes(StandardCharsets.UTF_8);
 
             assertEquals(version.metadataAreEncrypted(), Bytes.indexOf(contents, sought) == -1);
+        }
+    }
+
+    /**
+     * With a multi-key provider each metadata component is encrypted with the key named in its own header: the
+     * serializer sizes every component with the key of {@code getSecretKey} right before encrypting it.
+     */
+    @Test
+    public void testEncryptionWithRotatingKeys() throws IOException
+    {
+        Version version = TrieIndexFormat.latestVersion;
+        assertTrue(version.metadataAreEncrypted());
+
+        Map<String, String> opts = new HashMap<>();
+        opts.put(CompressionParams.CLASS, Encryptor.class.getName());
+        opts.put(CIPHER_ALGORITHM, "AES/CBC/PKCS5Padding");
+        opts.put(SECRET_KEY_STRENGTH, Integer.toString(128));
+        opts.put(KEY_PROVIDER, RotatingKeyProviderFactory.class.getName());
+        CompressionParams rotatingParams = CompressionParams.fromMap(opts);
+
+        Map<MetadataType, MetadataComponent> originalMetadata = constructMetadata(false);
+        MetadataSerializer serializer = new MetadataSerializer();
+        Descriptor descriptor = new Descriptor(version, FileUtils.getTempDir(), "test", FileUtils.createTempFile("test", "").name(), new SequenceBasedSSTableId(0), version.getSSTableFormat().getType());
+        File statsFile = descriptor.fileFor(Component.STATS);
+        CompressionMetadata.Writer writer = CompressionMetadata.Writer.open(rotatingParams, descriptor.fileFor(Component.COMPRESSION_INFO));
+        writer.doPrepare();
+
+        int headersBefore = RotatingKeyProviderFactory.provider().headersWritten();
+        try (DataOutputStreamPlus out = new FileOutputStreamPlus(statsFile))
+        {
+            serializer.serialize(originalMetadata, out, descriptor);
+        }
+        assertEquals(originalMetadata.size(), RotatingKeyProviderFactory.provider().headersWritten() - headersBefore);
+
+        byte[] contents = Files.toByteArray(statsFile.toJavaIOFile());
+        assertEquals(-1, Bytes.indexOf(contents, sensitiveKey.getBytes(StandardCharsets.UTF_8)));
+
+        try (FileInputStreamPlus in = new FileInputStreamPlus(statsFile))
+        {
+            Map<MetadataType, MetadataComponent> deserialized = serializer.deserialize(descriptor, in, EnumSet.allOf(MetadataType.class));
+            for (MetadataType type : MetadataType.values())
+                assertEquals(type.name(), originalMetadata.get(type), deserialized.get(type));
         }
     }
 
