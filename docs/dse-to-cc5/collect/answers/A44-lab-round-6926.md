@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-07 |
-| Completeness | sections 0-build answered so far |
+| Completeness | sections 0-build, 1-fresh answered so far |
 
 **Note (sections 3–5):** Sections 3 to 5 run on a schema where DSE's own replicated tables have
 `nodesync = {'enabled': 'false'}` and five of them have `gc_grace_seconds = 864000`, set in section 2
@@ -40,3 +40,17 @@ c21d9df514520c7d6cd4bf66f7e330ece4ceccc6f1aa3e459d370332278077eb  artifacts/cc5-
 **Summary for section 0:**
 - HCD 2.0 commit: `05d24b605284998b81201f936c7e99d7645ae28e` (2026-10-07T12:12:45+02:00)
 - sha256: `c21d9df514520c7d6cd4bf66f7e330ece4ceccc6f1aa3e459d370332278077eb`
+
+---
+
+## Section 1 — Fresh DSE 6.9.26 cluster
+
+Steps run: 2026-10-07 (UTC).
+
+**Step 1.1** — `MEMORY OK` (available 25594 MB, swap 0 MB). `e2e.sh` ended with `SUCCESS — DSE 6.9.26 deployed.`; all recaps `failed=0` — as expected.
+
+**Step 1.2** — `MEMORY OK` with VMs running (available 10990 MB, swap 74 MB). All three playbooks `failed=0`. m1-prepare reported `internode_compression all` and `NodeSync: The NodeSync service is not running` on every node — as expected. verify passed `Assert every counter holds the expected value` — as expected.
+
+NodeSync turned off by the m1-prepare run at approximately 2026-10-07 17:11 UTC (runbook §1 item 3).
+
+**Step 1.3** — python3: `/usr/bin/python3` on each of nodes 1, 2, 3 — as expected.
