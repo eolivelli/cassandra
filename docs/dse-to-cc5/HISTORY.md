@@ -1211,3 +1211,16 @@ general check. The collector paste on `getEarliestHintForHost`, a lab run on a r
 preflight `HINT_WINDOW` warning are dropped. A DSE cluster using a KMIP key provider for TDE is not supported in this
 version: KMIP comes later from `main-5.0`, through stage 15's sync, which is a merge of `origin/main-5.0` with no
 6.9.26 lab re-run after it.
+
+## 2026-10-07 — Q44: the next lab round on DSE 6.9.26 (internode TLS waits for a lab update)
+
+We wrote Q44 (`collect/round2/Q44-lab-round-6926.md`), the collector's lab round with the stage 12b build, as an exact
+checklist with expected results, stop rules, a memory check before each section, a commit and push after each and a
+restart block. Bob builds HCD 2.0 from `dse-to-cc5-integration` in a separate worktree, rebuilds a fresh DSE 6.9.26
+cluster, turns the NodeSync flag off on every user table and on DSE's own tables (and restarts DSE to see whether it
+keeps the change), runs the preflight and the full repair, upgrades one node and counts DSE's schema pull requests
+per reason for an hour (the A46 review's steps, now a script in `tools/`), times how long the upgraded nodes take to
+see a restarted DSE node `UN`, finishes the upgrade and the flag drop with the lab's new drain, and answers four
+NodeSync and repair source questions. The internode TLS check cannot run yet: the lab does not carry DSE's TLS
+settings into HCD 2.0's configuration nor choose DSE's encryption per run. `plan/stages.md` (stage 11) lists what the
+lab needs; the TLS section is written after that lab change. The non-seed checks wait for Q48.

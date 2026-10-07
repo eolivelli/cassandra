@@ -871,16 +871,19 @@ exceptions.
 6. **MEDIUM (lab, Q44)** — the flag drop again with lab `0644cca` (client traffic off before each drain, refusals
    counted as unavailable): the number of `coordinator_refused` events at `disablebinary`, and zero failures; record in
    `plan/stages.md` that the gate counts such a refusal (a request not run) as an unavailable coordinator, not as a
-   failed request (owner).
+   failed request (owner). *2026-10-07: asked in Q44 section 5, with F3's `system_distributed` repair by hand.*
 7. **MEDIUM (stage 12b, existing A41 §2)** — the preflight still reports neither the per-table NodeSync flags nor the
    short `gc_grace_seconds` (A42 `2-preflight/preflight-n*.txt`).
 8. **LOW (runbook first version; Q43.05 / stage 14)** — runbook §3b "Seeds": a DSE seed restarted with every other seed
    on HCD 2.0 rejoined (A42 §4 step 2), but an upgraded node saw it DN for up to a few minutes, longer than the DSE
    node's own view; wait for `UN` in an upgraded node's view too before the next node. Still untested: a DSE node that
    is not a seed with only HCD 2.0 seeds, and a rollback in that state; measure the lag in the next lab round.
+   *2026-10-07: the lag is measured in Q44 section 5 step 3; the non-seed checks wait for Q48 (a lab change first).*
 9. **LOW (runbook first version)** — §1 item 6: cite A42 §5.1; note that a keyspace repair after a replication change
    repairs nothing on a default DSE 6.9 cluster (§5); lab: the `dse_security` role's comment and repair (no-op on
-   6.9; the flag of the auth tables would have to be off).
+   6.9; the flag of the auth tables would have to be off). *2026-10-07: the lab part is not in Q44 (a lab change,
+   with the next lab update); Q44 section 2 turns the flag off on the auth tables and section 3 shows whether the
+   repair then covers them.*
 10. **For stage 14** — rack placement on a topology where `NetworkTopologyStrategy` and `SimpleStrategy` differ (§1).
 
 To Q44 (the round after Q43): follow-up 6, and the seeds lag of 8 if the lab round fits. To the first-version runbook
@@ -1817,6 +1820,8 @@ First version (stage 12's next runbook revision, stage 12b, Q44):
    follow-up 6's "until Q46.3 and Q44 find it". *2026-10-07: the interim wording is in the runbook (about two thousand
    per hour, with builds before the fix); the later counts wait for Q44.*
 4. **MEDIUM (Q44)** — §3's three-step count of pull requests per reason, with §1's TLS check (unchanged).
+   *2026-10-07: asked in Q44 sections 4 and 5 (script `tools/count-schema-pulls.sh`); the TLS check is Q44 section 7,
+   which waits for a lab update (`plan/stages.md`, stage 11).*
 
 Stage 14 and the collector:
 5. **LOW (scale)** — A45 follow-up 9's pulls per hour in the two-DC lab: the same three steps, per DSE node and per
