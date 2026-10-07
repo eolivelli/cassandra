@@ -1244,7 +1244,8 @@ with any `internode_encryption` that encrypts the pair.** Inbound, DSE accepts a
 its own address (item 1, as A43 Q43.04.4; harmless). DSE 6.8.65 (Q45.1 item 5, UNVERIFIED here) has no
 `enable_legacy_ssl_storage_port`: it listens with TLS on `ssl_storage_port` whenever `internode_encryption` is not
 `none` and in plain on `storage_port` unless it is `all`, and connects with TLS to `ssl_storage_port` only: the same
-port rule as Apache 3.11 (`MessagingService.java:693`, `:707`; `OutboundTcpConnectionPool.java:138-146`).
+port rule as Apache 3.11 (`MessagingService.java:693`, `:707`; `OutboundTcpConnectionPool.java:138-146`). *2026-10-07:
+checked on the 6.8.65 jar (A46 review, §1).*
 
 **What this software does in `DSE_6` mode (branch `dse-to-cc5-integration`).**
 * Listens: always on `storage_port`, TLS per `server_encryption_options` (required with `all` and `optional: false`);
@@ -1275,6 +1276,8 @@ replicas time out waiting for responses. It applies to every pair that `shouldEn
 `all`; every pair across racks with `rack`, which is every pair in the first version's layout (three racks of one
 node); none in one data center with `dc`. The labs run `internode_encryption: none`, so no lab has seen it. DSE
 6.9.0–6.9.6: unknown whether they have the single-port model (Q46.2); until then they count as 6.8 for this table.
+*2026-10-07: settled by A46 Q46.2: 6.9.0–6.9.6 are 6.8 for TLS; the rule by version, with and without follow-up 7, is
+in the A46 review's §1.*
 
 **Conclusion and fix.** The mismatch is real for DSE 6.9.7+ with its default `enable_legacy_ssl_storage_port: false`,
 whatever we set, and for DSE 6.8 unless `legacy_ssl_storage_port_enabled: true`. Three steps, by owner:
@@ -1333,7 +1336,8 @@ down), so the three hours usually start then.
   reads at `QUORUM` are not affected; reads at `ONE` or `LOCAL_ONE` served by that node can miss it. DSE has no limit
   on the hints it stores per node, so what it holds for an upgraded node is about three hours of the hints it writes
   for it." Once Q46.1 confirms 6.8.65, write "in DSE 6.8 and 6.9" in place of "in DSE 6.9.26". Do not advise changing
-  the window on DSE (a DSE rolling restart; not validated).
+  the window on DSE (a DSE rolling restart; not validated). *2026-10-07: 6.8.65 confirmed (A46 Q46.1, A46 review §2):
+  "in DSE 6.8 and 6.9".*
 * §4 "Time limit", after the hint-window sentence: "On a DSE node the window counts from the oldest hint it holds for
   the node rolled back, and for a node that ran HCD 2.0 that hint usually dates from its upgrade: if the node ran HCD
   2.0 for more than about three hours, the DSE nodes stopped hinting it long before this rollback, and the writes they
@@ -1390,7 +1394,9 @@ down), so the three hours usually start then.
   its own schema with a new gossip version after each answer with no schema; harmless to upgraded nodes, which do not
   exchange schemas with DSE. Runbook §3b's cause ("schedules a new pull at every gossip event") is ours and
   unsupported: keep the counts, drop the cause (follow-up 6). Next: the reason each pull is logged with (Q46.3), then
-  counted in a lab log (Q44).
+  counted in a lab log (Q44). *2026-10-07: the line found (A46 Q46.3); item 2 is wrong for DSE (A38 Q38.03), and the
+  rate is probably our own full-state gossip answers, fixed in stage 8 `8b35773dbc` (A46 review §3, contradiction
+  19).*
 * **Counter verb (Q45.10 confirmed).** `COUNTER_MUTATION` is 24 on the wire (the enum position, written as the id):
   A03, A13, Apache 3.11 and this software (`Verb.java:154`) right; A43 Q43.02.3 wrong. No change.
 * **Read repair (Q45.12).** DSE sends a repair only to the contacted replicas whose answers differ, and, when those
@@ -1398,33 +1404,33 @@ down), so the three hours usually start then.
   the Apache 4.0 development code (trunk `f7431b4328`, `BlockingPartitionRepair.java:146-238`,
   `maybeSendAdditionalWrites`). The delay is a sampled latency of the table; in the lineage it comes from the table
   option `speculative_write_threshold` (trunk `f7431b4328`, `BlockingReadRepair.java:76`, `TableParams.java:54`;
-  `additional_write_policy` in Apache 4.0); DSE's option: UNVERIFIED. Towards an upgraded replica it is the same
-  `READ_REPAIR` verb (id 2) M2/M3 exercised. Stage 14: an in-JVM case with a slow replica; nothing for the first
-  version.
+  `additional_write_policy` in Apache 4.0); DSE's option: UNVERIFIED. *2026-10-07: `additional_write_policy`, A45-v2;
+  checked on the 6.8.65 jar, A46 review §4.* Towards an upgraded replica it is the same `READ_REPAIR` verb (id 2) M2/M3
+  exercised. Stage 14: an in-JVM case with a slow replica; nothing for the first version.
 
 ### Verdicts
 
 | Item | Verdict | Notes |
 |---|---|---|
-| Q45.0 A43-v2 | **CONFIRMED; TWO ROWS INEXACT** | The count `9` and the nine lines are byte for byte what the two commands print on the committed capture (`captures/q43/host-kernel-20261005-1605.txt`, both `grep` lines re-run here and the output diffed against the file); A43 line 33 withdrawn; 33 rows rewritten in words (row 3 as dictated), row 10 withdrawn; final check clean (two hits are the English "new"). Row 22 (A43 line 198) leaves out that a peer whose data center is not known yet counts as local; row 32 (A43 line 644, the window without the persistent option) describes line 642's call to the earliest hint instead. No new fact. |
-| Q45.1 items 0–3 | **SOURCE FOUND; ITEM 2 NOT PASTED** | Tag `6.8.65`, commit `4a7b9ebba46f7a58048ebd13f501b06c5bebaeb5` (2026-07-17), `VERSION.txt` `6.8.65`, separate worktree as asked. Item 0: A43's 6.8.65 statements were inferred, not read. The branch list is summarised. Item 0 attributes "not present" to A43's header; it is in Q43.04.6 and Q43.08.7. |
-| Q45.1 item 4 | **PLAUSIBLE, UNVERIFIED** | Twelve rows `same`. No 6.8.65 source here. Seven rows cite the very lines A43 cites for 6.9.26 (rows 4, 9, 10: `Config.java:87`, `:89`, `:274`, `:281`; row 5: `MessageTargets.java:87`; row 6: `BatchlogManager.java:85`, `StorageProxy.java:1054`; row 7: `StorageProxy.java:400-421`; row 11: `ViewUtils.java:62`), and so does item 6 (`PullRequestScheduler.java:43`); the others differ (`Ec2Snitch.java:80-96` against `84-96`, `cassandra.yaml:1073` against `1093`): identical line numbers are possible only if the files are identical above those lines, not checkable. The rows that matter (10: the persistent window in 6.8.65) get a pasted check in Q46.1. |
-| Q45.1 item 5 | **CONSISTENT WITH APACHE 3.11, UNVERIFIED** | No `enable_legacy_ssl_storage_port`; TLS on `ssl_storage_port` unless `none`, plain on `storage_port` unless `all`; TLS always to `ssl_storage_port`: the same port rule as Apache 3.11's `MessagingService.java:693`, `:707` and `OutboundTcpConnectionPool.java:138-146` (DSE 6.8's messaging is Netty code of the 4.0 development line, so this is a rule match, not the same code). Closes Q43.04.6. §1. |
+| Q45.0 A43-v2 | **CONFIRMED; TWO ROWS INEXACT** | The count `9` and the nine lines are byte for byte what the two commands print on the committed capture (`captures/q43/host-kernel-20261005-1605.txt`, both `grep` lines re-run here and the output diffed against the file); A43 line 33 withdrawn; 33 rows rewritten in words (row 3 as dictated), row 10 withdrawn; final check clean (two hits are the English "new"). Row 22 (A43 line 198) leaves out that a peer whose data center is not known yet counts as local; row 32 (A43 line 644, the window without the persistent option) describes line 642's call to the earliest hint instead. No new fact. *2026-10-07: rows 22 and 32 completed by A45-v2 rows 19 and 20.* |
+| Q45.1 items 0–3 | **SOURCE FOUND; ITEM 2 NOT PASTED** | Tag `6.8.65`, commit `4a7b9ebba46f7a58048ebd13f501b06c5bebaeb5` (2026-07-17), `VERSION.txt` `6.8.65`, separate worktree as asked. Item 0: A43's 6.8.65 statements were inferred, not read. The branch list is summarised. Item 0 attributes "not present" to A43's header; it is in Q43.04.6 and Q43.08.7. *2026-10-07: list pasted and item 0 corrected (A45-v2).* |
+| Q45.1 item 4 | **PLAUSIBLE, UNVERIFIED** | Twelve rows `same`. No 6.8.65 source here. Seven rows cite the very lines A43 cites for 6.9.26 (rows 4, 9, 10: `Config.java:87`, `:89`, `:274`, `:281`; row 5: `MessageTargets.java:87`; row 6: `BatchlogManager.java:85`, `StorageProxy.java:1054`; row 7: `StorageProxy.java:400-421`; row 11: `ViewUtils.java:62`), and so does item 6 (`PullRequestScheduler.java:43`); the others differ (`Ec2Snitch.java:80-96` against `84-96`, `cassandra.yaml:1073` against `1093`): identical line numbers are possible only if the files are identical above those lines, not checkable. The rows that matter (10: the persistent window in 6.8.65) get a pasted check in Q46.1. *2026-10-07: row 10 pasted (A46 Q46.1) and checked on the 6.8.65 jar.* |
+| Q45.1 item 5 | **CONSISTENT WITH APACHE 3.11, UNVERIFIED** | No `enable_legacy_ssl_storage_port`; TLS on `ssl_storage_port` unless `none`, plain on `storage_port` unless `all`; TLS always to `ssl_storage_port`: the same port rule as Apache 3.11's `MessagingService.java:693`, `:707` and `OutboundTcpConnectionPool.java:138-146` (DSE 6.8's messaging is Netty code of the 4.0 development line, so this is a rule match, not the same code). Closes Q43.04.6. §1. *2026-10-07: checked on the 6.8.65 jar (A46 review §1).* |
 | Q45.1 item 6 | PLAUSIBLE | `PullRequestScheduler`, limit 3, the same three events with the 60 s delay; line numbers 8 below 6.9.26's (`StorageService.java:2882,3804,3809`). Closes Q43.08.7. |
 | Q45.2 port towards an upgraded node | **CONFIRMED (lineage and A12/A12-v2), HIGH IMPACT** | Rows (a)–(e), item 2 "no", item 4 "no fallback": CASSANDRA-10404's `portFor` with `DSE_697` for `VERSION_40` (trunk `f7431b4328`, `MessagingService.java:1656-1678`). Item 3: inbound handshake, outbound handshake, gossiped `NET_VERSION` (Apache 3.11 alike, `StorageService.java:2259-2260`): A02 Q02.08 and A43 Q43.04.0 (d) both right. Expressions with `DSE_697` (rule 2). §1. |
-| Q45.3 inbound | **CONSISTENT (lineage); A43 Q43.04.4 CONFIRMED** | Own address (DSE-specific, harmless); TLS at 11 accepted on `storage_port` with `all`; plain refused. Item 3's log text removed by the final commit (point 3 of the verdict). Two code fragments in items 1–2. |
+| Q45.3 inbound | **CONSISTENT (lineage); A43 Q43.04.4 CONFIRMED** | Own address (DSE-specific, harmless); TLS at 11 accepted on `storage_port` with `all`; plain refused. Item 3's log text removed by the final commit (point 3 of the verdict). Two code fragments in items 1–2. *2026-10-07: code rewritten and log text restored (A45-v2).* |
 | Q45.4 private address | **CONSISTENT WITH APACHE 3.11; A14 Q14.07 WRONG** | `getPreferredIP` returns the stored `preferred_ip` or the broadcast address; only the reconnect helper stores it (same data center, `prefer_local` or `Ec2MultiRegionSnitch`). Rows (a)–(e) follow. Item 3 answers "A14 Q14.07 was wrong", then "neither was complete": A43 was right on the mechanism. An equality test in row (c). §3. |
-| Q45.5 `preferred_ip` | **CONFIRMED; ITEM 3 MUDDLED** | `preferred_ip` yes in both, `internal_ip` in neither: A04 Q04.11 right, A43 Q43.06.5.4 wrong (closes contradiction 4). Item 3 says `system.peers` comes "via `LegacySystemKeyspaceToNodes`" and `nodes/peers` "via `PeersSystemView`": per A25 (`A25-system-local-real-or-virtual.md:26`, `:59`) `PeersSystemView` is the virtual table `peer_nodes` and `LegacySystemKeyspaceToNodes` the migration from the legacy tables; the fact stands. Item 2: `PeerInfo` rows instead of the two asked (verdict point 4). |
+| Q45.5 `preferred_ip` | **CONFIRMED; ITEM 3 MUDDLED** | `preferred_ip` yes in both, `internal_ip` in neither: A04 Q04.11 right, A43 Q43.06.5.4 wrong (closes contradiction 4). Item 3 says `system.peers` comes "via `LegacySystemKeyspaceToNodes`" and `nodes/peers` "via `PeersSystemView`": per A25 (`A25-system-local-real-or-virtual.md:26`, `:59`) `PeersSystemView` is the virtual table `peer_nodes` and `LegacySystemKeyspaceToNodes` the migration from the legacy tables; the fact stands. Item 2: `PeerInfo` rows instead of the two asked (verdict point 4). *2026-10-07: item 3 withdrawn, item 2 answered as asked (A45-v2).* |
 | Q45.6 hints for a live node | **CONFIRMED (lineage), HIGH IMPACT; A43 Q43.10.4 WRONG** | Checks in order, the persistent check made for a live peer, default true, no per-host limit (`max_hints_file_size_in_mb` is per file). This software's `StorageProxy.java:2934-2960`. The formula and the assignments of items 1–2 are code (rule 2). §2. |
 | Q45.7 Paxos commit | **CONFIRMED (lineage, Apache 3.11)** | Every data center, the statement's commit level, hints for the dead. A43 lines 399 and 413 wrong. A call chain in item 1. §3. |
-| Q45.8.1 callers | **PLAUSIBLE; PASTE EDITED; CODE BY OUR QUESTION** | Three gossip callers plus the scheduler's retry with backoff (3 retries). The paste leaves out test files' lines while its own caption says it leaves out declarations, which it keeps. |
-| Q45.8.2 same value | **CONSISTENT (lineage)** | Notified when the version rises, whatever the value (Apache 3.11 `Gossiper.java:1368-1384`). |
-| Q45.8.3 the frequent caller | **UNSUPPORTED (wrong about this software)** | Row 1, because "the gossip version counter of an upgraded node's `SCHEMA` state increments in each gossip round": this software announces `SCHEMA` at start and after a schema change only (`MigrationCoordinator.java:263`, `:584`; `DefaultSchemaUpdateHandler.java:279`); a statement about our code is not DSE evidence (Q45's rule 6). The rate stays unexplained. §3. |
+| Q45.8.1 callers | **PLAUSIBLE; PASTE EDITED; CODE BY OUR QUESTION** | Three gossip callers plus the scheduler's retry with backoff (3 retries). The paste leaves out test files' lines while its own caption says it leaves out declarations, which it keeps. *2026-10-07: paste replaced by file, line and name, test files included (A45-v2).* |
+| Q45.8.2 same value | **CONSISTENT (lineage)** | Notified when the version rises, whatever the value (Apache 3.11 `Gossiper.java:1368-1384`). *2026-10-07: wrong for DSE, which notifies every state a message carries (A38 Q38.03, the stage 8 lab; A46 review §3, contradiction 19).* |
+| Q45.8.3 the frequent caller | **UNSUPPORTED (wrong about this software)** | Row 1, because "the gossip version counter of an upgraded node's `SCHEMA` state increments in each gossip round": this software announces `SCHEMA` at start and after a schema change only (`MigrationCoordinator.java:263`, `:584`; `DefaultSchemaUpdateHandler.java:279`); a statement about our code is not DSE evidence (Q45's rule 6). The rate stays unexplained. §3. *2026-10-07: withdrawn (A45-v2).* |
 | Q45.8.4 answer with no schema | PLAUSIBLE | Merge (nothing), re-announce of DSE's own schema version, no new pull, two DEBUG lines (texts in the verdict). |
-| Q45.9 shadow round | **CONFIRMED (Apache 3.11)** | Three conditions, the all-seeds-in-shadow-round exit, the WARN (text removed by the final commit). Consequence: §3. Two code fragments in item 2. |
+| Q45.9 shadow round | **CONFIRMED (Apache 3.11)** | Three conditions, the all-seeds-in-shadow-round exit, the WARN (text removed by the final commit). Consequence: §3. Two code fragments in item 2. *2026-10-07: code rewritten and WARN text restored (A45-v2).* |
 | Q45.10 counter verb | **CONFIRMED; A43 Q43.02.3 WRONG** | 24, position and wire id. Item 2 quotes the call that writes it (rule 2). 18 is `DEFINITIONS_UPDATE`'s position, per the answer. |
 | Q45.11 EC2 names | **CONFIRMED (lineage and this software's legacy branch)** | The four zones as Apache 3.11; A43's wording wrong. §3. |
-| Q45.12 read repair | **CONSISTENT (Apache 4.0 development code); SETTING UNVERIFIED** | Additional writes to uncontacted replicas when repairs are not acknowledged in time; repairs only to replicas that differ (as the A43 review said). An array access in item 2. §3. |
+| Q45.12 read repair | **CONSISTENT (Apache 4.0 development code); SETTING UNVERIFIED** | Additional writes to uncontacted replicas when repairs are not acknowledged in time; repairs only to replicas that differ (as the A43 review said). An array access in item 2. §3. *2026-10-07: `additional_write_policy` (A45-v2; A46 review §4).* |
 
 ### Contradictions resolved and new
 
@@ -1432,16 +1438,16 @@ down), so the three hours usually start then.
 |---|---|---|
 | A43-3 | A14 Q14.07 against A43 Q43.06.5.2 (private address) | closed: A14 wrong (A45 Q45.4, Apache 3.11) |
 | A43-4 | A04, A17, A23, A28 against A43 Q43.06.5.4 (`preferred_ip`) | closed: A43 wrong (A45 Q45.5) |
-| A43-7 | A35 and the labs (a pull every 1–2 s per peer) against A43 (three events) | open: the events confirmed, A45's cause wrong (row Q45.8.3); Q46.3, then Q44 |
+| A43-7 | A35 and the labs (a pull every 1–2 s per peer) against A43 (three events) | open: the events confirmed, A45's cause wrong (row Q45.8.3); Q46.3, then Q44 *2026-10-07: probably explained by stage 8's fix; Q44 confirms (A46 review §3).* |
 | A43-8 | A03, A13 (24) against A43 (18) | closed: 24 (A45 Q45.10) |
 | A43-10 | A02 (gossip) against A43 (handshake) for the stored version | closed: both, three writers (A45 Q45.2 item 3) |
 | A43-12 | A43 Q43.10.1/5 against Q43.10.4 | closed: Q43.10.4 wrong (A45 Q45.6) |
 | A43-13 | A43's 6.8.65 "checked" against "source absent" | closed: not read in A43 (A45 Q45.1 item 0); read in Q45.1, UNVERIFIED here |
 | A43-14 | A43 Q43.00 paste against the capture | closed: A43-v2 matches the capture |
 | 15 (new) | A45 Q45.8.3 (an upgraded node's `SCHEMA` version rises every round) against this software | A45 wrong; not DSE evidence |
-| 16 (new) | A45 Q45.5.3 (which class serves `system.peers` and `nodes/peers`) against A25 | muddled in A45; the column fact stands |
-| 17 (new) | A43-v2 rows 22 and 32 against A43 lines 198 and 644 | inexact rewrite (row Q45.0); A43 itself stands |
-| 18 (new) | Runbook §3b ("a new pull at every gossip event"; 6.9 far more than 6.8) against A43/A45 (three events; 6.8.65's scheduler the same) | our sentence unsupported (follow-up 6) |
+| 16 (new) | A45 Q45.5.3 (which class serves `system.peers` and `nodes/peers`) against A25 | muddled in A45; the column fact stands *2026-10-07: closed, withdrawn (A45-v2).* |
+| 17 (new) | A43-v2 rows 22 and 32 against A43 lines 198 and 644 | inexact rewrite (row Q45.0); A43 itself stands *2026-10-07: closed (A45-v2 rows 19 and 20).* |
+| 18 (new) | Runbook §3b ("a new pull at every gossip event"; 6.9 far more than 6.8) against A43/A45 (three events; 6.8.65's scheduler the same) | our sentence unsupported (follow-up 6) *2026-10-07: the cause was our gossip answers, fixed in stage 8; the counts predate the fix (A46 review, follow-up 3).* |
 
 ### Errata
 
@@ -1453,6 +1459,8 @@ The answers:
 * Q45.5 item 3: the attribution of the two classes (row Q45.5).
 * Q45.8 item 1: the caption (test files left out, declarations kept); item 3: the claim about this software.
 * The code fragments of the verdict's point 1, and Q45.8 item 1's paste (Q46.0).
+
+*2026-10-07: every item above fixed by A45-v2, row 19's citation aside (A46 review, §4).*
 
 Our documents (2026-10-07):
 * Q45's final check (from `collect/README.md` §6) flags `{`, so it made the collector delete three log texts the
@@ -1479,15 +1487,17 @@ First version (stage 12's next runbook revision, stage 12b, the next lab round):
    6.9.7+ with it true "the 6.8 settings on HCD 2.0"; listed in "Settings to carry"; the aggregate warns when DSE nodes
    differ in `enable_legacy_ssl_storage_port`, `ssl_storage_port` or `internode_encryption`. With the code change of
    follow-up 7 the 6.9.7+ text becomes "keep `legacy_ssl_storage_port_enabled: false`; no change on DSE". Lab: §1's
-   check, Q44.
+   check, Q44. *2026-10-07: Q46.2 settled: "6.8" means 6.8 and 6.9.0–6.9.6, other 6.8 releases
+   than 6.8.65 pending Q47 (A46 review §1, follow-up 1).*
 2. **MEDIUM (runbook)** — §2: the two passages, §3b "Expected load" and §4 "Time limit", as worded there.
+   *2026-10-07: with "in DSE 6.8 and 6.9" (A46 review, follow-up 2).*
 3. **MEDIUM (stage 12b)** — §3, EC2: the `EC2_NAMING` rule as worded there, and runbook §1 item 0 for every
    `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster. Replaces the pending stage 12b item.
 4. **LOW (runbook)** — §3, seeds: A43 follow-up 4 with the precision that only seeds that do not answer at all leave
    a non-seed DSE node without gossip.
 5. **Closed** — A43 follow-up 9 (private address): no requirement (§3).
 6. **LOW (runbook)** — §3b "Expected load": keep the observed counts of pulls, drop the cause ("at every gossip
-   event"; contradiction 18) until Q46.3 and Q44 find it.
+   event"; contradiction 18) until Q46.3 and Q44 find it. *2026-10-07: superseded by the A46 review's follow-up 3.*
 
 Stage 14 (and before any release that claims internode TLS), and the collector:
 7. **HIGH (code)** — §1 conclusion step 3: in `DSE_6` mode with internode encryption on, bind the TLS-only socket on
@@ -1499,11 +1509,15 @@ Stage 14 (and before any release that claims internode TLS), and the collector:
 9. **MEDIUM (lab, scale)** — the schema pulls per hour in the two-DC lab counted per reason (Q46.3), per DSE node and
    per upgraded node; the hints DSE holds per upgraded node bounded by about three hours of its hints for it (§2), the
    worst case a whole data center upgraded first; TLS with `dc` across data centers and `rack` (follow-up 7's code).
+   *2026-10-07: the pulls counted with the three steps of the A46 review's §3.*
 10. **LOW (collector)** — the rules of the verdict's points 1–3, in the next questionnaire's preamble: no expression,
     call with arguments, assignment or comparison, even short; paste every output asked, unedited; log texts with
     `<x>` placeholders.
 
 ### Q46: proposed questions (simple form, for a later round)
+
+*2026-10-07: asked as Q46 (`collect/round2/Q46-a45-follow-ups.md`), answered in A45-v2 and A46, reviewed in the next
+section.*
 
 Source questions, file and line for each answer, no code; paste output by copying it.
 
@@ -1531,3 +1545,239 @@ Source questions, file and line for each answer, no code; paste output by copyin
 To Q44 (the next lab round): §1's TLS check (three configurations on 6.9.26) and the pulls counted per reason once
 Q46.3 gives the log line. To the first-version runbook (stage 12): follow-ups 1, 2, 3 (§1 item 0), 4 and 6 (and A43
 follow-up 5, unchanged). To stage 12b: 1 and 3. To stage 14: 7 to 9. To the collector's instructions: 10.
+
+## A46 (and A45-v2) — A45 follow-ups: TLS by DSE release, the 6.8.65 hint window, the pull reason (2026-10-07)
+
+**Verdict: Q46 is answered in full and settles what it was asked for.** A45-v2 removes every code fragment the A45
+review listed, pastes the two outputs as printed and makes the withdrawals; A46 pastes the 6.8.65 settings and the
+per-tag counts, and finds the log line with the reason of each schema pull. Answer commits: `c45036f315` ("A45-v2:
+Q46.0", 09:49:22 CEST, 38 minutes after the questionnaire, `002def2e90`), `5cd800a1b7`, `09683df114` and `baaa42890a`
+("A46: Q46.1" to "Q46.3", 09:49:53–09:51:15, in the order asked), `633faee0b6` ("A46: final", an empty commit: the
+Completeness row was already in Q46.1's commit, before Q46.2 and Q46.3 were answered). Rules: **met.** The final check
+of the questionnaire, run here on both files (the `sed` step that turns `<x>` into `X`, then the pattern): A46 no hit;
+A45-v2 two lines, 442 (`prefer_local=false` twice, a `cassandra-rackdc.properties` setting, allowed) and 448 (the
+English "new"); `TODO-Q46` count `0`. Three slips of form, none of them code: Q46.3 opens with a sentence before its
+table (rule 5) and says "before `scheduleSchemaPull` returns early" where it means "unless it returns early"; Q46.1 row
+2 adds a parenthesis on how the field is written. **New check source:** the DSE 6.8.65 binary distribution the 6.8.65
+labs run (the lab's `ansible/artifacts/dse-6.8.65-4a7b9eb-bin.tar.gz`, built from the collector's commit `4a7b9eb`): its
+`dse-db-all` jar read with `javap` (fields, constructor and static initialisers, line-number tables, string constants),
+and its shipped `cassandra.yaml` and `logback.xml`. The 6.8.65 rows below are checked on it, not UNVERIFIED as in the
+A45 review; the line-number tables agree with the collector's source lines wherever a line was cited (`Config.java:87`,
+`:89`; `MessagingService.java:1166-1169`, code at 1169; `TableParams.java:23-24`). DSE 6.9.x stays readable only through
+the collector. This software: `dse-to-cc5-integration` at `c0a51a67db` (unchanged since the A45 review); stage 12b's
+branch `dse-to-cc5-s12b-preflight` ends at `2bc6d3e0e1` (2026-10-04), so A45 follow-up 7's listener change has **not
+landed**.
+
+### §1. Internode TLS: the configuration rule by DSE version (Q46.1, Q46.2)
+
+**Facts.** DSE 6.8.65 has no `enable_legacy_ssl_storage_port` (Q46.1, `(empty)`; the 6.8.65 jar holds the string in no
+class) and dials TLS on `ssl_storage_port` whatever the peer's version (`MessagingService.portFor`, line table
+`:1163-1169`: the encrypted case reads `getSSLStoragePort`, nothing else); it listens with TLS on `ssl_storage_port`
+unless `internode_encryption` is `none` and plain on `storage_port` unless it is `all` (`MessagingService.listen`). That
+confirms Q45.1 item 5 and the A45 review's §1 rows for 6.8 (now checked, no longer UNVERIFIED). Q46.2: each 6.9 tag from
+`6.9.0` to `6.9.6` (the early previews included) names neither the setting nor `DSE_697` in any `dse-db/src/java` file
+and names `ssl_storage_port` in 3; from `6.9.7` to `6.9.26` (`6.9.11-core` included) 1 file names the setting, 2 name
+`DSE_697`, 5 name `ssl_storage_port`. The setting and the version constant that the single-port rule compares with
+arrive together in 6.9.7, so 6.9.0–6.9.6 have the 6.8 port model. The A45 review's caveat "DSE 6.9.0–6.9.6 … count as
+6.8 for this table" is **settled: they are 6.8 for TLS**, by the per-tag counts; their port code itself was not read (no
+lab or binary of 6.9.0–6.9.6 here), so the rule is HIGH, not certain.
+
+**The rule (first version; internode TLS stays "not validated" until Q44's check).** With any `internode_encryption` but
+`none`, read DSE's version from `nodes/local` (`dse_version`):
+
+| DSE | Today (`c0a51a67db`, A45 follow-up 7 not landed) | With A45 follow-up 7 as specified there (HCD 2.0 also listens on `ssl_storage_port` in `DSE_6` mode with TLS on; outbound unchanged) |
+|---|---|---|
+| 6.8 (6.8.65 read; other 6.8 releases: Q47), 6.9.0–6.9.6 | on every upgraded node, in HCD 2.0's `cassandra.yaml`: `legacy_ssl_storage_port_enabled: true` (under `server_encryption_options`) and `ssl_storage_port: <DSE's value>`; nothing on DSE | the same: our outbound connections must still reach DSE's `ssl_storage_port` (`OutboundConnectionSettings.java:452-459`) |
+| 6.9.7+, DSE's `enable_legacy_ssl_storage_port: false` (default) | first `enable_legacy_ssl_storage_port: true` on every DSE node (rolling restart, before the first upgrade), then the 6.8 settings on HCD 2.0 | keep `legacy_ssl_storage_port_enabled: false`; nothing on DSE (DSE reaches us on our new `ssl_storage_port` socket; we reach DSE with TLS on its `storage_port`, A45 Q45.3 item 2, read for `all` with `optional: false`) |
+| 6.9.7+, DSE's `enable_legacy_ssl_storage_port: true` | the 6.8 settings on HCD 2.0 | either: the 6.8 settings, or `false` as in the row above |
+
+After the last node, `legacy_ssl_storage_port_enabled` can go back to `false` in a rolling restart, not before (a
+rollback brings back a DSE node), as in the A45 review's §1. Preflight (`INTERNODE_TLS`, A45 follow-up 1): its "6.8"
+branch now covers 6.8 and 6.9.0–6.9.6 by `dse_version`, the other 6.8 releases pending Q47's second number. Q44's lab
+check (three configurations on 6.9.26, a development run on 6.8.65) is unchanged; it validates the "today" column, and
+the code change needs the same three configurations again. The right-hand column assumes the listener change alone, as
+A45 follow-up 7 specifies it: a change that also chose the outbound port by DSE release (`ssl_storage_port` below 6.9.7,
+`storage_port` from 6.9.7) would make `false` work for the 6.8 group too. Restate this table from the change that lands.
+
+### §2. The hint window in DSE 6.8 (Q46.1)
+
+**Confirmed, and checked here.** 6.8.65 has `hint_window_persistent_enabled`, default true, and `max_hint_window_in_ms`,
+three hours (A46 Q46.1, `Config.java:89`, `:87`). The 6.8.65 jar agrees: the constructor of `Config` stores 10800000
+into `max_hint_window_in_ms` (line 87) and true into `hint_window_persistent_enabled` (line 89), and
+`StorageProxy.shouldHint` reads `DatabaseDescriptor.hintWindowPersistentEnabled` and then
+`HintsService.getEarliestHintForHost`, so the window is used, not only declared; the shipped `cassandra.yaml` has
+`max_hint_window_in_ms: 10800000 # 3 hours` and the persistent setting commented out as `#
+hint_window_persistent_enabled: true` (default kept). The runbook §3b sentence drafted in the A45 review's §2 now reads
+"because `hint_window_persistent_enabled` is true by default in DSE 6.8 and 6.9". Read in 6.8.65 and 6.9.26 only: the
+earlier 6.8 patch releases, and 6.9.0–6.9.25, are not checked (Q47). A release without the setting presumably behaves as
+Apache 3.11 (window counted from the downtime only, as A45-v2 row 20 describes for the setting `false`), so it never
+stops hinting a live upgraded node: its hints for it grow through the whole mixed phase with no per-host limit (A45
+Q45.6 item 4).
+
+### §3. The reason of each schema pull: the Q44 lab step (Q46.3)
+
+**The log line.** DSE writes `Schema <x> pull from <x> has been requested due to <x>` at DEBUG through the
+`MigrationManager` logger, at the start of `maybeScheduleSchemaPull` (6.9.26: `MigrationManager.java:83`, A46). The
+6.8.65 jar has the same text, logged with `debug` first thing in `maybeScheduleSchemaPull` (line table: `:82`), through
+a logger created for `MigrationManager`, and the three reasons its `StorageService` passes are `gossip schema version
+change to <x>` (`onChange`, `SCHEMA`), `endpoint joined` (`onJoin`) and `endpoint alive` (`onAlive`): A45 Q45.8 item 1's
+three callers (6.9.26's reason texts are UNVERIFIED; A45's old paste, withdrawn for being code, showed the same). The
+line counts **requests**, not pulls sent: `scheduleSchemaPull` first drops, silently, a request for DSE's own address or
+for a peer with no schema version (6.8.65 line table `:71-73`; A46 Q46.3 for 6.9.26), and the line comes before the
+logged checks that drop a request (6.8.65, all DEBUG through the same logger: `Not pulling schema from <x>, because
+local schama version is not known yet` (sic), `… because schema versions match (<x>)`, `… because either the node is
+dead, it is not a part of the token ring, or DSE version at that node is not compatible`), then `Immediately submitting
+migration task for <x> due to <x>, …` or `Scheduling schema pull request from <x> after
+cassandra.migration_delay_in_ms=<x>.`; the scheduler logs `Pulling schema from endpoint <x>` at DEBUG through the
+`PullRequestScheduler` logger when it sends one, `Cancelling pull request to <x> for local schema version <x>.` at DEBUG
+when it drops one at send time, and `Can't send schema pull request: node <x> is down.` at WARN (6.8.65 jar; 6.9.26
+UNVERIFIED).
+
+**Enabled by default.** DSE's shipped `logback.xml` sets `org.apache.cassandra` to DEBUG and sends every level to
+`debug.log` (6.8.65 tarball, `resources/cassandra/conf/logback.xml:167`, appender `ASYNCDEBUGLOG`, no level filter and
+`discardingThreshold` 0 at `:72`, so no DEBUG event is dropped; 6.9.26 `:170`, A46). The lab's DSE role only rewrites a
+literal root level, which on 6.8.65 (`${logback.root.level:-INFO}`) it does not even match, and the root level does not
+apply to that logger anyway. So **counting per reason needs no code and no `nodetool setlogginglevel`**, only a check.
+Q44 step, on each DSE node, for one hour of the mixed phase (a soak after the first upgrade):
+1. Check the levels; `DEBUG` expected:
+   ```
+   nodetool getlogginglevels | grep -E 'org\.apache\.cassandra( |\.schema\.MigrationManager|\.schema\.PullRequestScheduler)'
+   ```
+   Otherwise `nodetool setlogginglevel org.apache.cassandra.schema.MigrationManager DEBUG` and the same for
+   `org.apache.cassandra.schema.PullRequestScheduler` (in memory until the next restart).
+2. At the end of the hour, count per hour the requests per peer and reason, then the immediate, dropped, scheduled, sent
+   and failed pulls, from `debug.log` and its rotated `debug.log.<n>.zip` (20 MB each, up to 20; read with `python3`,
+   since the lab images may lack `unzip`):
+   ```
+   L=/var/log/cassandra; T=$(mktemp)
+   python3 -c 'import sys,zipfile; [sys.stdout.write(zipfile.ZipFile(f).read(n).decode("utf-8","replace")) for f in sys.argv[1:] for n in zipfile.ZipFile(f).namelist()]' $(ls $L/debug.log.*.zip 2>/dev/null) > $T && cat $L/debug.log >> $T
+   grep 'has been requested due to' $T | sed -E 's/^[A-Z]+ +\[[^]]*\] ([0-9-]+ [0-9]{2}):.* pull from (\S+) has been requested due to (gossip schema version change|endpoint joined|endpoint alive).*/\1h \2 \3/' | sort | uniq -c
+   for t in 'Immediately submitting migration task for' 'Not pulling schema from' 'Scheduling schema pull request from' 'Pulling schema from endpoint' 'Cancelling pull request to' "Can't send schema pull request"; do echo "== $t"; grep -F "$t" $T | sed -E 's/^[A-Z]+ +\[[^]]*\] ([0-9-]+ [0-9]{2}):.*/\1h/' | sort | uniq -c; done
+   rm -f $T
+   ```
+   (The first `sed` was tried on the 2026-10-02 capture below.)
+3. On the upgraded node, `nodetool compatstatus` at the start and the end of the hour (`schema pull (answered with no
+   schema)`): the pulls it received.
+
+**The rate is probably already explained (contradiction A43-7).** Stage 8's `8b35773dbc` (2026-10-02) states, from the
+6.8.65 lab with a TRACE of the gossiper, that each gossip round carried the upgraded node's whole state
+(CASSANDRA-19983), that DSE fires its state listeners for every state a message carries (A38 Q38.03, 6.9.26
+`Gossiper.java:1520`; checked on the 6.8.65 jar: `Gossiper.applyNewStates` adds every received state and notifies each,
+with no version filter, line table `:1516-1521`; Apache 3.11 filters, `Gossiper.java:1367-1371`), and that each
+DSE node therefore "requested a schema pull and rewrote the peer row 30 to 48 times a minute"; a capture of that lab
+(2026-10-02 12:00, kept on the lab host, not committed) shows the line above with the reason `gossip schema version
+change to <x>` at each `state jump to NORMAL`, while the upgraded node's `SCHEMA` state stays at gossip version 17. The
+counts fit: A34 and A35 (2026-09-28, before the fix; A35 on build `2d6a26e3f4`) saw 7103 and 9894 pulls answered empty
+in about four hours each; A41 and A42 (`c0a51a67db`, with the fix) read 3
+(`captures/q41-6926/m1-logs-node3-q41-m5.txt:35`, node 3 last started at 09:36 UTC), 6 at M5
+(`captures/q42-6926/3-m5/05-compatstatus-n3.txt:17`, node 3 on HCD 2.0 since 05:11 UTC) and 7 and 4 at M4; the captures
+do not record when they were read, so these bound a window of minutes to hours, not a rate. So A45 Q45.8 item 2 ("only
+states with a higher gossip version notify") is wrong for DSE, and the A45 review was wrong to call it consistent with
+the lineage: Apache 3.11 filters, DSE does not. Q44's step 2 confirms it (few requests, nearly all `endpoint joined` or
+`endpoint alive`, none in a steady hour) or refutes it. The 6.9/6.8 difference before the fix (A34: 7103 in four hours
+against 151 in six on 6.8.65) stays unexplained and matters only if the step finds a steady rate.
+
+### §4. A45-v2 (Q46.0), checked against A45 and A43
+
+* **Pastes.** Q45.8 item 1: 27 lines, every one file, line and name only (11 under `src`, 16 under `test`); the three
+  `StorageService.java` callers at 2890, 3812, 3817 and the `MigrationManager.java:69` declaration as in A45. Q45.1 item
+  2: 377 branch lines, `remotes/origin/6.8.65-rel` among them. Both as the commands print them (not re-run here).
+  Withdrawals present: the Q45.8 caption, Q45.4 item 3's "neither was complete", Q45.5 item 3, Q45.8 item 3; Q45.1 item
+  0 corrected.
+* **Rows 0–18** state the fact of the A45 line they replace, in words, with A45's file and line, except: row 7 cites
+  `MessagingService.java:1152` where A45 line 144 (and the A45 review's §3) has `:1153`; row 17 adds
+  `OSSMessageSerializer.java:141`, which A45 line 290 did not give; row 14 drops A45 line 202's last sentence (A43
+  Q43.10.1 and Q43.10.5 were right), which holds no code and stands; rows 11–12 rewrite only the two cells with code
+  (check 4's conditions stay in A45 line 193). None changes a fact. Row 0 is checked on the 6.8.65 jar (`portFor`).
+* **Rows 19–20.** Row 19 now has the case A43 line 198 gives (a peer whose data center is not known yet counts as local,
+  so `dc` does not compress), but cites `OutboundMessagingConnection.java:254-265`, the caller, not `isLocalDC` at
+  `:274-277` as A43 does. Row 20 states A43 line 644 (without the persistent option the window counts from the downtime,
+  zero for a live node, so it never expires), with `StorageProxy.java:1812-1814` as in row 11. Contradiction A45-17
+  closed.
+* **Log texts.** The four texts are those of `7749cc452c`, with `<x>`, now at `InboundHandshakeHandler.java:87-88`,
+  `PullRequestScheduler.java:251` and `:253`, `Gossiper.java:2076-2078`: inside the ranges A45 gave (`:86-92`,
+  `:248-254`, `:2076-2078`). The 6.8.65 jar has all four strings, the two schema-response texts at DEBUG.
+* **Q45.5 item 2.** `NodeInfo.setInternalIP` does not exist (the 6.8.65 jar's `NodeInfo` has no internal-IP or
+  preferred-IP method); `PeerInfo.setPreferredIp` stores the address; `Nodes.Peers.getPreferredIP` exists. The 6.8.65
+  jar also has `Nodes.Peers.updatePreferredIP`, the counterpart of Apache 3.11's `SystemKeyspace.updatePreferredIP` (not
+  asked).
+* **Q45.12 item 1.** The table option `additional_write_policy` (`TableParams.java:23-24`). Checked on the 6.8.65 jar:
+  `TableParams` defines it at lines 23-24, `ColumnFamilyStore.updateSpeculativeThreshold` turns it into
+  `sampleWriteLatencyNanos`, and `BlockingReadRepair` passes that to `maybeSendAdditionalWrites`: the Apache 4.0
+  development code's `speculative_write_threshold` under Apache 4.0's name. Closes "DSE's option: UNVERIFIED".
+
+### Verdicts
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Q46.0 A45-v2 | **CONFIRMED; THREE CITATIONS DIFFER** | `TODO-Q46` count 0; final check clean (two allowed hits); pastes file:line:name only and as printed; the withdrawals and the Q45.1 item 0 correction present; rows 0–20 match the facts of A45 and A43 (§4). Row 7's line (`:1152` against A45's `:1153`), row 17's new citation and row 19's caller-only citation: UNVERIFIED, no fact changed. |
+| Q46.0 log texts | **CONFIRMED** | Same texts as `7749cc452c`, `<x>` placeholders, file:line inside A45's ranges; present in the 6.8.65 jar. |
+| Q46.0 Q45.5 item 2, Q45.12 item 1 | **CONFIRMED (6.8.65 jar)** | `NodeInfo` has no internal-IP or preferred-IP method; `additional_write_policy` drives read repair's extra writes. |
+| Q46.1 6.8.65 settings | **CONFIRMED (6.8.65 jar and `cassandra.yaml`)** | `max_hint_window_in_ms` 10800000 at `:87`, `hint_window_persistent_enabled` true at `:89`, `internode_compression` at `:274`; `enable_legacy_ssl_storage_port` absent. Consistent with A45 Q45.1 row 10 and the A45 review's §1 (6.8 rows). §1, §2. |
+| Q46.2 6.9 tags | **PLAUSIBLE (pasted), SETTLES THE CAVEAT** | Setting and `DSE_697` both from 6.9.7; 0 in 6.9.0–6.9.6, whose `ssl_storage_port` count (3) rules out a wrong path. 6.9.0–6.9.6 are 6.8 for TLS. §1. |
+| Q46.3 pull reason | **CONFIRMED (6.8.65 jar)** | DEBUG, `MigrationManager` logger, the text with `<x>`, logged for each request after two silent checks (own address, no schema version) and before the logged ones; DEBUG on for `org.apache.cassandra` in DSE's `logback.xml`. The other four `logback.xml` (DSEFS, demo) do not apply to the database. Q44 step: §3. |
+
+### Contradictions resolved and new
+
+| # | Statements | Resolution |
+|---|---|---|
+| A43-7 | A35 and the labs (thousands of pulls an hour) against A43 (three events) | probably explained: the full-state answers of CASSANDRA-19983, fixed in stage 8 `8b35773dbc`; counts 7103 and 9894 in about four hours before, 3, 6 (and 7, 4 at M4) after, not a rate (§3); Q44 step 2 confirms |
+| A45-16 | A45 Q45.5.3 against A25 | closed: withdrawn (A45-v2) |
+| A45-17 | A43-v2 rows 22 and 32 against A43 lines 198 and 644 | closed: A45-v2 rows 19 and 20 |
+| A45-18 | Runbook §3b ("a new pull at every gossip event"; 6.9 far more than 6.8) against A43/A45 | updated: the cause was our gossip answers, now fixed; the runbook's counts are from builds before the fix (follow-up 3) |
+| 19 (new) | A45 Q45.8 item 2 (only states with a higher gossip version notify) against A38 Q38.03 (every state in the message) and the stage 8 lab | A45 wrong for DSE; the A45 review's "consistent (lineage)" too (§3) |
+| 20 (new) | A45-v2 row 7 (`MessagingService.java:1152`) against A45 Q45.4 item 1 (`:1153`) | open, LOW: one of the two lines is off by one; no fact depends on it |
+
+### Errata
+
+The answers:
+* A46's Completeness row set in the Q46.1 commit, before Q46.2 and Q46.3 (the end step was skipped); Q46.3's lead
+  sentence and its "before … returns early"; its last row keeps the template text "one line per file", the answer being
+  a separate table; Q46.1 row 2's parenthesis. Form only.
+* A45-v2 rows 7, 17 and 19: the citations of §4.
+
+Our documents (2026-10-07):
+* The A45 review: Q45.8.2 called consistent with the lineage, where DSE is not (contradiction 19); the A43 and A45
+  reviews looked for the cause of the pull rate in DSE alone, when stage 8's commit message already gave it. Dated notes
+  added in the A45 section.
+* Runbook §3b "Expected load": the counts and "DSE 6.9 asks far more often than 6.8" come from builds before stage 8's
+  fix (follow-up 3).
+* `RUNBOOK.md` and the preflight drafts: wherever the TLS rule says "6.8", it means 6.8 and 6.9.0–6.9.6 (§1; 6.8.65
+  read, the other 6.8 releases by Q47).
+
+### Follow-ups, by severity
+
+First version (stage 12's next runbook revision, stage 12b, Q44):
+1. **HIGH (runbook, preflight)** — §1's table, "today" column, as the configuration for internode TLS once Q44 validates
+   it; A45 follow-up 1's `INTERNODE_TLS` fix text with "6.8 and 6.9.0–6.9.6" for "6.8 (and 6.9 before 6.9.7, pending
+   Q46.2)". When the listener change lands, the 6.9.7+ rows take the right-hand column, or the table is restated from
+   the change if it does more (§1).
+2. **MEDIUM (runbook)** — §2: A45 §2's §3b sentence with "in DSE 6.8 and 6.9"; until Q47 answers, followed by "(read in
+   DSE 6.8.65 and 6.9.26; not checked in earlier patch releases)".
+3. **MEDIUM (runbook)** — §3b "Expected load": replace "DSE 6.9 asks far more often than 6.8 (thousands per hour …)" by
+   the counts with stage 8's fix (A41: 3, A42: 6, as those rounds read them), keeping the sentence on cost and scale,
+   once Q44 step 2 confirms; until then, say the thousands were seen before a fix of this software. Replaces A45
+   follow-up 6's "until Q46.3 and Q44 find it".
+4. **MEDIUM (Q44)** — §3's three-step count of pull requests per reason, with §1's TLS check (unchanged).
+
+Stage 14 and the collector:
+5. **LOW (scale)** — A45 follow-up 9's pulls per hour in the two-DC lab: the same three steps, per DSE node and per
+   upgraded node.
+6. **LOW (our questionnaires)** — the end step of a questionnaire tells to set Completeness only then, and says so in
+   the commit line of each question.
+
+### Q47: proposed question (simple form, one paste; not blocking Q44)
+
+The first version needs one more fact: which DSE releases have the persistent hint window (the runbook's "DSE 6.8 and
+6.9") and whether any 6.8 release has the TLS setting. Paste the output of this line, run as in Q46.2 (one line per tag:
+the tag and three numbers of DSE source files, those that name `hint_window_persistent_enabled`, those that name
+`enable_legacy_ssl_storage_port`, those that name `ssl_storage_port`; if the third number is `0`, stop and report):
+```
+for t in $(git -C $HOME/dev/bdp tag -l --sort=v:refname '6.8.*' '6.9.*' | grep -v rc); do echo "$t $(git -C $HOME/dev/bdp grep -l hint_window_persistent_enabled $t -- dse-db/src/java | wc -l) $(git -C $HOME/dev/bdp grep -l enable_legacy_ssl_storage_port $t -- dse-db/src/java | wc -l) $(git -C $HOME/dev/bdp grep -l ssl_storage_port $t -- dse-db/src/java | wc -l)"; done
+```
+Then two lines: "first 6.8 tag whose first number is above 0: `<tag>`" and "first 6.8 tag whose second number is above
+0: `<tag>`" (each "none" if there is none).
+
+Otherwise the source collection for the first version is complete: what remains is the lab (Q44: the TLS check, the pull
+count, and the items stages.md lists for it). To the first-version runbook (stage 12): follow-ups 1, 2 and 3. To stage
+12b: 1. To Q44: 4 (and 3's confirmation). To stage 14: 5. To our questionnaires: 6.

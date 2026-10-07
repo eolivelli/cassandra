@@ -1135,3 +1135,21 @@ to every data center, and read repair's extra writes. Closed: A14's private-addr
 `preferred_ip`, the counter verb id 24. Still open: the cause of the schema-pull rate (the answer's explanation was a
 wrong claim about this software). The answer again had DSE code fragments; our final check made it drop three log
 texts that were allowed. Four short questions are proposed as Q46.
+
+## 2026-10-07 — A46 and A45-v2 reviewed: TLS versions settled, the 6.8.65 hint window confirmed, the pull reason logged
+
+We wrote Q46 (`collect/round2/Q46-a45-follow-ups.md`) from the four questions the A45 review proposed. Bob answered it
+(`collect/answers/A45-v2-a43-follow-ups.md` for Q46.0, `A46-a45-follow-ups.md` for Q46.1–Q46.3), reviewed in
+`collect/REVIEW-ROUND3.md`, A46, and checked for the first time against the DSE 6.8.65 binary the labs run (its classes
+read with `javap`, its shipped configuration files). A45-v2 rewrites A45's code fragments in words and pastes the two
+outputs as printed; the final check is clean. DSE 6.8.65 has the persistent hint window (on, three hours) and no
+`enable_legacy_ssl_storage_port`; the setting first appears in DSE 6.9.7. So the internode TLS configuration splits DSE
+in two groups: 6.8 and 6.9.0–6.9.6 need only `legacy_ssl_storage_port_enabled: true` on HCD 2.0; 6.9.7+ needs DSE's
+`enable_legacy_ssl_storage_port: true` first, unless the listener change of A45 follow-up 7 lands (not yet; the rule is
+restated from the change that lands). The runbook's hint-window sentence says "DSE 6.8 and 6.9", with the caveat that
+only 6.8.65 and 6.9.26 were read until Q47 answers. DSE logs each schema pull request with its reason at DEBUG, on by
+default in `debug.log`, so Q44 counts them per reason with no code. The pull rate the labs saw is probably our own
+doing: stage 8's fix of 2026-10-02 (a DSE node now gets only the gossip states it asks for) came between the rounds with
+thousands of pulls and those with a handful; A45's claim that DSE notifies only newer states was wrong. One short
+question is proposed as Q47 (which DSE releases have the persistent hint window); otherwise the source collection for
+the first version is complete and Q44, the lab round, is next.

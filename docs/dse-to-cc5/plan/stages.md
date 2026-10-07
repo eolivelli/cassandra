@@ -499,6 +499,13 @@ for Q44 or the next lab round (`collect/REVIEW-ROUND3.md`, A43 follow-up 1).
 direction each in the first two and to work in the third (`collect/REVIEW-ROUND3.md`, A45 §1), with a development run
 on 6.8.65 (ours `true`, expected to work; ours `false`, expected to fail); and DSE's schema pulls counted per reason
 once Q46.3 gives the log line.
+*Update (2026-10-07, A46 review):* the pull-reason step: on each DSE node, for an hour of the mixed phase, check that
+`nodetool getlogginglevels` shows `org.apache.cassandra` at DEBUG (DSE's default; otherwise `nodetool setlogginglevel`
+for `org.apache.cassandra.schema.MigrationManager` and `.PullRequestScheduler`), count in `debug.log` the DEBUG lines
+`Schema <x> pull from <x> has been requested due to <x>` per hour, peer and reason (`gossip schema version change`,
+`endpoint joined`, `endpoint alive`), then the dropped, scheduled and sent pulls, against the upgraded node's
+`compatstatus` count; no code needed. Expected: few requests, since stage 8's gossip fix (`collect/REVIEW-ROUND3.md`,
+A46 §3, with the commands).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -559,6 +566,10 @@ DSE non-seed with no answering seed in §3b "Seeds"; the compression row of the 
 to use once validated (A45 follow-up 1); the two hint-window passages are worded (A45 §2); the seeds symptom is
 refined (follow-up 4); the private address needs nothing (A14 was wrong; A43 follow-up 9 closed); §3b's cause of the
 pull rate is dropped, the counts kept (follow-up 6).
+*Update (2026-10-07, A46 review):* the TLS configuration rule by DSE version: 6.8 and 6.9.0–6.9.6 one group, 6.9.7+
+the other (A46 §1); the hint-window sentence says "in DSE 6.8 and 6.9" (6.8.65 confirmed; earlier patch releases in
+Q47); §3b's pull counts come from builds before stage 8's gossip fix, to replace once Q44 counts them (A46 follow-ups
+1–3).
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -634,7 +645,9 @@ snitches, `delegated_snitch` included, and also names `dc_suffix`; and a warning
 *Update (2026-10-07, A45 review, follow-ups 1 and 3):* the exact rules: `EC2_NAMING` whenever the snitch DSE runs
 with (`dseSnitch()`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, and `INTERNODE_TLS` whenever DSE's
 `internode_encryption` is not `none`, its fix chosen by DSE version and `enable_legacy_ssl_storage_port`
-(`collect/REVIEW-ROUND3.md`, A45 §1 and §3).
+(`collect/REVIEW-ROUND3.md`, A45 §1 and §3). *Update (2026-10-07, A46 review):* the "6.8" fix covers 6.8 and
+6.9.0–6.9.6 by `dse_version` (6.8.65 read; the other 6.8 releases by Q47); the listener change of A45 follow-up 7 had
+not landed on `dse-to-cc5-s12b-preflight` at the review; the rule is restated from the change that lands (A46 §1).
 Also pending (2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only
 `nodesync.enabled` in DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at
 `c0a51a67db`), never the per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads
@@ -708,6 +721,11 @@ Content:
   reaches every data center and read repair also writes to replicas it did not read from (in-JVM, follow-up 8); A14's
   private-address claim was wrong; the schema-pull rate stays unexplained (Q46.3, then the lab); the 6.8.65 source
   found and read (UNVERIFIED here). Q46 proposed: four short questions.
+  *Status (2026-10-07):* A46 and A45-v2 reviewed (`collect/REVIEW-ROUND3.md`, A46): A45's code fragments rewritten in
+  words; 6.8.65 has the persistent hint window (true, three hours) and no `enable_legacy_ssl_storage_port`, checked on
+  the 6.8.65 binary; the TLS setting first appears in 6.9.7, so 6.9.0–6.9.6 follow 6.8's rule; DSE logs each schema
+  pull request with its reason at DEBUG, on by default, and the pull rate is probably explained by stage 8's gossip fix.
+  Q47 proposed: one paste (the releases with the persistent hint window).
 * **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
   wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
   (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already
@@ -780,7 +798,9 @@ Content:
 * **Scale**: what grows with the number of nodes in the mixed phase, measured or bounded: DSE 6.9's schema pulls (one
   per gossip event per peer with another schema version: DSE nodes × upgraded nodes, runbook §3 "Expected load"; A35;
   A41 disagrees on de-duplication, Q43.08; *update (2026-10-07, A45):* that cause is unsupported, the three events
-  that queue a pull are confirmed and the rate is unexplained: Q46.3, then counted per reason in the lab; the hints
+  that queue a pull are confirmed and the rate is unexplained: Q46.3, then counted per reason in the lab; *update
+  (2026-10-07, A46):* probably our own full-state gossip answers, fixed in stage 8 `8b35773dbc`, counted per reason in
+  Q44 and in the two-DC lab (A46 §3); the hints
   DSE holds per upgraded node are bounded by about three hours of its hints for it, the persistent window); gossip and
   handshakes with hundreds of peers; the time per node versus the `gc_grace_seconds` deadline (runbook §1 item 6: N
   nodes × minutes per node, plus the repairs); the hints DSE holds for upgraded nodes (it sends hints only to peers
