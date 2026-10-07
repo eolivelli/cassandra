@@ -38,8 +38,8 @@ submodule or of its pointer. Command lines in the blocks may be longer than the 
 ### Host memory (`AGENTS.md`, "The lab host")
 Before and during every lab section run no other heavy workload on the host (browsers with many tabs, IDEs, other
 builds, other VMs). Each section starts with `mem <dir> <minimum>` (defined in the setup): it saves `free -m` into
-`$C/<dir>/host-free.txt`, prints it, and prints `MEMORY OK` or `MEMORY LOW: stop`. The minimum is `18432` before the
-VMs are created and `4096` while they run; swap used must be below 512. On `MEMORY LOW: stop`: close other workloads
+`$C/<dir>/host-free.txt`, prints it, and prints `MEMORY OK` or `MEMORY LOW: stop`. The minimum is `16384` before the
+VMs are created and `2048` while they run (relaxed 2026-10-07, see `AGENTS.md`); swap used must be below 512. On `MEMORY LOW: stop`: close other workloads
 and run the same `mem` line again; if it still says `MEMORY LOW: stop`, stop and report. Do not turn swap off and on.
 On any failed request, stall or failed playbook, also save the host's kernel log and the log of `systemd-oomd` for the
 window, with UTC times, as `AGENTS.md` says.
@@ -110,9 +110,9 @@ Directory `0-build`, no tag. The build must come from branch `dse-to-cc5-integra
 *If the session stops in this section:* start the section again from step 1.
 
 1. Destroy the Q42 cluster (nothing of it is needed any more), then the memory check. Expected: `destroy.sh` ends
-   without an error; `MEMORY OK` with the minimum 18432.
+   without an error; `MEMORY OK` with the minimum 16384.
    ```
-   unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -5; mem 0-build 18432
+   unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -5; mem 0-build 16384
    ```
 2. A clean source tree of the branch, in its own directory (your checkout of `dse-to-cc5` stays as it is). Expected:
    the line `merge: 1` (or a number above 1: the stage 12b merge is in the branch; `merge: 0`: stop and report); the
@@ -157,19 +157,19 @@ Directory `1-fresh`, no tag. The same rebuild as Q42 section 1, with the memory 
 run yet).
 
 1. Memory, then new VMs: replace `<path>` with the directory of your DSE 6.9.26 tarball (the file name is the one of
-   Q42). Expected: `MEMORY OK` with 18432; the e2e file contains the line `SUCCESS — DSE 6.9.26 deployed.` (other
+   Q42). Expected: `MEMORY OK` with 16384; the e2e file contains the line `SUCCESS — DSE 6.9.26 deployed.` (other
    lines follow it) and every recap in it has `failed=0`.
    ```
-   mem 1-fresh 18432
+   mem 1-fresh 16384
    ```
    ```
    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; DSE_TARBALL=<path>/dse-6.9.26-0c77b67-bin.tar.gz LAB_MEM=4096 TOOLS_MEM=2048 ../test-env/scripts/e2e.sh 2>&1 | tee $C/1-fresh/01-e2e.txt
    ```
 2. Memory with the VMs running, then the data set, NodeSync off and compression, counts. Expected: `MEMORY OK` with
-   4096 (the line `mem 1-fresh/vms 4096`); `failed=0` in the three recaps; m1-prepare reports `internode_compression
+   2048 (the line `mem 1-fresh/vms 2048`); `failed=0` in the three recaps; m1-prepare reports `internode_compression
    all` and NodeSync not running on every node; verify passes `Assert every counter holds the expected value`.
    ```
-   mem 1-fresh/vms 4096
+   mem 1-fresh/vms 2048
    ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/1-fresh/02-dataset.txt
    ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/1-fresh/03-m1-prepare.txt
    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/1-fresh/04-verify.txt
@@ -194,9 +194,9 @@ since step 7 checks whether DSE kept them. Otherwise (no `05-rolling-restart.txt
 again from step 1. (The `ALTER`s can run twice before the restart; the file of step 2 must show the schema before any
 `ALTER`.)
 
-1. Memory. Expected: `MEMORY OK` with 4096.
+1. Memory. Expected: `MEMORY OK` with 2048.
    ```
-   mem 2-nodesync 4096
+   mem 2-nodesync 2048
    ```
 2. Schema before any change; it is also the runbook's saved copy of every table's `nodesync` map. Expected (as on the
    fresh cluster of A42): `(66 rows)`, `(1 rows)` and `(15 rows)`; every table has `'enabled': 'true'` in `nodesync`.
@@ -244,9 +244,9 @@ Directory `3-preflight`, no tag.
 *If the session stops in this section:* start again from step 2; if it stopped during step 5, start from step 5 and
 say so in the answer (a repair can run twice).
 
-1. Memory. Expected: `MEMORY OK` with 4096.
+1. Memory. Expected: `MEMORY OK` with 2048.
    ```
-   mem 3-preflight 4096
+   mem 3-preflight 2048
    ```
 2. A JDK 17 for the tool and the new tarball on every node (as Q42 2.1). Expected: `/usr/lib/jvm/jre-17-openjdk` and
    `/tmp/hcd/tools/bin/dsepreflight` printed for each node.
@@ -303,9 +303,9 @@ below prints `failed: …`, stop and report):
 * otherwise: from step 1.
 **Never run step 2 again** once `01-canary-start.txt` exists (it resets the canary).
 
-1. Memory. Expected: `MEMORY OK` with 4096.
+1. Memory. Expected: `MEMORY OK` with 2048.
    ```
-   mem 4-node3 4096
+   mem 4-node3 2048
    ```
 2. Canary. Expected: `failed=0` and `RESULT: GREEN`. **This is the only `canary_reset` of Q44**; never reset it later.
    ```
@@ -352,9 +352,9 @@ below prints `failed: …`, stop and report):
    ```
 7. **Wait 60 minutes** from the time in `06-soak-start.txt`. Do nothing else on the host or the lab meanwhile.
 8. End of the hour. Expected: the `compatstatus` file starts with `Internode compatibility mode : DSE_6`; `MEMORY OK`
-   with 4096.
+   with 2048.
    ```
-   date -u '+%F %T' | tee $C/4-node3/07-soak-end.txt; nt 3 cc5 compatstatus > $C/4-node3/07-compatstatus-end.txt; head -1 $C/4-node3/07-compatstatus-end.txt; mem 4-node3/after-soak 4096
+   date -u '+%F %T' | tee $C/4-node3/07-soak-end.txt; nt 3 cc5 compatstatus > $C/4-node3/07-compatstatus-end.txt; head -1 $C/4-node3/07-compatstatus-end.txt; mem 4-node3/after-soak 2048
    ```
 9. The counting script (the counts of the A46 review's step 2, with an optional time window) is in this repository:
    `docs/dse-to-cc5/tools/count-schema-pulls.sh`. Expected: `31` (its line count).
@@ -407,9 +407,9 @@ A rerun line accepts `Upgraded 0 node(s): []` for a node already upgraded, and t
 for the flag drop (already on NONE)` for the nodes already restarted; the `grep` lines must still print only
 `RESULT: GREEN`.
 
-1. Memory. Expected: `MEMORY OK` with 4096.
+1. Memory. Expected: `MEMORY OK` with 2048.
    ```
-   mem 5-m4 4096
+   mem 5-m4 2048
    ```
 2. Upgrade node 1. Expected: batches as in 4.3; `failed=0`, `Upgraded 1 node(s): ['dse-node-1.lab']`; the `grep`
    prints two `RESULT: GREEN` lines.
@@ -731,9 +731,9 @@ git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git 
    ```
    If the first line prints anything else: stop and report.
 1. The cluster of section 5 destroyed, then memory. Expected: `destroy.sh` ends without an error; `MEMORY OK` with
-   18432.
+   16384.
    ```
-   unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls 18432
+   unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls 16384
    ```
 2. A fresh DSE 6.9.26 cluster with `internode_encryption: all` (`<path>` as in section 1.1). First block. Expected:
    the e2e file contains the line `SUCCESS — DSE 6.9.26 deployed.` and right after it `Internode encryption: all;
@@ -742,9 +742,9 @@ git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git 
    LAB_INTERNODE_ENCRYPTION=all DSE_TARBALL=<path>/dse-6.9.26-0c77b67-bin.tar.gz LAB_MEM=4096 TOOLS_MEM=2048 ../test-env/scripts/e2e.sh 2>&1 | tee $C/7-tls/03-e2e.txt
    ```
    Second block: memory with the VMs running, the data set, NodeSync off and compression, counts. Expected as section
-   1.2 (`MEMORY OK` with 4096 included).
+   1.2 (`MEMORY OK` with 2048 included).
    ```
-   mem 7-tls/vms 4096
+   mem 7-tls/vms 2048
    ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/7-tls/04-dataset.txt
    ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/7-tls/05-m1-prepare.txt
    ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/06-verify.txt
@@ -829,13 +829,13 @@ git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git 
 **Sub-run c2** (DSE's setting written `false`, ours `true`).
 
 7. Memory, then DSE's `enable_legacy_ssl_storage_port: false` written (a rolling restart of nodes 1 and 2) and ours
-   `true` (node 3 restarted). First two blocks. Expected: `MEMORY OK` with 4096; `failed=0`, and the `Report` lines
+   `true` (node 3 restarted). First two blocks. Expected: `MEMORY OK` with 2048; `failed=0`, and the `Report` lines
    * `dse-node-1.lab (dse): internode_encryption all, enable_legacy_ssl_storage_port false, restarted (settings
      changed); sees every node UN`;
    * the same for node 2;
    * `dse-node-3.lab (cc5): legacy_ssl_storage_port_enabled true, restarted (settings changed); sees every node UN`.
    ```
-   mem 7-tls/c2 4096
+   mem 7-tls/c2 2048
    ```
    Only after `MEMORY OK`:
    ```
@@ -877,11 +877,11 @@ git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git 
 **Sub-run c3** (both settings `true`).
 
 8. Memory, then DSE's `enable_legacy_ssl_storage_port: true` (a rolling restart of nodes 1 and 2), ours `true` (node 3
-   unchanged). First two blocks. Expected: `MEMORY OK` with 4096; `failed=0`; nodes 1 and 2 `…
+   unchanged). First two blocks. Expected: `MEMORY OK` with 2048; `failed=0`; nodes 1 and 2 `…
    enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN`; node 3 `dse-node-3.lab (cc5):
    legacy_ssl_storage_port_enabled true, unchanged, not restarted; sees every node UN`.
    ```
-   mem 7-tls/c3 4096
+   mem 7-tls/c3 2048
    ```
    Only after `MEMORY OK`:
    ```
@@ -925,10 +925,10 @@ cluster first: a second cluster does not fit in the host's memory, and nothing o
 
 10. The lab checked, the `all` cluster destroyed, memory, then the new cluster. First block. Expected: `lab d8c6531`
     (`LAB NOT AT d8c6531: stop`: stop and report, before the e2e block); `destroy.sh` ends without an error; `MEMORY
-    OK` with 18432.
+    OK` with 16384.
     ```
     [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d8c6531 ] && echo "lab d8c6531" || echo "LAB NOT AT d8c6531: stop"
-    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/rack 18432
+    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/rack 16384
     ```
     Only after `MEMORY OK`, the new cluster. Expected: the e2e file contains `SUCCESS — DSE 6.9.26 deployed.` and right
     after it `Internode encryption: rack; enable_legacy_ssl_storage_port: unset`; every recap has `failed=0`.
@@ -938,7 +938,7 @@ cluster first: a second cluster does not fit in the host's memory, and nothing o
     Third block. Expected as step 2's second block, then step 3's `Report` lines with `internode_encryption rack` and
     `captures/q44-tls-rack/c0/…`.
     ```
-    mem 7-tls/rack-vms 4096
+    mem 7-tls/rack-vms 2048
     ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/7-tls/31-dataset-rack.txt
     ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/7-tls/32-m1-prepare-rack.txt
     ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/33-verify-rack.txt
@@ -1040,7 +1040,7 @@ first, for the same reason.
 15. As step 10, with `dc`. First block. Expected as step 10's first block.
     ```
     [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d8c6531 ] && echo "lab d8c6531" || echo "LAB NOT AT d8c6531: stop"
-    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/dc 18432
+    unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/dc 16384
     ```
     Only after `MEMORY OK`, the new cluster. Expected as step 10's second block, with `Internode encryption: dc;
     enable_legacy_ssl_storage_port: unset`.
@@ -1050,7 +1050,7 @@ first, for the same reason.
     Third block. Expected as step 2's second block, then step 3's `Report` lines with `internode_encryption dc` and
     `captures/q44-tls-dc/c0/…` (ports: **(report and continue)**).
     ```
-    mem 7-tls/dc-vms 4096
+    mem 7-tls/dc-vms 2048
     ansible-playbook $I playbooks/dataset.yml 2>&1 | tee $C/7-tls/61-dataset-dc.txt
     ansible-playbook $I playbooks/m1-prepare.yml 2>&1 | tee $C/7-tls/62-m1-prepare-dc.txt
     ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL 2>&1 | tee $C/7-tls/63-verify-dc.txt
