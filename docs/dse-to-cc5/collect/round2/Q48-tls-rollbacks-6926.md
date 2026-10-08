@@ -53,8 +53,8 @@ cd docs/dse-to-cc5/lab/ansible
 export DSE_VERSION=6.9.26 LAB_INTERNODE_COMPRESSION=all ANSIBLE_TIMEOUT=60
 unset LAB_INTERNODE_ENCRYPTION LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED LAB_PREFIX
 I="-i inventories/vagrant/hosts.yml"; R=$(cd ../../../.. && pwd); C=$R/docs/dse-to-cc5/collect/answers/captures/q48-6926; K=$R/docs/dse-to-cc5/lab/test-env/keys/id_ed25519
-on() { local node=$1; shift; ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i $K vagrant@192.168.57.1$node "$@"; }
-nt() { local node=$1 prod=$2; shift 2; timeout 120 ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i $K vagrant@192.168.57.1$node "sudo /opt/$prod/bin/nodetool $*"; }
+on() { local node=$1; shift; ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i $K vagrant@192.168.57.1$node "$@"; }
+nt() { local node=$1 prod=$2; shift 2; timeout 120 ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i $K vagrant@192.168.57.1$node "sudo /opt/$prod/bin/nodetool $*"; }
 pb() { for f in $C/$1*.txt; do [ -e "$f" ] || continue; if ! grep -q 'PLAY RECAP' "$f"; then echo "interrupted: $f"; elif grep -Eq '(failed|unreachable)=[1-9]' "$f"; then echo "failed: $f"; else echo "finished: $f"; fi; done; }
 mem() { mkdir -p $C/$1; free -m > $C/$1/host-free.txt; cat $C/$1/host-free.txt; awk -v min=$2 '/^Mem:/ {a=$7} END {print ((a >= min) ? "MEMORY OK" : "MEMORY LOW: stop")}' $C/$1/host-free.txt; }
 ev() { for n in 1 2 3; do p=$(on $n 'systemctl is-active --quiet cc5 && echo cc5 || echo dse'); on $n 'sudo tail -300 /var/log/cassandra/system.log' > $C/$1/fail-n$n-log.txt; on $n 'sudo ss -tn state established "( sport = :7000 or sport = :7001 or dport = :7000 or dport = :7001 )"' > $C/$1/fail-n$n-conn.txt; nt $n $p gossipinfo > $C/$1/fail-n$n-gossipinfo.txt 2>&1; done; ls $C/$1/fail-*; }
@@ -90,8 +90,8 @@ on every DSE node with a rolling restart, as runbook §1 does it (step 2b of its
 upgrade; HCD 2.0's `legacy_ssl_storage_port_enabled: false` (the runbook's combination, never run so far); node 3
 upgraded, then rolled back. About 90 minutes.
 *If the session stops in this section,* go on from the first case below that holds, in this order. If a `pb` line
-below prints `failed: …`, run the log-save line of the step that wrote that file (`ev 1-b` for the rollback), then stop
-and report.
+below prints `failed: …`, run the log-save line of the step that wrote that file if it has one (`ev 1-b` for the
+rollback), then stop and report.
 * `pb 1-b/14-canary-stop` prints `finished: …`: write the answer and run the commit lines.
 * `pb 1-b/14-canary-stop` prints `interrupted: …`: run step 8's canary-stop line again, then write the answer and run
   the commit lines.
@@ -275,8 +275,8 @@ rollback; (W1) from the rollback to T2; (W2) T2, the restart of node 2; (W3) aft
 The number of failures per coordinator in each window is part of the result.
 
 *If the session stops in this section,* go on from the first case below that holds, in this order. If a `pb` line
-below prints `failed: …`, run the log-save line of the step that wrote that file (`ev 2-nob` for the rollback), then
-stop and report.
+below prints `failed: …`, run the log-save line of the step that wrote that file if it has one (`ev 2-nob` for the
+rollback), then stop and report.
 * `pb 2-nob/24-canary-stop` prints `finished: …`: write the answer and run the commit lines.
 * `pb 2-nob/24-canary-stop` prints `interrupted: …`: run step 11's canary-stop line again, then write the answer and
   run the commit lines.
@@ -286,9 +286,9 @@ stop and report.
 * `$C/2-nob/16-t2-restart.txt` exists: never run step 9's first block again. If the file has the line `restart command
   exit=0`, run step 9's **rerun poll**, then go on from step 10; otherwise stop and report.
 * `$C/2-nob/14-compatstatus-n1.txt` exists: go on from step 8's second line, then step 9.
-* `pb 2-nob/11-rollback` prints `finished: …`: if `$C/2-nob/12-t1.txt` does not exist, run step 6's second line (the
-  `if` line) first; then run step 7's **rerun poll** and go on from step 8 (if `11b-rollback-end.txt` does not exist,
-  write in the answer that the rollback's end time was not recorded).
+* `pb 2-nob/11-rollback` prints `finished: …`: if `$C/2-nob/12b-n3-listen.txt` does not exist, run step 6's second line
+  (the `if` line) first; then run step 7's **rerun poll** and go on from step 8 (if `11b-rollback-end.txt` does not
+  exist, write in the answer that the rollback's end time was not recorded).
 * `$C/2-nob/10-rollback-start.txt` exists: stop and report. Never run the rollback again.
 * `pb 2-nob/08-upgrade-n1` prints a `finished: …` line: go on from step 4's `grep` line, then step 5.
 * `pb 2-nob/08-upgrade-n1` prints only `interrupted: …` lines: run step 4's **rerun line**, then go on as step 4 says.

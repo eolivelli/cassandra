@@ -544,13 +544,14 @@ Then section 3 for the first node.
      `system_auth`, 8 in `system_distributed`, 2 in `system_traces`, 2 in `system_backups`, 1 in `dse_system`, 2 in
      `dse_leases`, 2 in `dse_insights`, 1 in `dse_perf`, 3 in `dse_security`, 1 in `solr_admin`);
    - run it, then check that no flag is left on. `cqlsh -f` goes on after a failed statement and prints its error as a
-     line `nodesync-off.cql:<n>:<error>`: the first `grep -c` counts those lines and must print `0`. `Warnings :`
-     blocks are not errors: DSE prints one for each base table of a materialized view (`Base table <keyspace>.<table>
-     has materialized views but NodeSync is not enabled …`; the full repair below covers the view). In the check, the
-     next number must be `0` and the last at least the line count of `nodesync-off.cql`. Keep the files of this item
-     with the preflight reports: they record what was altered and checked:
+     line `nodesync-off.cql:<n>:<error>`: the first `grep -c` counts those lines and must print `0`, and
+     `nodesync-off-output.txt` must hold nothing but `Warnings :` blocks (a `Connection error` means nothing ran).
+     `Warnings :` blocks are not errors: DSE prints one for each base table of a materialized view (`Base table
+     <keyspace>.<table> has materialized views but NodeSync is not enabled …`; the full repair below covers the view).
+     In the check, the next number must be `0` and the last at least the line count of `nodesync-off.cql`. Keep the
+     files of this item with the preflight reports: they record what was altered and checked:
      ```
-     cqlsh <node> -f nodesync-off.cql > nodesync-off-output.txt 2>&1; grep -c '^nodesync-off.cql:[0-9]*:' nodesync-off-output.txt
+     cqlsh <node> -f nodesync-off.cql > nodesync-off-output.txt 2>&1; grep -c '^nodesync-off\.cql:[0-9]*:' nodesync-off-output.txt
      cqlsh <node> -e "SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" > nodesync-after.txt
      nsoff keyspaces.txt nodesync-after.txt | wc -l; grep -c "'enabled': 'false'" nodesync-after.txt
      ```
