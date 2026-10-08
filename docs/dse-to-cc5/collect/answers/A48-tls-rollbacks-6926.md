@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-08 |
-| Completeness | section 1 and 2 answered |
+| Completeness | section 1, 2 and 3 answered |
 
 ---
 
@@ -242,3 +242,25 @@ Steps run: 2026-10-08 (UTC).
 | | | dse-node-3.lab | DSE 4.0.0.6926 | 2132 | 2133 | 0 | 0 | 0 | |
 | | **W3 Total** | | | **7015** | **7015** | **0** | **0** | **0** | |
 | **Total** | **Whole Run (all windows)** | | | **19762** | **19762** | **0** | **0** | **4** | (0 read failures, 0 write failures, 0 wrong reads) |
+
+---
+
+## Section 3 — Source questions (DSE 6.9.26 codebase)
+
+### 3.1 — The version DSE keeps for a rolled-back node
+
+| Question | Answer | file:line |
+|---|---|---|
+| A DSE node has stored version 11 or 12 for a peer and reconnects to it; the peer, a DSE 6.9.26 node, answers on `ssl_storage_port`: which messaging version does the new connection use? | 11 or 12 (the stored version, `OSS_3014` or `OSS_40`). When reconnecting outbound, the node sends `FirstHandshakeMessage` using `targetProtocolVersion` derived from the stored version (`oss(11)` or `oss(12)`); the responding DSE 6.9.26 peer calls `compatibleVersion` on local version `dse(6)`, finds it compatible and settles on that lower version (`oss(11)` or `oss(12)`), replying with `SecondHandshakeMessage`. | `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:449,467`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:234,245,255`, `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:142` |
+| Which version does DSE store for that peer afterwards, and which event writes it (handshake, gossiped `NET_VERSION`)? | Upon handshake completion, DSE stores the negotiated version (11 or 12) in the `versions` map (via `InboundHandshakeHandler` or `OutboundMessagingConnection`); then when gossip receives the peer's `ApplicationState.NET_VERSION` (value 1536), `StorageService.updateNetVersion` converts 1536 to `ProtocolVersion.dse(6)` / `MessagingVersion.DSE_697` and writes `DSE_697` into the `versions` map. | `bdp/dse-db/src/java/org/apache/cassandra/net/async/OutboundMessagingConnection.java:544`, `bdp/dse-db/src/java/org/apache/cassandra/net/async/InboundHandshakeHandler.java:304`, `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2899,2939,3846` |
+| Does DSE refuse to send a message to a peer whose stored version is below `DSE_697`? If yes: the log text (with `<x>`) and the verbs or features concerned (a list) | No for DSE versions (DSE 6.0 through DSE 6.9 define serializers for all active verbs and share group versions with `DSE_697`). Yes if the stored version is OSS 11 or 12 (below `DSE_60`): `IllegalArgumentException` is thrown for verbs in groups with null versions (`AUTH`, `NODESYNC`, `BACKUP`, and for version 11 `REPAIR`), producing "Group \<x\> does not support messaging version \<x\>." or for repair "Some nodes involved in repair are on an incompatible major version. Repair is not supported in mixed major version clusters." | `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:54,153`, `bdp/dse-db/src/java/org/apache/cassandra/net/VerbGroup.java:229`, `bdp/dse-db/src/java/org/apache/cassandra/repair/messages/RepairVerbs.java:53,151` |
+| Without restarting itself, can DSE move a running peer's stored version from 11 or 12 up to `DSE_697`? (yes: by what / no) | yes: by gossiped `ApplicationState.NET_VERSION` (when the peer gossips `NET_VERSION` with value 1536, `StorageService.updateNetVersion` parses 1536 as `ProtocolVersion.dse(6)`, maps it to `MessagingVersion.DSE_697`, and calls `MessagingService.instance().setVersion(endpoint, DSE_697)` without restarting) | `bdp/dse-db/src/java/org/apache/cassandra/service/StorageService.java:2899,2939,3846`, `bdp/dse-db/src/java/org/apache/cassandra/net/ProtocolVersion.java:107`, `bdp/dse-db/src/java/org/apache/cassandra/net/MessagingVersion.java:138` |
+
+### 3.2 — The NodeSync WARN of A44
+
+| Question | Answer | file:line |
+|---|---|---|
+| The exact text of the WARN | Node \<x\> had a problem cancelling the incremental validation of range \<x\> of \<x\> (details follow). This may lead to inefficiency of the NodeSync process. Please report to DataStax support if this happen with any amount of regularity. | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/Validator.java:678` |
+| What makes DSE cancel an incremental validation on a peer (the event, in words) | Cancellation of an active validation on the coordinator (triggered by forceful NodeSync shutdown, validation invalidation from topology changes or depth decrease, keyspace/table drops, concurrent schema column changes, failure marking validation finished, or cancellation of a validation future) invokes `doCancel()`, which sends a `NODESYNC.CANCEL_SEGMENT` `CancelRequest` to segment replicas; if a replica returns a failure response, the failure callback logs the WARN. | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/Validator.java:525,544,548,555,662,678,698,742`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/ValidationExecutor.java:227,384` |
+| Does that code run while the NodeSync service is not running? (yes/no) | no | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/NodeSyncService.java:238`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/ValidationExecutor.java:381`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/ValidationScheduler.java:665` |
+| Does it run for a table whose `nodesync` flag is `'enabled': 'false'`? (yes/no) | no | `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/NodeSyncHelpers.java:221`, `bdp/dse-db/src/java/com/datastax/bdp/db/nodesync/ValidationScheduler.java:665,695,739` |
