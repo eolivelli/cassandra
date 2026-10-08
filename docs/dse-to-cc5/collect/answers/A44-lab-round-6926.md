@@ -403,3 +403,52 @@ c3 evidence:
 - Connection errors on node 3 (counted from its c2 restart): **6** **(reported and continued)**.
 
 **Step 7.9** — verify `failed=0`, passes `Assert every counter holds the expected value`; m1-logs `failed=0`; canary-stop `failed=0`, `write_failures=0, read_failures=0, wrong_reads=0` — as expected.
+
+### Sub-run rack (`internode_encryption: rack`, then a rollback)
+
+**Step 7.10** — Lab: `8009c3b` ✓. `destroy.sh` ended without error. Memory: available 22540 MB (≥ 16384), swap not checked. e2e: `SUCCESS — DSE 6.9.26 deployed.` followed by `Internode encryption: rack; enable_legacy_ssl_storage_port: unset`; all recaps `failed=0` — as expected.
+Memory with VMs: available 8588 MB (≥ 2048), swap not checked. dataset, m1-prepare, verify: all `failed=0`; m1-prepare reported `internode_compression all` and `NodeSync: The NodeSync service is not running`; verify passed — as expected.
+TLS check (c0): `failed=0`; all three DSE nodes `internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000]` — `false` in place of `unset` **(reported and continued)**.
+
+**Step 7.11** — Canary: `failed=0`, `RESULT: GREEN`. Upgrade node 3: `failed=0`, `Upgraded 1 node(s): ['dse-node-3.lab']`; both canary gates `RESULT: GREEN`. Carried line: `dse-node-3.lab: storage_port 7000, ssl_storage_port 7001, internode_encryption rack, server_encryption_options keys carried: keystore, keystore_password, require_client_auth, require_endpoint_verification, store_type, truststore, truststore_password (passwords not shown), DSE's enable_legacy_ssl_storage_port false not carried, legacy_ssl_storage_port_enabled false` — as expected.
+
+**Step 7.12** — rack evidence:
+- Check: `failed=0`. Node 3: `dse-node-3.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000` — as expected. DSE nodes: `enable_legacy_ssl_storage_port false` **(reported and continued)**.
+- INFO line: `DSE 6 compatibility mode: also listening for TLS-only internode connections on /192.168.57.13:7001 (ssl_storage_port) although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port whenever internode_encryption (rack) encrypts the connection` — as expected.
+- `require_client_auth` WARN count: **4** **(reported and continued)**.
+- `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
+- verify: `failed=0` ✓.
+- Connection errors on node 3 since its start: **0** **(reported and continued)**.
+
+**Step 7.13** — Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` — allowed RED reason. m1-logs: `failed=0` — as expected.
+
+**Step 7.14** — Rollback: start time `2026-10-08 08:09:58 UTC`; `rollback-node.yml` ended `failed=0`.
+
+UN poll (`49b-un-poll.txt`): ran all 120 iterations (08:11:51–08:46:30 UTC, ~35 minutes). Last line: `08:46:30 node1-sees=DN node2-sees=DN node3-sees=UN` — not `UNUNUN`. Logs saved. See guidance paragraph below.
+
+#### Step 14 guidance (G1-G4)
+
+**G1** (evidence, read-only, ~09:39 UTC): nodes 1 and 2 had no active connections to node 3. Node 3 was listening only on port 7000 (not 7001). Gossip on both nodes 1 and 2 showed node 3's STATUS as `hibernate,true`. Logs for nodes 1 and 2 showed continuous `Creating SSL handler for 192.168.57.13:7001` lines (last 40 lines, all from ~09:39 UTC). The DSE nodes were retrying 7001 (the former HCD 2.0 ssl_storage_port) but the restored DSE does not listen there. Evidence committed as `A44: rack rollback evidence (guidance)`.
+
+**G2** (restart DSE on node 1, 09:40:04 UTC): `restart exit=0`. Last 5 lines of `49g-poll-after-n1-restart.txt`:
+```
+09:40:47 node1-sees= node2-sees=DN
+09:41:04 node1-sees=DN node2-sees=DN
+09:41:21 node1-sees=UN node2-sees=DN
+```
+Node 1 first saw node 3 `UN` at 09:41:21 — about 1 min 17 s after the restart. node2-sees remained DN.
+
+**G3** (restart DSE on node 2, 09:41:29 UTC): `restart exit=0`. Last 5 lines of `49i-poll-after-n2-restart.txt`:
+```
+09:42:15 node1-sees=UN node2-sees= node3-sees=UN
+09:42:33 node1-sees=UN node2-sees=UN node3-sees=UN
+```
+Last line `node1-sees=UN node2-sees=UN node3-sees=UN` at 09:42:33 — about 1 min 4 s after the restart. All three UN — as expected.
+
+**G4** (step 14 third block):
+- TLS check (rollback): `failed=0`. All three nodes `dse-node-N.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN` — as expected.
+- WARN/ERROR lines on nodes 1 and 2 naming node 3 after rollback start (08:09:58 UTC): node 1 had **2** WARN lines (NodeSync cancellation warnings, timestamped 08:02 UTC — before the rollback); node 2 had **0** lines **(reported and continued)**.
+- verify: `failed=0` ✓.
+- Canary report: `totals: write_failures=32948, read_failures=32948, wrong_reads=0`; `RESULT: RED: write_failures=32948; read_failures=32948; coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-2.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 2 time(s)`. The 32948 write and read failures accumulated during the ~35-minute window when nodes 1 and 2 could not reach the rolled-back node 3 and through the G2/G3 restarts. Accepted as the documented result of this finding (owner decision).
+- m1-logs: `failed=0` ✓.
+- canary-stop: `failed=0`; same failure totals.
