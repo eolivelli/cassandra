@@ -16,7 +16,7 @@ and A47 reviews in `collect/REVIEW-ROUND3.md`):
   refused, and zero failed requests (section 5); the runbook's F3 with `system_distributed`;
 * how long the upgraded nodes take to see a restarted DSE node `UN` (section 5);
 * four NodeSync and repair source questions (section 6);
-* internode TLS between DSE 6.9.26 and the stage 12b build, with lab `d8c6531`: the runbook's configuration
+* internode TLS between DSE 6.9.26 and the stage 12b build, with lab `8009c3b`: the runbook's configuration
   (`internode_encryption: all`, nothing changed on DSE), then DSE's and our legacy port settings changed, then `rack`
   with a rollback, then `dc` in one data center (section 7).
 
@@ -98,9 +98,9 @@ not destroy or restart anything because of the stop.
 **Section 7** commits after each of its sub-runs (`A44: section 7 (c1)` and so on). If the newest line is one of these
 other than `A44: section 7 (dc)`, or is `A44: final` while no `A44: section 7 (dc)` line exists (End was run before
 section 7 was added), the interrupted section is 7: go on from its line "If the session stops in this section". From
-section 7's step 0 on, the lab must be at `d8c6531`, not `0644cca`: never run the setup's first block or `git submodule
+section 7's step 0 on, the lab must be at `8009c3b`, not `0644cca`: never run the setup's first block or `git submodule
 update` again. The `pull` above can put the lab back to `0644cca` (it does when git's `submodule.recurse` is set);
-section 7's restart rules start by checking out `d8c6531` again.
+section 7's restart rules start by checking out `8009c3b` again.
 
 ---
 
@@ -574,9 +574,9 @@ final` (section 7 did not exist yet then), run section 7 all the same, then "End
 committed and pushed at its end: c1 (steps 0 to 6), c2 (step 7), c3 (steps 8 and 9), rack (steps 10 to 14), dc (steps 15
 to 18).
 
-**The lab commit.** Section 7 needs lab commit `d8c6531` (internode TLS per run, `internode-tls-apply.yml`,
+**The lab commit.** Section 7 needs lab commit `8009c3b` (internode TLS per run, `internode-tls-apply.yml`,
 `internode-tls-check.yml`), which the repository's submodule pointer does not name yet: the pointer stays at `0644cca`
-until Q44 is done, then the owner moves it. Step 0 checks `d8c6531` out by hand. **From step 0 on, never run the
+until Q44 is done, then the owner moves it. Step 0 checks `8009c3b` out by hand. **From step 0 on, never run the
 setup's first block or `git submodule update`**: they put the lab back to `0644cca`. `git status` then shows
 `docs/dse-to-cc5/lab` as modified: never add or commit it (the commit lines of this section name only
 `collect/answers/...`, as in the other sections). A `git pull` of the repository can also put the lab back to
@@ -655,7 +655,7 @@ section 7 is their first test:
   continue)**. The rollback failing, or a node not `UN`: stop and report.
 
 **Stop or continue.** Stop and report on: a recap with `failed` or `unreachable` above 0 (a failed check included); the
-lab not at `d8c6531`; a canary failure or wrong read; a RESULT line that is RED for a reason other than `coordinator
+lab not at `8009c3b`; a canary failure or wrong read; a RESULT line that is RED for a reason other than `coordinator
 dse-node-N.lab was unavailable N time(s)`; a `compatstatus` `grep` that does not print its two lines. **(report and
 continue)**, with the facts in the answer: the listening ports of the DSE nodes; in node 3's `Report` line, connections
 listed beyond the expected ones (the check asserts the expected ones; it does not forbid others); the refused or failed
@@ -666,7 +666,7 @@ errors counts log lines, not connection attempts, from node 3's last start in `s
 since that start it counts the whole current file: say so.
 
 *If the session stops in this section,* first run step 0's two lines in the new terminal (after the restart block); the
-first must print `d8c6531`. Then go on from the first case below that holds, in this order (`pb` as in the setup; "the
+first must print `8009c3b`. Then go on from the first case below that holds, in this order (`pb` as in the setup; "the
 `log` line" is the output of the restart block's `git log`, which lists the newest commits). If a `pb` line below prints
 `failed: …`, run the log-save line of the step that wrote that file, if it has one, then stop and report. If a node
 answers neither `nt N cc5 status` nor `nt N dse status`, save the logs with this line, then stop and report:
@@ -715,18 +715,25 @@ mkdir -p $C/7-tls/<lab> && cp -r ../captures/<tag>/. $C/7-tls/<lab>/
 find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \;
 git -C ../.. add collect/answers/A44-lab-round-6926.md collect/answers/captures/q44-6926 && git -C ../.. commit -m "A44: section 7 (<run>)" && git -C ../.. push
 ```
-If the push is rejected, run this once; expected: the push succeeds and the last line prints `d8c6531`. If it fails, or
+If the push is rejected, run this once; expected: the push succeeds and the last line prints `8009c3b`. If it fails, or
 prints anything else, stop and report.
 ```
 git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7
 ```
 
+*Update (2026-10-08):* the lab commit is now `8009c3b` (it was `d8c6531`). DSE 6.9.7+ ships
+`enable_legacy_ssl_storage_port: false` in its own `cassandra.yaml`; `d8c6531` expected the key to be absent when
+`LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT` is unset, and the first e2e run of step 2 failed on that. With `8009c3b` an
+unset variable keeps the shipped value. So wherever section 7 expects `enable_legacy_ssl_storage_port` `unset` on a
+DSE node (the e2e line of steps 2, 10 and 15 excepted, which print the variable), `false` is expected; in step 4's
+`INTERNODE_TLS` text, `(its enable_legacy_ssl_storage_port, false, may stay)` in place of `unset` is expected too.
+
 **Sub-run c1** (`all`, the runbook's configuration).
 
-0. The lab commit with internode TLS. Expected: the first line prints `d8c6531`; the second prints `unset unset unset
+0. The lab commit with internode TLS. Expected: the first line prints `8009c3b`; the second prints `unset unset unset
    unset`.
    ```
-   git -C $R/docs/dse-to-cc5/lab fetch -q origin && git -C $R/docs/dse-to-cc5/lab checkout -q d8c6531aaa597f07054dda73e301b06436992a7f && git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7
+   git -C $R/docs/dse-to-cc5/lab fetch -q origin && git -C $R/docs/dse-to-cc5/lab checkout -q 8009c3bda51246799c02fae787094fad5038f9f8 && git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7
    unset LAB_INTERNODE_ENCRYPTION LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED LAB_PREFIX; echo "${LAB_INTERNODE_ENCRYPTION:-unset} ${LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT:-unset} ${LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED:-unset} ${LAB_PREFIX:-unset}"
    ```
    If the first line prints anything else: stop and report.
@@ -923,11 +930,11 @@ git -C ../.. -c submodule.recurse=false pull --rebase && git -C ../.. push; git 
 **Sub-run rack** (`internode_encryption: rack`, the runbook's configuration, then a rollback). It destroys the `all`
 cluster first: a second cluster does not fit in the host's memory, and nothing of the first is needed any more.
 
-10. The lab checked, the `all` cluster destroyed, memory, then the new cluster. First block. Expected: `lab d8c6531`
-    (`LAB NOT AT d8c6531: stop`: stop and report, before the e2e block); `destroy.sh` ends without an error; `MEMORY
+10. The lab checked, the `all` cluster destroyed, memory, then the new cluster. First block. Expected: `lab 8009c3b`
+    (`LAB NOT AT 8009c3b: stop`: stop and report, before the e2e block); `destroy.sh` ends without an error; `MEMORY
     OK` with 16384.
     ```
-    [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d8c6531 ] && echo "lab d8c6531" || echo "LAB NOT AT d8c6531: stop"
+    [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = 8009c3b ] && echo "lab 8009c3b" || echo "LAB NOT AT 8009c3b: stop"
     unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/rack 16384
     ```
     Only after `MEMORY OK`, the new cluster. Expected: the e2e file contains `SUCCESS — DSE 6.9.26 deployed.` and right
@@ -1039,7 +1046,7 @@ first, for the same reason.
 
 15. As step 10, with `dc`. First block. Expected as step 10's first block.
     ```
-    [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d8c6531 ] && echo "lab d8c6531" || echo "LAB NOT AT d8c6531: stop"
+    [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = 8009c3b ] && echo "lab 8009c3b" || echo "LAB NOT AT 8009c3b: stop"
     unset LAB_NODES CC5_NODES TOOLS_ENABLED; ../test-env/scripts/destroy.sh 2>&1 | tail -2; mem 7-tls/dc 16384
     ```
     Only after `MEMORY OK`, the new cluster. Expected as step 10's second block, with `Internode encryption: dc;
@@ -1124,4 +1131,4 @@ git -C ../.. add collect/answers/A44-lab-round-6926.md && git -C ../.. commit -m
 ```
 If you ran this End before section 7 was added: after section 7, set the Completeness row again (sections 0 to 7),
 repeat the search, and commit with the message `A44: final (section 7)` in place of `A44: final`. Once section 7 has
-run, if this push is rejected, use section 7's fallback line (it keeps the lab at `d8c6531`) in place of the setup's.
+run, if this push is rejected, use section 7's fallback line (it keeps the lab at `8009c3b`) in place of the setup's.
