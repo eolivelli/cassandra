@@ -16,6 +16,9 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,9 +26,20 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Test;
 
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.MutationVerbHandler;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.distributed.UpgradeableCluster;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.ForwardingInfo;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
@@ -38,13 +52,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  * with two replicas in each datacenter: a write coordinated in one datacenter reaches the other through one of its nodes,
  * which the mutation names with the {@code FWD_TO} param; that node forwards it to its neighbour with the {@code FWD_FRM}
  * param, and the neighbour answers the coordinator directly. With writes at ALL coordinated by every node, the forwarder
- * and its neighbour are of either version in turn: both params are then written and read by both versions.
+ * and its neighbour are of either version in turn: both params are then written and read by both versions. The second
+ * test forwards a write with DSE's message ids, in the six-node layout of {@link TwoDataCenters}.
  */
 public class MixedModeForwardingTest extends DseDialectTestBase
 {
     private static final String TABLE = "ks_dc.kv";
     /** Per coordinator: with a random forwarder, the chance that one of the two is never chosen is 2^-(KEYS-1). */
     private static final int KEYS = 30;
+    /** The key, and the ids DSE would give the mutation to the forwarder and to each target, in the test of the ids. */
+    private static final int KEY = 77;
+    private static final long FORWARDER_ID = 1_000_001;
+    private static final long UPGRADED_TARGET_ID = 1_000_002;
+    private static final long HCD_TARGET_ID = 1_000_003;
 
     @Test
     public void forwardingAcrossDatacentersInBothDirections() throws Throwable
@@ -96,6 +116,83 @@ public class MixedModeForwardingTest extends DseDialectTestBase
             assertThat(routes.get(4)).as("HCD 1.2 coordinator 4: FWD_TO to both versions").contains("4->1", "4->2");
         })
         .run();
+    }
+
+    /**
+     * A coordinator at the pre-4.0 dialect (DSE 6) lists a message id of its own for each target of {@code FWD_TO} and
+     * expects each target to answer under it (collection answer A43 Q43.01.12, on the dse-to-cc5 branch); HCD 1.2, of the
+     * 4.0 line, gives them all the forwarder's id, so the mutation DSE would send is built here. In the layout of
+     * {@link TwoDataCenters}, node 4 (this software) is the forwarder for node 2 (HCD 1.2, standing in for the DSE
+     * coordinator) and forwards to node 5 (this software) and node 6 (HCD 1.2): each answers node 2 under its own id,
+     * node 4 under the forwarder's.
+     */
+    @Test
+    public void upgradedForwarderKeepsTheIdOfEachTarget() throws Throwable
+    {
+        Map<String, Long> responseIds = new ConcurrentHashMap<>();
+        TwoDataCenters.testCase(config -> {})
+                      .setup(cluster -> {
+                          cluster.schemaChange("CREATE KEYSPACE ks_dc WITH replication = " + TwoDataCenters.networkTopology(3, 3));
+                          cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, v int)");
+                      })
+                      .runAfterClusterUpgrade(cluster -> {
+                          TwoDataCenters.assertMixed(cluster);
+                          IMessageFilters.Filter recorder = cluster.filters().outbound()
+                                                                   .verbs(Verb.MUTATION_RSP.id)
+                                                                   .to(2)
+                                                                   .messagesMatching((from, to, message) -> {
+                                                                       responseIds.put(from + "->" + to, (long) message.id());
+                                                                       return false;
+                                                                   })
+                                                                   .drop();
+                          byte[] coordinator = address(cluster, 2);
+                          byte[] upgradedTarget = address(cluster, 5);
+                          byte[] hcdTarget = address(cluster, 6);
+                          int coordinatorPort = cluster.get(2).broadcastAddress().getPort();
+                          int upgradedTargetPort = cluster.get(5).broadcastAddress().getPort();
+                          int hcdTargetPort = cluster.get(6).broadcastAddress().getPort();
+                          try
+                          {
+                              ((IInvokableInstance) cluster.get(4)).runOnInstance(() -> {
+                                  TableMetadata table = Schema.instance.getTableMetadata("ks_dc", "kv");
+                                  Mutation.SimpleBuilder builder = Mutation.simpleBuilder(table.keyspace, table.partitioner.decorateKey(Int32Type.instance.decompose(KEY)))
+                                                                           .timestamp(FBUtilities.timestampMicros());
+                                  builder.update(table).row().add("v", KEY);
+                                  Mutation mutation = builder.build();
+                                  try
+                                  {
+                                      ForwardingInfo forwardTo = new ForwardingInfo(Arrays.asList(InetAddressAndPort.getByAddressOverrideDefaults(InetAddress.getByAddress(upgradedTarget), upgradedTargetPort),
+                                                                                                  InetAddressAndPort.getByAddressOverrideDefaults(InetAddress.getByAddress(hcdTarget), hcdTargetPort)),
+                                                                                    new long[]{ UPGRADED_TARGET_ID, HCD_TARGET_ID });
+                                      MutationVerbHandler.instance.doVerb(Message.builder(Verb.MUTATION_REQ, mutation)
+                                                                                 .from(InetAddressAndPort.getByAddressOverrideDefaults(InetAddress.getByAddress(coordinator), coordinatorPort))
+                                                                                 .withId(FORWARDER_ID)
+                                                                                 .withParam(ParamType.FORWARD_TO, forwardTo)
+                                                                                 .build());
+                                  }
+                                  catch (UnknownHostException e)
+                                  {
+                                      throw new AssertionError(e);
+                                  }
+                              });
+                              awaitAsserted(() -> assertThat(responseIds).containsEntry("4->2", FORWARDER_ID)
+                                                                         .containsEntry("5->2", UPGRADED_TARGET_ID)
+                                                                         .containsEntry("6->2", HCD_TARGET_ID));
+                          }
+                          finally
+                          {
+                              recorder.off();
+                          }
+                          for (int node : new int[]{ 4, 5, 6 })
+                              assertRows(cluster.get(node).executeInternal("SELECT v FROM " + TABLE + " WHERE k = ?", KEY), row(KEY));
+                      })
+                      .run();
+    }
+
+    /** The broadcast address of a node, as bytes (IPv4 or IPv6), to hand to code run inside an instance. */
+    private static byte[] address(UpgradeableCluster cluster, int node)
+    {
+        return cluster.get(node).broadcastAddress().getAddress().getAddress();
     }
 
     private static void writeAtAll(UpgradeableCluster cluster, int coordinator)
