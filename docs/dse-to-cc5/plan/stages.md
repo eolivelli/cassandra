@@ -1370,7 +1370,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    that no flag is left on, the `parent_repair_history` check at `ALL` extended to DSE's tables, what to do if an
    `ALTER` is refused or does not stick; `gc_grace_seconds` of DSE's tables unchanged), the order of work, "The
    procedure in brief", §0 (an abandoned upgrade), §4 "Time limit", §5 "NodeSync after the upgrade", appendix B; T0 and
-   T1 of §4 marked confirmed. The lab's `rollback-node.yml` implements neither T0 nor T1 (Q48 runs T1 to T3 by hand).
+   T1 of §4 marked confirmed. The lab's `rollback-node.yml` implements neither T0 nor T1 (a lab follow-up).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

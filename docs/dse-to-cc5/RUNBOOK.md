@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed) |
-| Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab round A44 and decision 3ab. **Not for production** (decision 3q). |
+| Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab round A44 and decisions 3ab and 3ac. **Not for production** (decision 3q). |
 | From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (as of this version DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
 | Build required | An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of 2026-10-07 (the revision of 2026-10-08 adds no build requirement), run on JDK 17 (section 1, "Build requirement") |
@@ -393,8 +393,9 @@ them in this order:
    `transitional_mode`, `transparent_data_encryption_options`, `dsefs_options`, `advanced_replication_options`, and
    `hint_window_persistent_enabled: false` if it had to be removed: "Required DSE release" above; with internode TLS on
    DSE 6.9, `enable_legacy_ssl_storage_port: true`: "Internode TLS on DSE 6.9" above) take effect at DSE's next start
-   (not the NodeSync key: it is added at item 3, step 6 below, with `nodesyncservice disable`): restart every DSE node,
-   one at a time ("Stopping a node"), with every other node up, and check P1 between nodes.
+   (not the NodeSync key: it is added at item 3, step 6 below, together with `nodesyncservice disable`, which turns the
+   service off without a restart): restart every DSE node, one at a time ("Stopping a node"), with every other node up,
+   and check P1 between nodes.
 3. Item 6, first part: read the deadlines, decide on the short `gc_grace_seconds`, save the `nodesync` maps and turn
    the NodeSync flag off on every table of the replicated keyspaces, user tables and DSE's own (schema changes, before
    item 0).
@@ -488,10 +489,11 @@ Then section 3 for the first node.
    6.9 cluster has some among DSE's own tables (on a fresh 6.9.26 cluster: `dse_insights.insights_config` and
    `dse_insights.tokens` at 0, `system_traces.events` and `system_traces.sessions` at 0, `dse_perf.node_slow_log` at
    60), all of them tables of DSE's keyspaces. This version leaves `gc_grace_seconds` of DSE's tables unchanged (DSE
-   accepts a change on its own tables except those of `system_traces`, which it refuses: A44): with 0 or 60 seconds a
-   repair cannot protect a delete, so for those tables the only decision available is that they take no deletes;
-   otherwise report it to the upgrade owner. If the plan below does not fit, raise `gc_grace_seconds` of
-   user tables on DSE before item 0 (a change after item 0 breaks the schema version P9 compares with).
+   accepts a `gc_grace_seconds` change on its own tables except on those of `system_traces`, where it refuses it; the
+   `nodesync` change below it accepts on all of them, `system_traces` included: A44): with 0 or 60 seconds a repair
+   cannot protect a delete, so for those tables the only decision available is that they take no deletes; otherwise
+   report it to the upgrade owner. If the plan below does not fit, raise `gc_grace_seconds` of user tables on DSE before
+   item 0 (a change after item 0 breaks the schema version P9 compares with).
    In this item, **DSE's keyspaces** are the replicated `system_*` keyspaces (`system_auth`, `system_distributed`,
    `system_traces`, `system_backups`), the `dse_*` keyspaces and `solr_admin`; **user tables** are the tables of the
    other replicated keyspaces.
@@ -541,22 +543,26 @@ Then section 3 for the first node.
      holds the user tables and the tables of DSE's keyspaces (on a fresh DSE 6.9.26 cluster, 25 of DSE's: 3 in
      `system_auth`, 8 in `system_distributed`, 2 in `system_traces`, 2 in `system_backups`, 1 in `dse_system`, 2 in
      `dse_leases`, 2 in `dse_insights`, 1 in `dse_perf`, 3 in `dse_security`, 1 in `solr_admin`);
-   - run it, then check that no flag is left on: the first line prints nothing when every statement succeeds (`cqlsh
-     -f` goes on after a failed statement and prints its error); in the check, the first number must be `0` and the
-     second at least the line count of `nodesync-off.cql`:
+   - run it, then check that no flag is left on. `cqlsh -f` goes on after a failed statement and prints its error as a
+     line `nodesync-off.cql:<n>:<error>`: the first `grep -c` counts those lines and must print `0`. `Warnings :`
+     blocks are not errors: DSE prints one for each base table of a materialized view (`Base table <keyspace>.<table>
+     has materialized views but NodeSync is not enabled …`; the full repair below covers the view). In the check, the
+     next number must be `0` and the last at least the line count of `nodesync-off.cql`. Keep the files of this item
+     with the preflight reports: they record what was altered and checked:
      ```
-     cqlsh <node> -f nodesync-off.cql
+     cqlsh <node> -f nodesync-off.cql > nodesync-off-output.txt 2>&1; grep -c '^nodesync-off.cql:[0-9]*:' nodesync-off-output.txt
      cqlsh <node> -e "SELECT keyspace_name, table_name, nodesync FROM system_schema.tables;" > nodesync-after.txt
      nsoff keyspaces.txt nodesync-after.txt | wc -l; grep -c "'enabled': 'false'" nodesync-after.txt
      ```
-     A44 ran these statements (typed out rather than generated, the generator was not run in a lab) on every user
-     table, the base table of a view, a counter table and an SAI-indexed table among them, and on the 25 tables of
-     DSE's keyspaces of a fresh DSE 6.9.26 cluster: DSE accepted every one, kept them across a rolling restart, and the
-     full repair below then covered every one of those tables and the view. If DSE refuses a statement, or the first
-     number is not `0` (neither seen in the lab): for a user table, do not start the upgrade and report it to the
-     upgrade owner; for a table of DSE's keyspaces, report it to the upgrade owner before going on: the repair below
-     skips that table, its first repair is then F3, and its time limit runs from item 3 (or from NodeSync's last full
-     pass over it, if NodeSync was not keeping up), not from the repair below;
+     A44 ran these statements (typed out rather than generated, the generator was not run in a lab) on every user table,
+     the base table of a view, a counter table and an SAI-indexed table among them, and on the 25 tables of DSE's
+     keyspaces of a fresh DSE 6.9.26 cluster: DSE accepted every one, kept them across a rolling restart, and the full
+     repair below then covered every one of those tables and the view. If DSE refuses a statement (the first `grep -c`
+     is not `0`), or a flag is left on (the `nsoff … | wc -l` of the check is not `0`; neither seen in the lab): for a
+     user table, do not start the upgrade and report it to the upgrade owner; for a table of DSE's keyspaces, report it
+     to the upgrade owner before going on: the repair below skips that table, its first repair is then F3, and its time
+     limit runs from item 3 (or from NodeSync's last full pass over it, if NodeSync was not keeping up), not from the
+     repair below;
    - **views:** DSE sets no `nodesync` map on a view (`null` on 6.9.26; A44 Q6.1), and in the lab the full repair
      covered the view `lab.wide_by_v`. The check after the repair (below) covers views too; report to the upgrade owner
      any view it did not cover;
@@ -1186,10 +1192,10 @@ started, see section 6.
   `nodesync` maps stay in the schema (with the flags off since section 1 item 6); HCD 2.0 keeps and ignores them,
   accepts the `nodesync` option of `CREATE TABLE` with the warning `The unsupported 'nodesync' table option was
   ignored.`, and its repair covers every table whatever the flag. After F3, schedule regular repairs, as on any Apache
-  Cassandra cluster: every table of a keyspace with more than one replica repaired in full at least once within its
-  `gc_grace_seconds` (for example `nodetool repair -full -pr`, then `nodetool repair -full -pr system_distributed`, on
-  every node in turn, as F3 does), with a margin for a repair that fails and must run again. Choosing a repair tool or
-  schedule is outside this runbook.
+  Cassandra cluster: every table that takes deletes, in a keyspace with more than one replica, repaired in full at least
+  once within its `gc_grace_seconds` (for example `nodetool repair -full -pr`, then `nodetool repair -full -pr
+  system_distributed`, on every node in turn, as F3 does), with a margin for a repair that fails and must run again.
+  Choosing a repair tool or schedule is outside this runbook.
 - Nodes already restarted in NONE show peers still in `DSE_6` with an `X_11_PADDING` JSON in `nodetool gossipinfo`
   until those peers restart; this is harmless.
 - Settings that stay after the flag drop (to change later, one rolling restart each, not part of this procedure):

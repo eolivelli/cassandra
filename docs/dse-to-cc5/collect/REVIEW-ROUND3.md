@@ -2252,7 +2252,7 @@ every node sees it `UN`, an addition proposed to the owner with the options.*
 | # | Statements | Resolution |
 |---|---|---|
 | A43-7 | A35 and the labs (thousands of pulls an hour) against A43 (three events) | closed: none in a steady hour with stage 8's fix (§2) |
-| 23 (new) | Q44 step 14 ("nodes 1 and 2 … may first dial its `ssl_storage_port` … failed connections right after its start") and the A46 review (a rollback expected to work) against the lab (`DN` for good) | the port is not chosen again for an existing connection, and the `hibernate` state blocks the exchange (§6, inferred; Q48); partly open (§6 "Open"; Q48.5, Q48.6) |
+| 23 (new) | Q44 step 14 ("nodes 1 and 2 … may first dial its `ssl_storage_port` … failed connections right after its start") and the A46 review (a rollback expected to work) against the lab (`DN` for good) | the port is not chosen again for an existing connection, and the `hibernate` state blocks the exchange (§6, inferred; Q48); partly open (§6 "Open"; Q48.5, Q48.6); *update (2026-10-08):* Q48 asks only the proposed questions 7 and 4 (as its 3.1 and 3.2); 1, 2, 3, 5 and 6 explain the mechanism without changing the runbook and are not asked, so this stays partly open |
 | 24 (new) | A44 G4 ("failures … during the ~35-minute window") against the captures | the window is node 3's whole time on DSE before G2/G3, 08:11:35 to about 09:42 (≈90 min); 446 of the failures are node 2's (Errata) |
 | 20 | A45-v2 row 7 against A45 Q45.4 item 1 | unchanged: open, LOW |
 
