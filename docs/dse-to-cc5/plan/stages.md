@@ -594,6 +594,18 @@ node shows itself `UN`, pending the owner; restarts of every DSE node if repair 
 rollback with (b)) and §6 (the conditions of both runs). Owner decisions: (b) required or strongly recommended; T2's
 wait; those restarts in every case. Next collector checks: the repair on DSE after a rollback with (b), and A44's
 rollback again with one DSE restart only.
+*Update (2026-10-08):* the three owner decisions taken (decisions 3ad to 3af: (b) required, T2's wait kept, the
+restarts only when refusals appear).
+*Q50 (READY 2026-10-08, `collect/round2/Q50-tls-rollback-checks-6926.md`; collector, DSE 6.9.26, lab `8009c3b`, the
+HCD 2.0 tarball of Q44 and Q48):* the A48 review's follow-ups 5 and 6, on fresh `rack` clusters with node 3 the only
+upgraded node, then rolled back. (1) With (b): after the rollback, the runbook's repair on DSE, NodeSync turned on for
+one table, and a `CREATE ROLE` and a `GRANT` through each DSE node, with DSE's refusal log lines collected; if any
+appear, the runbook's remedy (every DSE node restarted, the checks repeated). Settles decision 3af in practice. (2)
+Without (b), A44's case again with T1 and full logging (a background poll, `gossipinfo` of node 3 from nodes 1 and 2
+at +1, +2 and +5 minutes, the time node 3 first shows itself `UN`); if nodes 1 and 2 still show node 3 `DN` 5 minutes
+after the rollback, node 1 alone is restarted and node 2 watched for 10 minutes before its own restart; if only one
+still does, that one is watched for 10 minutes, then restarted; if they recover by themselves, the times are the second
+measurement for T2's wait (decision 3ae).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -1452,19 +1464,19 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    review's follow-up 3 (the text "not validated in the lab in this version" and the remedy "change nothing on DSE"
    replaced; the test strings of `DsePreflightTest` follow).
 3ae. (2026-10-08) **T2's two-minute wait accepted** (owner, answering the A48 review's follow-up 3), verbatim: "it's
-   fine, but why?". The answer given: in A48 the DSE node needed up to about 75 s to learn the rolled-back node's real
-   version and move from port 7001 to 7000 (precisely: it showed the node `UN` at the first check, at most 75 s after
-   the node's gossip generation, and was later seen dialing 7000; whether gossip or a handshake gave it the version is
-   inferred, A48 §3, facts 3 and 4); checking earlier would make the operator restart a DSE node that was about to
-   recover on its own, and a restart costs availability; two minutes cover that bound, with margin. It rests on one
-   run; the next lab round measures it again. `RUNBOOK.md` §4 T2: the wait without the "pending" mark, with this reason
-   next to it.
+   fine, but why?". The answer given then: in A48 the DSE node needed up to about 75 s to learn the rolled-back node's
+   real version and move from port 7001 to 7000 (precisely: it showed the node `UN` at the first check, at most 75 s
+   after the node's gossip generation, and was later seen dialing 7000; whether gossip or a handshake gave it the
+   version is inferred, A48 §3, facts 3 and 4); checking earlier would make the operator restart a DSE node that was
+   about to recover on its own, and a restart costs availability; two minutes cover that bound, with margin. It rests on
+   one run; the next lab round (Q50 section 2) measures it again. `RUNBOOK.md` §4 T2: the wait without the "pending"
+   mark, with this reason next to it.
 3af. (2026-10-08) **The DSE restarts after the last rollback with (b) only when refusals appear** (owner, answering the
    A48 review's follow-up 4), verbatim: "okay". After the last rollback with DSE's legacy TLS port, the runbook restarts
    every DSE node, the rolled-back ones included, one at a time, only if the repair on DSE fails with `Some nodes
    involved in repair are on an incompatible major version` or a DSE node logs `Group <x> does not support messaging
    version <x>`, not in every case (conditional, as runbook §4 already said). `RUNBOOK.md` §4: the "pending" mark
-   removed. The next lab round checks whether those refusals appear.
+   removed. The next lab round (Q50 section 1) checks whether those refusals appear.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

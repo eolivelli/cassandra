@@ -1333,3 +1333,15 @@ goes to the next code round, together with the new `INTERNODE_TLS` text of the A
 75 s after the rolled-back node's start, and an earlier check would restart a node about to recover on its own.
 The restart of every DSE node after the last rollback with (b) stays conditional on the refusals appearing (decision
 3af). The runbook no longer marks anything as pending the owner.
+
+## 2026-10-08 — Q50: two checks after a rollback with internode TLS on DSE 6.9.26
+
+We wrote Q50 (`collect/round2/Q50-tls-rollback-checks-6926.md`), a short lab round for the collector with the A48
+review's two lab follow-ups, on fresh DSE 6.9.26 clusters with `internode_encryption: rack`, the same lab and HCD 2.0
+tarball as Q48 (stage 14's forwarding fix, merged since, matters only for several data centers, so there is no
+rebuild). Section 1 runs, after the rollback of the only upgraded node with DSE's legacy TLS port on, the runbook's
+repair on DSE, NodeSync on for one table, and a role change through each DSE node, and collects DSE's refusal lines:
+it shows whether the conditional restarts of decision 3af are ever needed, and runs the runbook's remedy if they are.
+Section 2 repeats A44's rollback without that setting, with T1 and full logging; if the DSE nodes stay cut off, it
+restarts node 1 alone first, to see whether node 2 then recovers by itself; if they recover on their own, it gives the
+second measurement for T2's two-minute wait.
