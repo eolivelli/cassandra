@@ -362,10 +362,16 @@ public final class DsePreflight
     static void printAggregate(ClusterAggregate.AggregateReport aggregate, PrintStream out)
     {
         out.println("DSE 6 preflight inspection, cluster aggregate (" + NodeReport.TOOL + ' ' + aggregate.softwareVersion + ')');
-        out.println("Reports read: " + aggregate.reportsRead);
-        for (Map<String, Object> node : aggregate.nodes)
-            out.println("  " + node.get("node") + " (" + node.get("file") + "): " + node.get("result") + ", " + node.get("blocking") + " blocking, " +
-                        node.get("warnings") + " warnings");
+        out.println("Reports read: " + aggregate.reportsRead + dataCenterCounts(aggregate));
+        // the node lines grouped by data center, in the order of the report within each
+        for (String dataCenter : aggregate.dataCenters.keySet())
+        {
+            out.println("  Data center " + dataCenter + ':');
+            for (Map<String, Object> node : aggregate.nodes)
+                if (dataCenter.equals(node.get("data_center")))
+                    out.println("    " + node.get("node") + " (" + node.get("file") + "), rack " + node.get("rack") + ": " + node.get("result") + ", " +
+                                node.get("blocking") + " blocking, " + node.get("warnings") + " warnings");
+        }
         out.println();
         out.println("Result: " + aggregate.result);
         printFindings(aggregate.findings, out);
@@ -375,6 +381,24 @@ public final class DsePreflight
             out.println("Warnings of the node reports, by code:");
             aggregate.warningsByCode.forEach((code, nodes) -> out.println("  " + code + ": " + NodeInspector.list(nodes)));
         }
+    }
+
+    /**
+     * {@code , in 2 data centers}, with {@code , 1 with no data center recorded} when some reports have none, or
+     * {@code , none with a data center recorded}; nothing without reports. For the line of the reports read.
+     */
+    private static String dataCenterCounts(ClusterAggregate.AggregateReport aggregate)
+    {
+        StringBuilder counts = new StringBuilder();
+        long known = aggregate.dataCenters.keySet().stream().filter(dc -> !ClusterAggregate.UNKNOWN.equals(dc)).count();
+        if (known > 0)
+            counts.append(", in ").append(known).append(known == 1 ? " data center" : " data centers");
+        Map<String, List<String>> unknown = aggregate.dataCenters.get(ClusterAggregate.UNKNOWN);
+        if (unknown != null && known == 0)
+            counts.append(", none with a data center recorded");
+        else if (unknown != null)
+            counts.append(", ").append(unknown.values().stream().mapToInt(List::size).sum()).append(" with no data center recorded");
+        return counts.toString();
     }
 
     private static void printFindings(List<Finding> findings, PrintStream out)

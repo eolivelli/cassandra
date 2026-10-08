@@ -1,0 +1,219 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.db;
+
+import java.io.IOException;
+import java.net.UnknownHostException;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.google.common.collect.ImmutableList;
+import org.junit.AfterClass;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import org.apache.cassandra.SchemaLoader;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.ForwardingInfo;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.ParamType;
+import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.TableMetadata;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The forwarder's side of a write forwarded to a remote data center ({@code FWD_TO}): the ids of the mutations it sends to
+ * the targets of its data center. A coordinator of the 4.0 line or later gives every target the id of the message it
+ * sends to the forwarder, and keys its callbacks by id and peer. A DSE 6 coordinator, at the pre-4.0 dialect, gives every
+ * target an id of its own, under which the target answers (collection answer A43 Q43.01.12, on the dse-to-cc5 branch);
+ * Cassandra 3.0, whose dialect it speaks, keys its callbacks by id only. In DSE 6 compatibility mode each target must
+ * therefore get, and answer with, the id listed for it.
+ */
+public class MutationVerbHandlerForwardingTest
+{
+    private static final String KEYSPACE = "mutation_forwarding_test";
+    private static final String TABLE = "t";
+    private static final long FORWARDER_ID = 100;
+
+    private static TableMetadata metadata;
+    private static InternodeCompatibilityMode modeBefore;
+    private static InetAddressAndPort coordinator;
+    private static InetAddressAndPort target1;
+    private static InetAddressAndPort target2;
+
+    /** The mutations this node forwarded, by target, and how many it sent. */
+    private final Map<InetAddressAndPort, Message<?>> forwarded = new ConcurrentHashMap<>();
+    private final AtomicInteger sent = new AtomicInteger();
+
+    @BeforeClass
+    public static void defineSchema() throws UnknownHostException
+    {
+        SchemaLoader.prepareServer();
+        metadata = TableMetadata.builder(KEYSPACE, TABLE)
+                                .addPartitionKeyColumn("k", Int32Type.instance)
+                                .addRegularColumn("v", Int32Type.instance)
+                                .build();
+        SchemaLoader.createKeyspace(KEYSPACE, KeyspaceParams.simple(1), metadata);
+        modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        coordinator = InetAddressAndPort.getByName("127.0.0.10");
+        target1 = InetAddressAndPort.getByName("127.0.0.11");
+        target2 = InetAddressAndPort.getByName("127.0.0.12");
+    }
+
+    @AfterClass
+    public static void restoreModeAndSinks()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
+        MessagingService.instance().outboundSink.clear();
+    }
+
+    /**
+     * Records the forwarded mutations and drops every outbound message, the forwarder's own answer to the coordinator
+     * included, which the asynchronous local write may send after the test: the sink stays until the next test or the
+     * end of the class.
+     */
+    @Before
+    public void captureForwardedMutations()
+    {
+        MessagingService.instance().outboundSink.clear();
+        MessagingService.instance().outboundSink.add((message, to) -> {
+            if (message.verb() == Verb.MUTATION_REQ)
+            {
+                forwarded.put(to, message);
+                sent.incrementAndGet();
+            }
+            return false;
+        });
+    }
+
+    /** DSE 6 coordinator: one id per target, each target gets its own. */
+    @Test
+    public void idPerTargetFromDseCoordinator()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        forward(new long[]{ 101, 102 });
+        assertForwarded(target1, 101);
+        assertForwarded(target2, 102);
+    }
+
+    /** DSE's ids are a wrapping int, read back sign-extended: negative ids are kept too. */
+    @Test
+    public void negativeIdsPerTarget()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        forward(new long[]{ -2, Integer.MIN_VALUE });
+        assertForwarded(target1, -2);
+        assertForwarded(target2, Integer.MIN_VALUE);
+    }
+
+    /**
+     * A negative id of DSE's survives the hop from the forwarder to an upgraded target, at this software's messaging
+     * version (an unsigned vint of the sign-extended id), and the target's answer to DSE, at the pre-4.0 dialect (a 4-byte
+     * int).
+     */
+    @Test
+    public void negativeIdSurvivesTheHopToAnUpgradedTargetAndTheAnswerToDse() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        forward(new long[]{ Integer.MIN_VALUE, -2 });
+        Message<?> received = roundTrip(forwarded.get(target1), MessagingService.current_version);
+        assertThat(received.id()).as("id of the mutation the upgraded target receives").isEqualTo(Integer.MIN_VALUE);
+        assertThat(received.respondTo()).as("the target answers the coordinator").isEqualTo(coordinator);
+        Message<?> answer = roundTrip(received.emptyResponse(), MessagingService.VERSION_3014);
+        assertThat(answer.id()).as("id of the answer DSE receives").isEqualTo(Integer.MIN_VALUE);
+    }
+
+    /** One target listed with the forwarder's id, one with another: each gets the id listed for it. */
+    @Test
+    public void idPerTargetWhenOnlySomeIdsDiffer()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        forward(new long[]{ FORWARDER_ID, 102 });
+        assertForwarded(target1, FORWARDER_ID);
+        assertForwarded(target2, 102);
+        assertThat(forwarded.get(target1)).as("a message for each target").isNotSameAs(forwarded.get(target2));
+    }
+
+    /** A coordinator of the 4.0 line or later, in DSE 6 mode as well: every target gets the forwarder's id. */
+    @Test
+    public void forwarderIdFromCoordinatorOfThisSoftwareInDse6Mode()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        forward(new long[]{ FORWARDER_ID, FORWARDER_ID });
+        assertForwarded(target1, FORWARDER_ID);
+        assertForwarded(target2, FORWARDER_ID);
+        assertThat(forwarded.get(target1)).as("one message for every target").isSameAs(forwarded.get(target2));
+    }
+
+    /** Mode NONE keeps the behaviour of this software before the DSE 6 mode: the forwarder's id, whatever FWD_TO lists. */
+    @Test
+    public void forwarderIdInModeNone()
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        forward(new long[]{ 101, 102 });
+        assertForwarded(target1, FORWARDER_ID);
+        assertForwarded(target2, FORWARDER_ID);
+        assertThat(forwarded.get(target1)).as("one message for every target").isSameAs(forwarded.get(target2));
+    }
+
+    private void forward(long[] targetIds)
+    {
+        Mutation mutation = new RowUpdateBuilder(metadata, 0, 1).add("v", 1).build();
+        List<InetAddressAndPort> targets = ImmutableList.of(target1, target2);
+        Message<Mutation> message = Message.builder(Verb.MUTATION_REQ, mutation)
+                                           .from(coordinator)
+                                           .withId(FORWARDER_ID)
+                                           .withParam(ParamType.FORWARD_TO, new ForwardingInfo(targets, targetIds))
+                                           .build();
+        MutationVerbHandler.instance.doVerb(message);
+        // the forwarding is synchronous: one mutation to each target, nothing else
+        assertThat(forwarded.keySet()).as("targets of the forwarded mutations").containsExactlyInAnyOrder(target1, target2);
+        assertThat(sent.get()).as("forwarded mutations").isEqualTo(2);
+    }
+
+    private static Message<?> roundTrip(Message<?> message, int version) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Message.serializer.serialize(message, out, version);
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            {
+                return Message.serializer.deserialize(in, message.from(), version);
+            }
+        }
+    }
+
+    private void assertForwarded(InetAddressAndPort target, long id)
+    {
+        Message<?> message = forwarded.get(target);
+        assertThat(message).as("mutation forwarded to %s", target).isNotNull();
+        assertThat(message.id()).as("id of the mutation forwarded to %s", target).isEqualTo(id);
+        assertThat(message.respondTo()).as("the target answers the coordinator").isEqualTo(coordinator);
+        assertThat(message.forwardTo()).as("the target forwards nothing").isNull();
+    }
+}

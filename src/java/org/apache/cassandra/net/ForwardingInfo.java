@@ -53,6 +53,21 @@ public final class ForwardingInfo implements Serializable
     }
 
     /**
+     * @return {@code true} if all host are to use the same message id, {@code false} otherwise. Starting with 4.0 and
+     * above, we should be reusing the same id, always, but it won't always be true until 3.0/3.11 are phased out.
+     * In DSE 6 compatibility mode, a DSE 6 coordinator lists an id of its own for each target (collection answer A43
+     * Q43.01.12, on the dse-to-cc5 branch), as Cassandra 3.0 did.
+     */
+    public boolean useSameMessageID(long id)
+    {
+        for (int i = 0; i < messageIds.length; i++)
+            if (id != messageIds[i])
+                return false;
+
+        return true;
+    }
+
+    /**
      * Apply the provided consumer to all (host, message_id) pairs.
      */
     public void forEach(BiConsumer<Long, InetAddressAndPort> biConsumer)
