@@ -2305,7 +2305,9 @@ Code (next code round, stage 12b's preflight):
    enable_legacy_ssl_storage_port, false, may stay)". New text: validated in one data center (runbook section 0); on
    DSE 6.9.7+, set `enable_legacy_ssl_storage_port: true` on every DSE node with a rolling restart before the first
    upgrade, so that a node rolled back to DSE is reachable (runbook section 1, decision 3ab); HCD 2.0's settings
-   unchanged. The test strings of `DsePreflightTest` follow.
+   unchanged. The test strings of `DsePreflightTest` follow. *2026-10-08 (decision 3ad): the setting is now required;
+   the same code round adds the check of it (a blocking finding or a stronger warning naming decision 3ad, the owner
+   decides which).*
 
 Owner decisions and later rounds:
 4. **Owner decision (runbook §1 item 6)** — §1: DSE accepts and keeps the flag off on its own tables, and the full
@@ -2505,7 +2507,8 @@ real, and the case where it is expected (the rollback of the only upgraded node,
 likely rollback; T2 already restarts only the DSE nodes that show the node `DN`, which fits both runs. Changes made with
 this review (§5): the runbook says "can" where it said the DSE nodes "see it `DN` until restarted", describes the two
 runs' conditions in §6, and T2 waits two minutes after the node shows itself `UN` before it looks (pending the owner),
-so that it does not restart a DSE node that would have recovered.
+so that it does not restart a DSE node that would have recovered. *2026-10-08: (b) required, decision 3ad; the wait
+kept, decision 3ae.*
 
 ### §4. Section 3: the source questions
 
@@ -2615,12 +2618,16 @@ Owner decisions:
 2. **Owner decision** — whether (b) becomes **required** with internode TLS on DSE 6.9 instead of strongly recommended.
    For: it worked at once and keeps a rollback free of DSE restarts and failed requests, and without it the case of A44
    (the first node rolled back) is the likely one. Against: a rolling restart of the DSE nodes before the upgrade, and
-   the setting changes DSE's port use (section 1's ports) in a way not yet known to matter (follow-up 5).
+   the setting changes DSE's port use (section 1's ports) in a way not yet known to matter (follow-up 5). *Decided
+   (2026-10-08, decision 3ad): required ("okay"); the runbook revised; the preflight check goes to the next code
+   round.*
 3. **Owner decision** — T2's two-minute wait after the node shows itself `UN` (§5), this review's choice from one run;
-   keep it, or change it. The runbook marks it pending.
+   keep it, or change it. The runbook marks it pending. *Decided (2026-10-08, decision 3ae): kept ("it's fine, but
+   why?"); the reason written next to the wait in runbook §4; measured again in the next lab round (Q50 section 2).*
 4. **Owner decision** — after the last rollback with (b), restart every DSE node, the rolled-back ones included, before
    the repair on DSE (and before NodeSync is turned back on after an abandoned upgrade) in every case, or only when the
-   refusals of §4 appear (the runbook's text now). Follow-up 5 informs it.
+   refusals of §4 appear (the runbook's text now). Follow-up 5 informs it. *Decided (2026-10-08, decision 3af): only
+   when the refusals appear ("okay"); the next lab round (Q50 section 1) checks whether they do.*
 
 Collector and lab:
 5. **MEDIUM (collector)** — after a rollback with (b) of the only upgraded node: the runbook's repair on DSE
@@ -2628,7 +2635,7 @@ Collector and lab:
    every DSE node's log lines with `does not support messaging version` or `incompatible major version`; then NodeSync
    turned back on for one table, and a `CREATE ROLE` and a `GRANT` through each DSE node, with the same log lines.
    Settles whether (b) needs DSE restarts before that repair, NodeSync or an access-control change (Q48.3.1 row 3,
-   contradiction 26).
+   contradiction 26). *Asked in Q50 section 1 (2026-10-08).*
 6. **MEDIUM (collector)** — A44's rack rollback again (node 3 the only upgraded node, no (b)), with runbook §4's T1 and
    T3 (so that node 3 coordinates nothing while it is cut off), each DSE node's log lines naming node 3 from the
    rollback's start, node 2's `gossipinfo` during its poll, and the time node 3 first shows itself `UN` (T2's anchor).
@@ -2636,5 +2643,6 @@ Collector and lab:
    5 minutes without restarting it; while node 1 restarts, requests node 2 coordinates for ranges node 1 and node 3 both
    hold are expected to fail at `QUORUM` (A44's 446). `DN` again confirms the condition (chance excluded); node 2
    recovering after node 1's restart alone confirms that one reachable node breaks the loop (§3), and T2 could then stop
-   after the first restart.
+   after the first restart. *Asked in Q50 section 2 (2026-10-08), with node 2 watched for 10 minutes after node 1's
+   restart.*
 7. **LOW (lab)** — `rollback-node.yml` implements neither T0 nor T1 (unchanged, decision 3ac).
