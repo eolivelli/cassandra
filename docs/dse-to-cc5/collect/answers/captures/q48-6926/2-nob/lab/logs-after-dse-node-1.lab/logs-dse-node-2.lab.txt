@@ -1,0 +1,7 @@
+== dse-node-2.lab runs dse, log window from 2026-10-08 15:27:39 UTC, 251 lines
+handshake_errors=0
+seed_gossip_version_11_warnings=0
+nodesync_legacy_errors=0
+legacy_node_write_errors_by_verb=
+dse_schema_announcements=0
+== ERROR lines by message (count, first 160 characters after the source location)

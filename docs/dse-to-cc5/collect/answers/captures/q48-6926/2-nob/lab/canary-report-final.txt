@@ -1,0 +1,38 @@
+canary run dca6d4e0, state stopped, started 2026-10-08T15:23:00Z, last status 2026-10-08T15:42:49Z (1 s ago), counted since the start
+consistency QUORUM, table lab.canary, keys 500
+totals: writes=19762, reads=19762, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=4
+per coordinator (same window):
+  dse-node-1.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema d2af9ac1-fed1-30ec-a23f-27d81e3b5892  writes=6908, reads=6908, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 6010f0b3-d574-3f0b-bbed-e50af500dcca  writes=7989, reads=7990, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     dse  4.0.0.6926         up=True  schema 6010f0b3-d574-3f0b-bbed-e50af500dcca  writes=4865, reads=4864, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=3
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=855, reads=855
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=856, reads=856
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=72, reads=72
+  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=168, reads=168
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=857, reads=857
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=3364, reads=3364
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=849, reads=849
+  dse:dse-node-2.lab->hcd:dse-node-1.lab               writes=1966, reads=1966
+  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=953, reads=953
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=72, reads=72
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=849, reads=849
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=849, reads=849
+  dse:dse-node-3.lab->hcd:dse-node-1.lab               writes=777, reads=777
+  hcd:dse-node-1.lab->dse:dse-node-2.lab               writes=1967, reads=1968
+  hcd:dse-node-1.lab->dse:dse-node-3.lab               writes=777, reads=776
+  hcd:dse-node-1.lab->hcd:dse-node-1.lab               writes=1968, reads=1968
+  hcd:dse-node-1.lab->hcd:dse-node-3.lab               writes=245, reads=245
+  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=168, reads=168
+  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=953, reads=953
+  hcd:dse-node-3.lab->hcd:dse-node-1.lab               writes=245, reads=245
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=952, reads=952
+DSE schema baseline 6010f0b3-d574-3f0b-bbed-e50af500dcca; changed: None
+HCD 2.0 schema versions seen: ['d2af9ac1-fed1-30ec-a23f-27d81e3b5892']
+events logged 12 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 3 time(s)
+
+read repairs (nodetool netstats, since each node started):
+  dse-node-1.lab ReleaseVersion: 5.0.7.0-SNAPSHOT: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 4 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              7         0 Small messages                  n/a         0          27973         0 Gossip messages                 n/a         0           2547         0 
+  dse-node-2.lab DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 6 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              5         0 Small messages                  n/a         0          28094         0 Gossip messages                 n/a         0           2335         0 
+  dse-node-3.lab DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 0 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              5         0 Small messages                  n/a         0          16402         0 Gossip messages                 n/a         0           1754         0 

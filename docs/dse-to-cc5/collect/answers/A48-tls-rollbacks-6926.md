@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-08 |
-| Completeness | section 1 answered |
+| Completeness | section 1 and 2 answered |
 
 ---
 
@@ -94,3 +94,151 @@ Steps run: 2026-10-08 (UTC).
   - `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` (due to rollback restart downtime; zero read/write failures).
 - M1 logs scan (`13b-m1-logs.txt`): `failed=0`, `handshake_errors=0` across all three nodes.
 - Canary stop (`14-canary-stop.txt`): `failed=0`.
+
+---
+
+## Section 2 — A rollback without option (b), while node 1 stays upgraded (runbook §4, manual T1 to T3)
+
+Steps run: 2026-10-08 (UTC).
+
+### Step 2.1 — Cluster reset & Host memory
+- Lab at `8009c3b`.
+- Previous cluster destroyed cleanly (`destroy.sh`).
+- Host memory check: `MEMORY OK` (available 22765 MB >= 16384 MB).
+
+### Step 2.2 — Fresh DSE 6.9.26 cluster with enable_legacy_ssl_storage_port: false
+- `01-e2e.txt`: `SUCCESS — DSE 6.9.26 deployed.`
+- `Internode encryption: rack; enable_legacy_ssl_storage_port: unset (shipped default: false)`
+- Memory check: `MEMORY OK` (available 7954 MB >= 2048 MB).
+- Dataset loaded (`failed=0`).
+- M1 preparation completed (`failed=0`): NodeSync not running.
+- Dataset verification passed (`failed=0`): all table counts match expected values, all counters verified.
+- Post-creation check (`03-check-c0.txt`): `failed=0`.
+  - `dse-node-1.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q48-nob/c0/tls-dse-node-1.lab.txt`
+  - `dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q48-nob/c0/tls-dse-node-2.lab.txt`
+  - `dse-node-3.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q48-nob/c0/tls-dse-node-3.lab.txt`
+
+### Step 2.3 — Canary start & Upgrade node 3
+- Canary started (`05-canary-start.txt`): `failed=0`, `RESULT: GREEN`.
+- Node 3 upgraded (`06-upgrade-n3.txt`): `failed=0`, `Upgraded 1 node(s): ['dse-node-3.lab']`.
+- Canary gates:
+  - Preflight: `RESULT: GREEN`
+  - After node 3 upgrade: `RESULT: GREEN`
+- Settings carried line:
+  `dse-node-3.lab: storage_port 7000, ssl_storage_port 7001, internode_encryption rack, server_encryption_options keys carried: keystore, keystore_password, require_client_auth, require_endpoint_verification, store_type, truststore, truststore_password (passwords not shown), DSE's enable_legacy_ssl_storage_port false not carried, legacy_ssl_storage_port_enabled false`
+
+### Step 2.4 — Upgrade node 1
+- Node 1 upgraded (`08-upgrade-n1.txt`): `failed=0`, `Upgraded 1 node(s): ['dse-node-1.lab']`.
+- Canary gates:
+  - Preflight: `RESULT: GREEN`
+  - After node 1 upgrade: `RESULT: GREEN`
+
+### Step 2.5 — Two upgraded nodes with TLS check (c1) & canary mark (end of W0)
+- `09-check-c1.txt`: `failed=0`.
+- Report lines:
+  - `dse-node-1.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from 192.168.57.12 on 7001 and to 192.168.57.12:7000 192.168.57.13:7000; captures/q48-nob/c1/tls-dse-node-1.lab.txt`
+  - `dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q48-nob/c1/tls-dse-node-2.lab.txt`
+  - `dse-node-3.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000; captures/q48-nob/c1/tls-dse-node-3.lab.txt`
+- `09b-compatstatus-n1.txt` and `09b-compatstatus-n3.txt`:
+  - `09b-compatstatus-n1.txt:1` (`192.168.57.12:7000 11 (pre-4.0 dialect)`)
+  - `09b-compatstatus-n3.txt:1` (`192.168.57.12:7000 11 (pre-4.0 dialect)`)
+- Canary report (W0, `09c-canary-w0.txt`):
+  - `totals: writes=8084, reads=8084, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2`
+  - `RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 1 time(s)`
+  - Mark `q48n-w1` saved at `2026-10-08T15:31:15Z`.
+
+### Step 2.6 — Rollback of node 3 & T1
+- Rollback start: `2026-10-08 15:32:03` UTC (`10-rollback-start.txt`).
+- Rollback end: `2026-10-08 15:33:54` UTC (`11b-rollback-end.txt`). Playbook `failed=0`.
+- T1 output (`12-t1.txt`):
+  - `not running`
+  - `2026-10-08 15:34:00` UTC
+- Node 3 listening ports (`12b-n3-listen.txt`):
+  - `LISTEN 0 500 192.168.57.13:7000 0.0.0.0:*` (port 7000 only; no 7001).
+
+### Step 2.7 — UN Poll & Question Answer
+- Poll output (`13-un-poll.txt`):
+  - `15:34:24 node1-sees=UN node2-sees=UN node3-sees=UN`
+- **Question answer**:
+  - Does node 1 show node 3 `UN` without a restart? **Yes**. Node 1 showed node 3 `UN` immediately on the very first poll at `15:34:24` UTC, exactly 30 seconds after the rollback ended at `15:33:54` UTC.
+  - Furthermore, node 2 (DSE 6.9.26) also showed node 3 `UN` immediately on the first poll (`15:34:24` UTC). Therefore, Step 9 (T2 restart of node 2) was skipped per runbook and questionnaire instructions.
+
+### Step 2.8 — Node 1 view of node 3 & Canary W1
+- `grep -F '192.168.57.13' 14-compatstatus-n1.txt`:
+  - `  192.168.57.13:7000                            11  (pre-4.0 dialect)`
+  - `  192.168.57.13:7000                            release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26, gossip ordinals: DSE's (handshake reply with the DSE messaging version 1536)`
+  - `DSE 6 peers on record        : 2 [192.168.57.12:7000, 192.168.57.13:7000]`
+- Established connections between node 1 and node 3 (`14b-n1-conn-n3.txt`):
+  - `192.168.57.11:7001 <- 192.168.57.13:43855`
+  - `192.168.57.11:7000 <- 192.168.57.13:40755`
+  - `192.168.57.11:7001 <- 192.168.57.13:42885`
+  - `192.168.57.11:45784 -> 192.168.57.13:7000`
+  - `192.168.57.11:54724 -> 192.168.57.13:7000`
+- Node 1 log identification of node 3 (`14d-n1-log-n3.txt`, 60 lines recorded):
+  - `INFO  [Messaging-EventLoop-3-1] 2026-10-08T15:33:08,061 DsePeers.java:135 - Identified /192.168.57.13:7000 as a DSE 6 node (handshake reply with the DSE messaging version 1536): gossip with it uses DSE's application-state ordinals`
+  - `INFO  [GossipStage:1] 2026-10-08T15:33:33,963 Gossiper.java:1723 - InetAddress /192.168.57.13:7000 is now UP`
+- Canary report (W1, `15-canary-w1.txt`):
+  - `totals: writes=3563, reads=3563, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2`
+  - `RESULT: RED: coordinator dse-node-3.lab was unavailable 2 time(s)`
+  - Mark `q48n-w2` saved at `2026-10-08T15:34:51Z`.
+
+### Step 2.9 — T2 (Restart node 2)
+- Skipped: step 7 poll ended with `node2-sees=UN` on the first poll (`15:34:24`).
+
+### Step 2.10 — Canary W2 & T3
+- Canary report (W2, `18-canary-w2.txt`):
+  - `totals: writes=593, reads=593, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0`
+  - `RESULT: GREEN`
+  - Mark `q48n-w3` saved at `2026-10-08T15:35:27Z`.
+- Node status check (`18b-t3-status.txt`):
+  - `== node 1: 3`
+  - `== node 2: 3`
+  - `== node 3: 3`
+- T3 output (`19-t3-binary.txt`):
+  - `running`
+  - `2026-10-08 15:36:02` UTC
+
+### Step 2.11 — Post-T3 verification, canary W3, M1 logs & canary stop
+- Post-T3 check report (`20-check-after-t3.txt`): `failed=0`.
+  - `dse-node-1.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.12:7000 192.168.57.13:7000; captures/q48-nob/after-t3/tls-dse-node-1.lab.txt`
+  - `dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q48-nob/after-t3/tls-dse-node-2.lab.txt`
+  - `dse-node-3.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q48-nob/after-t3/tls-dse-node-3.lab.txt`
+- Dataset verification (`21-verify.txt`): passed (`failed=0`).
+- Canary report (W3, `22-canary-w3.txt`):
+  - `totals: writes=7015, reads=7015, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0`
+  - `RESULT: GREEN`
+- M1 logs scan (`23-m1-logs.txt`): reported 1 `handshake_error` on `dse-node-3.lab` (`captures/q48-nob/logs-rollback/logs-dse-node-3.lab.txt`):
+  ```
+  == dse-node-3.lab runs dse, log window from 2026-10-08 15:32:03 UTC, 830 lines
+  handshake_errors=1
+  seed_gossip_version_11_warnings=0
+  nodesync_legacy_errors=0
+  legacy_node_write_errors_by_verb=
+  dse_schema_announcements=0
+  == ERROR lines by message (count, first 160 characters after the source location)
+        1 InboundHandshakeHandler.java:124 - Unexpected error while negotiating internode protocol handshake
+  ```
+- Canary stop (`24-canary-stop.txt`): `failed=0`.
+  - Deleted 500 canary partitions of `lab.canary`; 0 rows left.
+
+### Canary Summary Table Across Windows (W0 to W3)
+
+| Window | Description | Coordinator | Product / Version | Writes | Reads | Write Failures | Read Failures | Coordinator Unavailable | Result |
+|---|---|---|---|---|---|---|---|---|---|
+| **W0** | Pre-rollback (both nodes upgraded) | dse-node-1.lab | HCD 5.0.7.0-SNAPSHOT | 2384 | 2384 | 0 | 0 | 1 | RED (unavailable during node 1 upgrade) |
+| | | dse-node-2.lab | DSE 4.0.0.6926 | 3467 | 3467 | 0 | 0 | 0 | |
+| | | dse-node-3.lab | HCD 5.0.7.0-SNAPSHOT | 2233 | 2233 | 0 | 0 | 1 | (unavailable during node 3 upgrade) |
+| | **W0 Total** | | | **8084** | **8084** | **0** | **0** | **2** | |
+| **W1** | Rollback of node 3 to T2 | dse-node-1.lab | HCD 5.0.7.0-SNAPSHOT | 1617 | 1616 | 0 | 0 | 0 | RED (unavailable during node 3 rollback) |
+| | | dse-node-2.lab | DSE 4.0.0.6926 | 1615 | 1617 | 0 | 0 | 0 | |
+| | | dse-node-3.lab | DSE 4.0.0.6926 | 331 | 330 | 0 | 0 | 2 | |
+| | **W1 Total** | | | **3563** | **3563** | **0** | **0** | **2** | |
+| **W2** | T2 window (T2 skipped) | dse-node-1.lab | HCD 5.0.7.0-SNAPSHOT | 296 | 297 | 0 | 0 | 0 | GREEN |
+| | | dse-node-2.lab | DSE 4.0.0.6926 | 297 | 296 | 0 | 0 | 0 | |
+| | | dse-node-3.lab | DSE 4.0.0.6926 | 0 | 0 | 0 | 0 | 0 | |
+| | **W2 Total** | | | **593** | **593** | **0** | **0** | **0** | |
+| **W3** | Post-T3 (client binary re-enabled) | dse-node-1.lab | HCD 5.0.7.0-SNAPSHOT | 2442 | 2442 | 0 | 0 | 0 | GREEN |
+| | | dse-node-2.lab | DSE 4.0.0.6926 | 2441 | 2440 | 0 | 0 | 0 | |
+| | | dse-node-3.lab | DSE 4.0.0.6926 | 2132 | 2133 | 0 | 0 | 0 | |
+| | **W3 Total** | | | **7015** | **7015** | **0** | **0** | **0** | |
+| **Total** | **Whole Run (all windows)** | | | **19762** | **19762** | **0** | **0** | **4** | (0 read failures, 0 write failures, 0 wrong reads) |
