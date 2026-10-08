@@ -669,6 +669,10 @@ other DSE nodes restarted one at a time until each sees it `UN`, `nodetool enabl
 with the client traffic off and F3 with `system_distributed` validated on 6.9.26; §3b step 4 the `require_client_auth`
 WARN with `rack` and `dc`, step 6 the time a restarted DSE node takes to be `UN` on upgraded nodes, "Expected load" the
 counts with the build that has stage 8's gossip fix.
+*Update (2026-10-08, decision 3ac):* `RUNBOOK.md` §1 item 6 turns the NodeSync flag off on every table of the
+replicated keyspaces, DSE's own included, with generated `ALTER` statements and checks; the time limit counts from the
+full repair for every table; §5 "NodeSync after the upgrade" (regular repairs on HCD 2.0); the order of work, "The
+procedure in brief", §0, §4 and appendix B to match; T0 and T1 of §4 confirmed by the owner.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -1330,6 +1334,29 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    every request the node coordinates fails), then `nodetool enablebinary`; the symptom in §6; internode TLS validated
    in one data center in the header and §0. The preflight's `INTERNODE_TLS` text ("not validated", "change nothing on
    DSE") changes in the next code round (A44 follow-up 3).
+3ac. (2026-10-08) **The rollback's client port confirmed; the NodeSync flag off on every replicated table, DSE's own
+   included; regular repairs after the upgrade** (owner, answering the addition proposed with decision 3ab and the A44
+   review's follow-up 4), verbatim: on the rollback additions T0 (the rolled-back DSE started with
+   `start_native_transport: false`) and T1 (`nodetool disablebinary`), "sounds good"; on NodeSync, "yes, we should write
+   in the runbook to turn off NodeSync, if it is not supported. or is it partially supported? in the sense that the new
+   HCD code will work, simply ignoring the flag?". The answer: partly, in that sense. HCD 2.0 has no NodeSync service; it
+   tolerates the flag and ignores it: `nodesync` is one of the obsolete table options it accepts (`TableAttributes`), a
+   `CREATE TABLE` with it warns `The unsupported 'nodesync' table option was ignored.` (`CreateTableStatement`), the
+   `nodesync` column of `system_schema.tables` and `views` is kept (`SchemaKeyspace`), so DSE's maps stay in the schema
+   unused, `BtiFormat` and `StatsMetadata` read the NodeSync metadata of DSE's sstables, and its repair covers every
+   table whatever the flag (F3). The NodeSync service must stay off during the upgrade (DSE cannot send
+   `READS.NODESYNC` to an upgraded node, `DseGossipStates`; runbook §1 item 3, unchanged). DSE's repair skips every
+   table whose flag is on (runbook §1 item 6), and NodeSync validates only flagged tables, so the flag is turned off on
+   DSE too, on the user tables **and** on the tables of DSE's replicated keyspaces (DSE accepted it on all 25 of a fresh
+   6.9.26 cluster and kept it across a rolling restart; only raising `gc_grace_seconds` was refused, on
+   `system_traces`; A44 §1), so that the full repair before the first node covers every table and the time limit
+   counts from that repair for all of them. After the upgrade nothing replaces NodeSync: the operator schedules regular
+   repairs on HCD 2.0, whose repair ignores the flag. `RUNBOOK.md`: §1 item 6 (HCD 2.0 and the flag; the `ALTER`
+   statements generated from `system_schema` for every flagged table outside the `LocalStrategy` keyspaces, the check
+   that no flag is left on, the `parent_repair_history` check at `ALL` extended to DSE's tables, what to do if an
+   `ALTER` is refused or does not stick; `gc_grace_seconds` of DSE's tables unchanged), the order of work, "The
+   procedure in brief", §0 (an abandoned upgrade), §4 "Time limit", §5 "NodeSync after the upgrade", appendix B; T0 and
+   T1 of §4 marked confirmed. The lab's `rollback-node.yml` implements neither T0 nor T1 (Q48 runs T1 to T3 by hand).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

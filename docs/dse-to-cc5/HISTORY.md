@@ -1265,3 +1265,16 @@ every DSE node before the first upgrade, and after a rollback without it, takes 
 and restarts the other DSE nodes one at a time until each sees it `UN`. The runbook now calls internode TLS validated
 in one data center, with that caveat. The preflight's `INTERNODE_TLS` text changes in the next code round. The lab
 submodule moves to `8009c3b`, the commit Q44's TLS section ran with.
+
+## 2026-10-08 — NodeSync off on DSE's own tables too, regular repairs after the upgrade (decision 3ac)
+
+The owner confirmed the two rollback steps proposed with decision 3ab (the rolled-back DSE started with its client
+port closed, or `nodetool disablebinary` right after its start), and asked whether NodeSync should be turned off in the
+runbook or is partly supported. It is partly supported in the sense the owner described: HCD 2.0 has no NodeSync
+service, accepts and ignores the `nodesync` table option, keeps DSE's maps in its schema unused and repairs every table
+whatever the flag; the service itself must stay off during the upgrade. Since DSE's repair skips every table whose flag
+is on, and A44 showed that DSE accepts and keeps the flag off on its own tables, the runbook now turns the flag off on
+every table of the replicated keyspaces, DSE's own included, so that the full repair before the first node covers
+everything and the time limit counts from it. Section 1 item 6 gives the `ALTER` statements generated from
+`system_schema`, the check that no flag is left on and the extended `parent_repair_history` check; section 5 tells the
+operator that nothing replaces NodeSync on HCD 2.0 and that regular repairs must be scheduled (decision 3ac).
