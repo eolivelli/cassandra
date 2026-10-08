@@ -318,3 +318,56 @@ Refused requests (step 9, from `16b-refused-events.txt`): **0 coordinator_refuse
 |---|---|---|
 | The consistency level DSE writes `system_distributed.parent_repair_history` with | `ONE` | `bdp/dse-db/src/java/org/apache/cassandra/repair/SystemDistributedKeyspace.java:602` (all writes go through `processSilentBlocking`, which calls `QueryProcessor.process` with `ConsistencyLevel.ONE`) |
 | The consistency level DSE writes `system_distributed.repair_history` with | `ONE` | `bdp/dse-db/src/java/org/apache/cassandra/repair/SystemDistributedKeyspace.java:602` (same `processSilentBlocking` path, called from `startRepairs` at line 511, `successfulRepairJob` at line 530, and `failedRepairJob` at line 544) |
+
+---
+
+## Section 7 — Internode TLS
+
+**Lab commit:** step 0 printed `8009c3b` (see note below on the first attempt).
+
+**Note on DSE nodes `enable_legacy_ssl_storage_port`:** per the update of 2026-10-08, DSE 6.9.26 ships `enable_legacy_ssl_storage_port: false` in its own `cassandra.yaml`. All Report lines from DSE nodes show `enable_legacy_ssl_storage_port false` (not `unset`) throughout section 7 — **(reported and continued)** as the update specifies.
+
+### Sub-run c1 (`all`, the runbook's configuration)
+
+**Note on first build attempt (lab d8c6531):** the first e2e run (step 2) failed with `failed=1` on all three DSE nodes. The assertion that failed (from `roles/dse/tasks/config.yml:61`):
+```
+"assertion": "(rendered.server_encryption_options.enable_legacy_ssl_storage_port | default('') | string | lower) == (dse_enable_legacy_ssl_storage_port | string | lower)"
+"evaluated_to": false
+"msg": "The rendered /opt/dse/resources/cassandra/conf/cassandra.yaml did not come out with the intended TLS configuration."
+```
+PLAY RECAP from that run:
+```
+dse-node-1.lab : ok=65  changed=19  unreachable=0  failed=1  skipped=12
+dse-node-2.lab : ok=51  changed=19  unreachable=0  failed=1  skipped=11
+dse-node-3.lab : ok=51  changed=19  unreachable=0  failed=1  skipped=11
+tools-node-1.lab : ok=5  changed=2  unreachable=0  failed=0  skipped=5
+```
+The file is saved as `03-e2e-failed-d8c6531.txt`. Per project-owner guidance (2026-10-08), this was a lab bug: `d8c6531` expected `enable_legacy_ssl_storage_port` to be absent when `LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT` was unset, but DSE 6.9.26's own file already has the key set to `false`. Sub-run c1 was restarted from step 0 using lab commit `8009c3b`.
+
+**Step 7.0** — Lab commit: `8009c3b` (second attempt); `unset unset unset unset` — as expected.
+
+**Step 7.1** — `destroy.sh` ended without error; `MEMORY OK` (available 21095 MB, swap 0 MB) — as expected.
+
+**Step 7.2** — e2e: `SUCCESS — DSE 6.9.26 deployed.` followed by `Internode encryption: all; enable_legacy_ssl_storage_port: unset`; all recaps `failed=0` — as expected.
+Memory with VMs running: `MEMORY LOW: stop` (available 7415-7419 MB, swap 1757 MB) — swap rule waived by project owner. dataset, m1-prepare, verify: all `failed=0`; m1-prepare reported `internode_compression all` and `NodeSync: The NodeSync service is not running`; verify passed `Assert every counter holds the expected value` — as expected.
+
+**Step 7.3** — `internode-tls-check.yml` (c0): `failed=0`. DSE nodes' Report lines:
+- `dse-node-1.lab (dse 6.9.26): internode_encryption all, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN` — `false` in place of `unset` **(reported and continued)**
+- `dse-node-2.lab (dse 6.9.26): internode_encryption all, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN` — same **(reported and continued)**
+- `dse-node-3.lab (dse 6.9.26): internode_encryption all, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN` — same **(reported and continued)**
+
+**Step 7.4** — Preflight on node 3: `Result: READY`, `exit=0`. Warnings: `AUTH_CONFIG_CHANGE`, `PROXY_GRANT`, `INTERNODE_TLS`. The `INTERNODE_TLS` text (pasted whole):
+
+> DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options): internode TLS between DSE and HCD 2.0 is not validated in the lab in this version (runbook section 0)
+>     What to do: carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts (internode_encryption: all, optional, require_client_auth, require_endpoint_verification, keystore, keystore_password, truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, algorithm); leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one store_type for both stores: set store_type: PKCS12); carry ssl_storage_port: 7001; leave legacy_ssl_storage_port_enabled false and do not carry enable_legacy_ssl_storage_port, its old name; change nothing on DSE (its enable_legacy_ssl_storage_port, false, may stay): in DSE_6 mode HCD 2.0 listens with TLS on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook section 3b, step 3)
+
+All expected keys present including `(its enable_legacy_ssl_storage_port, false, may stay)` — as expected (update note). JDK: `/usr/lib/jvm/jre-17-openjdk`; tool: `/tmp/hcd/tools/bin/dsepreflight` — as expected.
+
+**Step 7.5** — Canary: `failed=0`, `RESULT: GREEN`. Upgrade node 3: `failed=0`, `Upgraded 1 node(s): ['dse-node-3.lab']`; both canary gates `RESULT: GREEN`. Carried line: `dse-node-3.lab: storage_port 7000, ssl_storage_port 7001, internode_encryption all, server_encryption_options keys carried: keystore, keystore_password, require_client_auth, require_endpoint_verification, store_type, truststore, truststore_password (passwords not shown), DSE's enable_legacy_ssl_storage_port false not carried, legacy_ssl_storage_port_enabled false` — as expected (`false` in place of `unset` per update note).
+
+**Step 7.6** — c1 evidence:
+- Check: `failed=0`. Node 3 Report: `dse-node-3.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000` — as expected. DSE nodes (c1): `enable_legacy_ssl_storage_port false` **(reported and continued)**.
+- INFO line: `DSE 6 compatibility mode: also listening for TLS-only internode connections on /192.168.57.13:7001 (ssl_storage_port) although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port whenever internode_encryption (all) encrypts the connection` — as expected.
+- `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
+- Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` — allowed RED reason.
+- Connection errors on node 3 since its start: **0** **(reported and continued)**.
