@@ -1379,3 +1379,14 @@ and a second, shorter run with `dc2` mixed and a node down used every pair). One
 rollback, each upgraded node first dialled the rolled-back DSE node with the 4.0 handshake, which DSE logged as an ERROR
 (`Unexpected error while negotiating internode protocol handshake`, one per upgraded peer) before the reconnection at
 version 11. Q49, the collector's two-DC round on DSE 6.9.26, is drafted and not yet sent.
+
+## 2026-10-08 — Q49: two data centers on DSE 6.9.26
+
+We wrote Q49 (`collect/round2/Q49-two-dc-6926.md`) from the draft of the 6.8.65 development run: the collector's first
+round of stage 14's gate, without TLS, on lab `264ac25` (checked out by hand; the submodule pointer stays at Q50's
+`8009c3b`) and a new build of `dse-to-cc5-integration` with the stage 14 merge. It runs after Q50. Six sections: the
+build; the two-DC cluster with an early check that every node is `UN` and that the kernel killed nothing in the VMs,
+the replication of DSE's keyspaces, the data set, the full repair and the preflight aggregate; the canary per data
+center and `dc2` upgraded with the forwarding check; a `dc2` rollback with T0, T1 and T3 and the node upgraded again;
+`dc1` upgraded with a second forwarding check; the flag drop, F3 and the canary's end. The host needs 17408 MB available
+before the VMs (13312 MB of VMs plus 4096) and 2048 MB with them running.
