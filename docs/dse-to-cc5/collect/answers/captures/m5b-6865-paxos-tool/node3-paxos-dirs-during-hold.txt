@@ -1,0 +1,129 @@
+[ERROR]: Task failed: Module failed: non-zero return code
+Origin: <adhoc 'shell' task>
+
+{'action': 'shell', 'args': {'_raw_params': 'cd /var/lib/cassandra; echo "== data/system/paxos-*"; ls -la [...]
+
+dse-node-3.lab | FAILED | rc=2 >>
+== data/system/paxos-*
+total 48
+drwxr-xr-x.  4 cassandra cassandra 4096 Oct  4 17:00 .
+drwxr-xr-x. 28 cassandra cassandra 4096 Oct  3 15:51 ..
+drwxr-xr-x.  2 cassandra cassandra    6 Oct  3 15:39 backups
+-rw-r--r--.  1 cassandra cassandra   47 Oct  3 16:37 bb-5-bti-CompressionInfo.db
+-rw-r--r--.  1 cassandra cassandra 9155 Oct  3 16:37 bb-5-bti-Data.db
+-rw-r--r--.  1 cassandra cassandra   10 Oct  3 16:37 bb-5-bti-Digest.crc32
+-rw-r--r--.  1 cassandra cassandra   96 Oct  3 16:37 bb-5-bti-Filter.db
+-rw-r--r--.  1 cassandra cassandra  979 Oct  3 16:37 bb-5-bti-Partitions.db
+-rw-r--r--.  1 cassandra cassandra    0 Oct  3 16:37 bb-5-bti-Rows.db
+-rw-r--r--.  1 cassandra cassandra 5708 Oct  3 16:37 bb-5-bti-Statistics.db
+-rw-r--r--.  1 cassandra cassandra   94 Oct  3 16:37 bb-5-bti-TOC.txt
+drwxr-xr-x.  6 cassandra cassandra  184 Oct  3 16:37 snapshots
+== snapshots
+1791042669298-upgrade-4.0.0.6865-5.0.7.0-SNAPSHOT
+1791045475722-upgrade-4.0.0.6865-5.0.7.0-SNAPSHOT
+pre-cc5-20261003T155007Z
+pre-cc5-20261003T163700Z
+-- data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/1791042669298-upgrade-4.0.0.6865-5.0.7.0-SNAPSHOT
+bb-3-bti-CompressionInfo.db
+bb-3-bti-Data.db
+bb-3-bti-Digest.crc32
+bb-3-bti-Filter.db
+bb-3-bti-Partitions.db
+bb-3-bti-Rows.db
+bb-3-bti-Statistics.db
+bb-3-bti-TOC.txt
+manifest.json
+-- data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/1791045475722-upgrade-4.0.0.6865-5.0.7.0-SNAPSHOT
+bb-5-bti-CompressionInfo.db
+bb-5-bti-Data.db
+bb-5-bti-Digest.crc32
+bb-5-bti-Filter.db
+bb-5-bti-Partitions.db
+bb-5-bti-Rows.db
+bb-5-bti-Statistics.db
+bb-5-bti-TOC.txt
+manifest.json
+-- data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T155007Z
+bb-3-bti-CompressionInfo.db
+bb-3-bti-Data.db
+bb-3-bti-Digest.crc32
+bb-3-bti-Filter.db
+bb-3-bti-Partitions.db
+bb-3-bti-Rows.db
+bb-3-bti-Statistics.db
+bb-3-bti-TOC.txt
+manifest.json
+-- data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261003T163700Z
+bb-5-bti-CompressionInfo.db
+bb-5-bti-Data.db
+bb-5-bti-Digest.crc32
+bb-5-bti-Filter.db
+bb-5-bti-Partitions.db
+bb-5-bti-Rows.db
+bb-5-bti-Statistics.db
+bb-5-bti-TOC.txt
+manifest.json
+== quarantine
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-CompressionInfo.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-Data.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-Digest.crc32
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-Filter.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-Partitions.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-Rows.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-Statistics.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-7-bti-TOC.txt
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-CompressionInfo.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-Data.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-Digest.crc32
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-Filter.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-Partitions.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-Rows.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-Statistics.db
+cc5-written-quarantine/20261003T155007Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-8-bti-TOC.txt
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/ballot.meta
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/bbtest-t-0e4c7ff0-bf41-11f1-9b7d-b57cc343566d-0.paxos
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/bbtest-t-0e4c7ff0-bf41-11f1-9b7d-b57cc343566d-0.paxos.crc
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/lab-lwt-f984fb10-bf40-11f1-9b7d-b57cc343566d-0.paxos
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/lab-lwt-f984fb10-bf40-11f1-9b7d-b57cc343566d-0.paxos.crc
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-0.paxos
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-0.paxos.crc
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-1.paxos
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-1.paxos.crc
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-2.paxos
+cc5-written-quarantine/20261003T155007Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-2.paxos.crc
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-CompressionInfo.db
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-Data.db
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-Digest.crc32
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-Filter.db
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-Partitions.db
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-Rows.db
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-Statistics.db
+cc5-written-quarantine/20261003T163700Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-9-bti-TOC.txt
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/ballot.meta
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/bbtest-t-0e4c7ff0-bf41-11f1-9b7d-b57cc343566d-0.paxos
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/bbtest-t-0e4c7ff0-bf41-11f1-9b7d-b57cc343566d-0.paxos.crc
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/lab-lwt-f984fb10-bf40-11f1-9b7d-b57cc343566d-0.paxos
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/lab-lwt-f984fb10-bf40-11f1-9b7d-b57cc343566d-0.paxos.crc
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-0.paxos
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-0.paxos.crc
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-1.paxos
+cc5-written-quarantine/20261003T163700Z/system/_paxos_repair_state/m5-px-0f59f853-bf41-11f1-9b7d-b57cc343566d-1.paxos.crc
+20261003T155007Z
+20261003T163700Z
+inactive
+inactive
+commitlog_directory: /var/lib/cassandra/commitlog
+commitlog_segment_size_in_mb: 32
+commitlog_sync: periodic
+--
+data_file_directories:
+- /var/lib/cassandra/data
+disk_failure_policy: stop
+--
+hints_directory: /var/lib/cassandra/hints
+hints_flush_period_in_ms: 10000
+ls: cannot access '/etc/dse': No such file or directorynon-zero return code

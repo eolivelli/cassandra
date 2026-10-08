@@ -1,0 +1,17 @@
+tools-node-1.lab | CHANGED | rc=0 >>
+== after-reupgrade: SERIAL reads of m5.px (10,11,12,20,21,22,100,101,102,103,104,105,106,107,108,109,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,240,241,242,250,251,252) through every node: md5 of the (id, v, note) rows, then value -> count
+-- via dse-node-1.lab: 42 rows, md5 41a4e48e2efe, errors 0
+-- via dse-node-2.lab: 42 rows, md5 41a4e48e2efe, errors 0
+-- via dse-node-3.lab: 42 rows, md5 41a4e48e2efe, errors 0
+== after-reupgrade: SERIAL reads of lab.lwt ids 0..39 and 100..109 through every node: md5
+-- via dse-node-1.lab: 40 rows, md5 ff7605ff808a, errors 0
+-- via dse-node-2.lab: 40 rows, md5 ff7605ff808a, errors 0
+-- via dse-node-3.lab: 40 rows, md5 ff7605ff808a, errors 0
+== after-reupgrade: CAS through every node on the touched partitions (m5.px 240..242 IF v = -1: not applied; 200..202 chained) and new chained rounds on ids 280..289
+via dse-node-1.lab: applied 13, not applied 3 (expected 13 applied, 3 not applied); errors: 0
+via dse-node-2.lab: applied 13, not applied 3 (expected 13 applied, 3 not applied); errors: 0
+via dse-node-3.lab: applied 13, not applied 3 (expected 13 applied, 3 not applied); errors: 0
+== after-reupgrade: SERIAL read of the CAS rows through every node
+-- via dse-node-1.lab: 280=3 281=3 282=3 283=3 284=3 285=3 286=3 287=3 288=3 289=3 200=18 201=18 202=18 240=555 241=666 242=555 
+-- via dse-node-2.lab: 280=3 281=3 282=3 283=3 284=3 285=3 286=3 287=3 288=3 289=3 200=18 201=18 202=18 240=555 241=666 242=555 
+-- via dse-node-3.lab: 280=3 281=3 282=3 283=3 284=3 285=3 286=3 287=3 288=3 289=3 200=18 201=18 202=18 240=555 241=666 242=555 

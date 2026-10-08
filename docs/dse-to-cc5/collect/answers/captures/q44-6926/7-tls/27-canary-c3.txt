@@ -1,0 +1,68 @@
+
+PLAY [Canary report] ***********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Report] ******************************************************************
+included: canary for tools-node-1.lab
+
+TASK [canary : Report the canary] **********************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Read the read-repair statistics of every node] ******************
+ok: [tools-node-1.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [tools-node-1.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [tools-node-1.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [canary : Create the capture directory on the controller] *****************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [canary : Save the report on the controller] ******************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [canary : Fetch the status and the events] ********************************
+changed: [tools-node-1.lab] => (item=status.json)
+changed: [tools-node-1.lab] => (item=events.jsonl)
+
+TASK [canary : Report] *********************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "canary run 4c58f80c, state running, started 2026-10-08T07:34:46Z, last status 2026-10-08T07:48:33Z (1 s ago), counted since the start",
+        "consistency QUORUM, table lab.canary, keys 500",
+        "totals: writes=13842, reads=13842, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=4",
+        "per coordinator (same window):",
+        "  dse-node-1.lab     dse  4.0.0.6926         up=True  schema b550bbbf-025a-386f-9f07-78d141488c05  writes=4888, reads=4888, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1",
+        "  dse-node-2.lab     dse  4.0.0.6926         up=True  schema b550bbbf-025a-386f-9f07-78d141488c05  writes=4907, reads=4905, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1",
+        "  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema e940a8d0-6b99-389b-9633-44a7d1cd8028  writes=4047, reads=4049, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2",
+        "writer -> reader pairs (whole run):",
+        "  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=2021, reads=2021",
+        "  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=1649, reads=1649",
+        "  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=80, reads=80",
+        "  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=1138, reads=1138",
+        "  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=1648, reads=1648",
+        "  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=2030, reads=2030",
+        "  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=80, reads=80",
+        "  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=1149, reads=1149",
+        "  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=80, reads=80",
+        "  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=79, reads=79",
+        "  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=80, reads=80",
+        "  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=1139, reads=1139",
+        "  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=1147, reads=1147",
+        "  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=1522, reads=1522",
+        "DSE schema baseline b550bbbf-025a-386f-9f07-78d141488c05; changed: None",
+        "HCD 2.0 schema versions seen: ['e940a8d0-6b99-389b-9633-44a7d1cd8028']",
+        "events logged 11 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl",
+        "RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-2.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 2 time(s)",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 0 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              2         0 Small messages                  n/a         0           6078         0 Gossip messages                 n/a         0            662         0 ",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 0 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              2         0 Small messages                  n/a         0           2772         0 Gossip messages                 n/a         0            313         0 ",
+        "ReleaseVersion: 5.0.7.0-SNAPSHOT: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 4 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              0         0 Small messages                  n/a         0          13654         0 Gossip messages                 n/a         0           1510         0 "
+    ]
+}
+
+TASK [canary : Assert the canary is green] *************************************
+skipping: [tools-node-1.lab]
+
+PLAY RECAP *********************************************************************
+tools-node-1.lab           : ok=8    changed=2    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+

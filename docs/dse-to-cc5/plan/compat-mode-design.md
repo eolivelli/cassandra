@@ -28,7 +28,7 @@ and refuses to start otherwise.
 | Handshake | 4.0 framed only | 4.0 framed with CC5/HCD peers, pre-4.0 3-message unframed with DSE peers (per-peer negotiation, WP2) |
 | Verbs | all | verbs without an OSS id are never routed to DSE peers (WP3) |
 | Serializers | 5.0/DS dialects | v11 dialect selected per peer (WP4) |
-| Paxos | `paxos_variant` as configured | forced `v1`; start refused if `v2` is configured explicitly |
+| Paxos | `paxos_variant` as configured (a runtime change to a v2 variant is refused while DSE peers are seen) | exactly `v1`, at start and at runtime (decision 3o) |
 | Gossip | 5.0 states | plus DSE-tolerated values (WP5); "cluster is upgrading" forced true while DSE peers exist |
 | Schema | 5.0 digest, push/pull to same-version peers | DSE-compatible digest published; pulls answered with filtered mutations; no pushes to DSE peers; DDL refused locally (WP6) |
 | Storage | `storage_compatibility_mode` as configured | must be `HCD_1`; bti `cc` (or `bb`, see WP7); no `upgradesstables` |
@@ -51,7 +51,7 @@ all nodes CC5 in DSE_6                      ← must be held for at least gc_gra
    │  rolling restart with internode_compatibility_mode: NONE (each node refuses if a DSE peer is still in gossip)
    ▼
 all nodes CC5, NONE, storage HCD_1           ← rollback now = snapshot restore only
-   │  later: storage_compatibility_mode UPGRADING → NONE, upgradesstables, paxos v2, per existing docs
+   │  later: storage_compatibility_mode UPGRADING → NONE, upgradesstables; paxos v2 only after DSE's Paxos state has expired (runbook §5, decision 3o)
    ▼
 done
 ```

@@ -1,0 +1,8 @@
+dse-node-1.lab | CHANGED | rc=0 >>
+Sat Oct  3 11:13:47 AM UTC 2026
+
+Warning: Using a password on the command line interface can be insecure.
+
+/tmp/lwt-before.cql:3:ReadTimeout: Error from server: code=1200 [Coordinator node timed out waiting for replica nodes' responses] message="Operation timed out - received only 0 responses." info={'consistency': 'SERIAL', 'required_responses': 2, 'received_responses': 0}
+Consistency level set to SERIAL.
+478d34fb01e69a4a15701c29b3dc0688  /tmp/dse-db-paxos-fix.jar

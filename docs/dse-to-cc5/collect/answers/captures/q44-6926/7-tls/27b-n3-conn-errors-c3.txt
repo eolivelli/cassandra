@@ -1,0 +1,6 @@
+INFO  [Messaging-EventLoop-3-1] 2026-10-08T07:44:47,397 NoSpamLogger.java:150 - /192.168.57.13:7000->/192.168.57.11:7000-URGENT_MESSAGES-[no-channel] failed to connect
+io.netty.channel.AbstractChannel$AnnotatedConnectException: finishConnect(..) failed with error(-111): Connection refused: /192.168.57.11:7000
+Caused by: java.net.ConnectException: finishConnect(..) failed with error(-111): Connection refused
+INFO  [Messaging-EventLoop-3-2] 2026-10-08T07:46:42,447 NoSpamLogger.java:150 - /192.168.57.13:7000->/192.168.57.12:7000-URGENT_MESSAGES-[no-channel] failed to connect
+io.netty.channel.AbstractChannel$AnnotatedConnectException: finishConnect(..) failed with error(-111): Connection refused: /192.168.57.12:7000
+Caused by: java.net.ConnectException: finishConnect(..) failed with error(-111): Connection refused

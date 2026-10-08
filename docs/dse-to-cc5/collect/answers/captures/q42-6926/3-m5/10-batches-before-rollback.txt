@@ -1,0 +1,10 @@
+
+Notice: Credentials in the cqlshrc file is deprecated and will be ignored in the future.
+Please use a credentials file to specify the username and password.
+
+
+ id | system.totimestamp(id) | version
+----+------------------------+---------
+
+
+(0 rows)

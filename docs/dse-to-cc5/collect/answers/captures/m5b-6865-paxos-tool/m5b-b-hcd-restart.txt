@@ -1,0 +1,23 @@
+dse-node-3.lab | CHANGED | rc=0 >>
+Sun Oct  4 04:57:57 PM UTC 2026
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address        Load        Tokens  Owns  Host ID                               Rack 
+UN  192.168.57.13  822.97 KiB  8       ?     e08b3cc6-ec5d-4106-b611-0ccb8e73746b  rack3
+UN  192.168.57.12  695.7 KiB   8       ?     d3a15d39-e36d-4fe5-8bee-9f9e6f9538cc  rack2
+UN  192.168.57.11  677.01 KiB  8       ?     51e01682-bf38-4266-a0a1-6d4b7975ead9  rack1
+
+Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless
+not running
+Sun Oct  4 04:58:20 PM UTC 2026
+dse-node-3.lab | CHANGED | rc=0 >>
+Sun Oct  4 04:58:35 PM UTC 2026
+running
+Datacenter: dc1
+UN  192.168.57.13  725.41 KiB  8       ?     e08b3cc6-ec5d-4106-b611-0ccb8e73746b  rack3
+UN  192.168.57.12  695.7 KiB   8       ?     d3a15d39-e36d-4fe5-8bee-9f9e6f9538cc  rack2
+UN  192.168.57.11  677.01 KiB  8       ?     51e01682-bf38-4266-a0a1-6d4b7975ead9  rack1
+INFO  [main] 2026-10-04T16:58:12,735 StorageService.java:981 - Cassandra version: 5.0.7.0-SNAPSHOT
+INFO  [main] 2026-10-04T16:58:32,598 CassandraDaemon.java:786 - Startup complete

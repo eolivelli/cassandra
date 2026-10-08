@@ -1,0 +1,42 @@
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0

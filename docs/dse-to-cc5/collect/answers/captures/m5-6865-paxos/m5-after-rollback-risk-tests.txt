@@ -1,0 +1,27 @@
+== 16:28:27 after the rollback, all three nodes on DSE; plain reads at ALL (no Paxos) of ids 10, 11, 20, 21, 22:
+ 10 | 2000 |    C | 1791044587081000
+ 11 | 2000 |    C | 1791044589423000
+ 20 |  555 |    X | 1791044585482000
+ 21 |  666 |    Y | 1791044494558000
+ 22 |  555 |    X | 1791044795787000
+== 16:29:07 node 2 stopped: quorum = node 1 + node 3 (rolled back)
+-- id 10: SERIAL read via dse-node-1.lab (no mitigation: node 3 again holds P_old=777 from its snapshot, node 1 missed the commits of 777 and 2000)
+ 10 | 777 |  old | 1791044948112000
+-- id 11: SERIAL read via dse-node-1.lab (mitigated during the hold)
+ 11 | 2000 |    C | 1791044589423000
+-- plain read at QUORUM via dse-node-3.lab of ids 10, 11:
+ 10 |  777 |  old | 1791044948112000
+ 11 | 2000 |    C | 1791044589423000
+== 16:30:43 node 2 back, node 1 stopped: quorum = node 2 + node 3 (rolled back); node 1 holds the only remaining copy of X=555 accepted for ids 21 and 22
+-- id 21: SERIAL read via dse-node-2.lab (no mitigation: X=555 was accepted by nodes 1 and 3 (a quorum), never committed; node 3 forgot it)
+ 21 | 666 |    Y | 1791044494558000
+-- id 22: SERIAL read via dse-node-2.lab (completed during the hold)
+ 22 | 555 |    X | 1791044795787000
+-- system.paxos of id 21 on nodes 2 and 3 after that read:
+   node 2:  c84a6ce0-bf47-11f1-97e1-08941771c3b9 | null | 1024 | c84a6ce0-bf47-11f1-97e1-08941771c3b9
+   node 3:  c84a6ce0-bf47-11f1-97e1-08941771c3b9 | null | 1024 | c84a6ce0-bf47-11f1-97e1-08941771c3b9
+== 16:31:36 all three nodes up (DSE); SERIAL reads of ids 10, 11, 20, 21, 22 through every node
+-- via dse-node-1.lab: (native port not open yet; retried below)
+-- via dse-node-2.lab:  10 | 777 | old; 11 | 2000 | C; 20 | 555 | X; 21 | 666 | Y; 22 | 555 | X;
+-- via dse-node-3.lab:  10 | 777 | old; 11 | 2000 | C; 20 | 555 | X; 21 | 666 | Y; 22 | 555 | X;
+-- 16:32:13 via dse-node-1.lab:  10 | 777 | old; 11 | 2000 | C; 20 | 555 | X; 21 | 666 | Y; 22 | 555 | X;

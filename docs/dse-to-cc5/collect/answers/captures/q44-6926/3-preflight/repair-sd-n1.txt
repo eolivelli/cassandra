@@ -1,0 +1,5 @@
+[2026-10-07 17:23:53,312] Starting repair command #11 (de5f9670-c273-11f1-9340-c9ff87df5d78), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-07 17:23:53,914] Repair session de614420-c273-11f1-9340-c9ff87df5d78 for range [(-6925866705036622109,-6029858713297188292], (-8688195724349759066,-8240742962056315765], (525795349069429089,1031990788488393135], (-5087982373011264492,-4439854160783289654], (2206009938393328879,2967664546671767151], (-2965256636649266515,-1842685412570132282], (4508477004010089486,5479433392914383202], (6495918626560884277,7314956730269161012]] finished (progress: 8%)
+[2026-10-07 17:23:53,920] Repair completed successfully
+[2026-10-07 17:23:53,921] Repair command #11 finished in 0 seconds
+exit=0

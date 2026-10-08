@@ -1,0 +1,83 @@
+# DSE system.log + debug.log of every node, DSE-format lines stamped 2026-10-03 16:25 UTC or later (rollback of node 3 started 16:24 UTC; DSE started on node 3 at 16:27:01). HCD 2.0 lines (ISO timestamps with T) excluded.
+== dse-node-1.lab
+lines: 3256
+Cannot decode    0
+system.paxos     23
+AssertionError   0
+VIntOutOfRange   0
+PaxosRepair      0
+ ERROR           0
+WARN             156
+-- WARN/ERROR lines (deduplicated by logger):
+-- system.paxos mentions:
+      1 Autocompaction on system.paxos is disabled (disabled: true, paused: false)
+      1 Compacted (e3348810-bf47-11f1-a7b2-af0fa1eb6894) 2 sstables to [/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c0
+      1 Compacting (e3348810-bf47-11f1-a7b2-af0fa1eb6894) [/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+      1 Completed flushing /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-4-bti-Data.db (0.510KiB/0.00
+      1 Deleting sstable: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-3-bti
+== dse-node-2.lab
+lines: 3400
+Cannot decode    0
+system.paxos     25
+AssertionError   0
+VIntOutOfRange   0
+PaxosRepair      0
+ ERROR           0
+WARN             108
+-- WARN/ERROR lines (deduplicated by logger):
+-- system.paxos mentions:
+      1 Autocompaction on system.paxos is disabled (disabled: true, paused: false)
+      1 Compacted (a8149360-bf47-11f1-a690-03048d036bf7) 2 sstables to [/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c0
+      1 Compacting (a8149360-bf47-11f1-a690-03048d036bf7) [/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d
+      1 Completed flushing /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-4-bti-Data.db (3.027KiB/0.00
+      1 Deleting sstable: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-3-bti
+== dse-node-3.lab
+lines: 2667
+Cannot decode    0
+system.paxos     10
+AssertionError   0
+VIntOutOfRange   0
+PaxosRepair      0
+ ERROR           0
+WARN             100
+-- WARN/ERROR lines (deduplicated by logger):
+-- system.paxos mentions:
+      2 Initializing system.paxos
+      1 Opening /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-3-bti (6.696KiB)
+      2 Recreating compaction strategy for system.paxos, reason: DISK_BOUNDARIES_UPDATED, params updated: false, disk boundaries
+      1 Recreating compaction strategy for system.paxos, reason: FULL, params updated: false, disk boundaries updated: true, ena
+      2 Updating boundaries from DiskBoundaries{directories=[DataDirectory{location=/var/lib/cassandra/data}], positions=[max(92
+-- ERROR and WARN lines by source file and message start, per node (same window; ERROR count above searched ' ERROR ', recounted here at line start)
+== dse-node-1.lab: ERROR at line start: 0
+    116 DseAuthenticator.java:N - Plain text authentication without client / server encryption is strongly discouraged
+      2 TableWarnings.java:N - NodeSync is enabled on table system_distributed.repair_history with TimeWindowCompactionStrategy (TWCS) but
+      2 TableWarnings.java:N - NodeSync is enabled on table system_distributed.parent_repair_history with TimeWindowCompactionStrategy (TW
+      2 TableWarnings.java:N - NodeSync is enabled on table dse_perf.node_slow_log with TimeWindowCompactionStrategy (TWCS) but the 'split
+      2 StartupChecks.java:N - jemalloc shared library could not be preloaded to speed up memory allocations
+      2 StartupChecks.java:N - CPU scaling governors could not be inquired, as /sys/devices/system/cpu/cpu*/cpufreq is not readable.
+      2 StartupChecks.java:N - CPU does not have PCID (enabled). This will cause an unnecessary performance regression with a kernel havin
+      2 SelectStatement.java:N - Aggregation query used without partition key (ks: lab, tbl: wide_by_v)
+      2 SelectStatement.java:N - Aggregation query used without partition key (ks: lab, tbl: wide)
+      2 SelectStatement.java:N - Aggregation query used without partition key (ks: lab, tbl: types_all)
+== dse-node-2.lab: ERROR at line start: 0
+     84 DseAuthenticator.java:N - Plain text authentication without client / server encryption is strongly discouraged
+      2 TableWarnings.java:N - NodeSync is enabled on table system_distributed.repair_history with TimeWindowCompactionStrategy (TWCS) but
+      2 TableWarnings.java:N - NodeSync is enabled on table system_distributed.parent_repair_history with TimeWindowCompactionStrategy (TW
+      2 TableWarnings.java:N - NodeSync is enabled on table dse_perf.node_slow_log with TimeWindowCompactionStrategy (TWCS) but the 'split
+      2 StartupChecks.java:N - jemalloc shared library could not be preloaded to speed up memory allocations
+      2 StartupChecks.java:N - CPU scaling governors could not be inquired, as /sys/devices/system/cpu/cpu*/cpufreq is not readable.
+      2 StartupChecks.java:N - CPU does not have PCID (enabled). This will cause an unnecessary performance regression with a kernel havin
+      2 NoSpamLogger.java:N - Cannot answer echo request because this node is not yet initialized.
+      2 FailureDetector.java:N - Not marking nodes down due to local pause of N > N
+      2 DatabaseDescriptor.java:N - Small commitlog volume detected at /var/lib/cassandra/commitlog; setting commitlog_total_space_in_mb t
+== dse-node-3.lab: ERROR at line start: 0
+     48 DseAuthenticator.java:N - Plain text authentication without client / server encryption is strongly discouraged
+     28 InsightsUnixSocketClient.java:N - Error reporting: 
+      2 TableWarnings.java:N - NodeSync is enabled on table system_distributed.repair_history with TimeWindowCompactionStrategy (TWCS) but
+      2 TableWarnings.java:N - NodeSync is enabled on table system_distributed.parent_repair_history with TimeWindowCompactionStrategy (TW
+      2 TableWarnings.java:N - NodeSync is enabled on table dse_perf.node_slow_log with TimeWindowCompactionStrategy (TWCS) but the 'split
+      2 StartupChecks.java:N - jemalloc shared library could not be preloaded to speed up memory allocations
+      2 StartupChecks.java:N - CPU scaling governors could not be inquired, as /sys/devices/system/cpu/cpu*/cpufreq is not readable.
+      2 StartupChecks.java:N - CPU does not have PCID (enabled). This will cause an unnecessary performance regression with a kernel havin
+      2 NoSpamLogger.java:N - Cannot answer echo request because this node is not yet initialized.
+      2 FailureDetector.java:N - Not marking nodes down due to local pause of N > N

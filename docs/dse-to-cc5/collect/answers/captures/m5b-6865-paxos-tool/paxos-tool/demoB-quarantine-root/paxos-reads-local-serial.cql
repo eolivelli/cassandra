@@ -1,0 +1,6 @@
+-- LOCAL_SERIAL reads completing the open Paxos rounds of dse-node-3.lab before its rollback to DSE (upgrade runbook, section 4, step 6).
+-- Written by dsepreflight 5.0.7.0-SNAPSHOT at 2026-10-04T17:10:59.196Z.
+-- Run it through a node of data center dc1 (this node's) other than this node, never through a node of another
+-- data center, as a role with SELECT on these tables, with every replica of that data center up: cqlsh <node of dc1> -f <this file>. Run it again until no statement fails
+-- (Unavailable, a timeout, CasWriteUnknownResult): the reads can be repeated. Do not start DSE before every read has succeeded.
+-- No read is needed at LOCAL_SERIAL.

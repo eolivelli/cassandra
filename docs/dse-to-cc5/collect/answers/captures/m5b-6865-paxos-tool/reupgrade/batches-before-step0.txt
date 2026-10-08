@@ -1,0 +1,7 @@
+tools-node-1.lab | CHANGED | rc=0 >>
+Sun Oct  4 05:06:08 PM UTC 2026
+
+ id | system.totimestamp(id) | version
+----+------------------------+---------
+
+(0 rows)

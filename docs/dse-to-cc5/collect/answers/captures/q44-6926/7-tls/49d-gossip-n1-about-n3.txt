@@ -1,0 +1,21 @@
+/192.168.57.13
+  generation:1791447057
+  heartbeat:0
+  STATUS:8:hibernate,true
+  SCHEMA:22:7e499524-e260-349d-b23d-b546dd01c9ff
+  DC:18:dc1
+  RACK:20:rack3
+  RELEASE_VERSION:6:4.0.0.6926
+  INTERNAL_IP:16:192.168.57.13
+  NATIVE_TRANSPORT_ADDRESS:5:192.168.57.13
+  DSE_GOSSIP_STATE:14:{"graph":false,"active":false,"cluster_name":"dse-lab","dse_version":"6.9.26","partitioner_name":"org.apache.cassandra.dht.Murmur3Partitioner","workloads":"Cassandra","workload":"Cassandra","server_id":"52-54-00-05-AE-42"}
+  NET_VERSION:3:1536
+  HOST_ID:4:967b2705-0502-4b50-ab40-79786e2fa7e1
+  NATIVE_TRANSPORT_PORT:9:9042
+  NATIVE_TRANSPORT_PORT_SSL:10:9042
+  STORAGE_PORT:11:7000
+  STORAGE_PORT_SSL:12:7001
+  JMX_PORT:13:7199
+  SCHEMA_COMPATIBILITY_VERSION:7:2
+  TOKENS: not present
+

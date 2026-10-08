@@ -1,0 +1,104 @@
+== node 1
+inactive
+active
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0
+== node 2
+inactive
+active
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0
+== node 3
+inactive
+active
+Internode compatibility mode : NONE
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (0 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            110
+  192.168.57.13:7000                            110
+DSE peers                    : not tracked (internode_compatibility_mode NONE)
+DSE 6 peers on record        : not maintained (internode_compatibility_mode NONE)
+SAI version pinned           : not checked (internode_compatibility_mode NONE)
+Non-core DSE traces          : not checked (internode_compatibility_mode NONE)
+DSE access controls ignored  : not checked (internode_compatibility_mode NONE)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the rows read since startup; no startup check with internode_compatibility_mode NONE)
+Requests refused (upgrade)   : 0
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address        Load        Tokens  Owns  Host ID                               Rack 
+UN  192.168.57.13  640.04 KiB  8       ?     d1ead812-5c93-475a-bfbc-9aceca77ec43  rack3
+UN  192.168.57.12  714.23 KiB  8       ?     75f76683-c26b-42a0-8d10-893371580461  rack2
+UN  192.168.57.11  699.76 KiB  8       ?     4572c2f3-2cf4-40e9-88b6-97502b8863fb  rack1
+
+Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless
+Cluster Information:
+	Name: dse-lab
+	Snitch: org.apache.cassandra.locator.GossipingPropertyFileSnitch
+	DynamicEndPointSnitch: enabled
+	Partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+	Schema versions:
+		b27be151-5de4-3841-9b6c-dbbf1112bc57: [192.168.57.11, 192.168.57.12, 192.168.57.13]
+
+Stats for all nodes:
+	Live: 3
+	Joining: 0
+	Moving: 0
+	Leaving: 0
+	Unreachable: 0
+
+Data Centers: 
+	dc1 #Nodes: 3 #Down: 0
+
+Database versions:
+	5.0.7.0-SNAPSHOT: [192.168.57.11:7000, 192.168.57.12:7000, 192.168.57.13:7000]
+
+Keyspaces:
+	rack_ss1 -> Replication class: SimpleStrategy {replication_factor=1}
+	dse_system_local -> Replication class: LocalStrategy {}
+	rack_ss2 -> Replication class: SimpleStrategy {replication_factor=2}
+	dse_system -> Replication class: EverywhereStrategy {}
+	rack_nts2 -> Replication class: NetworkTopologyStrategy {dc1=2}
+	dse_leases -> Replication class: NetworkTopologyStrategy {dc1=3}
+	solr_admin -> Replication class: EverywhereStrategy {}
+	dse_insights -> Replication class: EverywhereStrategy {}
+	dse_insights_local -> Replication class: LocalStrategy {}
+	system_backups -> Replication class: EverywhereStrategy {}
+	lab -> Replication class: NetworkTopologyStrategy {dc1=3}
+	dse_perf -> Replication class: NetworkTopologyStrategy {dc1=3}
+	rack_nts1 -> Replication class: NetworkTopologyStrategy {dc1=1}
+	dse_security -> Replication class: NetworkTopologyStrategy {dc1=3}
+	system_traces -> Replication class: NetworkTopologyStrategy {dc1=3}
+	system_distributed -> Replication class: NetworkTopologyStrategy {dc1=3}
+	system_auth -> Replication class: NetworkTopologyStrategy {dc1=3}
+	system_schema -> Replication class: LocalStrategy {}
+	system -> Replication class: LocalStrategy {}
+
+Note: Non-system keyspaces don't have the same replication settings, effective ownership information is meaningless

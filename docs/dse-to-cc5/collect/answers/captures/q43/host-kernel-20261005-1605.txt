@@ -1,0 +1,399 @@
+Oct 05 16:05:50 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: NVRM: GPU0 nvAssertFailedNoLog: Assertion failed: PRH failed to update thermal limit! @ platform_request_handler.c:855
+Oct 05 16:10:42 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: NVRM: GPU0 nvAssertFailedNoLog: Assertion failed: PRH failed to update thermal limit! @ platform_request_handler.c:855
+Oct 05 16:10:43 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: nvidia-modeset: WARNING: GPU:0: Correcting number of heads for current head configuration (0x00)
+Oct 05 16:10:52 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: NMI watchdog: Enabled. Permanently consumes one hw-PMU counter.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU17: Package temperature is above threshold, cpu clock is throttled (total events = 134)
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU17: Package temperature/speed normal (total events = 134)
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: NVRM: nvCheckOkFailedNoLog: Check failed: Out of memory [NV_ERR_NO_MEMORY] (0x00000051) returned from _memdescAllocInternal(pMemDesc) @ mem_desc.c:1348
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 19358 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 4593 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: dbus-broker invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=200
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU: 16 UID: 1000 PID: 18749 Comm: dbus-broker Tainted: G           OE       7.2.8-200.fc44.x86_64 #1 PREEMPT(lazy) 
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Tainted: [O]=OOT_MODULE, [E]=UNSIGNED_MODULE
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Hardware name: LENOVO 21KWS00517/21KWS00517, BIOS N48ET23W (1.10 ) 10/28/2024
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Call Trace:
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  <TASK>
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  dump_stack_lvl+0x5d/0x80
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  dump_header+0x43/0x1b3
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  oom_kill_process.cold+0xa/0xba
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  out_of_memory+0xfd/0x2f0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  __alloc_pages_slowpath.constprop.0+0xa5f/0xca0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  __alloc_frozen_pages_noprof+0x334/0x370
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  alloc_pages_mpol+0xb2/0x180
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  ? do_page_cache_ra+0x68/0x80
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  folio_alloc_noprof+0x5e/0xf0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  __filemap_get_folio_mpol+0x1ed/0x3e0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  filemap_fault+0x2f6/0xdb0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  __do_fault+0x34/0x160
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  do_read_fault+0x12b/0x250
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  ? pte_offset_map_rw_nolock+0x1f/0x90
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  do_fault+0x1fc/0x380
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  __handle_mm_fault+0x47c/0x6c0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  handle_mm_fault+0x114/0x340
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  do_user_addr_fault+0x2cd/0x840
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  exc_page_fault+0x90/0x1e0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  asm_exc_page_fault+0x26/0x30
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: RIP: 0033:0x7fe866723a00
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Code: Unable to access opcode bytes at 0x7fe8667239d6.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: RSP: 002b:00007ffc4b664f88 EFLAGS: 00010202
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: RAX: 0000000000000000 RBX: 0000558de8df3370 RCX: 00000000fffffffc
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: RDX: 0000000000000000 RSI: 0000000000000002 RDI: 0000558de8bb0fa0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: RBP: 00007ffc4b665020 R08: 00007ffc4b664ef8 R09: 0000558de8bb0fa0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: R10: 0000000000000041 R11: 0000558de8e7cfe0 R12: 0000558dc0432322
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: R13: 0000000000000000 R14: 0000000000000035 R15: 0000558dc0431f83
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel:  </TASK>
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Mem-Info:
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: active_anon:3013862 inactive_anon:3584089 isolated_anon:0
+                                                                         active_file:4322 inactive_file:26920 isolated_file:0
+                                                                         unevictable:31226 dirty:1 writeback:0
+                                                                         slab_reclaimable:91549 slab_unreclaimable:119658
+                                                                         mapped:40501 shmem:432419 pagetables:60128
+                                                                         sec_pagetables:1922 bounce:0
+                                                                         kernel_misc_reclaimable:0
+                                                                         free:52120 free_pcp:434 free_cma:0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 active_anon:12055448kB inactive_anon:14336356kB active_file:17936kB inactive_file:107032kB unevictable:124904kB isolated(anon):0kB isolated(file):0kB mapped:162004kB dirty:4kB writeback:0kB shmem:1729676kB shmem_thp:585728kB shmem_pmdmapped:0kB anon_thp:9369600kB kernel_stack:54832kB pagetables:240512kB sec_pagetables:7688kB all_unreclaimable? yes Balloon:0kB gpu_active:0kB gpu_reclaim:0kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 DMA free:11264kB boost:0kB min:32kB low:44kB high:56kB reserved_highatomic:0KB free_highatomic:0KB active_anon:0kB inactive_anon:0kB active_file:0kB inactive_file:0kB unevictable:0kB writepending:0kB zspages:0kB present:15996kB managed:15360kB mlocked:0kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: lowmem_reserve[]: 0 1650 31495 31495 31495
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 DMA32 free:122472kB boost:0kB min:3228kB low:4760kB high:6292kB reserved_highatomic:0KB free_highatomic:0KB active_anon:613616kB inactive_anon:903672kB active_file:436kB inactive_file:2616kB unevictable:0kB writepending:4kB zspages:36916kB present:1758400kB managed:1690548kB mlocked:0kB bounce:0kB free_pcp:0kB local_pcp:0kB free_cma:0kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: lowmem_reserve[]: 0 0 29844 29844 29844
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 Normal free:74744kB boost:14336kB min:78656kB low:109204kB high:139752kB reserved_highatomic:0KB free_highatomic:0KB active_anon:11442004kB inactive_anon:13432512kB active_file:17576kB inactive_file:104428kB unevictable:124904kB writepending:0kB zspages:3582092kB present:31195136kB managed:30560560kB mlocked:96kB bounce:0kB free_pcp:1736kB local_pcp:0kB free_cma:0kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: lowmem_reserve[]: 0 0 0 0 0
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 DMA: 0*4kB 0*8kB 0*16kB 0*32kB 0*64kB 0*128kB 0*256kB 0*512kB 1*1024kB (U) 1*2048kB (M) 2*4096kB (M) = 11264kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 DMA32: 278*4kB (UME) 322*8kB (UM) 370*16kB (UME) 233*32kB (UME) 291*64kB (UME) 144*128kB (UME) 57*256kB (UME) 11*512kB (ME) 7*1024kB (UME) 18*2048kB (UM) 1*4096kB (M) = 122472kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 Normal: 3552*4kB (UME) 1175*8kB (UME) 700*16kB (UME) 718*32kB (UME) 183*64kB (UME) 23*128kB (UME) 3*256kB (UE) 3*512kB (UM) 0*1024kB 0*2048kB 0*4096kB = 74744kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=1048576kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Node 0 hugepages_total=0 hugepages_free=0 hugepages_surp=0 hugepages_size=2048kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 464741 total pagecache pages
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 1053 pages in swap cache
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Free swap  = 176kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Total swap = 8388604kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 8242383 pages RAM
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 0 pages HighMem/MovableOnly
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 175766 pages reserved
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 0 pages cma reserved
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: 0 pages hwpoisoned
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Memory cgroup min protection 256000kB -- low protection 0kB
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Tasks state (memory values in pages):
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  pid  ]   uid  tgid total_vm      rss rss_anon rss_file rss_shmem pgtables_bytes swapents oom_score_adj name
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1209]     0  1209    28169      349      343        4         2   253952      319          -250 systemd-journal
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1235]     0  1235     3824      115      111        4         0    69632      137             0 systemd-userdbd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1244]   193  1244     5901     1045     1041        4         0    90112        0             0 systemd-resolve
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1248]     0  1248    10698     1521     1517        4         0   106496      336         -1000 systemd-udevd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1366]   995  1366     3965      242      238        4         0    73728       25          -900 systemd-oomd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1461]     0  1461     5359      203      199        4         0    65536       54         -1000 auditd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1503]    81  1503     2468      255      250        4         1    57344        0          -900 dbus-broker-lau
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1508]    81  1508     2670     1412     1410        2         0    65536        0          -900 dbus-broker
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1511]    70  1511     1737      144      140        4         0    49152        0             0 avahi-daemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1512]     0  1512 68377772     1433      633        3       797   253952      398             0 ACVC.GTK.Servic
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1514]     0  1514     2449      150      146        4         0    65536        0             0 bluetoothd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1520]     0  1520    94485     4745     4741        4         0   229376     3994             0 firewalld
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1523]     0  1523   140209     1234     1230        4         0   180224        1             0 NetworkManager
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1524]     0  1524   152450      208      204        4         0   135168        2             0 intel_lpmd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1525]   987  1525    21733      178      174        4         0    77824       35             0 chronyd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1527]     0  1527      680       40       37        3         0    49152        0             0 mcelog
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1529]   114  1529    77971     1372     1368        4         0   114688        3             0 polkitd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1530]   988  1530     5498       63       60        3         0    61440        0             0 rtkit-daemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1531]     0  1531     2574      280      277        3         0    65536        0             0 smartd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1532]     0  1532   132944      143      139        4         0   126976       42             0 switcheroo-cont
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1534]     0  1534     4021      352      348        4         0    73728        0             0 systemd-homed
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1539]     0  1539     4251      309      305        4         0    77824        0             0 systemd-machine
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1546]     0  1546   136094      689      685        4         0   159744        0             0 udisksd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1548]     0  1548   135870      806      802        4         0   139264        0             0 upowerd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1581]    70  1581     1737       87       85        2         0    49152        2             0 avahi-daemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1590]     0  1590   133690      193      189        4         0   118784       50             0 accounts-daemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1593]     0  1593     1309      112      109        3         0    45056        0             0 alsactl
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1602]     0  1602     5027      735      731        4         0    73728        8             0 systemd-logind
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1688]     0  1688    97907      511      507        4         0   126976       61             0 ModemManager
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1691]     0  1691   133605      192      188        4         0   126976        0             0 boltd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1876]     0  1876     4326      349      345        4         0    69632      113             0 wpa_supplicant
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1891]     0  1891    63423      623      619        4         0   126976       38             0 cupsd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1893]     0  1893    70750      293      290        3         0   114688        0             0 gssproxy
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1895]     0  1895   308472    22975    21944     1031         0  1523712     7670             0 wdavdaemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1905]     0  1905   125737     3540     3536        4         0   196608     1527             0 tuned
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1908]     0  1908   288363     3323     3319        4         0   749568      340             0 fail2ban-server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1931]     0  1931   713133    14698    14694        4         0   712704     8108             0 lsiagentd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   1940]   976  1940   134863      578      574        4         0   131072        0             0 colord
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   2035]     0  2035   125026     2634     2630        4         0   196608     1802             0 tuned-ppd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   2771]     0  2771   232465     7364     7360        4         0   954368     4830             0 wdavdaemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   3344]   962  3344   640293     1742     1738        4         0   376832     1345             0 ollama
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   3374]     0  3374   190157     6556     6552        4         0   274432      832             0 BESClient
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [   3962]   985  3962   266680    26330    26326        4         0  1163264    20543             0 wdavdaemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  16031]     0 16031   170877      310      306        4         0   147456        3             0 gdm
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  16046]     0 16046    76652      152      149        3         0    98304       21             0 uresourced
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  16939]   999 16939   211792      588      584        4         0   176128        8             0 pcscd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18148]     0 18148   101766      585      580        5         0   131072        0             0 gdm-session-wor
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18534]  1000 18534     6443      906      902        4         0    98304      337           100 systemd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18536]  1000 18536     4174       32       30        2         0    69632      343           100 (sd-pam)
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18553]  1000 18553   102027      278      275        3         0   122880       40             0 gnome-keyring-d
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18697]  1000 18697    98005      120      117        3         0   106496        0             0 gdm-wayland-ses
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18716]  1000 18716     2334      112      107        4         1    53248        0           200 dbus-broker-lau
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18749]  1000 18749     2121      857      855        2         0    53248        0           200 dbus-broker
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18752]  1000 18752    44201      229      226        3         0   102400        0             0 gnome-session-i
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18970]  1000 18970    78079       66       63        3         0    94208       32           200 gnome-session-c
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18971]  1000 18971    95655      308      304        4         0   114688       38           200 uresourced
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18979]  1000 18979   210138      241      237        3         1   188416      180           200 gnome-session-s
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18980]  1000 18980   135218      294      290        4         0   147456        0           200 gvfsd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18989]  1000 18989   137113      192      189        3         0   126976        0           200 gvfsd-fuse
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  18999]  1000 18999    83535     1416     1400        4        12   122880      374           200 pipewire
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19001]  1000 19001   276082     1996     1989        4         3   266240       37           200 wireplumber
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19009]  1000 19009  3723385    54767    24926      805     29036  2678784    14576           100 gnome-shell
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19123]  1000 19123    95373      106      102        3         1   106496       69           200 at-spi-bus-laun
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19129]  1000 19129     2302       49       45        4         0    57344       31           200 dbus-broker-lau
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19130]  1000 19130     1351       74       72        2         0    45056        9           200 dbus-broker
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19131]  1000 19131    42225      164      161        3         0    86016        9           200 at-spi2-registr
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19148]  1000 19148   222704      782      777        4         1   278528     2919           200 gnome-shell-cal
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19149]  1000 19149   132798      111      108        3         0   118784       18           200 xdg-permission-
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19155]  1000 19155    41141      237      234        3         0    86016       14           200 dconf-service
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19165]  1000 19165   376795     3663     3658        4         1   520192     4537           200 evolution-sourc
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19173]  1000 19173   746081     1665     1662        3         0   331776        1           200 gjs
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19187]  1000 19187   153223      526      522        4         0   143360      979           200 ibus-daemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19188]  1000 19188   119895      194      190        3         1   131072       95           200 gsd-a11y-settin
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19189]  1000 19189   119726      297      294        3         0   147456        0           200 gsd-color
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19190]  1000 19190   122874      470      466        3         1   167936        4           200 gsd-datetime
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19191]  1000 19191   154488      349      345        3         1   147456        0           200 gsd-housekeepin
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19196]  1000 19196   151801      126      122        3         1   126976       65           200 gsd-keyboard
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19199]  1000 19199   191073      307      302        4         1   167936      146           200 gsd-media-keys
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19202]  1000 19202   173243      359      355        3         1   163840        0           200 gsd-power
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19206]  1000 19206   140177      447      443        4         0   180224      166           200 gsd-print-notif
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19216]  1000 19216   170225      197      193        4         0   139264       11           200 gsd-rfkill
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19224]  1000 19224    98442      111      108        3         0   106496       49           200 gsd-screensaver
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19234]  1000 19234   173090      478      473        4         1   159744        4           200 gsd-sharing
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19253]  1000 19253   156813      656      652        3         1   163840       54           200 gsd-smartcard
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19256]  1000 19256   118527      248      244        3         1   126976       29           200 gsd-sound
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19266]  1000 19266   193241      253      249        3         1   167936       34           200 gsd-usb-protect
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19270]  1000 19270   154706      292      287        4         1   159744       71           200 gsd-wwan
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19302]  1000 19302   116728       27       23        3         1   122880      143           200 ibus-dconf
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19304]  1000 19304   183372      708      703        3         2   229376     2914           200 ibus-extension-
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19335]  1000 19335   133076      125      122        3         0   118784       41           200 ibus-portal
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19358]  1000 19358   169826      833      829        4         0   266240      300           200 goa-daemon
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19384]  1000 19384    58058       51       48        3         0    73728       31           200 start-fileshari
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19392]  1000 19392    78783      222      219        3         0   114688       87           200 gsd-disk-utilit
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19405]  1000 19405 379788573     2691     2663       25         3  1929216    10493           200 1password
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19418]  1000 19418   267635    69526    69517        4         5  1171456    11300           200 jetbrains-toolb
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19630]  1000 19630   155236      269      265        4         0   167936      170           200 goa-identity-se
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19631]  1000 19631   746351     1633     1630        3         0   344064        0           200 gjs
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19632]  1000 19632    98205      170      167        3         0   102400       41           200 gvfsd-metadata
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19633]  1000 19633   155841      486      481        4         1   159744        0           200 gvfs-udisks2-vo
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19635]  1000 19635   242301     4133     4129        3         1   294912     2163           200 localsearch-3
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19637]  1000 19637   339965     1817     1812        4         1   536576     2984           200 evolution-alarm
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19638]  1000 19638   495800    30169    30163        4         2  1273856    18492           200 gnome-software
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19641]  1000 19641   100909     2163     2159        4         0   131072      249           200 pipewire-pulse
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19699]  1000 19699 12779001       31       27        4         0   446464     2616           200 1password
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19703]  1000 19703 12778999        5        1        4         0   466944     2621           200 1password
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19712]  1000 19712   134682      209      206        3         0   131072        2           200 gnome-keyring-d
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19713]  1000 19713   460026     4200     4195        4         1   446464     4111           200 evolution-calen
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19720]  1000 19720   153319      307      304        3         0   139264        0           200 gvfs-afc-volume
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19728]  1000 19728   211600      814      809        4         1   192512      142           200 xdg-desktop-por
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19744]  1000 19744   132911      151      148        3         0   114688        7           200 gvfs-goa-volume
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19752]  1000 19752 12778999        5        1        4         0   225280     2625           200 1password
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19761]  1000 19761   228053      184      181        3         0   176128        0           200 xdg-document-po
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19785]  1000 19785      653       31       29        2         0    49152        0           200 fusermount3
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19786]  1000 19786   133475      233      229        4         0   122880        0           200 gvfs-gphoto2-vo
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19797]  1000 19797   244408     2395     2389        4         2   315392        0           200 xdg-desktop-por
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19808]  1000 19808   132968      139      135        4         0   126976       62           200 gvfs-mtp-volume
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19809]   978 19809    77361      829      825        4         0   167936        2             0 sssd_kcm
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19827]  1000 19827   178923     1613     1608        4         1   692224     6025           100 Xwayland
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19838]  1000 19838   314578     2413     2408        4         1   364544     3883           200 evolution-addre
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19914]  1000 19914    98277      110      107        3         0   110592       60           200 ibus-engine-sim
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  19953]     0 19953   400294      596      592        4         0   303104      229             0 virtnetworkd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  20482]  1000 20482   158385      358      354        4         0   176128      157           200 gsd-printer
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21420]  1000 21420   119221      472      468        3         1   139264       39           200 gsd-xsettings
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21432]  1000 21432   355892      866      861        4         1   823296     4982           100 mutter-x11-fram
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21445]  1000 21445   192810     1902     1898        4         0   446464        9           200 ibus-x11
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21453]  1000 21453 12935611      274      269        4         1  1187840     6842           200 1password
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21467]  1000 21467 12732040      297      292        4         1   565248     2624           200 1password
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21475]   986 21475     2986       64       61        3         0    65536       87             0 dnsmasq
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21476]     0 21476     2986       53       51        2         0    65536       95             0 dnsmasq
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21505]  1000 21505   181114     1281     1277        3         1   221184      119           200 xdg-desktop-por
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21680]     0 21680   143958     2045     2041        4         0   204800        0             0 fwupd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21701]  1000 21701    79799      870      866        4         0   184320        0           200 ibm-file-sharin
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21709]  1000 21709    79111      845      841        4         0   131072        5           200 smbd-notifyd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  21710]  1000 21710    79109      845      841        4         0   131072        5           200 smbd-cleanupd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22135]  1000 22135   993207     3226     3215        5         6  1114112     6830           100 ding.js
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22282]  1000 22282   190569      364      360        4         0   163840        0           200 gvfsd-trash
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22699]  1000 22699   635287     3720     3707        5         8  1245184    13815           200 gnome-calendar
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22704]  1000 22704   100593     2451     2448        3         0   278528       38           200 firefox
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22753]  1000 22753    37321       91       87        4         0    65536       23           200 crashhelper
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22763]  1000 22763    12108      169      166        3         0    90112        0           200 obexd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22862]  1000 22862 14039152    47625    42149        4      5472  3112960    23062           100 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22867]  1000 22867    57698        6        4        2         0    65536       23           100 cat
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22868]  1000 22868    57698       11        9        2         0    65536       18           100 cat
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22892]  1000 22892     1357      106      102        4         0    49152       10           200 cgroupify
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22895]  1000 22895 13637529       25       22        3         0    81920       65           100 chrome_crashpad
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22897]  1000 22897 13635220        4        2        2         0    73728       78           100 chrome_crashpad
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22989]  1000 22989 13870040      175      171        4         0   565248     3885           100 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  22990]  1000 22990 13870036      767      763        4         0   561152     3270           100 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23008]  1000 23008 13870043      833      829        4         0   319488     3230           100 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23024]     0 23024   222033    46756    46752        4         0   671744     4248             0 dnf5daemon-serv
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23122]  1000 23122 14035665    10060     9264        4       792  2355200    24469           200 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23124]  1000 23124 13840811     7039     6565        4       470  1400832     4853           200 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23159]  1000 23159 13887657     1829     1632        4       193   667648     3407           200 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23192]  1000 23192 379753035    10212     9980        4       228  1368064     4829           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23225]  1000 23225 380256330    16615    16403        4       208  2461696     9713           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23281]  1000 23281 380207224     2663     2489        4       170   856064     3940           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23768]  1000 23768  9350844    13807    13803        4         0   827392     1460           200 jetbrainsd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23807]  1000 23807   126555      647      642        4         1   192512     3059           100 gnome-browser-c
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23831]  1000 23831 383220890    53393    52937        4       452  3579904    28095           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23941]  1000 23941 380253302    10487    10084        4       399  1933312    21012           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23959]  1000 23959 380751300    38191    37628        4       559  2011136    10899           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  23983]  1000 23983   425353      143      139        4         0   278528      155           100 1Password-Brows
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24288]  1000 24288 380762609    95442    94983        4       455  5443584    67146           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24789]  1000 24789 380246832    13476    13135        4       337  1605632    28071           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24847]  1000 24847      955        4        2        2         0    49152       35           200 bwrap
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24848]  1000 24848      955        3        3        0         0    49152       41           200 bwrap
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24849]  1000 24849    36310        7        3        4         0    73728      210           200 glycin-image-rs
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24953]  1000 24953 380247218    30260    29870        4       386  1802240     4413           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  24967]  1000 24967 379752957     3535     3280        4       251  1069056     3916           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  26256]  1000 26256 380246830     6307     5959        4       344  1482752    19583           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  26403]  1000 26403 379754529     5467     5151        4       312  1421312    12529           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  26981]  1000 26981   507607    39878    39862        5        11  1327104     5140           200 ptyxis
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27039]  1000 27039    94605      151      147        3         1    98304       56           200 ptyxis-agent
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27119]  1000 27119 13823575      644      603        4        37   716800     3775           200 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27131]  1000 27131      267        2        1        1         0    40960       12           200 catatonit
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27210]  1000 27210    58607        7        4        3         0    77824      616           200 bash
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27443]  1000 27443 380248722    26017    25681        4       332  1732608     8244           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27477]  1000 27477 380254067    45356    44996        4       356  2310144     4830           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27520]  1000 27520 380246751    11850    11511        4       335  1540096    12408           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27536]  1000 27536 380246751    14130    13791        4       335  1482752     9491           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27586]  1000 27586   153818     1419     1414        4         1   413696    14277           200 ibus-engine-tb
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27607]  1000 27607 379752920     5060     4804        4       252  1261568     5694           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27843]  1000 27843 380246680     7381     7051        4       326  1716224    19400           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27863]  1000 27863 380248359    12530    12194        4       332  1347584     5597           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27876]  1000 27876 379753672    14574    14259        4       311  2408448    36781           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27886]  1000 27886 379753407    16349    16003        4       342  2334720    33053           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27897]  1000 27897  5540762      982      957       25         0  3403776    44473           200 node
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  27990]  1000 27990 10970050   147556   147531       25         0 17874944    24890           200 node-22
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28023]  1000 28023 379753364    14165    13825        4       336  2437120    40248           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28120]  1000 28120 380248394    11173    10841        4       328  1785856    16561           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28192]  1000 28192 381233813     7856     7603        4       249  1372160     4820           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28198]  1000 28198 379755045     4884     4602        4       278  1323008     6682           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28224]  1000 28224 379740663     3300     3076        4       220   962560     3593           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28239]  1000 28239 380248732    26221    25886        4       331  1757184     8211           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28323]  1000 28323 380247043     6732     6396        4       332  1396736    13489           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28324]  1000 28324 379753000     4347     4039        4       304  1183744     7705           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  28366]  1000 28366 380248394    12358    12029        4       325  1675264    15269           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  29950]     0 29950   478612     2443     2439        4         0   389120     3952             0 virtqemud
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30343]   986 30343     2986       69       65        4         0    73728       86             0 dnsmasq
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30344]     0 30344     2986       57       55        2         0    73728       93             0 dnsmasq
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30403]   986 30403     2986       80       76        4         0    69632       71             0 dnsmasq
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30404]     0 30404     2986       72       70        2         0    69632       76             0 dnsmasq
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30425]     0 30425    66256      555      551        4         0   135168        0          -900 virtlogd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30450]   107 30450  1759722   146129   146108       21         0  5300224   387378             0 qemu-system-x86
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30511]   107 30511  2286701   842535   842514       21         0  9531392   216285             0 qemu-system-x86
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30587]   107 30587  2191197   784380   784359       21         0  9478144   270288             0 qemu-system-x86
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  30663]   107 30663  2171983   758251   758230       21         0  9510912   299436             0 qemu-system-x86
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  31341]  1000 31341   115571       56       52        4         0   139264      217           200 gcr-ssh-agent
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  31345]  1000 31345     2222       78       74        4         0    53248      167           200 ssh-agent
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  45691]  1000 45691 379735373    22616    20536       18      2062  2588672      499           100 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  45721]  1000 45721 13832457     2439     2435        4         0   479232      279           100 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  45722]  1000 45722 13832454     2302     2298        4         0   491520      395           100 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  45730]  1000 45730 13832462     2327     2323        4         0   278528      396           100 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  45770]  1000 45770 13637789       95       92        3         0    81920        8           100 chrome_crashpad
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  45793]  1000 45793 13812219     3895     3812        4        79   741376       56           100 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  46046]  1000 46046 379723970    85241    84148        4      1089  2818048     1918           300 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  46389]  1000 46389 13798776     2911     2879        4        28   602112       78           100 slack
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  49822]  1000 49822 383224867    73175    72388        4       783  3379200     3146           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  52489]  1000 52489    58772      273      270        3         0    77824      528           200 bash
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  53394]  1000 53394 380257322    36723    36169        4       550  2023424     3457           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  54214]  1000 54214 380255342    27960    27459        4       497  1908736     3117           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  70234]  1000 70234    58538      573      570        3         0    77824        4           200 bash
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  70472]  1000 70472 380258819    44837    44313        4       520  2056192     3030           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  70976]  1000 70976 379754971     4671     4347        4       320  1077248     3072           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  74477]  1000 74477  2607927   740301   712062        4     28235 12234752     1365           100 idea
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  74910]  1000 74910      985      451      451        0         0    49152        0           100 fsnotifier
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  75343]  1000 75343     1378       52       49        3         0    49152        0           100 dbus-monitor
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  75777]     0 75777   785366     4268     4264        4         0   602112      479          -999 containerd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  75923]     0 75923   945567    13485    13481        4         0   950272      368          -500 dockerd
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  76847]  1000 76847   741723    11928    11796        4       128  1036288      558           100 cef_server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  76914]  1000 76914 12783746     3619     3615        4         0   438272        1           100 cef_server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  76917]  1000 76917 12783746     3610     3606        4         0   446464       11           100 cef_server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  77003]  1000 77003 13348974     6870     6844        4        22  1048576       80           200 cef_server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  77005]  1000 77005   301536     4208     4126        4        78   622592        0           200 cef_server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  77012]  1000 77012 12894737     4040     4016        4        20   479232       11           200 cef_server
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  77216]  1000 77216  1974668   114701   114690        3         8  1732608     1509           100 java
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  80642]  1000 80642    58736      775      772        3         0    69632        0           200 bash
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  85169]  1000 85169 379711606     2569     2385        4       180   753664     2965           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  86844]  1000 86844    60375      544      540        4         0    69632        0           200 ssh
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  87336]  1000 87336  3566946  1339471  1339459        4         8 11563008      893           200 java
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  88829]  1000 88829 380237975     5418     5216        4       198   983040     2956           300 chrome
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  89752]  1000 89752    58059       77       74        3         0    65536        0           200 bash
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  89753]  1000 89753    93417    10759    10754        4         1   217088        0           200 ansible-playboo
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  89754]  1000 89754    57633       32       30        2         0    65536        0           200 tee
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  89755]  1000 89755    57640       32       30        2         0    65536        0           200 tail
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  89776]  1000 89776    60374      543      539        4         0    73728        0           200 ssh
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  89778]  1000 89778    60374      543      539        4         0    69632        0           200 ssh
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  90060]  1000 90060    93691    11087    11083        4         0   196608        0           200 ansible-playboo
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  90063]  1000 90063    60027      320      316        4         0    90112        0           200 ssh
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  90514]  1000 90514      956       41       39        2         0    49152        0           100 bwrap
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  90517]  1000 90517      956       46       46        0         0    49152        0           100 bwrap
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  90518]  1000 90518   248447      816      812        4         0   270336        0           100 glycin-svg
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  91482]  1000 91482      955       40       38        2         0    45056        0           100 bwrap
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  91658]  1000 91658      955       44       44        0         0    45056        0           100 bwrap
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  91659]  1000 91659    70104      174      170        4         0    98304        0           100 glycin-image-rs
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  92517]  1000 92517   514078    17530    17365        5       160  1101824        0           100 gnome-control-c
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  92567]     0 92567     3978      270      266        4         0    73728        0             0 systemd-userwor
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  92609]     0 92609     4556      583      579        4         0    73728        0             0 systemd-hostnam
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  92651]     0 92651     3943      263      259        4         0    73728        0             0 systemd-userwor
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  92652]     0 92652     3943      263      259        4         0    69632        0             0 systemd-userwor
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: [  92958]     0 92958    58449       58       55        3         0    77824        0             0 tar
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=user.slice,mems_allowed=0,global_oom,task_memcg=/user.slice/user-1000.slice/user@1000.service/app.slice/ptyxis-spawn-ff3311b7-c639-4eaa-9891-22b4435e22ed.scope,task=java,pid=87336,uid=1000
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Out of memory: Killed process 87336 (java) total-vm:14267784kB, anon-rss:5357836kB, file-rss:16kB, shmem-rss:32kB, UID:1000 pgtables:11292kB oom_score_adj:200
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23868 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 19437 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:08 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Purging GPU memory, 0 pages freed, 0 pages still pinned, 23949 pages left available.
+Oct 05 16:11:21 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: NVRM: GPU0 nvAssertFailedNoLog: Assertion failed: PRH failed to update thermal limit! @ platform_request_handler.c:855
+Oct 05 16:11:35 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: nvidia-modeset: WARNING: GPU:0: Correcting number of heads for current head configuration (0x00)
+Oct 05 16:11:41 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: NVRM: nvCheckOkFailedNoLog: Check failed: Out of memory [NV_ERR_NO_MEMORY] (0x00000051) returned from _memdescAllocInternal(pMemDesc) @ mem_desc.c:1348
+Oct 05 16:12:30 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU7: Package temperature is above threshold, cpu clock is throttled (total events = 4279)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU18: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU19: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU17: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU15: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU13: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU12: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU14: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU16: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU21: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU20: Package temperature is above threshold, cpu clock is throttled (total events = 174)
+Oct 05 16:12:31 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU6: Package temperature is above threshold, cpu clock is throttled (total events = 4273)
+Oct 05 16:12:33 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU12: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:33 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU16: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:33 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU18: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:33 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU19: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:33 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU6: Package temperature/speed normal (total events = 4335)
+Oct 05 16:12:33 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU7: Package temperature/speed normal (total events = 4341)
+Oct 05 16:12:34 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU17: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:34 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU15: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:34 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU14: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:34 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU13: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:34 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU21: Package temperature/speed normal (total events = 176)
+Oct 05 16:12:34 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: CPU20: Package temperature/speed normal (total events = 176)
+== memory killer service
+-- No entries --
+== boots
+-14 ebfd4194222a4b08a3373d1313cfa713 Sat 2026-09-12 10:17:12 CEST Sat 2026-09-12 17:28:02 CEST
+-13 f66480fdb09048408c3cb0079960331d Mon 2026-09-14 09:57:23 CEST Mon 2026-09-14 17:50:13 CEST
+-12 6ec7fdf385d54e59a17e9af64db5eeeb Tue 2026-09-15 07:06:29 CEST Tue 2026-09-15 22:59:13 CEST
+-11 dc7b9dd080f44493a4d4207b8476ff31 Wed 2026-09-16 08:51:25 CEST Wed 2026-09-16 17:57:19 CEST
+-10 f2778786d51e4808871379c262d04593 Thu 2026-09-17 08:41:20 CEST Fri 2026-09-18 06:51:02 CEST
+ -9 3c5e831c35814ebb8bad5bd384262dfb Fri 2026-09-18 09:03:08 CEST Mon 2026-09-21 18:11:40 CEST
+ -8 f228cfe31be5404f984f61a7570ce5b1 Mon 2026-09-21 18:12:00 CEST Mon 2026-09-21 19:26:43 CEST
+ -7 ecdee4fe82304758b94fcd2387ee3f3f Tue 2026-09-22 08:55:35 CEST Thu 2026-09-24 12:56:20 CEST
+ -6 4dc4a96b388d4f65b0a48d3c3cdf21fb Thu 2026-09-24 12:57:11 CEST Fri 2026-09-25 16:26:38 CEST
+ -5 9b37020fb5af4ee6a7807d1a3df7db85 Fri 2026-09-25 16:28:02 CEST Wed 2026-09-30 05:05:42 CEST
+ -4 e2e84f5c57f8475aaafb762cbac65899 Thu 2026-10-01 10:39:49 CEST Thu 2026-10-01 11:28:40 CEST
+ -3 3ed27e69a27f463ca6f49fde21be4007 Fri 2026-10-02 06:53:05 CEST Fri 2026-10-02 22:51:39 CEST
+ -2 efc8ae485b1b41a2ad389e52b8153f93 Sat 2026-10-03 13:13:59 CEST Mon 2026-10-05 16:45:35 CEST
+ -1 6ea0cc3e58e949cabbc3a58098b91864 Mon 2026-10-05 16:56:22 CEST Mon 2026-10-05 16:58:46 CEST
+  0 3a6140603ddf464e988e3878609a4426 Mon 2026-10-05 16:59:09 CEST Tue 2026-10-06 13:55:30 CEST
+== last line before the window
+Oct 05 16:04:58 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com audit[1]: SERVICE_STOP pid=1 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:init_t:s0 msg='unit=code42-aat comm="systemd" exe="/usr/lib/systemd/systemd" hostname=? addr=? terminal=? res=failed'

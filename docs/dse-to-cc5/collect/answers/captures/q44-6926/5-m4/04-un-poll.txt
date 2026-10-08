@@ -1,0 +1,4 @@
+18:36:14 node1-sees=DN node3-sees=DN node2-sees=
+18:36:24 node1-sees=DN node3-sees=DN node2-sees=UN
+18:36:35 node1-sees=DN node3-sees=DN node2-sees=UN
+18:36:45 node1-sees=UN node3-sees=UN node2-sees=UN

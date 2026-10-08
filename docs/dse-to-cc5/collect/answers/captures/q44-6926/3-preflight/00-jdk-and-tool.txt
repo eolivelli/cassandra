@@ -1,0 +1,30 @@
+
+Installed:
+  java-17-openjdk-headless-1:17.0.20.1.1-1.2.el9.alma.1.x86_64                  
+  tzdata-java-2026c-1.el9_8.noarch                                              
+
+/usr/lib/jvm/jre-17-openjdk
+openjdk version "17.0.20.1" 2026-08-18 LTS
+OpenJDK Runtime Environment (Red_Hat-17.0.20.1.1-1) (build 17.0.20.1+1-LTS)
+OpenJDK 64-Bit Server VM (Red_Hat-17.0.20.1.1-1) (build 17.0.20.1+1-LTS, mixed mode, sharing)
+/tmp/hcd/tools/bin/dsepreflight
+
+Installed:
+  java-17-openjdk-headless-1:17.0.20.1.1-1.2.el9.alma.1.x86_64                  
+  tzdata-java-2026c-1.el9_8.noarch                                              
+
+/usr/lib/jvm/jre-17-openjdk
+openjdk version "17.0.20.1" 2026-08-18 LTS
+OpenJDK Runtime Environment (Red_Hat-17.0.20.1.1-1) (build 17.0.20.1+1-LTS)
+OpenJDK 64-Bit Server VM (Red_Hat-17.0.20.1.1-1) (build 17.0.20.1+1-LTS, mixed mode, sharing)
+/tmp/hcd/tools/bin/dsepreflight
+
+Installed:
+  java-17-openjdk-headless-1:17.0.20.1.1-1.2.el9.alma.1.x86_64                  
+  tzdata-java-2026c-1.el9_8.noarch                                              
+
+/usr/lib/jvm/jre-17-openjdk
+openjdk version "17.0.20.1" 2026-08-18 LTS
+OpenJDK Runtime Environment (Red_Hat-17.0.20.1.1-1) (build 17.0.20.1+1-LTS)
+OpenJDK 64-Bit Server VM (Red_Hat-17.0.20.1.1-1) (build 17.0.20.1+1-LTS, mixed mode, sharing)
+/tmp/hcd/tools/bin/dsepreflight

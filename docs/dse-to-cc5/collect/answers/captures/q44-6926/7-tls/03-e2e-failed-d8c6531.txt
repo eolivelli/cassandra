@@ -1,0 +1,842 @@
+Deploying DSE 6.9.26 (Cassandra workload) from /home/eolivelli/dev/cassandra/bdp/build/dse-6.9.26-0c77b67-bin.tar.gz
+Internode encryption: all; enable_legacy_ssl_storage_port: unset
+Bringing machine 'dse-node-1' up with 'libvirt' provider...
+Bringing machine 'dse-node-2' up with 'libvirt' provider...
+Bringing machine 'dse-node-3' up with 'libvirt' provider...
+Bringing machine 'tools-node-1' up with 'libvirt' provider...
+==> tools-node-1: Checking if box 'almalinux/9' version '9.8.20260907' is up to date...
+==> dse-node-1: Checking if box 'almalinux/9' version '9.8.20260907' is up to date...
+==> dse-node-2: Checking if box 'almalinux/9' version '9.8.20260907' is up to date...
+==> dse-node-3: Checking if box 'almalinux/9' version '9.8.20260907' is up to date...
+==> dse-node-2: Creating image (snapshot of base box volume).
+==> dse-node-2: Creating domain with the following settings...
+==> dse-node-1: Creating image (snapshot of base box volume).
+==> dse-node-3: Creating image (snapshot of base box volume).
+==> dse-node-2:  -- Name:              dselab_dse-node-2
+==> dse-node-3: Creating domain with the following settings...
+==> dse-node-1: Creating domain with the following settings...
+==> dse-node-2:  -- Description:       Source: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/test-env/Vagrantfile
+==> dse-node-3:  -- Name:              dselab_dse-node-3
+==> dse-node-1:  -- Name:              dselab_dse-node-1
+==> dse-node-2:  -- Domain type:       kvm
+==> dse-node-1:  -- Description:       Source: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/test-env/Vagrantfile
+==> dse-node-3:  -- Description:       Source: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/test-env/Vagrantfile
+==> dse-node-1:  -- Domain type:       kvm
+==> dse-node-2:  -- Cpus:              2
+==> dse-node-3:  -- Domain type:       kvm
+==> dse-node-1:  -- Cpus:              2
+==> dse-node-2:  -- Feature:           acpi
+==> dse-node-3:  -- Cpus:              2
+==> dse-node-1:  -- Feature:           acpi
+==> dse-node-2:  -- Feature:           apic
+==> dse-node-3:  -- Feature:           acpi
+==> tools-node-1: Creating image (snapshot of base box volume).
+==> dse-node-1:  -- Feature:           apic
+==> dse-node-2:  -- Feature:           pae
+==> tools-node-1: Creating domain with the following settings...
+==> dse-node-1:  -- Feature:           pae
+==> dse-node-3:  -- Feature:           apic
+==> dse-node-2:  -- Clock offset:      utc
+==> tools-node-1:  -- Name:              dselab_tools-node-1
+==> dse-node-1:  -- Clock offset:      utc
+==> dse-node-3:  -- Feature:           pae
+==> dse-node-2:  -- Memory:            4096M
+==> tools-node-1:  -- Description:       Source: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/test-env/Vagrantfile
+==> dse-node-1:  -- Memory:            4096M
+==> dse-node-3:  -- Clock offset:      utc
+==> dse-node-2:  -- Base box:          almalinux/9
+==> dse-node-1:  -- Base box:          almalinux/9
+==> tools-node-1:  -- Domain type:       kvm
+==> dse-node-3:  -- Memory:            4096M
+==> dse-node-2:  -- Storage pool:      default
+==> dse-node-1:  -- Storage pool:      default
+==> tools-node-1:  -- Cpus:              2
+==> dse-node-3:  -- Base box:          almalinux/9
+==> dse-node-2:  -- Image(vda):        /var/lib/libvirt/images/dselab_dse-node-2.img, virtio, 20G
+==> dse-node-1:  -- Image(vda):        /var/lib/libvirt/images/dselab_dse-node-1.img, virtio, 20G
+==> tools-node-1:  -- Feature:           acpi
+==> dse-node-3:  -- Storage pool:      default
+==> dse-node-2:  -- Disk driver opts:  cache='default'
+==> dse-node-1:  -- Disk driver opts:  cache='default'
+==> dse-node-3:  -- Image(vda):        /var/lib/libvirt/images/dselab_dse-node-3.img, virtio, 20G
+==> dse-node-2:  -- Graphics Type:     vnc
+==> tools-node-1:  -- Feature:           apic
+==> dse-node-3:  -- Disk driver opts:  cache='default'
+==> dse-node-1:  -- Graphics Type:     vnc
+==> dse-node-2:  -- Video Type:        cirrus
+==> tools-node-1:  -- Feature:           pae
+==> dse-node-3:  -- Graphics Type:     vnc
+==> dse-node-1:  -- Video Type:        cirrus
+==> dse-node-2:  -- Video VRAM:        16384
+==> tools-node-1:  -- Clock offset:      utc
+==> dse-node-2:  -- Video 3D accel:    false
+==> dse-node-3:  -- Video Type:        cirrus
+==> dse-node-1:  -- Video VRAM:        16384
+==> tools-node-1:  -- Memory:            2048M
+==> dse-node-2:  -- Keymap:            en-us
+==> dse-node-3:  -- Video VRAM:        16384
+==> dse-node-1:  -- Video 3D accel:    false
+==> tools-node-1:  -- Base box:          almalinux/9
+==> dse-node-2:  -- TPM Backend:       passthrough
+==> dse-node-3:  -- Video 3D accel:    false
+==> dse-node-1:  -- Keymap:            en-us
+==> tools-node-1:  -- Storage pool:      default
+==> dse-node-2:  -- INPUT:             type=mouse, bus=ps2
+==> dse-node-3:  -- Keymap:            en-us
+==> tools-node-1:  -- Image(vda):        /var/lib/libvirt/images/dselab_tools-node-1.img, virtio, 20G
+==> dse-node-1:  -- TPM Backend:       passthrough
+==> dse-node-3:  -- TPM Backend:       passthrough
+==> dse-node-1:  -- INPUT:             type=mouse, bus=ps2
+==> tools-node-1:  -- Disk driver opts:  cache='default'
+==> dse-node-3:  -- INPUT:             type=mouse, bus=ps2
+==> tools-node-1:  -- Graphics Type:     vnc
+==> tools-node-1:  -- Video Type:        cirrus
+==> tools-node-1:  -- Video VRAM:        16384
+==> tools-node-1:  -- Video 3D accel:    false
+==> tools-node-1:  -- Keymap:            en-us
+==> tools-node-1:  -- TPM Backend:       passthrough
+==> tools-node-1:  -- INPUT:             type=mouse, bus=ps2
+==> dse-node-2: Creating shared folders metadata...
+==> dse-node-2: Starting domain.
+==> dse-node-1: Creating shared folders metadata...
+==> dse-node-2: Domain launching with graphics connection settings...
+==> dse-node-1: Starting domain.
+==> dse-node-2:  -- Graphics Port:      5900
+==> dse-node-1: Domain launching with graphics connection settings...
+==> dse-node-2:  -- Graphics IP:        127.0.0.1
+==> dse-node-1:  -- Graphics Port:      5901
+==> dse-node-3: Creating shared folders metadata...
+==> dse-node-2:  -- Graphics Password:  Not defined
+==> dse-node-1:  -- Graphics IP:        127.0.0.1
+==> dse-node-3: Starting domain.
+==> dse-node-2:  -- Graphics Websocket: 5700
+==> dse-node-3: Domain launching with graphics connection settings...
+==> dse-node-2: Waiting for domain to get an IP address...
+==> dse-node-1:  -- Graphics Password:  Not defined
+==> dse-node-3:  -- Graphics Port:      5902
+==> dse-node-1:  -- Graphics Websocket: 5701
+==> dse-node-3:  -- Graphics IP:        127.0.0.1
+==> dse-node-1: Waiting for domain to get an IP address...
+==> dse-node-3:  -- Graphics Password:  Not defined
+==> dse-node-3:  -- Graphics Websocket: 5702
+==> dse-node-3: Waiting for domain to get an IP address...
+==> tools-node-1: Creating shared folders metadata...
+==> tools-node-1: Starting domain.
+==> tools-node-1: Domain launching with graphics connection settings...
+==> tools-node-1:  -- Graphics Port:      5903
+==> tools-node-1:  -- Graphics IP:        127.0.0.1
+==> tools-node-1:  -- Graphics Password:  Not defined
+==> tools-node-1:  -- Graphics Websocket: 5703
+==> tools-node-1: Waiting for domain to get an IP address...
+==> dse-node-2: Waiting for machine to boot. This may take a few minutes...
+==> dse-node-1: Waiting for machine to boot. This may take a few minutes...
+==> dse-node-3: Waiting for machine to boot. This may take a few minutes...
+    dse-node-1: SSH address: 192.168.121.241:22
+==> tools-node-1: Waiting for machine to boot. This may take a few minutes...
+    dse-node-2: SSH address: 192.168.121.228:22
+    dse-node-1: SSH username: vagrant
+    dse-node-3: SSH address: 192.168.121.132:22
+    dse-node-2: SSH username: vagrant
+    dse-node-1: SSH auth method: private key
+    dse-node-3: SSH username: vagrant
+    tools-node-1: SSH address: 192.168.121.249:22
+    dse-node-2: SSH auth method: private key
+    dse-node-3: SSH auth method: private key
+    tools-node-1: SSH username: vagrant
+    tools-node-1: SSH auth method: private key
+    dse-node-1: 
+    dse-node-1: Vagrant insecure key detected. Vagrant will automatically replace
+    dse-node-1: this with a newly generated keypair for better security.
+    tools-node-1: 
+    tools-node-1: Vagrant insecure key detected. Vagrant will automatically replace
+    tools-node-1: this with a newly generated keypair for better security.
+    dse-node-2: 
+    dse-node-2: Vagrant insecure key detected. Vagrant will automatically replace
+    dse-node-2: this with a newly generated keypair for better security.
+    dse-node-3: 
+    dse-node-3: Vagrant insecure key detected. Vagrant will automatically replace
+    dse-node-3: this with a newly generated keypair for better security.
+    dse-node-1: 
+    dse-node-1: Inserting generated public key within guest...
+    dse-node-2: 
+    dse-node-2: Inserting generated public key within guest...
+    tools-node-1: 
+    tools-node-1: Inserting generated public key within guest...
+    dse-node-3: 
+    dse-node-3: Inserting generated public key within guest...
+    dse-node-1: Removing insecure key from the guest if it's present...
+    dse-node-2: Removing insecure key from the guest if it's present...
+    tools-node-1: Removing insecure key from the guest if it's present...
+    dse-node-3: Removing insecure key from the guest if it's present...
+    dse-node-1: Key inserted! Disconnecting and reconnecting using new SSH key...
+    dse-node-2: Key inserted! Disconnecting and reconnecting using new SSH key...
+    tools-node-1: Key inserted! Disconnecting and reconnecting using new SSH key...
+    dse-node-3: Key inserted! Disconnecting and reconnecting using new SSH key...
+==> tools-node-1: Machine booted and ready!
+==> tools-node-1: Setting hostname...
+==> dse-node-2: Machine booted and ready!
+==> dse-node-2: Setting hostname...
+==> dse-node-1: Machine booted and ready!
+==> dse-node-3: Machine booted and ready!
+==> dse-node-1: Setting hostname...
+==> dse-node-3: Setting hostname...
+==> tools-node-1: Configuring and enabling network interfaces...
+==> dse-node-1: Configuring and enabling network interfaces...
+==> dse-node-2: Configuring and enabling network interfaces...
+==> dse-node-3: Configuring and enabling network interfaces...
+==> dse-node-1: Running provisioner: shell...
+==> tools-node-1: Running provisioner: shell...
+==> dse-node-2: Running provisioner: shell...
+==> dse-node-3: Running provisioner: shell...
+    dse-node-1: Running: inline script
+    tools-node-1: Running: inline script
+    dse-node-2: Running: inline script
+    dse-node-3: Running: inline script
+Wrote /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/inventories/vagrant/hosts.yml (dse=3, cc5=0, ref=false, tools=true×1)
+
+VMs are up. Inventory written to ansible/inventories/vagrant/hosts.yml
+Starting galaxy collection install process
+Nothing to do. All requested collections are already installed. If you want to reinstall them, consider using `--force`.
+[WARNING]: Could not match supplied host pattern, ignoring: cc5
+[WARNING]: Could not match supplied host pattern, ignoring: ref
+
+PLAY [Generate cluster certificates on the controller] *************************
+
+TASK [Run the certificates role locally] ***************************************
+included: certificates for dse-node-1.lab
+
+TASK [certificates : Create certificates directory] ****************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Generate root CA private key] *****************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Generate root CA CSR] *************************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Self-sign root CA certificate] ****************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Generate node private keys] *******************************
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-1.lab)
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-2.lab)
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-3.lab)
+ok: [dse-node-1.lab -> localhost] => (item=tools-node-1.lab)
+
+TASK [certificates : Generate node CSRs] ***************************************
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-1.lab)
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-2.lab)
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-3.lab)
+ok: [dse-node-1.lab -> localhost] => (item=tools-node-1.lab)
+
+TASK [certificates : Sign node certificates with the root CA] ******************
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-1.lab)
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-2.lab)
+ok: [dse-node-1.lab -> localhost] => (item=dse-node-3.lab)
+ok: [dse-node-1.lab -> localhost] => (item=tools-node-1.lab)
+
+TASK [certificates : Generate admin private key] *******************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Generate admin CSR (no SAN, CN not a hostname)] ***********
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Sign admin certificate with the root CA] ******************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [certificates : Assemble PEM keystores for CC5 and reference nodes] *******
+skipping: [dse-node-1.lab]
+
+TASK [certificates : Assert the DSE keystore password is set] ******************
+ok: [dse-node-1.lab -> localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [certificates : Build PKCS12 keystores for DSE nodes] *********************
+ok: [dse-node-1.lab -> localhost] => (item=(censored due to no_log))
+ok: [dse-node-1.lab -> localhost] => (item=(censored due to no_log))
+ok: [dse-node-1.lab -> localhost] => (item=(censored due to no_log))
+
+PLAY [Apply shared OS tuning] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+ok: [tools-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [common : Apply kernel tuning] ********************************************
+changed: [dse-node-3.lab] => (item=vm.max_map_count)
+changed: [dse-node-2.lab] => (item=vm.max_map_count)
+changed: [dse-node-1.lab] => (item=vm.max_map_count)
+changed: [tools-node-1.lab] => (item=vm.max_map_count)
+changed: [dse-node-3.lab] => (item=vm.swappiness)
+changed: [dse-node-1.lab] => (item=vm.swappiness)
+changed: [tools-node-1.lab] => (item=vm.swappiness)
+changed: [dse-node-2.lab] => (item=vm.swappiness)
+changed: [dse-node-3.lab] => (item=net.core.somaxconn)
+changed: [dse-node-1.lab] => (item=net.core.somaxconn)
+changed: [dse-node-2.lab] => (item=net.core.somaxconn)
+changed: [tools-node-1.lab] => (item=net.core.somaxconn)
+changed: [dse-node-3.lab] => (item=net.core.netdev_max_backlog)
+changed: [dse-node-1.lab] => (item=net.core.netdev_max_backlog)
+changed: [dse-node-2.lab] => (item=net.core.netdev_max_backlog)
+changed: [tools-node-1.lab] => (item=net.core.netdev_max_backlog)
+changed: [dse-node-1.lab] => (item=net.core.rmem_max)
+changed: [dse-node-2.lab] => (item=net.core.rmem_max)
+changed: [tools-node-1.lab] => (item=net.core.rmem_max)
+changed: [dse-node-1.lab] => (item=net.core.wmem_max)
+changed: [dse-node-2.lab] => (item=net.core.wmem_max)
+changed: [tools-node-1.lab] => (item=net.core.wmem_max)
+changed: [dse-node-1.lab] => (item=net.ipv4.tcp_rmem)
+changed: [dse-node-2.lab] => (item=net.ipv4.tcp_rmem)
+changed: [tools-node-1.lab] => (item=net.ipv4.tcp_rmem)
+changed: [dse-node-1.lab] => (item=net.ipv4.tcp_wmem)
+changed: [dse-node-2.lab] => (item=net.ipv4.tcp_wmem)
+changed: [tools-node-1.lab] => (item=net.ipv4.tcp_wmem)
+changed: [dse-node-3.lab] => (item=net.core.rmem_max)
+changed: [dse-node-1.lab] => (item=net.ipv4.tcp_keepalive_time)
+changed: [tools-node-1.lab] => (item=net.ipv4.tcp_keepalive_time)
+changed: [dse-node-2.lab] => (item=net.ipv4.tcp_keepalive_time)
+changed: [dse-node-3.lab] => (item=net.core.wmem_max)
+changed: [tools-node-1.lab] => (item=net.ipv4.tcp_keepalive_probes)
+changed: [dse-node-1.lab] => (item=net.ipv4.tcp_keepalive_probes)
+changed: [dse-node-2.lab] => (item=net.ipv4.tcp_keepalive_probes)
+changed: [dse-node-3.lab] => (item=net.ipv4.tcp_rmem)
+changed: [tools-node-1.lab] => (item=net.ipv4.tcp_keepalive_intvl)
+changed: [dse-node-1.lab] => (item=net.ipv4.tcp_keepalive_intvl)
+changed: [dse-node-2.lab] => (item=net.ipv4.tcp_keepalive_intvl)
+changed: [dse-node-3.lab] => (item=net.ipv4.tcp_wmem)
+changed: [dse-node-3.lab] => (item=net.ipv4.tcp_keepalive_time)
+changed: [dse-node-3.lab] => (item=net.ipv4.tcp_keepalive_probes)
+changed: [dse-node-3.lab] => (item=net.ipv4.tcp_keepalive_intvl)
+
+TASK [common : Disable swap now] ***********************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [tools-node-1.lab]
+
+TASK [common : Disable swap permanently in fstab] ******************************
+ok: [dse-node-3.lab]
+ok: [tools-node-1.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+
+TASK [common : Install the transparent hugepage unit] **************************
+skipping: [tools-node-1.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-3.lab]
+
+TASK [common : Enable and start the transparent hugepage unit] *****************
+skipping: [tools-node-1.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+
+TASK [common : Set the I/O scheduler for block devices] ************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [tools-node-1.lab]
+
+TASK [common : Map cluster node names to private IPs in /etc/hosts] ************
+[WARNING]: Module remote_tmp /root/.ansible/tmp did not exist and was created with a mode of 0700, this may cause issues when running as another user. To avoid this, create the remote_tmp dir with the correct permissions manually
+changed: [tools-node-1.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+
+TASK [common : Gather service facts] *******************************************
+ok: [tools-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [common : Open cluster ports in firewalld (when active)] ******************
+skipping: [dse-node-1.lab] => (item=7000) 
+skipping: [dse-node-1.lab] => (item=7001) 
+skipping: [dse-node-1.lab] => (item=9042) 
+skipping: [dse-node-2.lab] => (item=7000) 
+skipping: [dse-node-1.lab] => (item=8609) 
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab] => (item=7001) 
+skipping: [dse-node-2.lab] => (item=9042) 
+skipping: [dse-node-3.lab] => (item=7000) 
+skipping: [dse-node-2.lab] => (item=8609) 
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab] => (item=7001) 
+skipping: [tools-node-1.lab]
+skipping: [dse-node-3.lab] => (item=9042) 
+skipping: [dse-node-3.lab] => (item=8609) 
+skipping: [dse-node-3.lab]
+
+PLAY [Provision DSE nodes] *****************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Gather service facts] **********************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [dse : Record whether DSE is currently running] ***************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert this host runs no other cluster stack] **********************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert a DSE tarball source is configured] *************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Check the controller-side tarball] *********************************
+ok: [dse-node-1.lab -> localhost]
+
+TASK [dse : Assert the controller-side tarball exists] *************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert this host has an inventory private_ip] **********************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert the cluster declares at least one seed] *********************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert the security credentials are configured] ********************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert dse_internode_encryption is a value DSE takes] **************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert dse_enable_legacy_ssl_storage_port is empty, true or false] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only where DSE has it] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only with internode encryption] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert the keystore password is configured] ************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Check the node certificate keystore was generated] *****************
+ok: [dse-node-2.lab -> localhost]
+ok: [dse-node-1.lab -> localhost]
+ok: [dse-node-3.lab -> localhost]
+
+TASK [dse : Assert this host has a node certificate] ***************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert the host has enough memory for the configured heap] *********
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Check whether this node already holds data] ************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [dse : Read the currently deployed cassandra.yaml] ************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Read the currently deployed rack/dc assignment] ********************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Assert immutable cluster settings have not changed] ****************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Assert the internode TLS settings of this initialized node do not change] ***
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Assert the rack and datacenter have not changed] *******************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Install the JDK and runtime prerequisites] *************************
+changed: [dse-node-2.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+
+TASK [dse : Discover the JDK home] *********************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [dse : Record the JDK home] ***********************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Create the cassandra group] ****************************************
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+
+TASK [dse : Create the cassandra user] *****************************************
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+
+TASK [dse : Create the DSE data and log directories] ***************************
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra)
+changed: [dse-node-2.lab] => (item=/var/lib/cassandra)
+changed: [dse-node-1.lab] => (item=/var/lib/cassandra)
+changed: [dse-node-2.lab] => (item=/var/lib/cassandra/data)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/data)
+changed: [dse-node-1.lab] => (item=/var/lib/cassandra/data)
+changed: [dse-node-2.lab] => (item=/var/lib/cassandra/commitlog)
+changed: [dse-node-1.lab] => (item=/var/lib/cassandra/commitlog)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/commitlog)
+changed: [dse-node-2.lab] => (item=/var/lib/cassandra/saved_caches)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/saved_caches)
+changed: [dse-node-1.lab] => (item=/var/lib/cassandra/saved_caches)
+changed: [dse-node-2.lab] => (item=/var/lib/cassandra/hints)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/hints)
+changed: [dse-node-1.lab] => (item=/var/lib/cassandra/hints)
+changed: [dse-node-2.lab] => (item=/var/lib/cassandra/cdc_raw)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/cdc_raw)
+changed: [dse-node-1.lab] => (item=/var/lib/cassandra/cdc_raw)
+changed: [dse-node-2.lab] => (item=/var/log/cassandra)
+changed: [dse-node-1.lab] => (item=/var/log/cassandra)
+changed: [dse-node-3.lab] => (item=/var/log/cassandra)
+
+TASK [dse : Create the versioned installation directory] ***********************
+changed: [dse-node-2.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+
+TASK [dse : Check whether this DSE version is already extracted] ***************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Extract DSE 6.9.26 from the controller-side tarball] ***************
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-3.lab]
+
+TASK [dse : Download the DSE tarball] ******************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Extract DSE 6.9.26 from the downloaded tarball] ********************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Remove the downloaded tarball] *************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+
+TASK [dse : Point /opt/dse at the installed version] ***************************
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-1.lab]
+
+TASK [dse : Check the extracted layout] ****************************************
+ok: [dse-node-1.lab] => (item=/opt/dse/bin/dse)
+ok: [dse-node-2.lab] => (item=/opt/dse/bin/dse)
+ok: [dse-node-3.lab] => (item=/opt/dse/bin/dse)
+ok: [dse-node-1.lab] => (item=/opt/dse/bin/dsetool)
+ok: [dse-node-2.lab] => (item=/opt/dse/bin/dsetool)
+ok: [dse-node-3.lab] => (item=/opt/dse/bin/dsetool)
+ok: [dse-node-1.lab] => (item=/opt/dse/bin/nodetool)
+ok: [dse-node-2.lab] => (item=/opt/dse/bin/nodetool)
+ok: [dse-node-3.lab] => (item=/opt/dse/bin/nodetool)
+ok: [dse-node-1.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra.yaml)
+ok: [dse-node-2.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra.yaml)
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra.yaml)
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/dse/conf/dse.yaml)
+ok: [dse-node-2.lab] => (item=/opt/dse/resources/dse/conf/dse.yaml)
+ok: [dse-node-1.lab] => (item=/opt/dse/resources/dse/conf/dse.yaml)
+
+TASK [dse : Assert the tarball extracted into the expected layout] *************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Create the DSE certificates directory] *****************************
+changed: [dse-node-3.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+
+TASK [dse : Install the node keystore and the trusted CA] **********************
+changed: [dse-node-1.lab] => (item=(censored due to no_log))
+changed: [dse-node-2.lab] => (item=(censored due to no_log))
+changed: [dse-node-3.lab] => (item=(censored due to no_log))
+changed: [dse-node-1.lab] => (item=(censored due to no_log))
+changed: [dse-node-2.lab] => (item=(censored due to no_log))
+changed: [dse-node-3.lab] => (item=(censored due to no_log))
+
+TASK [dse : Trust the cluster CA system-wide] **********************************
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-3.lab]
+
+TASK [dse : Update the system CA trust] ****************************************
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-1.lab]
+
+TASK [dse : Read the cluster CA fingerprint] ***********************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Read the fingerprint currently in the node truststore] *************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Remove the stale node truststore] **********************************
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+
+TASK [dse : Import the cluster CA into the node truststore] ********************
+changed: [dse-node-3.lab]
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+
+TASK [dse : Restrict the node truststore] **************************************
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+
+TASK [dse : Snapshot the pristine cassandra.yaml] ******************************
+changed: [dse-node-1.lab]
+changed: [dse-node-2.lab]
+changed: [dse-node-3.lab]
+
+TASK [dse : Read the pristine cassandra.yaml] **********************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [dse : Render cassandra.yaml] *********************************************
+changed: [dse-node-1.lab]
+changed: [dse-node-3.lab]
+changed: [dse-node-2.lab]
+
+TASK [dse : Read back the rendered cassandra.yaml] *****************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+
+TASK [dse : Assert the rendered cassandra.yaml is valid and security is on] ****
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "/opt/dse/resources/cassandra/conf/cassandra.yaml renders as expected"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "/opt/dse/resources/cassandra/conf/cassandra.yaml renders as expected"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "/opt/dse/resources/cassandra/conf/cassandra.yaml renders as expected"
+}
+
+TASK [dse : Assert the rendered cassandra.yaml carries the TLS configuration] ***
+[ERROR]: Task failed: Action failed: The rendered /opt/dse/resources/cassandra/conf/cassandra.yaml did not come out with the intended TLS configuration.
+Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/roles/dse/tasks/config.yml:61:3
+
+59     rendered: "{{ raw | from_yaml }}"
+60
+61 - name: Assert the rendered cassandra.yaml carries the TLS configuration
+     ^ column 3
+
+fatal: [dse-node-1.lab]: FAILED! => {
+    "assertion": "(rendered.server_encryption_options.enable_legacy_ssl_storage_port | default('') | string | lower) == (dse_enable_legacy_ssl_storage_port | string | lower)",
+    "changed": false,
+    "evaluated_to": false,
+    "msg": "The rendered /opt/dse/resources/cassandra/conf/cassandra.yaml did not come out with the intended TLS configuration."
+}
+fatal: [dse-node-2.lab]: FAILED! => {
+    "assertion": "(rendered.server_encryption_options.enable_legacy_ssl_storage_port | default('') | string | lower) == (dse_enable_legacy_ssl_storage_port | string | lower)",
+    "changed": false,
+    "evaluated_to": false,
+    "msg": "The rendered /opt/dse/resources/cassandra/conf/cassandra.yaml did not come out with the intended TLS configuration."
+}
+fatal: [dse-node-3.lab]: FAILED! => {
+    "assertion": "(rendered.server_encryption_options.enable_legacy_ssl_storage_port | default('') | string | lower) == (dse_enable_legacy_ssl_storage_port | string | lower)",
+    "changed": false,
+    "evaluated_to": false,
+    "msg": "The rendered /opt/dse/resources/cassandra/conf/cassandra.yaml did not come out with the intended TLS configuration."
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=65   changed=19   unreachable=0    failed=1    skipped=12   rescued=0    ignored=0   
+dse-node-2.lab             : ok=51   changed=19   unreachable=0    failed=1    skipped=11   rescued=0    ignored=0   
+dse-node-3.lab             : ok=51   changed=19   unreachable=0    failed=1    skipped=11   rescued=0    ignored=0   
+tools-node-1.lab           : ok=5    changed=2    unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   
+

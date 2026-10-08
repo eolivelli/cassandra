@@ -1,0 +1,1 @@
+several pre-cc5-<timestamp> snapshots in the data directories: pre-cc5-20261003T155007Z, pre-cc5-20261003T163700Z; pass --snapshot <tag>, the one the rollback restores

@@ -264,6 +264,15 @@ Content:
   mistake). The refusal is counted in `compatstatus`.
 * `db/DeletionTime`: assert that extended (post-2106) deletion times are never serialized at 11
   (impossible under `HCD_1`, kept as a guard).
+* `system.batches` (found reviewing A39, fixed 2026-10-04, `caa5e69dc7` and `2931081c78`): the version column is
+  mapped with `DseCompat.storedDecodingVersion` in every mode, as for `system.paxos` (DSE 6.8+ to `VERSION_DSE_68`,
+  6.0/6.0.3 to `VERSION_40`). A batch that cannot be decoded is kept, logged at ERROR once per start and listed by a
+  WARN every 10 minutes, never dropped and never blocking the cycle. Not gated: in NONE it changes only rows that used
+  to wedge the replay and rows tagged below `VERSION_40` or 256 and above; this software's own batches keep the drop
+  on IOException. Tests: `DseBatchlogReplayTest`, `DseBatchlogStateTest`, `MixedModeDseBatchlogTest`,
+  `BatchlogManagerInterceptorTest.testBatchAwaitingInterceptorThatNoLongerDecodes`. Open: DSE's source for the version
+  and layout (Q40.09) and a capture of a DSE batch row (Q40.04); DSE's view updates naming a hidden column, kept
+  rather than translated.
 
 Tests:
 * Unit: H's `MessageSerializationTest`/`MessageTest` pre-40 cases ported; golden header bytes for
@@ -332,8 +341,11 @@ Content:
 * `service/StorageService.java`: in `DSE_6`, or while any peer is stored at 11, refuse
   bootstrap/replace/decommission/removenode/rebuild/move/`upgradesstables`/`import`/repair
   (`repair` also through `RepairMessage`/`PrepareMessage`, which already refuse other versions,
-  now with a clear message); refuse `paxos_variant` changes; refuse the `NONE` restart while a
-  peer is stored at 11 (stage 2's check gains the gossip source).
+  now with a clear message); refuse the `NONE` restart while a peer is stored at 11 (stage 2's
+  check gains the gossip source).
+* `paxos_variant` (`DatabaseDescriptor.checkPaxosVariantAllowed`, called by `Paxos.setPaxosVariant`, and
+  `StorageProxy.setPaxosVariant`): in `DSE_6` exactly `v1` at startup and at runtime; in `NONE` with DSE peers a
+  runtime change to a v2 variant is refused (decision 3o).
 * DDL freeze (decision 2026-09-25: refuse, not warn): `cql3/statements/schema/*`
   (`AlterSchemaStatement` base) refuse in `DSE_6` with "schema changes are frozen during the DSE 6
   upgrade; run them after the flag is dropped", unless
@@ -392,12 +404,28 @@ Content:
   - Every failed load of Paxos state also logs a suppressed `AssertionError` from `PaxosState.close`
     (a double close in `PaxosState.maybeLoad`, not specific to DSE rows).
 
-  Open, to check at M5: the rollback restores `system` from the pre-upgrade snapshot, so the
-  rolled-back replica forgets the Paxos promises and accepted proposals it made while it ran this
-  software. Does that break an LWT accepted by a quorum that included it and not yet committed, and
-  is a serial read of the affected partitions before the rollback enough? If some `system.paxos` rows
-  written by this software (version 12 in `HCD_1`, which DSE maps to OSS_40, A19 Q19.03) survive the
-  restore, can DSE read them?
+  Checked at M5 (lab 6.8.65, 2026-10-03, umbrella `6c0d06ea72`, lab `c4d7311`; capture
+  `collect/answers/captures/m5-6865-paxos/`): the rollback's restore replaces `system.paxos` completely (no version-12
+  row survives; DSE logs no error). It costs LWT safety, shown with Paxos states written directly into `system.paxos`
+  (controls in the capture show both products complete such rows like real ones): a value accepted by a quorum that
+  included the rolled-back node, not committed, was lost; a proposal accepted before the upgrade by that node but
+  never by a quorum (so in the snapshot) came back after the rollback and overwrote a newer committed value, through a
+  quorum of that node and a replica that had missed the later commits. A SERIAL read of those partitions through a DSE
+  node, after HCD 2.0 stopped and before DSE started, prevented both; runbook section 4 steps 5–6. The lab held after
+  the restore and read HCD 2.0's sstables from the quarantine directory and the snapshot's from the restored copy;
+  with HCD 2.0 stopped the order does not matter. Lost promises were not tested: a round lasts at most the CAS
+  contention and write timeouts, and the node is down for minutes. Helper delivered: `dsepreflight --paxos-rollback`
+  (stage 12b `2a6516f5b4`, fix `83b117465a`, umbrella `59cb7a8c3e`), run on the lab at M5b with umbrella `c47d5594b0`,
+  before the fix, and only on the out-of-order path (after the restore, with `--paxos-dir`; 2026-10-04: 94 partitions,
+  step 6 through a DSE coordinator completed the rounds a quorum accepted; capture `m5b-6865-paxos-tool`). Open: a lab
+  run with `59cb7a8c3e`, on the in-order path (before the restore) and with the parent-directory layouts it now
+  reports; a rollback of a node with several data directories (only one quarantined `system/paxos-<id>` usually holds
+  sstables); whether this software's in-memory Paxos cache hides a `DELETE FROM system.paxos` (runbook section 6) for
+  a partition already loaded; an HCD 2.0 coordinator for the reads; several data centers (`LOCAL_SERIAL`); M5 again on
+  DSE 6.9.26 (stage 11 gate) with the 6.9 Paxos capture (Q39.08): A41 ran the tool there with `c0a51a67db`
+  (out-of-order path, `READS_LISTED`, reads through a DSE node succeeded), but the milestone was not reached; Q42
+  repeats it. A total replication factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be
+  protected: the rolled-back node is the whole quorum.
 
 Tests: the two fixture tests plus a directory-content assertion test; `DsePaxosRowsTest` and the
 in-JVM `DsePaxosStateTest` for the Paxos state.
@@ -418,15 +446,247 @@ Content (lab repository, submodule pointer moves with each step):
   rolling upgrade under canary, flag dropped, `NONE`), M5 (rollback rehearsal). First on the
   6.8.65 cluster here, then by the collector on 6.9.26 (A33), with the packet captures compared
   to the stage-8 ones.
-Gate: M4 and M5 green on 6.9.26 with zero failed canary requests.
+Gate: M4 and M5 green on 6.9.26 with zero failed canary requests. On 6.9.26, M2, M3 and M5 are Q41 and M4 is Q42
+(`collect/round2/Q42-m4-m5-on-6926.md`, READY 2026-10-05), the last collector round for this stage's gate (the runbook
+follow-ups of §1 item 6 go to Q44, below); Q42 also carries the rack and seed checks the first version needs
+(stage 12).
+*Status on 6.9.26 (A41, reviewed 2026-10-05, `collect/REVIEW-ROUND3.md`):* M2 reached; M3 reached on the re-run (the
+first run's one failure was an HCD 2.0 coordinator answering a contended SERIAL read with a CAS `WriteTimeout`:
+Apache Cassandra behaviour of Paxos v1 on native protocol V4, not a fault of the upgrade; kept by decision 3t, runbook
+§0); M5 not reached (the `--paxos-rollback` steps worked, but node 3 ran HCD 2.0 for ten minutes instead of an hour,
+the canary was reset twice and the after-rollback checks ran after the re-upgrade): Q42 repeats it; M4 pending, Q42.
+*Update (2026-10-05, A42 sections 1 and 2, preliminary):* DSE 6.9.26's repair skips every table with NodeSync
+enabled in its schema, and on a fresh cluster every table has it; runbook §1 item 6 now has the operator turn the flag
+off on the user tables before the preflight, check `parent_repair_history` after the repair and leave the tables of
+DSE's keyspaces unchanged until F3 (`collect/REVIEW-ROUND3.md`, update of A41 §1). Q42's M5 stopped on a deviation
+before node 3's upgrade (A42 section 3, canary RED from a drain and restart), resumed by
+`collect/round2/Q42-guidance-1-section-3.md` (the one write failure accepted, gate moved with `canary_mark`); M5 and
+M4 pending.
+*Status on 6.9.26 (A42, reviewed 2026-10-06, `collect/REVIEW-ROUND3.md`): gate met with four documented
+exceptions.* M2 and M3 reached (A41; again in A42 with `internode_compression: all`: 275/0, 30/0). M5 reached with
+exceptions: node 3 on HCD 2.0 for about 75 minutes under one canary run, `--paxos-rollback` READS_LISTED and its reads
+through a DSE node before DSE started, the after-rollback checks while node 3 ran DSE, re-upgrade green; the hold timed
+out (collector's pause) and the playbook's last steps were done by hand (`Q42-guidance-2-hold-timeout.md`); still the
+out-of-order path only (stage 10). M4 reached with one exception: every node upgraded with a GREEN gate after each, a
+DSE seed restarted with every other seed on HCD 2.0 rejoined, identical replica placement through DSE and HCD 2.0 at
+every step (decision 3s, for three racks of one node), flag drop to `NONE`, F3 and F4, 1.2 M canary writes and reads
+with no wrong read. The canary's four failed requests are accepted by the owner (guidances 1–3) and examined in the
+review: one while every node ran DSE (cause not established; not the manual recovery guidance 1 assumed), two while
+the collector's host ran out of memory (its OOM killer at 06:47 UTC on 2026-10-06, nodes 1 and 2 on DSE), and one
+`Server is shutting down` refusal, of a request that was not run, at the flag-drop drain (runbook "Stopping a node"
+and §5 F2, lab `0644cca`, which counts such a refusal as an unavailable coordinator). Open items that do not reopen the
+gate: the collector's host-memory rule, runbook §4's bound on a rolled-back node's downtime (`max_hint_window`), the
+lab's F3 without `system_distributed`, a guard in `rollback-node.yml` against a second restore, the flag drop again
+with `0644cca` (Q44), the rack rule on a topology where it matters (stage 14).
+*Update (2026-10-06, A43 Q43.00):* the failure while every node ran DSE is explained: the host's kernel log shows its
+OOM killer at 16:11:08 UTC on 2026-10-05, swap exhausted, one second after the failure (16:11:07); three of the four
+failures came from the host running out of memory (`collect/REVIEW-ROUND3.md`, A43 §1).
+*Follow-up (Q44, the collector round after Q43, which goes first by the owner's decision of 2026-10-05):* the
+`nodesync` and `gc_grace_seconds` ALTERs on DSE's own tables (`system_auth`, `system_distributed`, `system_traces`,
+`system_backups`, `dse_*`, `solr_admin`) and a DSE restart to see whether DSE keeps them; the whole user-table
+procedure of runbook §1 item 6 (ALTER on every user table, the base table of a view, a counter table and an
+SAI-indexed table included, then the full repair and `parent_repair_history`), with a view's flag read; whether DSE
+6.8 sets the flag by default on new tables; whether a NodeSync user validation (`nodesync validation submit`, before
+the service is turned off) can stand in for a repair of DSE's tables; how to tell whether NodeSync was keeping up
+before it was turned off; which consistency level DSE writes `parent_repair_history` at.
+From the A42 review: the flag drop again with lab `0644cca` (the refusals at `disablebinary`, zero failed requests),
+and how long an upgraded node takes to see a restarted DSE node `UN`.
+*From the A43 review (2026-10-06):* internode TLS in one data center on 6.9.26 (`internode_encryption: all`, DSE's
+default `enable_legacy_ssl_storage_port: false`, one node upgraded, each setting of `legacy_ssl_storage_port_enabled`),
+for Q44 or the next lab round (`collect/REVIEW-ROUND3.md`, A43 follow-up 1).
+*Update (2026-10-07, A45 review):* the TLS check becomes three configurations on 6.9.26 (both legacy settings
+`false`; DSE's `false` and ours `true`; both `true` after a rolling restart of the DSE nodes), expected to fail in one
+direction each in the first two and to work in the third (`collect/REVIEW-ROUND3.md`, A45 §1), with a development run
+on 6.8.65 (ours `true`, expected to work; ours `false`, expected to fail); and DSE's schema pulls counted per reason
+once Q46.3 gives the log line.
+*Update (2026-10-07, A46 review):* the pull-reason step: on each DSE node, for an hour of the mixed phase, check that
+`nodetool getlogginglevels` shows `org.apache.cassandra` at DEBUG (DSE's default; otherwise `nodetool setlogginglevel`
+for `org.apache.cassandra.schema.MigrationManager` and `.PullRequestScheduler`), count in `debug.log` the DEBUG lines
+`Schema <x> pull from <x> has been requested due to <x>` per hour, peer and reason (`gossip schema version change`,
+`endpoint joined`, `endpoint alive`), then the dropped, scheduled and sent pulls, against the upgraded node's
+`compatstatus` count; no code needed. Expected: few requests, since stage 8's gossip fix (`collect/REVIEW-ROUND3.md`,
+A46 §3, with the commands).
+*Update (2026-10-07, stage 12b TLS fix, decision 3u):* with a build that has the fix (`cbca6167c7`, umbrella
+`05d24b6052`), the TLS check expects the three configurations on 6.9.26 to **work** in both directions, and the first,
+both legacy settings `false` (no DSE restart), is the one the runbook prescribes; capture, besides the logs and
+`nodetool status` on both sides, `ss -tn` showing the DSE nodes connected to the upgraded node's `ssl_storage_port`
+and the upgraded node connected to the DSE nodes' `storage_port`, and, in the runs with ours `false` (the first
+configuration and its `rack` repeat), the upgraded node's INFO `also listening for TLS-only internode connections on
+…`. Repeat the first configuration with `internode_encryption: rack` (every pair crosses racks in the lab), since DSE
+6.9.7+'s TLS on `storage_port` was read for `all` only. On the 6.8.65 lab, ours `false` and ours `true` are both
+expected to work, with the upgraded node connected to DSE's `ssl_storage_port` (capture `ss -tn` in both runs, ours
+`false` and ours `true`, and the INFO line in the run with ours `false`: that run is the one where the outbound port
+chosen by release matters). Expected in the upgraded node's log at most a few refused or failed connections to a DSE
+node in the first seconds (a DSE node whose version it did not know yet); write down whether any appear. A
+configuration that fails is a defect of the fix (`collect/REVIEW-ROUND3.md`, A46, the dated note of §1).
+*Update (2026-10-07, A47 review):* both labs run DSE releases with the persistent hint window (6.8.65, 6.9.26); if
+the owner keeps the earlier releases in scope (A47 follow-up 2), a run on one of them with a slowed upgraded node, to
+see the DSE nodes' hints grow and the delivery after a rollback (A47 follow-up 4); and, for the collector's next
+round, one paste counting per tag the DSE files that name `getEarliestHintForHost` (A47 follow-up 3).
+*Update (2026-10-07, decision 3w):* the owner requires the latest DSE 6.8 or 6.9 patch release, so the earlier
+releases are out of scope: both items of the previous update are dropped as unnecessary (no run on a release without
+the window, no `getEarliestHintForHost` paste).
+*Q44 (READY 2026-10-07 for sections 0–7, `collect/round2/Q44-lab-round-6926.md`; collector, DSE 6.9.26):* from a fresh
+6.9.26 cluster built with the lab's rebuild path (Q42 section 1) and an HCD 2.0 tarball built by the collector from
+`dse-to-cc5-integration` at or after the stage 12b merge (section 0, in a separate git worktree): the NodeSync flag
+turned off on every user table and on every table of DSE's replicated keyspaces (with `gc_grace_seconds` raised on the
+five short ones), a DSE rolling restart and the schema compared; the preflight with the new build and the full repair
+with what it covered (`parent_repair_history` at `ALL`); node 3 upgraded and an hour's soak with DSE's schema pull
+requests counted per hour, peer and reason on the DSE nodes (A46 §3, script `tools/count-schema-pulls.sh`); a DSE
+restart (node 2, every other seed upgraded) timed from both upgraded nodes; nodes 1 and 2 upgraded, the flag drop with
+lab `0644cca` (refused requests counted, zero failures expected), F3 with `system_distributed`; four source questions
+(the flag on new 6.8.66 and 6.8.65 tables, a NodeSync user validation instead of a repair, how to tell whether NodeSync
+kept up, the consistency level of the repair history). **Section 7 (internode TLS)**, added on 2026-10-07 while the
+collector ran sections 0–6: the lab gaps listed in the earlier version of this entry (internode encryption chosen per
+run, DSE's `enable_legacy_ssl_storage_port` for 6.9.7+ only and a way to change it on running nodes, the `cc5` role
+rendering `server_encryption_options` and `legacy_ssl_storage_port_enabled`, `upgrade-node.yml` carrying DSE's ports and
+TLS settings, `upgrade-cluster.yml` forwarding the new variables) are closed by lab `ca992d5` (encryption per run, the
+roles, `tasks/carry-tls.yml`) and `d8c6531` (`internode-tls-apply.yml`, `internode-tls-check.yml`), green on our 6.8.65
+lab with `all` and both settings of ours. Section 7 checks `d8c6531` out by hand in the submodule (`8009c3b` since the
+update of 2026-10-08: an unset variable keeps DSE 6.9.26's shipped `enable_legacy_ssl_storage_port: false`); the pointer
+stayed at `0644cca` while Q44 ran and moved to `8009c3b` once it was done (2026-10-08). On three new 6.9.26 clusters:
+`all` in the three configurations, `rack` with a rollback of the upgraded node, and `dc` in one data center (every pair
+unencrypted); first runs anywhere of the DSE-side setting change on 6.9.7+, of `rack` and `dc`, and of a rollback with
+TLS. **Q48 (later):** a DSE node that is not a seed restarted while every seed it lists runs HCD 2.0, and a rollback in
+that state; the lab needs a way to make a node a non-seed (`gen-inventory.sh` makes every node a seed).
+*Status (A44, reviewed 2026-10-08, `collect/REVIEW-ROUND3.md`):* Q44 answered in full with the stage 12b build
+(`05d24b6052`). DSE accepts and keeps the NodeSync flag off on its own tables (`gc_grace_seconds` refused on
+`system_traces` only) and the full repair then covers them; the user-table procedure of runbook §1 item 6 works as
+written. No schema pull in an hour of the mixed phase (contradiction A43-7 closed). A restarted DSE node is `UN` on the
+upgraded nodes about 20 s after it reports itself `UN`. The flag drop with the client traffic taken off before each
+drain: zero refused and zero failed requests; F3 with `system_distributed` green. Internode TLS works in one data center
+with one node upgraded: `all` in the three configurations, `rack` and `dc`. **Finding:** after a rollback with TLS on
+DSE 6.9.26 (DSE's `enable_legacy_ssl_storage_port: false`, its shipped value) the other DSE nodes kept dialing the
+rolled-back node's `ssl_storage_port`, where it no longer listens, saw it `DN` until each was restarted, and every
+request it coordinated failed (32502 writes and as many reads); the mechanism is inferred from the lineage (the version
+stored from HCD 2.0's state, a connection's port that never moves back up, `hibernate` keeping the node down) and goes
+to Q48. Owner decision 3ab: the runbook documents DSE's legacy port on 6.9 (recommended before the first upgrade) and
+the restart of the other DSE nodes after a rollback without it; no code. Follow-ups: the preflight's `INTERNODE_TLS`
+text (next code round), the flag on DSE's own tables (owner), Q48 (the mechanism, the NodeSync WARN with the service
+off).
+*Q48 (READY 2026-10-08, `collect/round2/Q48-tls-rollbacks-6926.md`; collector, DSE 6.9.26, lab `8009c3b`, the stage
+12b build of Q44):* two rollbacks with `internode_encryption: rack` on fresh clusters. (1) With option (b) of decision
+3ab, never run so far: DSE's `enable_legacy_ssl_storage_port: true` written on every DSE node with a rolling restart
+before the upgrade, HCD 2.0's `legacy_ssl_storage_port_enabled: false`; node 3 upgraded and rolled back; every node
+expected to see it `UN` within minutes, with no failed request. (2) Without (b): node 3 then node 1 upgraded, node 3
+rolled back, runbook §4 T1 to T3 by hand (T2: node 2's restart, the only other DSE node); the question is whether the
+upgraded node 1 sees node 3 `UN` without a restart (expected from the code: yes, since HCD 2.0 dials DSE 6.9.26 on
+`storage_port` whether it reads node 3's new gossip state or its old HCD 2.0 one), with the canary's failures counted
+per window and coordinator. Two source questions, the only ones of the A44 review's list that could change the
+runbook: the version DSE keeps for a rolled-back node it reaches on `ssl_storage_port` (whether (b) still needs the
+restarts), and the NodeSync cancellation WARN (whether it remains with the flag off, decision 3ac); the others explain
+the mechanism only and are not asked. Lab follow-up: `rollback-node.yml` implements neither T0 nor T1 (it waits for
+the CQL port, so T0 cannot be used with it). The non-seed checks named "Q48 (later)" above move to a later round (the
+lab still makes every node a seed).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
-Content: operator runbook (the product deliverable, decision 3g: detailed manual procedures, not playbooks) whose **first section is `SECURITY.md`** (the DSE access controls this
-software ignores, and the fail-fast checks), then the preflight checklist, per-node procedure, rollback, flag drop, error
-texts from stages 1, 2, 9), the DSE feature removal list, driver requirements, the list of guarded
-call sites for the removal ticket; delete `AGENTS.md`; final `HISTORY.md` entry and report.
-Gate: reviewed by the project owner.
+Content: operator runbook (the product deliverable, decision 3g: detailed manual procedures, not playbooks) whose
+**first section is `SECURITY.md`** (the DSE access controls this software ignores, and the fail-fast checks), then the
+preflight checklist, the per-node procedure, rollback, flag drop, error texts of stages 1, 2 and 9, the DSE feature
+removal list, driver requirements, the list of guarded call sites for the removal ticket; `HISTORY.md` entry and
+report (`AGENTS.md` stays, decision 3r).
+
+**First version (decision 3q):** for the owner's team to review, never for production, so no preflight gate on several
+data centers; runbook §0 says so. It is validated on one data center with three racks, one node each (both labs):
+M1–M5 on 6.8.65 are green, and on 6.9.26 (M1 done, A34/A35) it is validated once M2–M5 are green there (Q41, Q42);
+several data centers and validation at scale are stage 14.
+
+**Q42 (READY 2026-10-05, `collect/round2/Q42-m4-m5-on-6926.md`; collector, DSE 6.9.26; the last round for stage 11's
+gate), before the first version:** it starts from a fresh 6.9.26 cluster (Q41.08 leaves node 3 on HCD 2.0, where no
+DDL is allowed) and creates the keyspaces below on DSE before its own preflight, ahead of M4; M4 (full rolling upgrade
+under canary, flag drop); replica placement with several racks: the lab's data set (replication factor 3 on three
+nodes) puts every key on every node, so it proves nothing; dedicated keyspaces with replication factor 1 and 2, under
+`NetworkTopologyStrategy` (`<dc>: 1`, `<dc>: 2`) and under `SimpleStrategy`, at least 20 sample keys each; `nodetool
+getendpoints <keyspace> <table> <key>` through a DSE node and through an upgraded node must give the same replica set
+for every key; plus a source question on how DSE's `NetworkTopologyStrategy` places replicas across racks (any
+difference from Apache 3.0's rack walk); seeds: a DSE node restarted while every other seed it lists runs HCD 2.0 (the
+labs list every node as a seed, so it has never happened). Owner guidance of 2026-10-05: Q42 only wraps up stage 11 on
+one data center and stays a simple checklist, so a rollback with only upgraded seeds, a node that is not a seed
+itself, the source question on DSE's shadow round with non-DSE seeds (A04 Q04.08 and A14 Q14.10 are only PLAUSIBLE in
+the reviews; it is now Q43.05), the `nodesync` ALTER on DSE's own and `LocalStrategy` tables, the Q40.07 test and the
+endpoint-grouping probe wait for a later round (Q44 for the ALTER on DSE's replicated tables, stage 11 follow-up;
+`LocalStrategy` tables need none); the runbook's seed precaution (§3, "Seeds") stays until then.
+
+Gate: reviewed by the project owner; the first version is then shared with the owner's team for review.
+
+*Delivered, first version (2026-10-06):* `RUNBOOK.md` version 1.0, for one data center, not for production: a header
+with the version, the scope, what is validated (6.8.65 in our lab, 6.9.26 by the collector: stage 11 gate met with
+four documented exceptions) and what is not, the build it requires (`c0a51a67db` or later) and how to use it; first
+section "Security first" (the content of `SECURITY.md`, whose sections 2 and 3, dropped by mistake on 2026-09-28, are
+back, updated to the delivered code); "Stopping a node"; sections 0 to 6 with their numbering kept (the preflight tool
+cites them; the node's refusals point to "the runbook"), the order of work of section 1, the A41/A42 follow-ups
+(section 1 item 6: A42 §5.1 and the repair after a replication change; section 3 "Seeds" and step 6: the restarted DSE
+seed seen `DN` by upgraded nodes for minutes; section 4: the downtime of a rolled-back node bounded by the hint
+window); appendix A, the refusals of stages 1, 2 and 9 and the texts of the commit log, hints, Paxos, batchlog and
+preflight code an operator acts on, checked against `c0a51a67db`, with cause and remedy; appendix B, the DSE features
+to remove or disable before the upgrade, with the preflight codes; appendix C, the driver requirements (protocol V4,
+retries, the serial-read error class of decision 3t, load balancing). The removal ticket is `plan/removal-ticket.md`
+(342 guarded call sites in 61 modified files, 41 new files, the code that reads DSE data outliving the flag drop).
+`AGENTS.md` stays (decision 3r). Still open for later versions: the stage 12b warnings (per-table NodeSync flag, short
+`gc_grace_seconds`, EC2 legacy names: by hand in section 1 item 0 meanwhile) and its text fixes (`SCHEME_PERMISSIONS`
+names `scheme/...` instead of `authentication_schemes/...`), follow-up Q44, stage 14. Not done in this stage, which
+changes no product code: the clean-up of the outdated "following stages" texts (startup WARN, `Config` javadoc,
+`conf/cassandra.yaml`, `conf/cassandra_latest.yaml`), listed in the removal ticket; and the report, written after the
+owner's review of this version. Gate: the owner's review.
+*Done (2026-10-08):* the owner approved the first version of the runbook ("the first version of the runbook is good
+now, please mark it as done"), decision 3aa. Stage 12 is closed; the TLS results of Q44 section 7 and later revisions
+go into the runbook as updates. Next: stage 14.
+*Update (2026-10-06, A43 review):* items for the next runbook revision (`collect/REVIEW-ROUND3.md`, A43 follow-ups
+1–5 and 9): internode TLS stays excluded, with the reason (the TLS port, pending Q45); the persistent hint window in
+§3b "Expected load" and §4; section 1 item 0's EC2 instruction applies to every `Ec2Snitch` cluster; the symptom of a
+DSE non-seed with no answering seed in §3b "Seeds"; the compression row of the header; the private address with
+`GossipingPropertyFileSnitch` if Q45.4 confirms A14.
+*Update (2026-10-07, A45 review):* internode TLS stays excluded, with the reason now confirmed and the configuration
+to use once validated (A45 follow-up 1); the two hint-window passages are worded (A45 §2); the seeds symptom is
+refined (follow-up 4); the private address needs nothing (A14 was wrong; A43 follow-up 9 closed); §3b's cause of the
+pull rate is dropped, the counts kept (follow-up 6).
+*Update (2026-10-07, A46 review):* the TLS configuration rule by DSE version: 6.8 and 6.9.0–6.9.6 one group, 6.9.7+
+the other (A46 §1); the hint-window sentence says "in DSE 6.8 and 6.9" (6.8.65 confirmed; earlier patch releases in
+Q47); §3b's pull counts come from builds before stage 8's gossip fix, to replace once Q44 counts them (A46 follow-ups
+1–3).
+*Update (2026-10-07, revision with stage 12b's TLS and EC2 code, decision 3u):* `RUNBOOK.md` revised (the build
+requirement now dated 2026-10-07): internode TLS stays "not validated in the lab" until Q44, with the configuration of
+the build: DSE's `server_encryption_options` and `ssl_storage_port` carried, `legacy_ssl_storage_port_enabled: false`,
+nothing changed on DSE, for every DSE version (§0, §1 build requirement, §3b steps 3 and 4, appendices A.9 and A.11);
+EC2 snitches in §1 item 0 for every `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster (`ec2_naming_scheme=legacy`, DSE's
+`dc_suffix`), with the startup WARN in appendix A.2 and the codes in appendices A.11 and B; the hint-window passages
+of A45 §2 in §3b "Expected load" and §4 with "DSE 6.8 and 6.9" (A46 follow-up 2); the cause of the pull rate dropped,
+the counts kept as seen before a fix of this software (A45 follow-up 6, A46 follow-up 3); the seeds symptom (A45
+follow-up 4). The three product-text fixes listed in the removal ticket (two of them named above) are done (stage 12b
+`3a9f4980b8`): the "following stages" texts, `SCHEME_PERMISSIONS` naming `authentication_schemes/...`, the compaction
+remedies naming size-tiered or leveled (appendix A.1 quotes the new WARN of the mode); the removal ticket has an
+addendum for the stage 12b code after `c0a51a67db`.
+*Update (2026-10-07, A47 review):* the persistent hint window exists only in DSE 6.8.65+ and 6.9.23+ (and only with
+DSE's `hint_window_persistent_enabled` left true); `RUNBOOK.md` gives the hint behaviour by DSE release: §3b
+"Expected load" (with the earlier releases DSE hints the upgraded nodes for the whole mixed phase: the DSE nodes'
+hints directories to watch with `du`, `ls` and `df`), step 7's gate, §4 "Time limit" and the delivery to a
+rolled-back node at the end of the restore, "The procedure in brief", the header ("Version", "Not validated"); no 6.8
+release has `enable_legacy_ssl_storage_port`, so §0's TLS rule covers every 6.8 release; §0's TDE bullet points to
+stage 15 and checks views too (`collect/REVIEW-ROUND3.md`, A47 §1, §2). Owner decisions open (A47 follow-up 2): a
+preflight warning for the releases without the window (stage 12b if decided), and whether to require DSE 6.8.65+ or
+6.9.23+.
+*Update (2026-10-07, decisions 3w and 3x):* decided: the runbook requires the latest DSE 6.8 or 6.9 patch release (as
+of this version 6.8.66 or 6.9.26), in the docs only, with no preflight warning or check. `RUNBOOK.md`: the header
+("From", "Version", "Not validated", "Scope"), "The procedure in brief", §0 (a bullet for the required release, with
+why older releases are out of scope; KMIP named unsupported in the TDE bullet), §1 "Required DSE release" with order of
+work step 0 and step 2b (`hint_window_persistent_enabled: false` removed at DSE's rolling restart), P3, and the hint
+passages of §3b "Expected load", step 7 and §4 written for the persistent window only (the hints-directory check kept
+as a general check at each gate and after a rollback).
+*Update (2026-10-08, A44 review and decision 3ab):* `RUNBOOK.md` revised after the approval: internode TLS validated in
+one data center (DSE 6.9.26, one node upgraded: `all` in three configurations, `rack`, `dc`; DSE 6.8.65: `all`) in the
+header and §0, with what stays not validated; §1 "Internode TLS on DSE 6.9" (DSE's `enable_legacy_ssl_storage_port:
+true` on every DSE node at the restarts of step 2b, strongly recommended) and step 2b; §3b step 3 and appendix A.11 to
+match (the preflight's `INTERNODE_TLS` text still says "change nothing on DSE": A44 follow-up 3); §4, right after DSE
+starts on the rolled-back node, the steps for TLS on DSE 6.9 without that setting (its client port kept closed, the
+other DSE nodes restarted one at a time until each sees it `UN`, `nodetool enablebinary`); §6 the symptom; the flag drop
+with the client traffic off and F3 with `system_distributed` validated on 6.9.26; §3b step 4 the `require_client_auth`
+WARN with `rack` and `dc`, step 6 the time a restarted DSE node takes to be `UN` on upgraded nodes, "Expected load" the
+counts with the build that has stage 8's gossip fix.
+*Update (2026-10-08, decision 3ac):* `RUNBOOK.md` §1 item 6 turns the NodeSync flag off on every table of the
+replicated keyspaces, DSE's own included, with generated `ALTER` statements and checks; the time limit counts from the
+full repair for every table; §5 "NodeSync after the upgrade" (regular repairs on HCD 2.0); the order of work, "The
+procedure in brief", §0, §4 and appendix B to match; T0 and T1 of §4 confirmed by the owner.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -479,6 +739,88 @@ Content:
 Gate: the tool blocks on every forbidden feature of the list above on fixtures and in the lab, and the runbook's
 preflight uses it.
 
+*Delivered* (PR #34, branch `dse-to-cc5-s12b-preflight` on stage 9, `fda54b588f..48ade68bd0`; umbrella `8545e7931e`):
+`tools/bin/dsepreflight` (`org.apache.cassandra.tools.dsepreflight`), a read-only client run from the unpacked HCD 2.0
+tarball (JDK 17); it reads DSE's yaml files, `ds_version.txt`, the nodes files and the `system_schema` and
+`system_auth.role_permissions` sstables offline, blocks on every item above and of the A36 table, warns on the listed
+items, prints the upgrade path, writes `--json` reports; `--aggregate` checks cluster-wide consistency; live state
+with `--nodetool`. Tests: DsePreflightTest 70, DsePreflightToolTest 2, ClusterAggregateTest 9, DseNodesFilesTest 6,
+CassandraAuthorizerDseNamesTest 3 (new fixtures from lab node 2: sstables, nodes files, configuration). Lab 6.8.65
+(2026-10-03): READY on both live DSE nodes, aggregate READY; a copy of node 1's files with `solr.data`, a `big`
+sstable and LDAP blocks with exit 1. Policies confirmed by the owner: decision 3m. Pending: the 6.9.26 run
+(collector), a lab fan-out playbook, a collector question on DSE transaction log names and operation types, and
+(2026-10-05, found reviewing stage 14; it affects the first version too) a warning when DSE runs `Ec2Snitch` or
+`Ec2MultiRegionSnitch`: this software derives the data center and rack with `ec2_naming_scheme` defaulting to
+`standard` (`Ec2Snitch.java:111`), so a DSE node that used the legacy names (`us-east`, `1a`) would come back in
+another data center and refuse to start (`StartupChecks.java:1041`, `checkDatacenter`; `Ec2Snitch.validate`,
+`Ec2Snitch.java:115-160`, called at `StorageService.java:947`, also refuses the start when the data centers or racks
+of the ring have the legacy form); the snitch check (`NodeInspector.java:639-695`) does not look at it. The warning
+should name the data center and rack of `nodes/local` and tell to set `ec2_naming_scheme=legacy` in
+`cassandra-rackdc.properties` when they are the legacy form; DSE's own naming is asked in Q43.06. *Update (2026-10-06,
+A43 review, follow-ups 3 and 1):* DSE has no other naming, so the warning is unconditional for those snitches,
+`delegated_snitch` included, and also names `dc_suffix` (*done 2026-10-07, below*); and a warning when DSE's
+internode TLS is on (*done 2026-10-07, below*).
+*Update (2026-10-07, A45 review, follow-ups 1 and 3):* the exact rules: `EC2_NAMING` whenever the snitch DSE runs
+with (`dseSnitch()`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, and `INTERNODE_TLS` whenever DSE's
+`internode_encryption` is not `none`, its fix chosen by DSE version and `enable_legacy_ssl_storage_port`
+(`collect/REVIEW-ROUND3.md`, A45 §1 and §3). *Update (2026-10-07, A46 review):* the "6.8" fix covers 6.8 and
+6.9.0–6.9.6 by `dse_version` (6.8.65 read; the other 6.8 releases by Q47; *2026-10-07, A47: no 6.8 release names
+`enable_legacy_ssl_storage_port`, so the 6.8 rule holds for all of them*); the listener change of A45 follow-up 7 had
+not landed on `dse-to-cc5-s12b-preflight` at the review; the rule is restated from the change that lands (A46 §1).
+*Delivered (2026-10-07, decision 3u; PR #34, four commits on `dse-to-cc5-s12b-preflight` after `2bc6d3e0e1`, umbrella
+`05d24b6052`):*
+* `cbca6167c7` **TLS ports** (A45 follow-up 7, moved from stage 14 by the owner): in `DSE_6` mode with
+  `internode_encryption` not `none`, the node also binds the TLS-only socket on `ssl_storage_port` when
+  `legacy_ssl_storage_port_enabled` is false (not when the two ports are equal), with an INFO line; and it dials a DSE
+  node, for an encrypted pre-4.0 connection, on the port its release listens on, as DSE 6.9.7+ dials its own peers:
+  `ssl_storage_port` below 6.9.7, `storage_port` from 6.9.7 (the DSE version from the gossiped `NET_VERSION`, else the
+  stored release; unknown: the legacy setting, as before). This goes beyond A45 §1 step 3, which kept the outbound
+  choice: with it, one configuration serves every DSE version (`false` on both sides, nothing on DSE), where the
+  listener change alone still needed `legacy_ssl_storage_port_enabled: true` for DSE 6.8 and 6.9.0–6.9.6 (A46 §1,
+  restated in its dated note). New class `DseTlsPorts`; DSE's build number read by one helper
+  (`DseDialectVersions.dse6MinorAndPatch`, also used by the SAI pin). Tests: `DseTlsPortsTest` (8), in-JVM
+  `Dse6InternodeTlsPortTest` (the inbound socket; the outbound choice waits for Q44, no in-JVM peer dials like DSE).
+* `54a35e2a53` **`EC2_NAMING`** whenever the snitch DSE runs with (`endpoint_snitch`, or `delegated_snitch` behind
+  `DseDelegateSnitch`) is `Ec2Snitch` or `Ec2MultiRegionSnitch`, by its simple name or in
+  `org.apache.cassandra.locator` (A45 §3 said "package prefix ignored"; a class of that name in another package is not
+  taken for it, since nothing says how it names data centers; *accepted by the owner, decision 3v*), with DSE's
+  `dc_suffix` in the remedy, the settings to
+  carry and the runbook steps; and a `DSE_6` startup WARN (`StartupChecks.checkDse6Ec2NamingScheme`, before
+  `checkDatacenter`) when an EC2 snitch runs with the standard names: a warning, since `checkDatacenter` and
+  `checkRack` already refuse a node whose names changed.
+* `410a7d888e` **`INTERNODE_TLS`** whenever DSE's `internode_encryption` is not `none`: not validated in the lab;
+  carry the keys of `server_encryption_options` HCD 2.0 accepts (naming the keys it would refuse, such as DSE's
+  `keystore_type`, the empty values it would refuse, and relative store paths) and `ssl_storage_port`, keep
+  `legacy_ssl_storage_port_enabled: false`, change nothing on DSE; the aggregate warns when DSE nodes differ in
+  `internode_encryption` or, with encryption, in `ssl_storage_port`. The per-version fix texts planned in A45
+  follow-up 1 are not needed with the code above.
+* `3a9f4980b8` the three product-text fixes of stage 12.
+
+Reviewed before push: the code in six rounds (17, 11, 13, 9, 5 and 6 findings) and a final check, the docs in four
+rounds and a final check; every finding fixed. Tests: `DsePreflightTest` 77, `ClusterAggregateTest` 10,
+`Dse6StartupChecksTest` 31, `DseTlsPortsTest` 8, the in-JVM test, and the messaging, TLS, SAI pin and startup suites
+pass (the PR lists them; `Dse6SaiVersionPinTest` gains three assertions for the shared build-number reading,
+`Dse6ModeSmokeTest` asserts the new WARN of the mode).
+
+Also pending (2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only
+`nodesync.enabled` in DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at
+`c0a51a67db`), never the per-table flag that makes DSE's repair skip a table, nor `gc_grace_seconds`. It reads
+`system_schema` already: a warning listing, per replicated keyspace, the tables with `nodesync = {'enabled': 'true'}`,
+and the smallest `gc_grace_seconds` of the replicated tables with every table under one day (0 included), in the node
+report and the aggregate, and `runbook_steps` naming runbook §1 item 6.
+
+*Follow-up delivered* (`2a6516f5b4`, umbrella `51d504d9c7`, 2026-10-04): `--paxos-rollback`, the rollback mode of
+runbook section 4 steps 5–6 (open Paxos rounds of the data directories and the `pre-cc5` snapshot, decoded keys,
+replication-factor rules, SERIAL and LOCAL_SERIAL cqlsh files). Tests: PaxosRollbackTest 19 at delivery (one on the M5
+lab sstables), 20 since `c47d5594b0` (a DSE 6.9.26 `system.paxos` fixture), 22 since `83b117465a`. Run on the lab at
+M5b (2026-10-04) with umbrella `c47d5594b0`, before the fix below, and only on the out-of-order path (after the
+restore); pending: a lab run with `59cb7a8c3e` (the in-order path, the parent-directory layouts, several data
+directories). Fix `83b117465a` (umbrella `59cb7a8c3e`): a `--paxos-dir` with no `system.paxos` sstable is a problem
+(exit 1) naming, when it finds one, the directory to pass, and every directory read is listed in the report. Pending
+tool text: the problem of an empty quarantined `paxos-<id>` says "this problem, alone in the report, needs no other
+action", but with several data directories each empty one passed has its own (runbook section 4 step 5 accepts one per
+data directory); it should say "with no problem other than this one for each data directory passed".
+
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 
 The project owner's private machine holds Docker images of both HCD (Cassandra) and DSE. Once
@@ -493,23 +835,279 @@ repository**, not here. Our deliverable for that stage is a specification, not c
   and the expected error texts of stages 1, 2 and 9.
 * A Q/A round like Q30: the collector reports the test names and their first green run; we review
   the assertions against the specification.
+* Order with decision 3q and stage 14: the specification is written for one data center after the first version
+  (stage 12), then gets a two-DC scenario (two data centers of three nodes, `internode_compression: dc`, internode
+  TLS, `NetworkTopologyStrategy`, canary at `LOCAL_QUORUM`, `QUORUM` and `EACH_QUORUM`, the rollback with
+  `LOCAL_SERIAL` reads) once stage 14's lab gate is green; the collector codes the one-DC tests first.
 Gate: the container tests reproduce M4 and M5 on the private machine. This stage starts only when
 the owner says the rest is done; nothing in stages 0–12 depends on it.
+
+### Stage 14 — Several data centers and large clusters (collection now; 10 to 14 days after stage 12 + lab rounds)
+
+Owner requirement 2026-10-05. Almost every production DSE cluster has several data centers, and the target clusters
+have tens to hundreds of nodes. The first version (decision 3q) covers one data center with three racks, one node
+each, and is not for production; this stage lifts the data-center limit and validates the procedure at scale. The
+owner wants it worked on with the collector in parallel: the collection starts now (Q43, READY 2026-10-06 and sent
+now that Q42 is wrapped up, owner decision 2026-10-05; it needs no lab), while stages 11 and 12 finish;
+the code, tools, runbook and lab work follow stage 12. DSE 6.9 is the target (decision 3k): several data centers on
+DSE 6.8 are out of scope as a gate; our 6.8.65 lab hosts a second data center only where it can, for development runs.
+
+Content:
+* **Collection (starts now, a Q/A round like Q30): Q43** (`collect/round2/Q43-multi-dc-collection.md`, READY
+  2026-10-06, with a section Q43.00 for the A42 host log), source questions on DSE 6.9 (6.8 where it differs):
+  forwarding between DSE's dialect and the pre-4.0 dialect; batchlog endpoints and the choice of the counter leader;
+  `internode_compression: dc`; internode TLS per data center; seeds and the shadow round across data centers; the Ec2
+  naming scheme and `prefer_local` reconnection; `LOCAL_SERIAL` in DSE's Paxos; DSE 6.9's schema pull scheduling; the
+  dynamic snitch's severity and DSE's `system.peers` rows; hints held for upgraded nodes; `EACH_QUORUM` and
+  materialized-view pairing; read repair across data centers. Its lab part (the two-DC lab below) comes after
+  stage 12. Replica placement with several racks is asked in Q42 (stages 11 and 12).
+  *Status (2026-10-06):* Q43 answered (`collect/answers/A43-multi-dc-collection.md`) and reviewed in
+  `collect/REVIEW-ROUND3.md`, A43: most answers agree with the Apache 3.11/4.0 lineage; DSE has no `ec2_naming_scheme`
+  (always the legacy names) and does not compress inside a data center with `dc`; per the Apache 3.11 lineage its
+  Paxos commits reach every data center (to confirm, Q45.7). To confirm in a later round (Q45 proposed in the review):
+  the port DSE 6.9.7+ uses for TLS to an upgraded node (`ssl_storage_port`, whatever its own legacy setting: a possible
+  code change, one data center too), the persistent hint window, the cause of the schema-pull rate, `preferred_ip`,
+  and every 6.8.65 statement. *Q45* (`collect/round2/Q45-a43-follow-ups.md`, READY 2026-10-06): those questions as
+  simple checklists, with the fixes of A43 (Q45.0, in an A43-v2 file) and the 6.8.65 source (Q45.1); no lab.
+  *Status (2026-10-07):* A45 and A43-v2 reviewed (`collect/REVIEW-ROUND3.md`, A45): DSE 6.9.7+ dials an upgraded
+  node's TLS on `ssl_storage_port` whatever its own setting (confirmed; code: also bind the TLS-only socket on
+  `ssl_storage_port` in `DSE_6` mode, A45 follow-up 7); the persistent hint window holds; the `LOCAL_SERIAL` commit
+  reaches every data center and read repair also writes to replicas it did not read from (in-JVM, follow-up 8); A14's
+  private-address claim was wrong; the schema-pull rate stays unexplained (Q46.3, then the lab); the 6.8.65 source
+  found and read (UNVERIFIED here). Q46 proposed: four short questions.
+  *Status (2026-10-07):* A46 and A45-v2 reviewed (`collect/REVIEW-ROUND3.md`, A46): A45's code fragments rewritten in
+  words; 6.8.65 has the persistent hint window (true, three hours) and no `enable_legacy_ssl_storage_port`, checked on
+  the 6.8.65 binary; the TLS setting first appears in 6.9.7, so 6.9.0–6.9.6 follow 6.8's rule; DSE logs each schema
+  pull request with its reason at DEBUG, on by default, and the pull rate is probably explained by stage 8's gossip fix.
+  Q47 proposed: one paste (the releases with the persistent hint window).
+  *Status (2026-10-07):* A47 reviewed (`collect/REVIEW-ROUND3.md`, A47): the persistent hint window is in DSE
+  6.8.65–6.8.66 and 6.9.23–6.9.26 only; `enable_legacy_ssl_storage_port` in 6.9.7+ only, in no 6.8 release.
+* **Code audit** of the paths of `DSE_6` that depend on data centers, with an in-JVM test on a two-DC mixed cluster
+  wherever HCD 1.2 can stand in for DSE (as in stage 5), otherwise a lab check (see Tests). `MixedModeForwardingTest`
+  (stage 7; two data centers of two nodes, one of each version in each, writes at ALL through every node) already
+  covers `FWD_TO`/`FWD_FRM` both ways between HCD 1.2 and upgraded nodes. The audit covers:
+  * the forwarding matrix: coordinator {DSE, upgraded} × forwarder {DSE, upgraded} × targets of both kinds in the
+    remote data center; a DSE forwarder speaks its own dialect to DSE targets and converts its forwarding flags to the
+    `FWD_TO`/`FWD_FRM` params towards upgraded ones (A03 Q03.04, collector's reading, to confirm in Q43.01). There is
+    no forwarding fixture in `test/data/dse-compat`: a two-DC packet capture of the `FWD_TO` and `FWD_FRM` params DSE
+    writes, and a golden-bytes unit test of `ForwardingInfo`'s pre-4.0 layout (`ForwardingInfo.java:64-130`) from it;
+  * counter writes: the coordinator forwards to a leader replica of its local data center (`StorageProxy.java:2092`,
+    `findSuitableReplica`), which writes to the other replicas; DSE forwarding a counter write to an upgraded leader
+    and back (A07 Q07.08, `A07-streaming-repair-nodesync.md:183`, MEDIUM confidence, not verified);
+  * materialized views whose paired view replica is not local; `EACH_QUORUM` reads and writes; `QUORUM` spanning
+    data centers; hints DSE holds for upgraded nodes in any data center; read repair across data centers;
+  * batchlog endpoints in the local data center (`ReplicaPlans.java:240-256`) when they are DSE nodes or upgraded
+    nodes; Paxos at `LOCAL_SERIAL` and `SERIAL` across data centers (in one data center both are the same quorum:
+    `PaxosRollback.java:229`, `:1089-1092`);
+  * the snitch and the data center and rack imported from DSE's nodes files (stage 3); the dynamic snitch of upgraded
+    nodes fed by the severity DSE peers gossip (`SEVERITY`, `DynamicEndpointSnitch.java:240`); the `data_center` and
+    `rack` of upgraded nodes in DSE's `system.peers` and of DSE nodes in the upgraded nodes' `system.peers`, which the
+    drivers' data-center-aware load balancing reads;
+  * the stage 9 startup check of DSE's access controls, which reads at `auth_read_consistency_level` (default
+    `LOCAL_QUORUM`, `Dse6AccessControlCheck.java:256`), in each data center; `system_auth` on `SimpleStrategy` in a
+    multi-DC cluster (its replicas need not be in the local data center, so `LOCAL_QUORUM` can be unavailable); the
+    `dse_restrictions_local_check_only` fallback (runbook §3, "Starting an upgraded node while other replicas are
+    down");
+  * `internode_compression: dc`, set by the `cassandra.yaml` this software ships (`conf/cassandra.yaml:1747`; code
+    default `none`, `Config.java:451`) and, per A01 (`A01-build-and-versions.md:245`), DSE's default (code or shipped
+    file: Q43.03.3): this software compresses across data centers, not inside one. Only one data center has been
+    validated, with `dc` (this software compresses nothing there) and `all` (the lab's default is `dc`; M1 and the
+    collector's rounds run `LAB_INTERNODE_COMPRESSION=all`). The collector's answers contradict each other on DSE's
+    same-DC rule (`A12-handshake-exact-bytes.md:148` and `A12-v2-rewrite-unreviewed.md:171`: no compression inside a
+    data center; `A12-v3-rewrite-unreviewed.md:199`: DSE compresses inside one too); Q43.03 resolves the
+    contradiction. Several data centers with `dc` are validated nowhere yet (risk R12, LZ4 framing,
+    `plan/implementation-plan.md:379`): the in-JVM tests, the lab and its captures run `dc` across data centers; the
+    two-DC lab round also carries a DSE-to-DSE capture with `dc` in one data center (the A31 method,
+    `collect/REVIEW-ROUND3.md:466-470`), which shows whether DSE compresses inside a data center;
+  * internode TLS per data center: `internode_encryption: dc`, `rack` and `all`; the encryption requirement of a
+    pre-4.0 first message, evaluated by IP address with the default storage port
+    (`InboundConnectionInitiator.java:510-519`); outbound TLS on DSE's legacy `ssl_storage_port` with
+    `legacy_ssl_storage_port_enabled` (`OutboundConnectionSettings.java:452-459`, `withLegacyPortIfNecessary`); the
+    labs run `internode_encryption: none`, so TLS is validated nowhere yet (runbook §0); TLS is on in the two-DC lab;
+    *update (2026-10-07, A45):* also the inbound side, DSE 6.9.7+ dialling an upgraded node's `ssl_storage_port`:
+    the code change binding the TLS-only socket on `ssl_storage_port` in `DSE_6` mode, with unit tests of the
+    bindings (`collect/REVIEW-ROUND3.md`, A45 §1 and follow-up 7); *done in stage 12b (2026-10-07, decision 3u),
+    with the outbound port chosen by DSE release; stage 14 keeps the lab with `dc` and `rack` across data centers*;
+  * cloud snitches: `Ec2Snitch` and `Ec2MultiRegionSnitch` name data centers with `ec2_naming_scheme`, `standard` by
+    default here (`Ec2Snitch.java:111`); if DSE uses the legacy names, an upgraded node gets another data center name
+    and refuses to start (Q43.06; the preflight warning is a stage 12b follow-up, it affects the first version too).
+    *Update (2026-10-06, A43):* DSE always uses the legacy names. *`EC2_NAMING` and a startup WARN delivered in stage
+    12b, 2026-10-07.*
+    `Ec2MultiRegionSnitch`, and `GossipingPropertyFileSnitch` (whatever `prefer_local` is), gossip the private address
+    (`INTERNAL_ADDRESS_AND_PORT` and `INTERNAL_IP`, `Ec2MultiRegionSnitch.java:89-90`,
+    `GossipingPropertyFileSnitch.java:140-143`; a DSE node receives `INTERNAL_IP` at 7 and the port as `STORAGE_PORT`
+    at 17, `DseGossipStates.java:479-483`); `Ec2MultiRegionSnitch` always (`Ec2MultiRegionSnitch.java:91`), and
+    `GossipingPropertyFileSnitch` with `prefer_local=true`, reconnect to a peer's private address and store it as
+    `preferred_ip`, across the dialects in both directions. DSE has no `INTERNAL_ADDRESS_AND_PORT`: it gossips
+    `INTERNAL_IP` (7) and `STORAGE_PORT` (17), from which this software builds `INTERNAL_ADDRESS_AND_PORT`
+    (`DseGossipStates.java:61-63`, `:578-635`). `ReconnectableSnitchHelper` reconnects on join only from
+    `INTERNAL_ADDRESS_AND_PORT` (`onJoin` reads it twice and never reads `INTERNAL_IP`, an upstream slip, lines
+    92-96), on a change from either (`INTERNAL_IP` only without the other, lines 110-119), and when a peer comes alive
+    only if `INTERNAL_IP` is set (lines 125-128): a DSE peer is reconnected on join when its first state carries both
+    `INTERNAL_IP` and `STORAGE_PORT`, otherwise on the change that completes `INTERNAL_ADDRESS_AND_PORT`
+    (`DseGossipStates.java:578-635`), never from `INTERNAL_IP` alone (Q43.06.5); whether DSE dials an upgraded node's
+    private address whenever it gossips one (A14 Q14.07), which matters in a multi-region cluster, is Q43.06.5 too;
+    *update (2026-10-07, A45 Q45.4):* closed: DSE dials the stored `preferred_ip`, which only its reconnection
+    helper writes (same data center, `prefer_local` or `Ec2MultiRegionSnitch`); A14 was wrong;
+  * seeds per data center: the order of the seeds in the upgrade; a DSE node restarted or rolled back while every seed
+    of its data center runs HCD 2.0 (the shadow round; Q42 restarts a DSE node in the one-DC case);
+  * racks across data centers: the Q42 placement check (`nodetool getendpoints` through a DSE and an upgraded node) on
+    a `NetworkTopologyStrategy` keyspace with replicas in both data centers and three racks in each.
+* **Scale**: what grows with the number of nodes in the mixed phase, measured or bounded: DSE 6.9's schema pulls (one
+  per gossip event per peer with another schema version: DSE nodes × upgraded nodes, runbook §3 "Expected load"; A35;
+  A41 disagrees on de-duplication, Q43.08; *update (2026-10-07, A45):* that cause is unsupported, the three events
+  that queue a pull are confirmed and the rate is unexplained: Q46.3, then counted per reason in the lab; *update
+  (2026-10-07, A46):* probably our own full-state gossip answers, fixed in stage 8 `8b35773dbc`, counted per reason in
+  Q44 and in the two-DC lab (A46 §3); the hints
+  DSE holds per upgraded node are bounded by about three hours of its hints for it, the persistent window; *update
+  (2026-10-07, A47):* only in DSE 6.8.65+ and 6.9.23+, with earlier releases they are not bounded; *those are out of
+  scope, decision 3w*); gossip and
+  handshakes with hundreds of peers; the time per node versus the `gc_grace_seconds` deadline (runbook §1 item 6: N
+  nodes × minutes per node, plus the repairs); the hints DSE holds for upgraded nodes (it sends hints only to peers
+  with its schema version): disk space, DSE's hints size limits, the hint window and TTL against `gc_grace_seconds`,
+  worst when a whole data center is upgraded first (every DSE node of the others then keeps every hint it writes for
+  that data center until it is upgraded itself); a data center outage during the mixed phase; the gate steps at scale
+  (table counts at `ALL` fail while a data center is down, runbook §3b step 7; P7 prints one line per DSE node,
+  hundreds on a large cluster); the preflight aggregate over hundreds of reports.
+* **Runbook**: the order (one data center at a time, rack by rack, or one node per data center in turn) and how many
+  nodes may be upgraded at once; gates per data center; applications at `LOCAL_QUORUM`/`LOCAL_SERIAL`; repairs per
+  data center (`-pr` on every node or `-dc`); the rollback in a multi-DC cluster (§4 steps 5–6 at `LOCAL_SERIAL`,
+  which neither lab has run); the flag drop and its repair at scale; P2's schema versions per data center; seeds per
+  data center; the TLS, compression and snitch settings to carry; every passage marked "several data centers: not
+  validated, stage 14" validated or changed.
+* **Tools**: `dsepreflight --aggregate` grouped by data center; `--paxos-rollback` at `LOCAL_SERIAL` on a real two-DC
+  layout; lab playbooks for two data centers (inventory, `cassandra-rackdc.properties` per data center,
+  `NetworkTopologyStrategy` data set, canary at `LOCAL_QUORUM` in each data center and at `QUORUM` and `EACH_QUORUM`,
+  `upgrade-cluster.yml` ordering per data center, TLS and `internode_compression: dc`).
+* **Lab**: the collector's machine with two data centers of three DSE 6.9.26 nodes (three racks each) and the tools
+  box: seven VMs where A30-v2 ran three nodes at 4 GB each, so the lab questionnaire first checks the machine's memory
+  and CPUs (memory per VM as it allows); with internode TLS and `internode_compression: dc`; milestones M1–M5 per data
+  center and across them (M1 with the cross-DC handshake and gossip, compressed and encrypted), the rollback with the
+  `LOCAL_SERIAL` path; captures of the cross-DC handshake and of DSE's `FWD_TO`/`FWD_FRM`; the canary at `QUORUM`,
+  `LOCAL_QUORUM` and `EACH_QUORUM`, counters and LWTs at `LOCAL_SERIAL` and `SERIAL` included.
+
+Tests:
+* In-JVM, two data centers (HCD 1.2 for DSE): the forwarding matrix (extends `MixedModeForwardingTest`), counter
+  writes at `QUORUM` and `LOCAL_QUORUM` with the leader of either version, materialized views with a remote paired
+  replica, `EACH_QUORUM` reads and writes, hints for a remote data center, read repair across data centers, batchlog
+  endpoints, Paxos at `SERIAL` and `LOCAL_SERIAL`, `internode_compression: dc`, `internode_encryption: dc`, the stage
+  9 check with `system_auth` on `SimpleStrategy` and on `NetworkTopologyStrategy`, the data center and rack imported
+  from DSE's nodes files with two data centers, `prefer_local` reconnection (`GossipingPropertyFileSnitch`), replica
+  placement across data centers and racks.
+* Lab only (HCD 1.2 is not a stand-in for DSE's gossip, stage 8): seeds and the shadow round, `SEVERITY` and the
+  dynamic snitch, DSE's `system.peers` rows for upgraded nodes, DSE's schema pulls, `Ec2MultiRegionSnitch` (cloud
+  only, if the collector can run it).
+* Unit: golden bytes of DSE's `FWD_TO`/`FWD_FRM` from the two-DC capture; the preflight's Ec2 naming warning (stage
+  12b) and the aggregate grouped by data center; `PaxosRollbackTest` on a two-DC layout.
+* Lab: the two-DC 6.9.26 milestones above (collector).
+
+Duration: Q43 is one collector round now (a second if the review needs it); after stage 12, 10 to 14 engineer-days for
+the audit, its tests, the tools and the runbook, plus the two-DC lab rounds with the collector.
+Gate: the in-JVM two-DC tests green; M1–M5 green on the collector's two-DC 6.9.26 lab (M1 with the cross-DC handshake
+and gossip under `internode_compression: dc` and TLS) with zero failed canary requests; the runbook's multi-DC
+sections reviewed by the owner. DSE 6.8 with several data centers is not part of the gate (decision 3k).
+
+### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
+
+Owner requirement 2026-10-07, verbatim: "we have fixed all the known TDE issues in HCD 2.0, in branch
+origin/main-5.0, please add to your task list to rebase (or merge) this work with latest origin/main-5 and add TDE
+related support tasks. now there is a hope that TDE will work smoothly during the upgrade. Consider this TDE task after
+MultiDC support". So this stage follows stage 14 (several data centers). It lifts decision 3i (encrypted tables out of
+scope) once its gate is met; until then runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` stay as they
+are.
+
+* **(a) Sync with the latest `origin/main-5.0`.** *A merge (decision 3y, 2026-10-07):* `origin/main-5.0` is merged into
+  `dse-to-cc5-integration` (and into the stage branches that need it); the stage branches are not rebased. Count the gap
+  with `git rev-list --count $(git merge-base eolivelli/dse-to-cc5-integration origin/main-5.0)..origin/main-5.0`: 17
+  commits on 2026-10-07, among them the TDE follow-ups HCD-601 and the encryption fixes of DSP-25176. The sync coincides
+  with the planned port of this work to another repository (owner, 2026-10-06; for that reason the runbook carries no
+  commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM suites, the `NONE`
+  invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build, before any TDE work; the runbook's build
+  requirement (§1) and its header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42)
+  were taken with a build before the sync; the collector does not re-run them with the synced build (decision 3y). No
+  lab run on DSE 6.8.66, the 6.8 release the runbook now requires (decision 3w), is planned: 6.8.65 is enough for the
+  first version (decision 3z). KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative
+  on its own branch, decision 3x); it is not implemented in this project.
+* **(b) Collection (the collector, simple form like Q46/Q47; DSE source and the labs' DSE installations):**
+  * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
+    `cassandra.yaml`, A09 Q09.02 in `dse.yaml`: to confirm which file holds it; the key file line, A16 Q16.05 and
+    A17); which file holds `transparent_data_encryption_options`, or both, and with what meaning (A16 Q16.05:
+    `cassandra.yaml`; A09 Q09.02 lists it in `dse.yaml` for sstable encryption; `TDE_COMMITLOG` reads DSE's
+    `cassandra.yaml` only, and must read `dse.yaml` too if the answer says so); the key providers (local file, KMIP:
+    `com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory`, `KmipKeyProviderFactory`), the `dse.yaml`
+    options (`system_info_encryption`, `kmip_hosts`, `config_encryption_active`), commit log and hints encryption (the
+    header parameters `encCipher`, `encKeyAlias`, `encIV`);
+  * the compressor class names a DSE 6.8/6.9 schema can hold for an encrypted table: A16 (confirmed in
+    `REVIEW-ROUND2.md`) gives `org.apache.cassandra.io.compress.Encryptor`, the class HCD 2.0 also has; whether the
+    older names `EncryptingLZ4Compressor`, `EncryptingDeflateCompressor` and `EncryptingSnappyCompressor` can still be
+    stored (tables created on older DSE releases) and how DSE maps them to `Encryptor` is not known: to collect, with
+    their fully qualified class names (their package is not known here) and the option keys of each;
+  * which sstable components and which other files DSE encrypts per format (`bb` data, partition index and
+    statistics, A16; SAI index files of an encrypted table; commit log segments; hints files; system tables with
+    `system_info_encryption`).
+* **(c) Compatibility (code audit and tests in this tree, after the sync):**
+  * HCD 2.0 reads DSE-encrypted `bb` sstables in place (data, index and metadata components) and writes encrypted
+    `bb` sstables in `DSE_6` mode that DSE reads back after a rollback;
+  * HCD 2.0 knows only `Encryptor`: a schema mapping (or a refusal with a clear text) for DSE's `Encrypting*` names if
+    the collection finds they can occur; the key provider factory alias from DSE's
+    `com.datastax.bdp.cassandra.crypto.LocalFileSystemKeyProviderFactory` to
+    `org.apache.cassandra.crypto.LocalFileSystemKeyProviderFactory` (`REVIEW-ROUND2.md`, A16); KMIP: no KMIP
+    provider in this tree or in `origin/main-5.0` as of 2026-10-07; *decided (decision 3x): unsupported (runbook §0)
+    until the separate initiative lands it on `main-5.0` and the sync brings it; this project does not implement it*;
+  * key file and system key compatibility: same line format (`<cipher>:<strength>:<base64>`, A16), the paths HCD 2.0
+    reads them from (on `origin/main-5.0` the system key directory comes from the system property
+    `cassandra.system_key_directory`, default `/etc/cassandra/conf`, not from `cassandra.yaml`), the key aliases
+    stored in sstables, commit log segments and hints files;
+  * DSE's encrypted commit log segments replayed at the first start and DSE's encrypted hints files converted
+    (decision 3l), with the configuration HCD 2.0 needs for DSE's keys: on `origin/main-5.0` commit log and hints
+    encryption use Apache's `transparent_data_encryption_options` with its `JKSKeyProvider`, a different key model
+    from DSE's system keys;
+  * behaviour in `DSE_6` mode and after the flag drop (whether `NONE` rewrites or keeps DSE's encrypted files as they
+    are; `nodetool upgradesstables` on encrypted tables);
+  * rollback with encrypted sstables written by HCD 2.0 (DSE must read them with its own key providers), and with
+    HCD 2.0's encrypted commit log and hints left behind (removed by runbook §4 today).
+* **(d) Preflight (`dsepreflight`, stage 12b):** `TDE_TABLE` and `TDE_COMMITLOG` turn from blocking findings into
+  checks: encrypted tables detected and listed, every key they need readable at the path HCD 2.0 expects (as the
+  user HCD 2.0 runs as), the key providers supported; a block only for what (c) finds unsupported.
+* **(e) Runbook:** the steps for keys (copy or keep the key files, permissions, the `cassandra.yaml` settings HCD 2.0
+  needs for them, in the preflight's "Settings to carry"), §0's TDE limitation and the header's scope restated, §4
+  with encrypted files.
+* **(f) Lab:** encrypted tables (and commit log encryption) on DSE 6.8.65 (this machine) and DSE 6.9.26 (the
+  collector): M1–M5 with encrypted tables, the rollback included (encrypted sstables written by HCD 2.0 read by DSE),
+  and the flag drop. Possible tooling: a separate private repository, `cassandra-tde-testing`, a TDE benchmark project
+  that already installs DSE 6.8.65 with encryption.
+
+Duration: one collector round for (b); 6 to 10 engineer-days for (a) and (c) to (e), to refine after the sync and the
+collection, plus the lab rounds.
+Gate: the sync green (suites and M1 as in (a)); the TDE tests of (c) green; M1–M5 and the rollback green with
+encrypted tables on 6.8.65 and 6.9.26; the owner lifts decision 3i.
 
 ## 3. Order, parallelism, total
 
 ```
-S0 fixtures ──┬── S1 flag ── S2 checks ── S6 handshake ── S7 codec+audit ── S8 gossip+M1 ── S9 guards ── S11 lab M2–M5 ── S12
-              ├── S3 nodes import  (any time after S0, independent)
-              ├── S4 auth/index    (any time after S0, independent)
-              ├── S5 harness       (needs only S1; must precede S6's in-JVM test)
-              └── S10 rollback fixtures (after S1; before S11)
+S0 fixtures ──┬── S1 flag ── S2 checks ── S6 handshake ── S7 codec+audit ── S8 gossip+M1 ── S9 guards ──┐
+              ├── S3 nodes import  (any time after S0, independent)                                     │
+              ├── S4 auth/index    (any time after S0, independent)                                     │
+              ├── S5 harness       (needs only S1; must precede S6's in-JVM test)                       │
+              └── S10 rollback fixtures (after S1; before S11)                                          │
+  ┌─────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ├── S12b preflight tool (after S9; before S12, whose preflight uses it)
+  ├── S11 lab M2–M5 (Q41, Q42) ── S12 runbook, first version (one data center) ── S13 Docker tests (collector)
+  └── S14 several data centers and scale: Q43 collection now, in parallel; audit, tools, runbook, lab after S12
+        └── S15 sync with origin/main-5.0, then TDE in the upgrade (after S14, owner 2026-10-07)
 ```
 
-Sequential path: S0 → S1 → S2 → S5 → S6 → S7 → S8 → S9 → S11 → S12 ≈ 33 engineer-days on this
-machine, then S13 by the collector in the private repository; S3, S4, S10 (≈ 6 days) interleave while waiting for reviews or the collector's lab runs.
-The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playbook run), S8 (M1 on
-6.9.26) and S11 (M2–M5 on 6.9.26); each is a Q/A round like Q30/Q31.
+Sequential path: S0 → S1 → S2 → S5 → S6 → S7 → S8 → S9 → S11 → S12 ≈ 33 engineer-days on this machine, plus S12b (4
+to 6 days, delivered) before S12: that is the first version, for one data center. Then S14 (10 to 14 engineer-days
+after S12, plus the two-DC lab rounds) and S13 by the collector in the private repository (the one-DC specification
+after S12, the two-DC scenario after S14's gate). Then S15 (owner, 2026-10-07: after S14): the sync with the latest
+`origin/main-5.0`, then TDE (6 to 10 engineer-days plus a collector round and the TDE lab rounds). S3, S4, S10 (≈ 6
+days) interleave while waiting for reviews or the collector's lab runs. Total ≈ 50 engineer-days with S12b and S14,
+≈ 58 with S15, plus the collector's rounds.
+The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playbook run), S8 (M1 on 6.9.26), S11 (M2–M5
+on 6.9.26: Q39–Q41, then Q42 with M4 and the replica placement and seed checks the first version needs), S12b (the
+6.9.26 run), S14 (Q43 now, the two-DC lab after S12), S15 (the TDE collection and the 6.9.26 TDE lab) and S13; each
+is a Q/A round like Q30/Q31.
 
 ## 4. Test plan summary
 
@@ -522,11 +1120,14 @@ The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playboo
 | Lab, 6.9.26 (collector) | same playbooks, Q32/Q33 | after each milestone here | 8, 11 |
 | Soak | canary for 24 h mixed | once before M4 | 11 |
 | Docker upgrade tests | private HCD repository, coded by the collector from our specification | after stage 12 | 13 |
+| In-JVM and lab, two data centers | `test/distributed/.../dsecompat/` two-DC tests; the collector's two-DC 6.9.26 lab (Q43, then its lab round) | after stage 12 | 14 |
+| Unit, in-JVM and lab, TDE | DSE-encrypted fixtures and `DSE_6` tests after the sync; encrypted tables in the 6.8.65 and 6.9.26 labs, the rollback included | after stage 14 | 15 |
 
 What is deliberately **not** tested: streaming and repair with DSE peers (refused by design),
 schema exchange across the dialect (none by design), DSE-only features (removed before the
-upgrade), clusters with `internode_compression` other than `none` until stage 6's LZ4 legacy
-codec has a capture to compare with (R12: the preflight can set `none` on DSE).
+upgrade). Compression inside one data center is validated with `all` (M1); until stage 14, several data centers
+(`internode_compression: dc` across them included), internode TLS and clusters larger than the labs' three nodes are
+not; until stage 15, encrypted (TDE) tables are not.
 
 ## 5. Decisions taken at review (2026-09-25)
 
@@ -626,8 +1227,150 @@ codec has a capture to compare with (R12: the preflight can set `none` on DSE).
    hints, 0 dropped. Lab playbooks: `upgrade-cluster.yml` keeps DSE hints files and checks their conversion (refuses
    hints dropped for a host not in the ring or an unknown table unless `-e lab_accept_dropped_hints=true`);
    `rollback-node.yml` drains hints first and refuses unsafe states.
+3m. (2026-10-03) **Preflight tool policies** (stage 12b, confirmed by the owner):
+   * proxy grants (`PROXY.LOGIN`, `PROXY.EXECUTE`) and `search/…` grants **warn**, they do not block: DSE grants proxy
+     rights to the creator of every role automatically, so blocking would block every cluster;
+   * `authentication_options.scheme_permissions: true` in `dse.yaml` **blocks**: HCD 2.0 ignores scheme grants, so a
+     role DSE keeps out could log in (same reasoning as 3b);
+   * transparent data encryption enabled in DSE's `cassandra.yaml` **blocks** (decision 3i); TDE support is a follow-up
+     once the TDE work on `main-5.0` is done;
+   * a peer counts as already upgraded only when it runs this build's major release (5.x); any other non-DSE release
+     blocks (`PEER_RELEASE`);
+   * **a table data directory whose sstables lack a `TOC.txt` file is only a warning, not a blocking finding**: the
+     tool reads the components it needs without the TOC and never writes one; the operator should check why the TOC
+     is missing (an interrupted copy or restore) before upgrading that node.
+3n. (2026-10-03) **Lab policy:** `upgrade-cluster.yml` refuses to continue when the converted DSE hints of a node
+   include hints dropped for an unknown (dropped) table or for a host not in the ring (`-e lab_accept_dropped_hints=true`
+   overrides); expired hints are accepted. In production the same hints are lost writes that a repair of the affected
+   tables restores (runbook §3b step 4).
 3i. (2026-09-28) Encrypted (TDE) tables are out of scope until the known TDE bugs of `main-5.0` are fixed; the
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
+   *Update (2026-10-07, owner):* the known TDE issues are fixed on `origin/main-5.0`; TDE support becomes stage 15
+   (after stage 14), which starts with the sync with `origin/main-5.0`. The decision stands until stage 15's gate.
+3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every upgraded node runs exactly
+   `v1` for the whole mixed phase, and after the flag drop until DSE's Paxos state has expired (runbook §5; a rule of
+   the runbook, not enforced in `NONE`). `DSE_6` refuses every other variant at startup and at runtime, including
+   `v1_without_linearizable_reads_or_rejected_writes` (owner, same day; stage 9 `50512c56c3`): with it a SERIAL read
+   still completes the rounds its quorum sees but proposes nothing, so it does not fence a proposal accepted by a
+   minority it did not hear from, and LWTs are not linearizable against DSE. Repair is not changed to treat DSE's
+   proposals as serial rounds.
+3p. (2026-10-04) **A schema change run through a DSE node during the mixed phase is a documented known limitation**
+   (owner): DSE cannot be changed, so it is not prevented; no new detection code (no stage 9 watch, no preflight
+   baseline option). The existing signals stay and the runbook names them: the `schema push (ignored)` count and WARN
+   on upgraded nodes, and P9 against the DSE schema version written down before the first node. Runbook §0, §1 item 5
+   and P9 (A39 Q39.03 showed the effects of a `CREATE TABLE` with one upgraded node).
+3q. (2026-10-05) **First version for one data center** (owner): stage 12 delivers the runbook and the release
+   validated on one data center with three racks, one node each (both labs), on 6.8.65 and, once M2–M5 are green there
+   (Q41, Q42), on 6.9.26. The first version is for the owner's team to review and never goes to production, so the
+   preflight tool has no gate on several data centers; runbook §0 says so. Stage 14 lifts the data-center limit and
+   validates the procedure at scale (tens to hundreds of nodes); its collection with the collector starts now, in
+   parallel (Q43; READY 2026-10-06 and sent now that Q42 is wrapped up, owner decision 2026-10-05), its code and lab
+   come after stage 12.
+3r. (2026-10-05) **`AGENTS.md` stays** (owner), replacing the 2026-09-25 decision to delete it in the final commit;
+   its third line now says that it holds the collector's standing rules for the project.
+3s. (2026-10-05) **Racks** (owner): both labs already run three racks, one node each (the collector's 6.9.26 lab:
+   `nodetool status` in A30-v2 and A39; our 6.8.65 lab: `lab/test-env/scripts/gen-inventory.sh:42-59` and
+   `collect/answers/captures/m5b-6865-paxos-tool/m5b-b-hcd-restart.txt:8-10`). Q42 adds a check that DSE and HCD 2.0
+   place replicas identically with several racks (`nodetool getendpoints` for at least 20 sample keys of dedicated
+   `NetworkTopologyStrategy` and `SimpleStrategy` keyspaces with replication factor 1 and 2, created on a fresh
+   cluster before its preflight, through a DSE node and an upgraded node: the data set's replication factor 3 on three
+   nodes cannot show a difference; and a source question on DSE's `NetworkTopologyStrategy` placement); stage 14
+   repeats it across data centers.
+3t. (2026-10-05) **Serial reads under contention keep the upstream answer** (owner): HCD is converging to Apache
+   Cassandra 5 and then trunk, so HCD 2.0 keeps the upstream behaviour and does not mimic DSE. Under Paxos v1
+   contention, a `SERIAL` read coordinated by HCD 2.0 can fail with `WriteTimeout` (write type `CAS`) on native
+   protocol V4, or `CAS_WRITE_UNKNOWN` on V5, where DSE answers `ReadTimeout` (`StorageProxy.java:1126-1127`,
+   `:2349-2354`, `ErrorMessage.java:379-381` at `c0a51a67db`; seen at A41's first M3 run). In every case the client
+   gets an error and no data. No fork change converts it; runbook §0 lists it among the known limitations. (DSE's
+   `ReadTimeout` is what its coordinators answered in the labs; its code for this case has not been read.)
+3u. (2026-10-07) **TLS fix in the first version; EC2 legacy naming documented and warned** (owner, after the A45
+   review): the code of A45 follow-up 7 moves from stage 14 into stage 12b, so that internode TLS needs no DSE-side
+   restart: in `DSE_6` mode an upgraded node with internode encryption also listens with TLS on `ssl_storage_port`
+   (every DSE 6 node dials it there) and dials each DSE node on the port its release listens on (`ssl_storage_port`
+   below DSE 6.9.7, `storage_port` from 6.9.7), so one configuration serves DSE 6.8 and 6.9 (carry
+   `server_encryption_options` and `ssl_storage_port`, `legacy_ssl_storage_port_enabled: false`, nothing on DSE);
+   `NONE` stays upstream. Internode TLS stays "not validated in the lab" until Q44. EC2: the runbook tells every
+   `Ec2Snitch`/`Ec2MultiRegionSnitch` cluster to set `ec2_naming_scheme=legacy` and carry `dc_suffix`; the preflight
+   warns `EC2_NAMING`, and a `DSE_6` node on the standard names logs a WARN at startup (not a refusal: the data center
+   and rack checks already refuse it). EC2 is not validated in the lab.
+3v. (2026-10-07) **EC2 snitch matching stays narrow** (owner, answering the stage 12b note): `EC2_NAMING` and the
+   `DSE_6` startup WARN take a snitch for `Ec2Snitch` or `Ec2MultiRegionSnitch` only by its simple class name or in the
+   `org.apache.cassandra.locator` package; a class of the same name in another package is not treated as an EC2 snitch
+   (nothing says how it names data centers; runbook §1 item 0 tells the operator to check it). The deviation from A45
+   §3 ("package prefix ignored") noted at stage 12b's delivery is accepted; no change.
+3w. (2026-10-07) **Required DSE release: the latest 6.8 or 6.9 patch release, in the docs only** (owner, answering
+   A47 follow-up 2), verbatim: "require latest DSE version, only in docs. it is already expected that the cluster to be
+   upgraded has the latest version of 6.8, 6.9 whatever it will be at that time. mention those version in the docs.
+   no need to make a preflight check for the version". `RUNBOOK.md` (header, §0, §1 "Required DSE release", order of
+   work step 0, P3) requires the latest DSE 6.8 or 6.9 patch release at the time of the upgrade: as of this version
+   DSE 6.8.66 and 6.9.26 (the newest tags of A47); validated in the labs on 6.8.65 and 6.9.26; DSE is upgraded to that
+   release first, with DSE's own procedure. No preflight check (no release gate and no `HINT_WINDOW` warning, A47
+   follow-up 2(a) dropped). The required releases have the persistent hint window (6.8.65+, 6.9.23+), so the runbook's
+   hint text by release collapses to that case, with one note that older releases are out of scope and why (no
+   persistent window: a DSE node never stops writing hints for an upgraded node that is up); the hints-directory check
+   stays as a general check at each gate of step 7 and after a rollback; `hint_window_persistent_enabled: false` on DSE
+   is removed at the DSE rolling restart of §1. Dropped as unnecessary: the collector paste counting
+   `getEarliestHintForHost` per tag (A47 follow-up 3) and the lab run on a release without the window (A47 follow-up
+   4).
+3x. (2026-10-07) **KMIP unsupported for now** (owner), verbatim: "mark it as unsupported for now. the feature will
+   come from rebasing on latest origin/main-5.0 when it is supported". A separate initiative adds KMIP to HCD 2.0
+   (`main-5.0`) on its own branch; this project gets it through stage 15's sync and does not implement it. Runbook §0
+   (and the header's scope): a DSE cluster that uses a KMIP key provider for TDE is not supported in this version
+   (TDE as a whole is already out of scope, decision 3i).
+3y. (2026-10-07) **Stage 15's sync is a merge, with no 6.9.26 lab re-run** (owner), verbatim: "no need to re-run. I
+   think that you can merge, because rebasing all the patches will be a pain". Stage 15 (a) merges `origin/main-5.0`
+   into `dse-to-cc5-integration` (and into the stage branches that need it) instead of rebasing the stage branches;
+   the collector does not re-run M1 or other milestones on 6.9.26 after the sync.
+3z. (2026-10-07) **No lab run on DSE 6.8.66 for the first version** (owner, answering stage 15's open question),
+   verbatim: "6.8.65 is enough". The runbook requires the latest 6.8 patch release (6.8.66 as of this version,
+   decision 3w), and the labs validate the 6.8 line on 6.8.65 only: no 6.8.66 lab run is planned for the first
+   version. `RUNBOOK.md` keeps 6.8.66 under "Not validated" and says that no lab run on it is planned.
+3aa. (2026-10-08) **First version of the runbook approved** (owner), verbatim: "the first version of the runbook is
+good now, please mark it as done, and continue on the next stage". Stage 12 is done; work continues with stage 14
+(several data centers and large clusters).
+3ab. (2026-10-08) **A rollback with internode TLS on DSE 6.9: documented in the runbook, no code** (owner, answering
+   the A44 review's finding), verbatim: "I prefer options b and c, to be documented in the runbook, option a seems a
+   hack, that will be hard to maintain in the future". After a rollback with internode TLS on DSE 6.9.26 (DSE's
+   `enable_legacy_ssl_storage_port: false`, its shipped value), the other DSE nodes kept dialing the rolled-back node's
+   `ssl_storage_port`, where it no longer listens, and saw it `DN` until each of them was restarted
+   (`collect/REVIEW-ROUND3.md`, A44 §6). The options:
+   (a) *rejected:* a code workaround in HCD 2.0, such as gossiping a distinctive version marker so that DSE notices the
+   change at the rollback;
+   (b) with internode TLS (`internode_encryption` other than `none`) on DSE 6.9.7+, set `enable_legacy_ssl_storage_port:
+   true` (under `server_encryption_options` in DSE's `cassandra.yaml`) on every DSE node, with a rolling restart,
+   before the first upgrade; a rolled-back node then also listens on `ssl_storage_port`;
+   (c) after a rollback without (b), restart the other DSE nodes one at a time until every node sees the rolled-back
+   node `UN`.
+   `RUNBOOK.md`: (b) a strongly recommended step of §1 (with the DSE restarts of its order of work, step 2b; HCD 2.0's
+   settings unchanged); (c) in §4 when the rolled-back node starts DSE, with its client port kept closed until every
+   node sees it `UN` (`start_native_transport: false` for that start where its `cassandra.yaml` has the line, otherwise
+   `nodetool disablebinary` right after the start; an addition proposed to the owner with the options: without it,
+   every request the node coordinates fails), then `nodetool enablebinary`; the symptom in §6; internode TLS validated
+   in one data center in the header and §0. The preflight's `INTERNODE_TLS` text ("not validated", "change nothing on
+   DSE") changes in the next code round (A44 follow-up 3).
+3ac. (2026-10-08) **The rollback's client port confirmed; the NodeSync flag off on every replicated table, DSE's own
+   included; regular repairs after the upgrade** (owner, answering the addition proposed with decision 3ab and the A44
+   review's follow-up 4), verbatim: on the rollback additions T0 (the rolled-back DSE started with
+   `start_native_transport: false`) and T1 (`nodetool disablebinary`), "sounds good"; on NodeSync, "yes, we should write
+   in the runbook to turn off NodeSync, if it is not supported. or is it partially supported? in the sense that the new
+   HCD code will work, simply ignoring the flag?". The answer: partly, in that sense. HCD 2.0 has no NodeSync service; it
+   tolerates the flag and ignores it: `nodesync` is one of the obsolete table options it accepts (`TableAttributes`), a
+   `CREATE TABLE` with it warns `The unsupported 'nodesync' table option was ignored.` (`CreateTableStatement`), the
+   `nodesync` column of `system_schema.tables` and `views` is kept (`SchemaKeyspace`), so DSE's maps stay in the schema
+   unused, `BtiFormat` and `StatsMetadata` read the NodeSync metadata of DSE's sstables, and its repair covers every
+   table whatever the flag (F3). The NodeSync service must stay off during the upgrade (DSE cannot send
+   `READS.NODESYNC` to an upgraded node, `DseGossipStates`; runbook §1 item 3, unchanged). DSE's repair skips every
+   table whose flag is on (runbook §1 item 6), and NodeSync validates only flagged tables, so the flag is turned off on
+   DSE too, on the user tables **and** on the tables of DSE's replicated keyspaces (DSE accepted it on all 25 of a fresh
+   6.9.26 cluster and kept it across a rolling restart; only raising `gc_grace_seconds` was refused, on
+   `system_traces`; A44 §1), so that the full repair before the first node covers every table and the time limit
+   counts from that repair for all of them. After the upgrade nothing replaces NodeSync: the operator schedules regular
+   repairs on HCD 2.0, whose repair ignores the flag. `RUNBOOK.md`: §1 item 6 (HCD 2.0 and the flag; the `ALTER`
+   statements generated from `system_schema` for every flagged table outside the `LocalStrategy` keyspaces, the check
+   that no flag is left on, the `parent_repair_history` check at `ALL` extended to DSE's tables, what to do if an
+   `ALTER` is refused or does not stick; `gc_grace_seconds` of DSE's tables unchanged), the order of work, "The
+   procedure in brief", §0 (an abandoned upgrade), §4 "Time limit", §5 "NodeSync after the upgrade", appendix B; T0 and
+   T1 of §4 marked confirmed. The lab's `rollback-node.yml` implements neither T0 nor T1 (a lab follow-up).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -847,6 +1590,7 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   LocalStrategy keyspace is left out), merged forward through stages 5 to 10; umbrella `39e06bfe6b`.
 * **TDE (owner, 2026-09-28): out of scope until the known TDE bugs of `main-5.0` are fixed**; it cannot be tested
   before. Recorded as a limitation in `RUNBOOK.md` §0; the upgrade applies to clusters without TDE tables.
+  *Update (2026-10-07, owner):* fixed on `origin/main-5.0`; stage 15 (after stage 14) syncs with it and adds TDE.
 * **Collector round 3 (2026-09-28), reviewed in `collect/REVIEW-ROUND3.md`: M1 reached on DSE 6.9.26** (A34: upgrade,
   data and views through both products, `SAI+ca+` files, restart, 145-minute soak, rollback without SAI rebuild).
   Soak caveat: the Q32 playbook drained and restarted services on node 3 during it (clean re-run asked, Q35.01).
@@ -908,6 +1652,43 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   5. DSE SERIAL reads time out with 0 responses under heavy contention (nothing written); counted apart in M3.
   M4 (whole cluster, flag drop) is next; it consumes the DSE lab, which is then rebuilt with `e2e.sh` and the DSE
   6.8.65 tarball now kept in `ansible/artifacts/`.
+* **Lab M4 on DSE 6.8.65 (2026-10-03, umbrella `8545e7931e`, lab `8e4948b`):** `dsepreflight` READY on both DSE nodes and
+  the aggregate; `upgrade-cluster.yml` upgraded nodes 1 and 2 (DSE hints converted: 327 and 755, 0 dropped); with all
+  nodes on HCD 2.0 in `DSE_6`, M2 271/271 and M3 30/30; **the first flag drop passed** (`drop-compat.yml`: NONE rolling
+  restart, full repair, 25 auth index pairs), then one schema version, counts right at ALL, M2 271/271, DDL and repair
+  allowed again; canary 19 322 operations, 0 failures, 0 wrong reads. **Bug found:** DSE's rows in `system.paxos` carry
+  version 1024 and this software decodes them as its own format (`AssertionError` in `PartitionUpdate`), so LWTs on
+  partitions that took an LWT on DSE within `gc_grace_seconds` fail on HCD 2.0 replicas, in `DSE_6` and in NONE, and
+  Paxos repair floods ERRORs (63 457 per node in 8 minutes). **Fixed** on stage 7 (`3d2a40db90`, merged up to s10 and
+  s12b, umbrella `1c3056b3ae`; stage 10 bullet above): verified on the lab before the rows expired (build `8545e7931e` +
+  `3d2a40db90`, 2026-10-03 13:34–13:40 UTC): LWTs through every node and every repair form succeed,
+  zero ERRORs since the restarts (capture `m4-6865-paxos/after-fix/`). Lab reset next.
+  The deferred system-keyspace additions could not be checked (DSE had merged them in M1 from an older build).
+* **Upstream bug found on the way (2026-10-04, outside this project):** `SystemKeyspace.loadPaxosState` and
+  `PaxosRows` compare `Ballot.uuidTimestamp()` (100 ns units since 1582) with a purge bound in Unix microseconds, so
+  in `paxos_state_purging: repaired` the grace is a tenth of `paxos_purge_grace_period`, and the `legacy`/`gc_grace`
+  bound never matches (no production impact: the production caller passes `nowInSec` 0). Introduced by CASSANDRA-19617
+  (4.1.6+), present in apache 4.1, 5.0, trunk and `main-5.0`; it does not change this project's DSE handling. The
+  owner has a draft ASF JIRA and handles it as a separate initiative (REVIEW-ROUND3, A39 §3).
+* **Collector's milestones on DSE 6.9.26 (A39, 2026-10-04, umbrella `51d504d9c7`):** preflight READY ×3; M3 reached;
+  M5 reached with caveats (canary RED only on planned stops; `--paxos-rollback` not yet used); M2 not reached
+  (sections 1/1b unrun through HCD 2.0, Q40.01). New HIGH bug on stage 7: DSE's rows in `system.batches` stopped the
+  batchlog replay (fixed, umbrella `c47d5594b0`). Runbook bound of the mixed phase by `gc_grace_seconds` and a repair
+  on DSE before the first node: runbook §1 item 6. DDL through DSE documented as a known limitation (decision 3p); Q40
+  (live LWTs on DSE's 6.9 Paxos rows by 2026-10-07).
+* **Lab M5b on DSE 6.8.65 (2026-10-04, node 3 on HCD 2.0 `6c0d06ea72`, tool and re-upgrade from umbrella `c47d5594b0`,
+  lab `6d9b552` with the rollback hold of `c4d7311`; `aa9ed4d` after the run):** node 3 held Paxos state of its own
+  (chained LWTs, LWTs that did not apply, logged batches through every coordinator, three open rounds written into
+  `system.paxos`) and was rolled back following runbook §4, with `dsepreflight --paxos-rollback` run at the lab's
+  hold, after the restore (the out-of-order path, `--paxos-dir <quarantine>/system/paxos-<id>`): 94 partitions listed;
+  their serial reads through a DSE node completed the two rounds a quorum had accepted and dropped the one only node 3
+  held; afterwards serial reads agreed through every node, logs were clean, canary 0 failures and 0 wrong reads;
+  re-upgrade with `c47d5594b0`: M3 30/30, counts right at ALL. **Bug found:** a `--paxos-dir` naming a parent
+  directory (`<quarantine>` or `<quarantine>/system`) was read as empty without a word, skipping HCD 2.0's Paxos
+  state. **Fixed** (stage 12b `83b117465a`, umbrella `59cb7a8c3e`, now required by runbook §1): such a directory is a
+  problem (exit 1) naming, when it finds one, the directory to pass, and every directory read is listed. Lab `dfe3bf0`
+  prints the tool's arguments at the hold, an empty quarantined table directory included (not yet run). Capture
+  `m5b-6865-paxos-tool`.
 * **Stage 9, NONE-mode refusal of a leftover DSE-only index (owner, 2026-09-29, option 2):** no remedy is offered for
   DSE Search in NONE mode (a Search index targets the `solr_query` pseudo-column, which even
   `-Dcassandra.index.unknown_custom_class.ignore=true` cannot load outside `DSE_6`; making it work is not worth it,

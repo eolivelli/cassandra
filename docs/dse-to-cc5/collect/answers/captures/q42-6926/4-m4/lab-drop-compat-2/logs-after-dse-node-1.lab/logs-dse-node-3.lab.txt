@@ -1,0 +1,25 @@
+== dse-node-3.lab runs cc5, log window from 2026-10-06 09:33:33 UTC, 53 lines
+handshake_errors=0
+seed_gossip_version_11_warnings=0
+nodesync_legacy_errors=0
+legacy_node_write_errors_by_verb=
+dse_schema_announcements=0
+== ERROR lines by message (count, first 160 characters after the source location)
+== DSE 6 compatibility lines
+== nodetool compatstatus
+Internode compatibility mode : DSE_6
+Storage compatibility mode   : HCD_1
+SSTable format written       : bti-bb
+Peers with a known version   : 3 (1 speaking the pre-4.0 dialect)
+  192.168.57.11:7000                            110
+  192.168.57.12:7000                            11  (pre-4.0 dialect)
+  192.168.57.13:7000                            110
+DSE peers                    : 1
+  192.168.57.12:7000                            release 4.0.0.6926, NET_VERSION 1536, DSE 6.9.26, gossip ordinals: DSE's (pre-4.0 first handshake message requesting version 12)
+DSE 6 peers on record        : 1 [192.168.57.12:7000]
+SAI version pinned           : ca, derived from DSE 6.9 (4.0.0.6926 of this node in nodes/local, 4.0.0.6926 of peer 192.168.57.12:7000, 4.0.0.6926 of peer 192.168.57.11:7000)
+Non-core DSE traces          : none
+DSE access controls ignored  : 0 (found by a LOCAL_QUORUM read)
+DSE UPDATE/TRUNCATE alone    : 0 dropped, as last read on this node (the startup check (a LOCAL_QUORUM read), then the rows read since)
+Requests refused (upgrade)   : 7
+  schema pull (answered with no schema)         7

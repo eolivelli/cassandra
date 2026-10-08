@@ -1,0 +1,3 @@
+/home/eolivelli/hcd-q44-build/build/db-all-5.0.7.0-SNAPSHOT-bin.tar.gz
+/home/eolivelli/hcd-q44-build/build/dse-db-5.0.7.0-SNAPSHOT-bin.tar.gz
+-rw-r--r--. 1 eolivelli eolivelli 81960502 Oct  7 16:13 /home/eolivelli/hcd-q44-build/build/dse-db-5.0.7.0-SNAPSHOT-bin.tar.gz

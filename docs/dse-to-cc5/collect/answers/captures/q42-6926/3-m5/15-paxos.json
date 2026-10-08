@@ -1,0 +1,126 @@
+{
+  "tool" : "dsepreflight",
+  "format_version" : 1,
+  "kind" : "paxos_rollback",
+  "software_version" : "5.0.7.0-SNAPSHOT",
+  "generated_at" : "2026-10-06T08:29:09.266Z",
+  "hostname" : "dse-node-3.lab",
+  "result" : "READS_LISTED",
+  "data_center" : "dc1",
+  "data_center_source" : "/var/lib/cassandra/metadata/nodes/local",
+  "single_data_center" : true,
+  "data_directories" : [ "/var/lib/cassandra/data" ],
+  "defaults_assumed" : [ ],
+  "snapshot" : "pre-cc5-20261006T050355Z",
+  "not_restored" : false,
+  "schemas" : [ "data directories", "snapshot pre-cc5-20261006T050355Z" ],
+  "directories" : [ {
+    "source" : "data directory",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+    "sstables" : 1,
+    "other_table_sstables" : 0,
+    "rows" : 100
+  }, {
+    "source" : "snapshot pre-cc5-20261006T050355Z",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261006T050355Z",
+    "sstables" : 1,
+    "other_table_sstables" : 0,
+    "rows" : 100
+  }, {
+    "source" : "--paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+    "path" : "/var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+    "sstables" : 1,
+    "other_table_sstables" : 0,
+    "rows" : 106
+  } ],
+  "sstables" : [ {
+    "source" : "data directory",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-1-bti",
+    "format" : "bti bb",
+    "rows" : 100,
+    "open_rows" : 0
+  }, {
+    "source" : "snapshot pre-cc5-20261006T050355Z",
+    "path" : "/var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261006T050355Z/bb-1-bti",
+    "format" : "bti bb",
+    "rows" : 100,
+    "open_rows" : 0
+  }, {
+    "source" : "--paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+    "path" : "/var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-3-bti",
+    "format" : "bti bb",
+    "rows" : 106,
+    "open_rows" : 3
+  } ],
+  "rows_read" : 306,
+  "partitions" : [ {
+    "cf_id" : "d9977b70-c0d0-11f1-8a15-9390c8237eee",
+    "row_key" : "6929fb58",
+    "keyspace" : "lab",
+    "table" : "scratch",
+    "where" : "id = 1764359000",
+    "select" : "SELECT id FROM lab.scratch WHERE id = 1764359000 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "--paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+      "sstable" : "bb-3-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "6b4ff632-c146-11f1-e892-8acaecbf20ed",
+      "most_recent_commit_at" : "6b4aed20-c146-11f1-be2b-66f385e3b820",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "d9977b70-c0d0-11f1-8a15-9390c8237eee",
+    "row_key" : "6929fb59",
+    "keyspace" : "lab",
+    "table" : "scratch",
+    "where" : "id = 1764359001",
+    "select" : "SELECT id FROM lab.scratch WHERE id = 1764359001 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "--paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+      "sstable" : "bb-3-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "6b512eb2-c146-11f1-bfd7-e15620db7f19",
+      "most_recent_commit_at" : "6b4ce8f0-c146-11f1-5589-c722dfbef5dd",
+      "empty_proposal" : true
+    } ]
+  }, {
+    "cf_id" : "d9977b70-c0d0-11f1-8a15-9390c8237eee",
+    "row_key" : "6929fb5a",
+    "keyspace" : "lab",
+    "table" : "scratch",
+    "where" : "id = 1764359002",
+    "select" : "SELECT id FROM lab.scratch WHERE id = 1764359002 LIMIT 1;",
+    "reads" : [ {
+      "consistency" : "SERIAL",
+      "action" : "READ",
+      "reason" : "keyspace lab: NetworkTopologyStrategy {dc1=3}; every replica is in this node's data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 3"
+    } ],
+    "notes" : [ ],
+    "open_rows" : [ {
+      "source" : "--paxos-dir /var/lib/cassandra/cc5-written-quarantine/20261006T050355Z/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d",
+      "sstable" : "bb-3-bti",
+      "written_by" : "HCD 2.0",
+      "version" : 12,
+      "proposal_ballot" : "6b524022-c146-11f1-0b39-699341e46b1f",
+      "most_recent_commit_at" : "6b4e6f90-c146-11f1-99cc-f28edd65a734",
+      "empty_proposal" : true
+    } ]
+  } ],
+  "problems" : [ ],
+  "cql_file" : "/tmp/paxos-reads.cql",
+  "cql_local_serial_file" : "/tmp/paxos-reads-local-serial.cql"
+}

@@ -1,0 +1,99 @@
+
+ keyspace_name      | table_name                | gc_grace_seconds | nodesync
+--------------------+---------------------------+------------------+----------------------------------------------------
+        system_auth |              role_members |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+        system_auth |          role_permissions |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+        system_auth |                     roles |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                aggregates |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                   columns |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |           dropped_columns |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                     edges |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                 functions |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |            hidden_columns |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                   indexes |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                 keyspaces |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                    tables |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                  triggers |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                     types |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                  vertices |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+      system_schema |                     views |           604800 |         {'enabled': 'true', 'incremental': 'true'}
+           rack_ss1 |                         t |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+   dse_system_local |            solr_resources |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+           rack_ss2 |                         t |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+         dse_system |            encrypted_keys |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+          rack_nts2 |                         t |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+         dse_leases |                    leases |          1209600 |         {'enabled': 'true', 'incremental': 'true'}
+         dse_leases |                      logs |          1209600 |         {'enabled': 'true', 'incremental': 'true'}
+         solr_admin |            solr_resources |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_insights |           insights_config |                0 | {'deadline_target_sec': '1200', 'enabled': 'true'}
+       dse_insights |                    tokens |                0 | {'deadline_target_sec': '1200', 'enabled': 'true'}
+ dse_insights_local |           insights_config |                0 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |         backup_task_state |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |                   backups |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |           nodesync_status |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed | nodesync_user_validations |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |     parent_repair_history |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |            repair_history |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |        restore_task_state |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+ system_distributed |         view_build_status |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+     system_backups |     backup_configurations |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+     system_backups |             backup_stores |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                 IndexInfo |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |          available_ranges |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                   batches |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |               built_views |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |        compaction_history |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                     local |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |      nodesync_checkpoints |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                     paxos |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |               peer_events |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                     peers |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |       prepared_statements |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |               range_xfers |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |                   repairs |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |            size_estimates |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |          sstable_activity |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |        transferred_ranges |                0 |         {'enabled': 'true', 'incremental': 'true'}
+             system |   view_builds_in_progress |                0 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                 batched_a |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                 batched_b |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                    canary |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                  counters |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                       lwt |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                   scratch |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                  ttl_tomb |           864000 |                               {'enabled': 'false'}
+                lab |                 types_all |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+                lab |                      wide |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+           dse_perf |             node_slow_log |               60 |         {'enabled': 'true', 'incremental': 'true'}
+      system_traces |                    events |                0 |         {'enabled': 'true', 'incremental': 'true'}
+      system_traces |                  sessions |                0 |         {'enabled': 'true', 'incremental': 'true'}
+          rack_nts1 |                         t |           864000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_security |             digest_tokens |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_security |              role_options |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+       dse_security |            spark_security |          7776000 |         {'enabled': 'true', 'incremental': 'true'}
+
+(70 rows)
+
+ keyspace_name      | replication
+--------------------+-------------------------------------------------------------------------------------
+        system_auth |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+      system_schema |                             {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+           rack_ss1 | {'class': 'org.apache.cassandra.locator.SimpleStrategy', 'replication_factor': '1'}
+   dse_system_local |                             {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+           rack_ss2 | {'class': 'org.apache.cassandra.locator.SimpleStrategy', 'replication_factor': '2'}
+         dse_system |                        {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+          rack_nts2 |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '2'}
+         dse_leases |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+         solr_admin |                        {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+       dse_insights |                        {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+ dse_insights_local |                             {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+ system_distributed |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+     system_backups |                        {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+             system |                             {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+                lab |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+           dse_perf |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+      system_traces |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+          rack_nts1 |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '1'}
+       dse_security |       {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}
+
+(19 rows)

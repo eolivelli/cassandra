@@ -1,0 +1,24 @@
+canary run 7453964a, state running, started 2026-10-05T08:11:43Z, last status 2026-10-05T08:12:14Z (1 s ago), counted since the start
+consistency QUORUM, table lab.canary, keys 500
+totals: writes=523, reads=523, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=174, reads=174, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=175, reads=175, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     dse  4.0.0.6926         up=True  schema 94f4527f-3d72-3a48-88cd-c9d27e40f1ba  writes=174, reads=174, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=58, reads=58
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=58, reads=58
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=58, reads=58
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=58, reads=58
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=59, reads=59
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=58, reads=58
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=58, reads=58
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=58, reads=58
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=58, reads=58
+DSE schema baseline 94f4527f-3d72-3a48-88cd-c9d27e40f1ba; changed: None
+HCD 2.0 schema versions seen: []
+events logged 2 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+NOTE: no green gate yet: counted since the run start
+RESULT: GREEN
+marked uc-preflight at 2026-10-05T08:12:14Z (run 7453964a, writes 523, reads 523)
+marked last-gate at 2026-10-05T08:12:14Z (run 7453964a, writes 523, reads 523)

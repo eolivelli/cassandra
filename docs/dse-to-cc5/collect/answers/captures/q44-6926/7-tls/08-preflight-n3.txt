@@ -1,0 +1,83 @@
+DSE 6 preflight inspection for the upgrade to HCD 2.0 (dsepreflight 5.0.7.0-SNAPSHOT)
+Node: 192.168.57.13 (host dse-node-3.lab, host id ad5cabb5-23bd-4ec2-92c3-24213b1b2bfa, data center dc1, rack rack3, cluster dse-lab)
+DSE release: DSE 6.9.26 (release 4.0.0.6926, installation 6.9.26-0c77b67)
+Peers in nodes/peers: 2
+
+Result: READY (0 blocking, 3 warnings, 4 notes)
+
+Warnings:
+  [AUTH_CONFIG_CHANGE] DSE security classes have no counterpart of the same name in HCD 2.0; the roles and grants stored in system_auth are kept: authenticator: PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator with the internal scheme), role_manager: CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager in mode internal), authorizer: CassandraAuthorizer (was com.datastax.bdp.cassandra.auth.DseAuthorizer)
+      What to do: set these classes in the cassandra.yaml of HCD 2.0 (see the settings to carry)
+  [INTERNODE_TLS] DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options): internode TLS between DSE and HCD 2.0 is not validated in the lab in this version (runbook section 0)
+      What to do: carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts (internode_encryption: all, optional, require_client_auth, require_endpoint_verification, keystore, keystore_password, truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, algorithm); leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one store_type for both stores: set store_type: PKCS12); carry ssl_storage_port: 7001; leave legacy_ssl_storage_port_enabled false and do not carry enable_legacy_ssl_storage_port, its old name; change nothing on DSE (its enable_legacy_ssl_storage_port, false, may stay): in DSE_6 mode HCD 2.0 listens with TLS on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook section 3b, step 3)
+  [PROXY_GRANT] DSE proxy authentication grants (DSE also grants them to the creator of every role): role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]; HCD 2.0 has no proxy login or proxy execution, so an application relying on them cannot log in or run as the proxied role once its coordinator runs HCD 2.0
+      What to do: make every application that uses proxy login or execution log in as the role it needs before the upgrade; the grants themselves can stay
+
+Notes:
+  [VIEWS_HANDLED] materialized views whose data HCD 2.0 exchanges with DSE 6 nodes: lab.wide_by_v (hidden column .v)
+  [AUTH_REPLICA] system_auth.role_permissions was read from this node's replica (12 rows): a node holds only the partitions it replicates, so check the reports of every node (the aggregate mode does)
+  [SSTABLES_ONLY] system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a RESTRICT, a schema change) are not seen: run nodetool flush system_schema system_auth right before the tool
+  [LIVE_COMMAND_UNKNOWN] commands the nodetool of this DSE release does not have, skipped: nodetool listpendinghints (the hints directory is checked on disk)
+
+Upgrade path:
+  SAI on-disk version to pin: ca
+  Settings to carry into HCD 2.0:
+    internode_compatibility_mode: DSE_6
+    storage_compatibility_mode: HCD_1
+    paxos_variant: v1
+    sstable.selected_format: bti
+    uuid_sstable_identifiers_enabled: false
+    jvm-server.options: -Dcassandra.sai.latest.version=ca
+    cluster_name: dse-lab
+    num_tokens: 8
+    allocate_tokens_for_local_replication_factor: 3
+    partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+    endpoint_snitch: GossipingPropertyFileSnitch
+    cassandra-rackdc.properties: dc=dc1, rack=rack3
+    seed_provider: org.apache.cassandra.locator.SimpleSeedProvider seeds: 192.168.57.11,192.168.57.12,192.168.57.13
+    listen_address: 192.168.57.13
+    broadcast_address: 192.168.57.13
+    rpc_address: 192.168.57.13 (native_transport_address of DSE)
+    broadcast_rpc_address: 192.168.57.13 (native_transport_broadcast_address of DSE)
+    storage_port: 7000
+    ssl_storage_port: 7001
+    native_transport_port: 9042
+    data_file_directories: [/var/lib/cassandra/data]
+    commitlog_directory: /var/lib/cassandra/commitlog
+    hints_directory: /var/lib/cassandra/hints
+    metadata_directory: /var/lib/cassandra/metadata
+    saved_caches_directory: /var/lib/cassandra/saved_caches
+    cdc_raw_directory: /var/lib/cassandra/cdc_raw
+    internode_compression: all
+    server_encryption_options.internode_encryption: all
+    server_encryption_options.legacy_ssl_storage_port_enabled: false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)
+    client_encryption_options.enabled: false
+    authenticator: PasswordAuthenticator (was com.datastax.bdp.cassandra.auth.DseAuthenticator)
+    authorizer: CassandraAuthorizer (was com.datastax.bdp.cassandra.auth.DseAuthorizer)
+    role_manager: CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager)
+  Runbook steps for this node:
+    - Section 1, item 0: run this tool on every DSE node, collect the JSON reports and check them with dsepreflight --aggregate <directory>
+    - Section 1, item 1 (security): no DSE access control this software ignores was found
+    - Section 1, item 1b (DSE core only): no trace of DSE Search, Graph, Analytics, DSEFS or Advanced Replication was found
+    - Section 1, item 2 (materialized views): 1 view(s), none to drop
+    - Section 1, item 3 (NodeSync): enabled: false is set under nodesync: in DSE's cassandra.yaml; check nodetool nodesyncservice status
+    - Section 1, item 4 and section 2 (SAI version pin): add -Dcassandra.sai.latest.version=ca to conf/jvm-server.options of HCD 2.0 before its first start
+    - Section 1, item 5: no topology or schema change, no repair and no upgradesstables during the mixed phase
+    - Section 3a, P5 (sstable formats): every sstable is in DSE 6's trie format
+    - Section 3a, P8: every driver pins native protocol V4; DSE continuous paging leaves no trace on disk, so check the drivers' settings (continuous paging is not available once a coordinator runs HCD 2.0)
+    - Section 3b, step 0 (hints): no DSE hints file pending
+    - Section 3b, step 1 (snapshot): nodetool flush, then nodetool snapshot -t pre-cc5-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside
+    - Section 3b, step 3: install HCD 2.0 with the settings to carry listed here
+    - Section 3b, step 3 (internode TLS, not validated): carry the keys of server_encryption_options HCD 2.0 accepts and ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)
+
+Live state (nodetool):
+  version: exit code 0
+  status: exit code 0
+  describecluster: exit code 0
+  nodesyncservice status: exit code 0
+  compactionstats: exit code 0
+  netstats: exit code 0
+  listpendinghints: exit code 1
+  gossipinfo: exit code 0
+  tpstats: exit code 0
+exit=0
