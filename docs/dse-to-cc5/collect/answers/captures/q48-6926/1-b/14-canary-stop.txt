@@ -1,0 +1,84 @@
+
+PLAY [Stop the canary] *********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Stop] ********************************************************************
+included: canary for tools-node-1.lab
+
+TASK [canary : Stop the canary] ************************************************
+changed: [tools-node-1.lab]
+
+TASK [canary : Final report] ***************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/roles/canary/tasks/report.yml for tools-node-1.lab
+
+TASK [canary : Report the canary] **********************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Read the read-repair statistics of every node] ******************
+ok: [tools-node-1.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [tools-node-1.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [tools-node-1.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [canary : Create the capture directory on the controller] *****************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [canary : Save the report on the controller] ******************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [canary : Fetch the status and the events] ********************************
+changed: [tools-node-1.lab] => (item=status.json)
+changed: [tools-node-1.lab] => (item=events.jsonl)
+
+TASK [canary : Report] *********************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "canary run fe20c503, state stopped, started 2026-10-08T14:57:52Z, last status 2026-10-08T15:06:10Z (1 s ago), counted since the start",
+        "consistency QUORUM, table lab.canary, keys 500",
+        "totals: writes=8147, reads=8147, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2",
+        "per coordinator (same window):",
+        "  dse-node-1.lab     dse  4.0.0.6926         up=True  schema fcfcccda-9fa7-32a4-9fa9-408bb0b29b22  writes=3373, reads=3371, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0",
+        "  dse-node-2.lab     dse  4.0.0.6926         up=True  schema fcfcccda-9fa7-32a4-9fa9-408bb0b29b22  writes=3372, reads=3375, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0",
+        "  dse-node-3.lab     dse  4.0.0.6926         up=True  schema fcfcccda-9fa7-32a4-9fa9-408bb0b29b22  writes=1402, reads=1401, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2",
+        "writer -> reader pairs (whole run):",
+        "  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=1453, reads=1453",
+        "  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=1453, reads=1454",
+        "  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=258, reads=257",
+        "  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=209, reads=209",
+        "  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=1451, reads=1451",
+        "  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=1454, reads=1454",
+        "  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=258, reads=258",
+        "  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=209, reads=209",
+        "  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=258, reads=258",
+        "  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=258, reads=258",
+        "  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=259, reads=259",
+        "  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=209, reads=209",
+        "  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=209, reads=209",
+        "  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=209, reads=209",
+        "DSE schema baseline fcfcccda-9fa7-32a4-9fa9-408bb0b29b22; changed: None",
+        "HCD 2.0 schema versions seen: ['f05d6499-ff72-3019-8fc1-3280116c1763']",
+        "events logged 8 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl",
+        "RESULT: RED: coordinator dse-node-3.lab was unavailable 2 time(s)",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 1 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              2         0 Small messages                  n/a         0          16288         0 Gossip messages                 n/a         0           1819         0 ",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 0 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              8         0 Small messages                  n/a         0          16262         0 Gossip messages                 n/a         0           1815         0 ",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 0 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              5         0 Small messages                  n/a         0           5704         0 Gossip messages                 n/a         0            500         0 "
+    ]
+}
+
+TASK [canary : Assert the canary is green] *************************************
+skipping: [tools-node-1.lab]
+
+TASK [canary : Delete the canary rows] *****************************************
+changed: [tools-node-1.lab]
+
+TASK [canary : Report the clean-up] ********************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "deleted 500 canary partitions of lab.canary through dse-node-1.lab (dse); rows left: 0"
+    ]
+}
+
+PLAY RECAP *********************************************************************
+tools-node-1.lab           : ok=12   changed=4    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+
