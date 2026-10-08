@@ -86,8 +86,12 @@ import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.locator.DynamicEndpointSnitch;
+import org.apache.cassandra.locator.Ec2Snitch;
+import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
+import org.apache.cassandra.locator.SnitchProperties;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -173,6 +177,7 @@ public class StartupChecks
                                                                       checkSSTablesFormat,
                                                                       checkSystemKeyspaceState,
                                                                       checkDse6SaiVersionPin,
+                                                                      checkDse6Ec2NamingScheme,
                                                                       checkDatacenter,
                                                                       checkRack,
                                                                       checkLegacyAuthTables,
@@ -1035,6 +1040,35 @@ public class StartupChecks
             {
                 throw new StartupException(StartupException.ERR_WRONG_CONFIG, "Fatal exception during initialization", e);
             }
+        }
+    };
+
+    /**
+     * In {@code DSE_6} mode, warns when the snitch is {@link Ec2Snitch} (or {@code Ec2MultiRegionSnitch}) with the standard
+     * EC2 names ({@code ec2_naming_scheme=standard}, the default): DSE 6 has no such setting and always used the legacy
+     * names ({@code us-east} and {@code 1a} for the zone {@code us-east-1a}; collection answer A45 Q45.11), so a node that
+     * ran DSE gets another data center and rack, and {@link #checkDatacenter} and {@link #checkRack}, which run next,
+     * refuse its start unless {@code cassandra.ignore_dc} and {@code cassandra.ignore_rack} are set
+     * ({@code Ec2Snitch.validate} would refuse it later too). A warning, not a refusal: those checks already refuse a
+     * node whose names changed; this one says why, and what to set, before them.
+     */
+    public static final StartupCheck checkDse6Ec2NamingScheme = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options)
+        {
+            if (!DatabaseDescriptor.isDse6CompatibilityMode())
+                return;
+            IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
+            if (snitch instanceof DynamicEndpointSnitch)
+                snitch = ((DynamicEndpointSnitch) snitch).subsnitch;
+            if (!(snitch instanceof Ec2Snitch) || ((Ec2Snitch) snitch).usesLegacyNaming())
+                return;
+            logger.warn("DSE 6 compatibility mode: {} names this node's data center {} and rack {} with ec2_naming_scheme=standard, the default; " +
+                        "DSE 6 always used the legacy EC2 names (data center us-east and rack 1a for the zone us-east-1a), so the data center " +
+                        "and rack checks refuse the start of a node that ran DSE, unless cassandra.ignore_dc and cassandra.ignore_rack are set. " +
+                        "Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in {} (see the DSE 6 upgrade runbook, section 1 item 0)",
+                        snitch.getClass().getSimpleName(), snitch.getLocalDatacenter(), snitch.getLocalRack(), SnitchProperties.RACKDC_PROPERTY_FILENAME);
         }
     };
 

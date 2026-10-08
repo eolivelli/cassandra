@@ -1270,7 +1270,7 @@ public class OutboundConnection
                 if (messagingVersion > settings.acceptVersions.max)
                     messagingVersion = settings.acceptVersions.max;
 
-                // DSE 6 compatibility mode: a pre-4.0 peer may need the legacy SSL port (a no-op otherwise)
+                // DSE 6 compatibility mode: a DSE 6 peer may need ssl_storage_port (DseTlsPorts; a no-op otherwise)
                 settings = settings.withLegacyPortIfNecessary(messagingVersion);
 
                 // In mixed mode operation, some nodes might be configured to use SSL for internode connections and

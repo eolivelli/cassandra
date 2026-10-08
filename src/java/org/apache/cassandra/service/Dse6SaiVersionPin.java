@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -90,17 +91,18 @@ public final class Dse6SaiVersionPin
     /** The DSE versions that write SAI index files, with the SAI on-disk version each writes (A26). */
     enum DseVersion
     {
-        DSE_6_8("DSE 6.8", "68", "aa"),
-        DSE_6_9("DSE 6.9", "69", "ca");
+        DSE_6_8("DSE 6.8", 8, "aa"),
+        DSE_6_9("DSE 6.9", 9, "ca");
 
         final String displayName;
-        final String buildPrefix;
+        /** the minor version of the DSE 6 release ({@link DseDialectVersions#dse6MinorAndPatch}) */
+        final int minor;
         final String saiVersion;
 
-        DseVersion(String displayName, String buildPrefix, String saiVersion)
+        DseVersion(String displayName, int minor, String saiVersion)
         {
             this.displayName = displayName;
-            this.buildPrefix = buildPrefix;
+            this.minor = minor;
             this.saiVersion = saiVersion;
         }
     }
@@ -188,21 +190,33 @@ public final class Dse6SaiVersionPin
     }
 
     /**
-     * The DSE version of a DSE 6 release, from its build number, or null when it is none of the versions that write SAI
-     * index files. Only called with a release {@link DseDialectVersions#isDse6ReleaseVersion} accepts.
+     * The DSE version of a DSE 6 release, from its build number ({@link DseDialectVersions#dse6MinorAndPatch}), or null
+     * when the release is none of the versions that write SAI index files, or no DSE 6 release.
      */
     @VisibleForTesting
-    static DseVersion dseVersion(CassandraVersion release)
+    @Nullable
+    static DseVersion dseVersion(@Nullable CassandraVersion release)
     {
-        String build = Integer.toString(release.hotfix);
-        if (build.length() != 3 && build.length() != 4)
+        int[] minorAndPatch = DseDialectVersions.dse6MinorAndPatch(release);
+        if (minorAndPatch == null)
             return null;
         for (DseVersion version : DseVersion.values())
         {
-            if (build.startsWith(version.buildPrefix))
+            if (version.minor == minorAndPatch[0])
                 return version;
         }
         return null;
+    }
+
+    /**
+     * The SAI on-disk version the DSE release {@code release} writes ({@code aa} for DSE 6.8, {@code ca} for DSE 6.9),
+     * by the rules of {@link #dseVersion}; null when {@code release} is not a DSE 6 release of either version.
+     */
+    @Nullable
+    public static String saiVersionOf(@Nullable CassandraVersion release)
+    {
+        DseVersion version = dseVersion(release);
+        return version == null ? null : version.saiVersion;
     }
 
     /** Runs the check in {@code DSE_6}; does nothing with {@code NONE}. */

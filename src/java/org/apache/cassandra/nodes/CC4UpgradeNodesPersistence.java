@@ -95,7 +95,7 @@ public class CC4UpgradeNodesPersistence extends NodesPersistence
 {
     private static final Logger logger = LoggerFactory.getLogger(CC4UpgradeNodesPersistence.class);
 
-    static final String IMPORT_MARKER_PREFIX = ".imported-by-cc5-";
+    public static final String IMPORT_MARKER_PREFIX = ".imported-by-cc5-";
     private static final String UNKNOWN_HOST_ID = "unknown";
     private static final String MARKER_TEMP_NAME = ".cc5-import-marker.tmp";
     /** The files of the nodes directory the marker fingerprints; the {@code .old} ones only when present. */

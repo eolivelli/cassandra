@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -90,6 +91,24 @@ public final class DseDialectVersions
     public static boolean isDse6ReleaseVersion(CassandraVersion version)
     {
         return version != null && version.major == 4 && version.minor == 0 && version.patch == 0 && version.hotfix >= 0;
+    }
+
+    /**
+     * The DSE version {@code 6.<minor>.<patch>} of a DSE 6 release ({@link #isDse6ReleaseVersion}), read from its build
+     * number of 3 or 4 digits, {@code 6<minor><patch>}: {@code 4.0.0.697} is 6.9.7, {@code 4.0.0.6865} 6.8.65,
+     * {@code 4.0.0.6926} 6.9.26. Returns {@code {minor, patch}}, or null for any other release or build number. The one
+     * reading of DSE's build number, for the SAI version pin ({@code Dse6SaiVersionPin}) and the TLS ports
+     * ({@link DseTlsPorts}).
+     */
+    @Nullable
+    public static int[] dse6MinorAndPatch(@Nullable CassandraVersion release)
+    {
+        if (!isDse6ReleaseVersion(release))
+            return null;
+        String build = Integer.toString(release.hotfix);
+        if ((build.length() != 3 && build.length() != 4) || build.charAt(0) != '6')
+            return null;
+        return new int[]{ build.charAt(1) - '0', Integer.parseInt(build.substring(2)) };
     }
 
     /**

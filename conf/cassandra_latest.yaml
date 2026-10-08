@@ -1615,7 +1615,10 @@ server_encryption_options:
   # optional defaults to true if internode_encryption is none
   # optional: true
   # If enabled, will open up an encrypted listening socket on ssl_storage_port. Should only be used
-  # during upgrade to 4.0; otherwise, set to false.
+  # during upgrade to 4.0; otherwise, set to false. In internode_compatibility_mode DSE_6 the node also
+  # listens there for DSE 6 nodes whenever internode_encryption is not none (and ssl_storage_port
+  # differs from storage_port), and dials each DSE node on the port its release listens on: leave this
+  # false.
   legacy_ssl_storage_port_enabled: false
   # Set to a valid keystore if internode_encryption is dc, rack or all
   keystore: conf/.keystore
@@ -2259,21 +2262,22 @@ default_secondary_index_enabled: true
 storage_compatibility_mode: NONE
 
 # Transitional. Set to DSE_6 on every node of a cluster that is being upgraded in place from
-# DataStax Enterprise 6.9 (or 6.8). At this stage of the upgrade support the flag keeps the node's
-# on-disk output readable by DSE, so that a node can be rolled back: it writes trie sstables of
-# version bb (it sets cassandra.trie_index_format_version=bb, and refuses to start if that property
-# names another version) and forces uuid_sstable_identifiers_enabled off, so sstables get numeric
-# generations (set uuid_sstable_identifiers_enabled: false as well to avoid a warning at every start
-# of the node and of the offline tools). It requires storage_compatibility_mode HCD_1, sstable
-# format bti and paxos_variant v1 (DSE has no Paxos v2, and
-# v1_without_linearizable_reads_or_rejected_writes breaks the linearizability of LWTs against DSE);
-# a runtime change of the Paxos variant to another one is refused. The internode behaviour of the
-# mode (speaking the dialect DSE uses with non-DSE peers) is enabled by the following stages.
-# Offline tools that read this file (sstablescrub, sstableupgrade, sstablesplit, ...) inherit the
-# on-disk half of the mode: they write trie bb sstables with numeric generations too, without the
-# storage mode and paxos checks. Clients that do not read this file (CQLSSTableWriter, sstableloader)
-# inherit it only through the system property below. Remove the setting (or set NONE) with a
-# rolling restart once every node runs this software.
+# DataStax Enterprise 6.9 (or 6.8). The flag keeps the node's on-disk output readable by DSE, so
+# that a node can be rolled back: it writes trie sstables of version bb (it sets
+# cassandra.trie_index_format_version=bb, and refuses to start if that property names another
+# version) and forces uuid_sstable_identifiers_enabled off, so sstables get numeric generations (set
+# uuid_sstable_identifiers_enabled: false as well to avoid a warning at every start of the node and
+# of the offline tools). It requires storage_compatibility_mode HCD_1, sstable format bti and
+# paxos_variant v1 (DSE has no Paxos v2, and v1_without_linearizable_reads_or_rejected_writes breaks
+# the linearizability of LWTs against DSE); a runtime change of the Paxos variant to another one is
+# refused. It also requires the SAI on-disk version to be pinned to the one the cluster's DSE
+# release writes, with -Dcassandra.sai.latest.version=aa (DSE 6.8) or =ca (DSE 6.9) in
+# jvm-server.options. With DSE 6 peers the node speaks the pre-4.0 internode dialect DSE uses with
+# non-DSE peers. Offline tools that read this file (sstablescrub, sstableupgrade, sstablesplit, ...)
+# inherit the on-disk half of the mode: they write trie bb sstables with numeric generations too,
+# without the storage mode and paxos checks. Clients that do not read this file (CQLSSTableWriter,
+# sstableloader) inherit it only through the system property below. Remove the setting (or set NONE)
+# with a rolling restart once every node runs this software.
 # The system property cassandra.internode_compatibility_mode overrides this setting.
 # Possible values: NONE (default), DSE_6.
 #

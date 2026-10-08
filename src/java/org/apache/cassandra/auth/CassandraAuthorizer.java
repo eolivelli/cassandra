@@ -908,6 +908,58 @@ public class CassandraAuthorizer implements IAuthorizer
         return permissions;
     }
 
+    /**
+     * The DSE name, {@code UPDATE} or {@code TRUNCATE}, that a {@code role_permissions} row grants alone on a data
+     * resource, which {@link #permissions} drops when it reads the row; null when the row grants both, or
+     * {@code MODIFY}, or neither, or when the resource is not a data resource. Nothing is read, logged or recorded: for
+     * the DSE 6 preflight inspection, which reads DSE's rows offline before the upgrade.
+     */
+    public static String dseLoneWriteGrantName(String resource, Set<String> permissionNames)
+    {
+        if (!isDataResourceName(resource) || permissionNames.contains(Permission.MODIFY.name()))
+            return null;
+        boolean update = permissionNames.contains(DSE_UPDATE);
+        boolean truncate = permissionNames.contains(DSE_TRUNCATE);
+        if (update == truncate)
+            return null;
+        return update ? DSE_UPDATE : DSE_TRUNCATE;
+    }
+
+    /**
+     * The names of a {@code role_permissions} row that {@link #permissions} skips as unknown: every name but this
+     * software's permissions and, on a data resource, DSE's {@code UPDATE} and {@code TRUNCATE}
+     * ({@link #dseLoneWriteGrantName}); sorted. Nothing is logged: for the DSE 6 preflight inspection.
+     */
+    public static List<String> unknownPermissionNames(String resource, Set<String> permissionNames)
+    {
+        boolean dataResource = isDataResourceName(resource);
+        List<String> unknown = new ArrayList<>();
+        for (String name : permissionNames)
+        {
+            if (!PERMISSIONS_BY_NAME.containsKey(name) && !(dataResource && DSE_MODIFY.contains(name)))
+                unknown.add(name);
+        }
+        Collections.sort(unknown);
+        return unknown;
+    }
+
+    /**
+     * Whether this software parses the resource name of a {@code role_permissions} row; false for a resource type it
+     * does not have or a name it cannot parse, whose rows {@link #knownResource} skips. Nothing is logged: for the
+     * DSE 6 preflight inspection.
+     */
+    public static boolean isKnownResourceName(String resourceName)
+    {
+        try
+        {
+            return Resources.tryFromName(resourceName) != null;
+        }
+        catch (IllegalArgumentException | RequestValidationException e)
+        {
+            return false;
+        }
+    }
+
     // the names DataResource gives: "data", "data/<keyspace>", "data/<keyspace>/*", "data/<keyspace>/<table>"
     private static boolean isDataResourceName(String resource)
     {

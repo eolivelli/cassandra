@@ -1880,7 +1880,8 @@ public class DatabaseDescriptor
         // logged once the version is known to be the one written
         if (internodeCompatibilityMode.isDse6())
             logger.warn("Running in internode_compatibility_mode DSE_6: the node writes trie {} sstables with numeric generations " +
-                        "and requires paxos_variant v1; the internode behaviour of the mode is enabled by the following stages of the upgrade support",
+                        "and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode dialect DSE uses with non-DSE " +
+                        "peers, until the flag is dropped",
                         effective);
     }
 
@@ -5686,8 +5687,8 @@ public class DatabaseDescriptor
 
     /**
      * True while the node runs in {@code internode_compatibility_mode: DSE_6} (never for tools and clients); the gate
-     * of every DSE-specific code path. At this stage the mode governs the on-disk format; its internode behaviour is
-     * enabled by the following stages of the upgrade support.
+     * of every DSE-specific code path: the on-disk format DSE reads, the pre-4.0 internode dialect spoken with DSE 6 peers,
+     * and the operations refused during the upgrade.
      */
     public static boolean isDse6CompatibilityMode()
     {
