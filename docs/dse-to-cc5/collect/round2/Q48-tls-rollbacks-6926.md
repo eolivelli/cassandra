@@ -288,7 +288,8 @@ rollback), then stop and report.
 * `$C/2-nob/14-compatstatus-n1.txt` exists: go on from step 8's second line, then step 9.
 * `pb 2-nob/11-rollback` prints `finished: …`: if `$C/2-nob/12b-n3-listen.txt` does not exist, run step 6's second line
   (the `if` line) first; then run step 7's **rerun poll** and go on from step 8 (if `11b-rollback-end.txt` does not
-  exist, write in the answer that the rollback's end time was not recorded).
+  exist, write in the answer that the rollback's end time was not recorded; if `12-t1.txt` existed before that rerun,
+  write that the T1 time it now holds is the rerun's).
 * `$C/2-nob/10-rollback-start.txt` exists: stop and report. Never run the rollback again.
 * `pb 2-nob/08-upgrade-n1` prints a `finished: …` line: go on from step 4's `grep` line, then step 5.
 * `pb 2-nob/08-upgrade-n1` prints only `interrupted: …` lines: run step 4's **rerun line**, then go on as step 4 says.
