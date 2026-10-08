@@ -371,3 +371,18 @@ All expected keys present including `(its enable_legacy_ssl_storage_port, false,
 - `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
 - Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` — allowed RED reason.
 - Connection errors on node 3 since its start: **0** **(reported and continued)**.
+
+### Sub-run c2 (DSE's `enable_legacy_ssl_storage_port: false` written, ours `true`)
+
+**Step 7.7** — Memory: `MEMORY LOW: stop` (available 8440 MB, swap 3589 MB) — swap rule waived by project owner. `internode-tls-apply.yml` (`LAB_INTERNODE_ENCRYPTION=all LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=false LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED=true`): `failed=0`. Report lines:
+- `dse-node-1.lab (dse): internode_encryption all, enable_legacy_ssl_storage_port false, unchanged, not restarted; sees every node UN` — nodes 1 and 2 already had `false`, not restarted.
+- `dse-node-2.lab (dse): internode_encryption all, enable_legacy_ssl_storage_port false, unchanged, not restarted; sees every node UN`
+- `dse-node-3.lab (cc5): legacy_ssl_storage_port_enabled true, restarted (settings changed); sees every node UN`
+
+As expected (nodes already at `false` report `unchanged, not restarted`; node 3 restarted).
+
+c2 evidence:
+- Check: `failed=0`. Node 3: `dse-node-3.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled true, listening on [7000, 7001], sees 3 node(s) UN, INFO line absent (not expected), connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000` — as expected. DSE nodes: `enable_legacy_ssl_storage_port false, listening on [7000]` **(reported and continued)**.
+- `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
+- Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 2 time(s)` — allowed RED reason (two restarts).
+- Connection errors on node 3 since its start: **0** **(reported and continued)**.
