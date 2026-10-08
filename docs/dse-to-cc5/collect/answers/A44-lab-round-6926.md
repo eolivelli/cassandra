@@ -452,3 +452,36 @@ Last line `node1-sees=UN node2-sees=UN node3-sees=UN` at 09:42:33 — about 1 mi
 - Canary report: `totals: write_failures=32948, read_failures=32948, wrong_reads=0`; `RESULT: RED: write_failures=32948; read_failures=32948; coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-2.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 2 time(s)`. The 32948 write and read failures accumulated during the ~35-minute window when nodes 1 and 2 could not reach the rolled-back node 3 and through the G2/G3 restarts. Accepted as the documented result of this finding (owner decision).
 - m1-logs: `failed=0` ✓.
 - canary-stop: `failed=0`; same failure totals.
+
+### Sub-run dc (`internode_encryption: dc` in one data center)
+
+**Step 7.15** — Lab: `8009c3b` ✓. `destroy.sh` ended without error. Memory: available 19350 MB (≥ 16384) — `MEMORY OK`. e2e: `SUCCESS — DSE 6.9.26 deployed.` followed by `Internode encryption: dc; enable_legacy_ssl_storage_port: unset`; all recaps `failed=0` — as expected.
+Memory with VMs: available 7729 MB (≥ 2048) — `MEMORY OK`. dataset, m1-prepare, verify: all `failed=0`; m1-prepare reported `internode_compression all` and `NodeSync: The NodeSync service is not running`; verify passed — as expected.
+TLS check (c0): `failed=0`; all three DSE nodes `internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000]` — `false` in place of `unset` **(reported and continued)**.
+
+**Step 7.16** — Canary: `failed=0`, `RESULT: GREEN`. Upgrade node 3: `failed=0`, `Upgraded 1 node(s): ['dse-node-3.lab']`; both canary gates `RESULT: GREEN`. Carried line: `dse-node-3.lab: storage_port 7000, ssl_storage_port 7001, internode_encryption dc, server_encryption_options keys carried: keystore, keystore_password, require_client_auth, require_endpoint_verification, store_type, truststore, truststore_password (passwords not shown), DSE's enable_legacy_ssl_storage_port false not carried, legacy_ssl_storage_port_enabled false` — as expected.
+
+**Step 7.17** — dc evidence:
+- Check: `failed=0`. Node 3: `dse-node-3.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.12:7000` — empty list after `connected from` (no DSE node connected on 7001, no pair is encrypted in one dc) — as expected. DSE nodes: `enable_legacy_ssl_storage_port false` **(reported and continued)**.
+- INFO line: `DSE 6 compatibility mode: also listening for TLS-only internode connections on /192.168.57.13:7001 (ssl_storage_port) although legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port whenever internode_encryption (dc) encrypts the connection` — as expected.
+- `require_client_auth` WARN count: **4** **(reported and continued)**.
+- `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
+- verify: `failed=0` ✓.
+- Connection errors on node 3 since its start: **0** **(reported and continued)**.
+
+**Step 7.18** — Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 1 time(s)` — allowed RED reason. m1-logs: `failed=0`. canary-stop: `failed=0`; same totals — as expected.
+
+---
+
+### Summary table
+
+| Sub-run | Node 3 listening | DSE node listening | Node 3 connections | INFO line | Every node UN | Canary totals | Node 3 conn errors |
+|---|---|---|---|---|---|---|---|
+| c1 | [7000, 7001] | [7000] | from 11, 12 on 7001; to 11:7000, 12:7000 | present | yes | write=0, read=0, wrong=0 | 0 |
+| c2 | [7000, 7001] | [7000] | from 11, 12 on 7001; to 11:7000, 12:7000 | absent | yes | write=0, read=0, wrong=0 | 0 |
+| c3 | [7000, 7001] | [7000, 7001] | from 11, 12 on 7001; to 11:7000, 12:7000 | absent | yes | write=0, read=0, wrong=0 | 6 (from c2 restart) |
+| rack | [7000, 7001] | [7000] | from 11, 12 on 7001; to 11:7000, 12:7000 | present | yes | write=0, read=0, wrong=0 | 0 |
+| rack after rollback | [7000] | [7000] | n/a (node 3 runs DSE) | n/a | yes (after G2+G3) | write=32948, read=32948, wrong=0 (G4; owner decision) | n/a |
+| dc | [7000, 7001] | [7000] | from  (none) on 7001; to 11:7000, 12:7000 | present | yes | write=0, read=0, wrong=0 | 0 |
+
+`require_client_auth` WARN: rack = 4, dc = 4.
