@@ -39,8 +39,8 @@ submodule or of its pointer. Command lines in the blocks may be longer than the 
 Before and during every lab section run no other heavy workload on the host (browsers with many tabs, IDEs, other
 builds, other VMs). Each section starts with `mem <dir> <minimum>` (defined in the setup): it saves `free -m` into
 `$C/<dir>/host-free.txt`, prints it, and prints `MEMORY OK` or `MEMORY LOW: stop`. The minimum is `16384` before the
-VMs are created and `2048` while they run (relaxed 2026-10-07, see `AGENTS.md`); swap used must be below 512. On `MEMORY LOW: stop`: close other workloads
-and run the same `mem` line again; if it still says `MEMORY LOW: stop`, stop and report. Do not turn swap off and on.
+VMs are created and `2048` while they run (relaxed 2026-10-07, see `AGENTS.md`). Swap is not checked (owner, 2026-10-08). On `MEMORY LOW: stop`: close other workloads
+and run the same `mem` line again; if it still says `MEMORY LOW: stop`, stop and report.
 On any failed request, stall or failed playbook, also save the host's kernel log and the log of `systemd-oomd` for the
 window, with UTC times, as `AGENTS.md` says.
 
@@ -61,7 +61,7 @@ on() { local node=$1; shift; ssh -q -o StrictHostKeyChecking=no -o UserKnownHost
 cq() { on $1 "sudo /opt/$2/bin/cqlsh 192.168.57.1$1 2>&1"; }
 nt() { local node=$1 prod=$2; shift 2; on $node "sudo /opt/$prod/bin/nodetool $*"; }
 pb() { for f in $C/$1*.txt; do [ -e "$f" ] || continue; if ! grep -q 'PLAY RECAP' "$f"; then echo "interrupted: $f"; elif grep -Eq '(failed|unreachable)=[1-9]' "$f"; then echo "failed: $f"; else echo "finished: $f"; fi; done; }
-mem() { mkdir -p $C/$1; free -m > $C/$1/host-free.txt; cat $C/$1/host-free.txt; awk -v min=$2 '/^Mem:/ {a=$7} /^Swap:/ {s=$3} END {print ((a >= min && s < 512) ? "MEMORY OK" : "MEMORY LOW: stop")}' $C/$1/host-free.txt; }
+mem() { mkdir -p $C/$1; free -m > $C/$1/host-free.txt; cat $C/$1/host-free.txt; awk -v min=$2 '/^Mem:/ {a=$7} END {print ((a >= min) ? "MEMORY OK" : "MEMORY LOW: stop")}' $C/$1/host-free.txt; }
 mkdir -p $C; touch $C/../../A44-lab-round-6926.md; ls -d $R/AGENTS.md $C
 ```
 Expected: the last line prints the path of `AGENTS.md` and of the capture directory. `on N '<command>'` runs a command

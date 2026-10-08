@@ -66,12 +66,11 @@ free -m > <dir>/host-free.txt; cat <dir>/host-free.txt
 * Before creating or starting the lab VMs, the `available` column of the `Mem:` line must be at
   least 16384 (the VMs take about 14 GB once they are busy).
 * With the VMs running, `available` must be at least 2048.
-* The `used` column of the `Swap:` line must be below 512.
 * (Relaxed on 2026-10-07 by the owner from 18432 and 4096: the host also runs a browser and a chat
   client that cannot be closed. With less margin, watch for failed requests: on any failed request
   or stall, save the host's kernel log as below.)
-* If a check fails, close other workloads and check again. If it still fails, stop and report. Do
-  not turn swap off and on.
+* If a check fails, close other workloads and check again. If it still fails, stop and report.
+* Swap is not checked (owner, 2026-10-08).
 
 On any failed request or stall, save the host's kernel log and the log of `systemd-oomd` (Fedora's
 own memory killer) of the window. The host's journal prints local time unless `--utc` is given, so
