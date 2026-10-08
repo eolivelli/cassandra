@@ -548,6 +548,21 @@ with a rollback of the upgraded node, and `dc` in one data center (every pair un
 DSE-side setting change on 6.9.7+, of `rack` and `dc`, and of a rollback with TLS. **Q48 (later):** a DSE node that is
 not a seed restarted while every seed it lists runs HCD 2.0, and a rollback in that state; the lab needs a way to make a
 node a non-seed (`gen-inventory.sh` makes every node a seed).
+*Status (A44, reviewed 2026-10-08, `collect/REVIEW-ROUND3.md`):* Q44 answered in full with the stage 12b build
+(`05d24b6052`). DSE accepts and keeps the NodeSync flag off on its own tables (`gc_grace_seconds` refused on
+`system_traces` only) and the full repair then covers them; the user-table procedure of runbook §1 item 6 works as
+written. No schema pull in an hour of the mixed phase (contradiction A43-7 closed). A restarted DSE node is `UN` on the
+upgraded nodes about 20 s after it reports itself `UN`. The flag drop with the client traffic taken off before each
+drain: zero refused and zero failed requests; F3 with `system_distributed` green. Internode TLS works in one data center
+with one node upgraded: `all` in the three configurations, `rack` and `dc`. **Finding:** after a rollback with TLS on
+DSE 6.9.26 (DSE's `enable_legacy_ssl_storage_port: false`, its shipped value) the other DSE nodes kept dialing the
+rolled-back node's `ssl_storage_port`, where it no longer listens, saw it `DN` until each was restarted, and every
+request it coordinated failed (32502 writes and as many reads); the mechanism is inferred from the lineage (the version
+stored from HCD 2.0's state, a connection's port that never moves back up, `hibernate` keeping the node down) and goes
+to Q48. Owner decision 3ab: the runbook documents DSE's legacy port on 6.9 (recommended before the first upgrade) and
+the restart of the other DSE nodes after a rollback without it; no code. Follow-ups: the preflight's `INTERNODE_TLS`
+text (next code round), the flag on DSE's own tables (owner), Q48 (the mechanism, the NodeSync WARN with the service
+off).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
