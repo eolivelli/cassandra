@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-07 |
-| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight, 4-node3, 5-m4 answered so far |
+| Completeness | sections 0-build, 1-fresh, 2-nodesync, 3-preflight, 4-node3, 5-m4, 6, 7 answered (all sections) |
 
 **Note (sections 3–5):** Sections 3 to 5 run on a schema where DSE's own replicated tables have
 `nodesync = {'enabled': 'false'}` and five of them have `gc_grace_seconds = 864000`, set in section 2
