@@ -305,6 +305,46 @@ public class ClusterAggregateTest
                    "internode_encryption all, ssl_storage_port 7443 on 10.0.0.3; internode_encryption none on 10.0.0.1");
     }
 
+    /**
+     * INTERNODE_TLS on a node of DSE 6.9.7+ without DSE's legacy TLS port is a blocking finding of that node, so the cluster
+     * is not ready (NODE_BLOCKED names it); the same node with the setting true, a warning, leaves the cluster ready.
+     */
+    @Test
+    public void aNodeWithoutDsesLegacyTlsPortBlocksTheCluster() throws IOException
+    {
+        Path nodeReports = temporaryFolder.newFolder().toPath();
+        Path without = nodeReports.resolve("without.json");
+        Path with = nodeReports.resolve("with.json");
+        DseNodeFixture withoutPort = DsePreflightTest.withInternodeTls(DseNodeFixture.create(temporaryFolder.newFolder().toPath()), "6.9.26", "all", null);
+        DseNodeFixture withPort = DsePreflightTest.withInternodeTls(DseNodeFixture.create(temporaryFolder.newFolder().toPath()), "6.9.26", "all", true);
+        assertThat(DsePreflightTest.run(without, withoutPort.args()).exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(DsePreflightTest.run(with, withPort.args()).exitCode).isEqualTo(DsePreflight.EXIT_READY);
+        NodeReport blocked = ClusterAggregate.READER.readValue(Files.readAllBytes(without));
+        NodeReport ready = ClusterAggregate.READER.readValue(Files.readAllBytes(with));
+        assertThat(blocked.result).isEqualTo(NodeReport.BLOCKED);
+        assertThat(ready.result).isEqualTo(NodeReport.READY);
+
+        // node 2 of a three-node cluster takes the result and the INTERNODE_TLS finding of each run in turn
+        Path reports = cluster(3);
+        rewrite(reports.resolve("node2.json"), report -> {
+            report.result = blocked.result;
+            blocked.findings.stream().filter(f -> f.code.equals("INTERNODE_TLS")).forEach(report.findings::add);
+        });
+        Aggregate notReady = aggregate(reports);
+        assertThat(notReady.exitCode).as(notReady.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(notReady.codes("BLOCKING")).containsExactly("NODE_BLOCKED");
+        assertThat(notReady.messages("NODE_BLOCKED")).isEqualTo("nodes with blocking findings: 10.0.0.2 [INTERNODE_TLS]");
+
+        Path readyReports = cluster(3);
+        rewrite(readyReports.resolve("node2.json"), report -> {
+            report.result = ready.result;
+            ready.findings.stream().filter(f -> f.code.equals("INTERNODE_TLS")).forEach(report.findings::add);
+        });
+        Aggregate readyCluster = aggregate(readyReports);
+        assertThat(readyCluster.exitCode).as(readyCluster.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(readyCluster.codes("BLOCKING")).isEmpty();
+    }
+
     @Test
     public void noGrantReadAnywhereWhileDseChecksPermissionsWarns() throws IOException
     {

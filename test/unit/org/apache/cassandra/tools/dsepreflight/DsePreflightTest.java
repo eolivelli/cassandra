@@ -36,6 +36,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 
 import com.google.common.base.Throwables;
 import org.junit.Assume;
@@ -55,6 +56,7 @@ import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -80,6 +82,12 @@ public class DsePreflightTest
     private static final List<String> ROLE_KEY = List.of("role");
     private static final List<String> RESOURCE_KEY = List.of("resource");
     private static final String SIMPLE_STRATEGY = "org.apache.cassandra.locator.SimpleStrategy";
+    /** The end of every INTERNODE_TLS message: where internode TLS with DSE is validated. */
+    private static final String TLS_VALIDATED = "internode TLS between DSE and HCD 2.0 is validated in one data center only, on DSE 6.9.26 " +
+                                                "(all, rack and dc with one upgraded node, rack with two) and DSE 6.8.65 (all, one upgraded " +
+                                                "node); runbook section 0 lists what is not validated";
+    /** What every INTERNODE_TLS remedy says of HCD 2.0, up to the keys of the fixture's server_encryption_options. */
+    private static final String TLS_CARRY = "; on HCD 2.0, carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0";
 
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
@@ -1295,18 +1303,19 @@ public class DsePreflightTest
     }
 
     /**
-     * INTERNODE_TLS: whenever DSE encrypts internode traffic, a warning that it is not validated, with the settings to
-     * carry and no change asked of either legacy port setting; nothing with internode_encryption none (the lab node).
+     * INTERNODE_TLS on DSE 6.8.65 (the release of the fixture node, which does not have enable_legacy_ssl_storage_port):
+     * whenever DSE encrypts internode traffic, a warning with the settings to carry and no change asked of DSE; nothing
+     * with internode_encryption none (the lab node).
      */
     @Test
     @SuppressWarnings("unchecked")
     public void internodeTlsIsWarnedWithTheSettingsToCarry() throws IOException
     {
         Run plain = assertReady(run(node()));
-        assertThat(plain.codes(Finding.Severity.WARNING)).doesNotContain("INTERNODE_TLS");
+        assertThat(plain.findings("INTERNODE_TLS")).isEmpty();
         assertThat(plain.report.upgradePath.settings).containsEntry("server_encryption_options.internode_encryption", "none")
                                                      .doesNotContainKey("server_encryption_options.legacy_ssl_storage_port_enabled");
-        assertThat(plain.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("INTERNODE_TLS"));
+        assertThat(plain.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("INTERNODE_TLS") || s.contains("internode TLS"));
 
         DseNodeFixture all = node();
         all.editYaml("cassandra.yaml", yaml -> {
@@ -1316,33 +1325,32 @@ public class DsePreflightTest
         Run allRun = assertReady(run(all));
         assertThat(allRun.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
         assertThat(allRun.messages("INTERNODE_TLS"))
-        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options): internode TLS between DSE and HCD 2.0 is " +
-                   "not validated in the lab in this version (runbook section 0)");
+        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options) on DSE 6.8.65; " + TLS_VALIDATED);
         assertThat(allRun.findings("INTERNODE_TLS").get(0).remedy)
-        .isEqualTo("carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
-                   "(internode_encryption: all, optional, require_client_auth, require_endpoint_verification, keystore, keystore_password, " +
-                   "truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, algorithm); give keystore: " +
-                   "resources/dse/conf/.keystore and truststore: resources/dse/conf/.truststore absolute paths (a relative path is resolved " +
-                   "from the directory the process starts in, which need not be the same for DSE and HCD 2.0); carry ssl_storage_port: " +
-                   "7443; leave legacy_ssl_storage_port_enabled false and do not carry " +
-                   "enable_legacy_ssl_storage_port, its old name; change nothing on DSE (its enable_legacy_ssl_storage_port, unset, may " +
-                   "stay): in DSE_6 mode HCD 2.0 listens with TLS on ssl_storage_port for the DSE nodes and dials each one on the port its " +
-                   "release listens on (runbook section 3b, step 3)");
+        .isEqualTo("DSE 6.8.65 does not have enable_legacy_ssl_storage_port and always listens with TLS on ssl_storage_port, so DSE 6.8 " +
+                   "needs no TLS change for the upgrade; on HCD 2.0, carry the keys DSE sets in server_encryption_options into the " +
+                   "cassandra.yaml of HCD 2.0 under the names it accepts (internode_encryption: all, optional, require_client_auth, " +
+                   "require_endpoint_verification, keystore, keystore_password, truststore, truststore_password, store_type, protocol, " +
+                   "accepted_protocols, cipher_suites, algorithm); give keystore: resources/dse/conf/.keystore and truststore: " +
+                   "resources/dse/conf/.truststore absolute paths (a relative path is resolved from the directory the process starts in, " +
+                   "which need not be the same for DSE and HCD 2.0); carry ssl_storage_port: 7443; leave legacy_ssl_storage_port_enabled " +
+                   "false and do not carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 " +
+                   "listens with TLS on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook " +
+                   "section 3b, step 3)");
         assertThat(allRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7443")
                                                       .containsEntry("server_encryption_options.internode_encryption", "all")
                                                       .containsEntry("server_encryption_options.legacy_ssl_storage_port_enabled",
                                                                      "false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)");
         assertThat(allRun.report.upgradePath.runbookSteps)
-        .contains("Section 3b, step 3 (internode TLS, not validated): carry the keys of server_encryption_options HCD 2.0 accepts and " +
-                  "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
+        .contains("Section 3b, step 3 (internode TLS): carry the keys of server_encryption_options HCD 2.0 accepts and " +
+                  "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)")
+        .noneMatch(s -> s.startsWith("Section 1, internode TLS"));
 
-        // DSE 6.9.7+ with its legacy port enabled, DSE's store types, absolute paths, and no ssl_storage_port in DSE's
-        // cassandra.yaml: the default of both
+        // DSE's store types, absolute paths, and no ssl_storage_port in DSE's cassandra.yaml: the default of both
         DseNodeFixture dc = node();
         dc.editYaml("cassandra.yaml", yaml -> {
             Map<String, Object> encryption = (Map<String, Object>) yaml.get("server_encryption_options");
             encryption.put("internode_encryption", "dc");
-            encryption.put("enable_legacy_ssl_storage_port", true);
             encryption.put("keystore_type", "JKS");
             encryption.put("truststore_type", "JKS");
             encryption.put("keystore", "/etc/dse/keystore");
@@ -1354,9 +1362,267 @@ public class DsePreflightTest
         assertThat(dcRun.findings("INTERNODE_TLS").get(0).remedy)
         .contains("; leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one " +
                   "store_type for both stores: set store_type: JKS); carry ssl_storage_port: 7001;")
-        .contains("change nothing on DSE (its enable_legacy_ssl_storage_port, true, may stay)")
         .doesNotContain("absolute path");
         assertThat(dcRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7001 (DSE's cassandra.yaml sets none: the default of both products)");
+    }
+
+    /**
+     * INTERNODE_TLS by DSE release: on DSE 6.9.7 and later with internode encryption on, DSE's
+     * enable_legacy_ssl_storage_port must be true (runbook section 1), so false or absent blocks; true, or a release
+     * without the setting (DSE 6.8, 6.9.0 to 6.9.6), is a warning with the settings to carry; no encryption, nothing.
+     */
+    @Test
+    public void internodeTlsOnDse697AndLaterRequiresDsesLegacyTlsPort() throws IOException
+    {
+        // DSE 6.9.26 with the setting true: a warning, not blocking
+        Run withPort = assertReady(run(nodeWithInternodeTls("6.9.26", "rack", true)));
+        assertThat(withPort.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+        assertThat(withPort.messages("INTERNODE_TLS"))
+        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: rack (server_encryption_options) on DSE 6.9.26, with " +
+                   "enable_legacy_ssl_storage_port: true, as required (runbook section 1); " + TLS_VALIDATED);
+        assertThat(withPort.findings("INTERNODE_TLS").get(0).remedy)
+        .startsWith("keep enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1), and check that DSE was " +
+                    "restarted since it was set: ss -tln lists ssl_storage_port as well as storage_port (runbook section 1)" + TLS_CARRY)
+        .doesNotContain("change nothing on DSE").doesNotContain("not validated in the lab");
+        assertThat(withPort.report.upgradePath.runbookSteps)
+        .contains("Section 1, internode TLS on DSE 6.9: enable_legacy_ssl_storage_port: true is set in this node's cassandra.yaml; check that " +
+                  "DSE was restarted since (ss -tln lists ssl_storage_port); the report of every DSE node checks its own file, and the " +
+                  "aggregate is READY only if all of them pass");
+
+        // DSE 6.9.26 with the setting false, DSE's shipped value: blocking
+        Run falsePort = assertBlocked(run(nodeWithInternodeTls("6.9.26", "all", false)), "INTERNODE_TLS");
+        assertThat(falsePort.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.BLOCKING);
+        assertThat(falsePort.messages("INTERNODE_TLS"))
+        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options) on DSE 6.9.26, and sets " +
+                   "enable_legacy_ssl_storage_port: false: with internode TLS on DSE 6.9.7 and later, that setting must be true on every " +
+                   "DSE node, or a node rolled back to DSE listens with TLS on storage_port only while the other DSE nodes go on dialing " +
+                   "its ssl_storage_port, and they can see it DN until each of them is restarted (runbook section 1)");
+        String eachNode = "restart each DSE node whose cassandra.yaml did not set it to true (this tool's report of each node says), one at a " +
+                          "time, as \"Stopping a node\" says, with every other node up and P1 checked between nodes, and check with ss -tln on " +
+                          "each that DSE listens on ssl_storage_port";
+        String restart = eachNode + ", before the first upgrade (at the restarts of step 2b of the order of work if they are still to come, " +
+                         "else in a rolling restart of its own; runbook section 1)";
+        assertThat(falsePort.findings("INTERNODE_TLS").get(0).remedy)
+        .startsWith("set enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1, \"Internode TLS on DSE 6.9\"): " +
+                    "change its line under server_encryption_options in DSE's cassandra.yaml to true (do not add a second one), then " +
+                    restart + ", and run this tool again" + TLS_CARRY)
+        .contains("(internode_encryption: all, optional,").doesNotContain("change nothing on DSE");
+        assertThat(falsePort.report.upgradePath.runbookSteps)
+        .contains("Section 1, internode TLS on DSE 6.9: set enable_legacy_ssl_storage_port: true on every DSE node, then " + restart +
+                  " (see INTERNODE_TLS)");
+
+        // DSE 6.9.26 without the setting: blocking too, the line to add
+        Run absentPort = assertBlocked(run(nodeWithInternodeTls("6.9.26", "dc", null)), "INTERNODE_TLS");
+        assertThat(absentPort.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.BLOCKING);
+        assertThat(absentPort.messages("INTERNODE_TLS"))
+        .startsWith("DSE's cassandra.yaml sets internode_encryption: dc (server_encryption_options) on DSE 6.9.26, and does not set " +
+                    "enable_legacy_ssl_storage_port (its default: false): with internode TLS on DSE 6.9.7 and later, that setting must be true");
+        assertThat(absentPort.findings("INTERNODE_TLS").get(0).remedy)
+        .startsWith("set enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1, \"Internode TLS on DSE 6.9\"): " +
+                    "add it under server_encryption_options in DSE's cassandra.yaml, then " + restart + ", and run this tool again" + TLS_CARRY);
+
+        // the key written with no value: the line to change, not a second one
+        DseNodeFixture emptyKey = nodeWithInternodeTls("6.9.26", "all", null);
+        emptyKey.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", null));
+        Run emptyRun = assertBlocked(run(emptyKey), "INTERNODE_TLS");
+        assertThat(emptyRun.messages("INTERNODE_TLS"))
+        .startsWith("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options) on DSE 6.9.26, and sets " +
+                    "enable_legacy_ssl_storage_port to no value: with internode TLS on DSE 6.9.7 and later");
+        assertThat(emptyRun.findings("INTERNODE_TLS").get(0).remedy)
+        .startsWith("set enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1, \"Internode TLS on DSE 6.9\"): " +
+                    "change its line under server_encryption_options in DSE's cassandra.yaml to true (do not add a second one), then ");
+
+        // in the mixed phase, a restart of each DSE node that lacked it
+        DseNodeFixture mixed = nodeWithInternodeTls("6.9.26", "all", null);
+        mixed.editPeers(peers -> peers.get(0).put("release_version", "5.0.7.0-SNAPSHOT"));
+        Run mixedRun = assertBlocked(run(mixed), "INTERNODE_TLS");
+        String mixedRestart = "since the upgrade has started (UPGRADED_PEERS), report to the upgrade owner, then " + eachNode +
+                              " (runbook section 3b, step 3)";
+        assertThat(mixedRun.codes(Finding.Severity.INFO)).contains("UPGRADED_PEERS");
+        assertThat(mixedRun.findings("INTERNODE_TLS").get(0).remedy).contains(", then " + mixedRestart + ", and run this tool again;")
+                                                                    .doesNotContain("step 2b");
+        assertThat(mixedRun.report.upgradePath.runbookSteps)
+        .contains("Section 1, internode TLS on DSE 6.9: set enable_legacy_ssl_storage_port: true on every DSE node, then " + mixedRestart +
+                  " (see INTERNODE_TLS)");
+
+        // DSE 6.9.7, the first release with the setting
+        Run first = assertReady(run(nodeWithInternodeTls("6.9.7", "all", true)));
+        assertThat(first.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+        assertThat(first.messages("INTERNODE_TLS")).contains(" on DSE 6.9.7, with enable_legacy_ssl_storage_port: true, as required");
+        assertBlocked(run(nodeWithInternodeTls("6.9.7", "all", null)), "INTERNODE_TLS");
+
+        // string values DSE reads as true (its loader takes YAML 1.1's true, yes and on, in any case, even quoted), and one it
+        // does not
+        for (String value : new String[]{ "TRUE", "yes", "On" })
+        {
+            DseNodeFixture node = nodeWithInternodeTls("6.9.26", "all", null);
+            node.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", value));
+            Run run = assertReady(run(node));
+            assertThat(run.findings("INTERNODE_TLS")).as(value).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(run.messages("INTERNODE_TLS")).as(value).contains("with enable_legacy_ssl_storage_port: \"" + value + "\" (true for DSE), as required");
+        }
+        DseNodeFixture off = nodeWithInternodeTls("6.9.26", "all", null);
+        off.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", "off"));
+        assertThat(assertBlocked(run(off), "INTERNODE_TLS").messages("INTERNODE_TLS")).contains("and sets enable_legacy_ssl_storage_port: \"off\":");
+        // a quoted value with a space is no boolean for DSE: blocking, the value shown as written
+        DseNodeFixture spaced = nodeWithInternodeTls("6.9.26", "all", null);
+        spaced.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", " true"));
+        assertThat(assertBlocked(run(spaced), "INTERNODE_TLS").messages("INTERNODE_TLS"))
+        .contains("and sets enable_legacy_ssl_storage_port: \" true\": with internode TLS on DSE 6.9.7 and later");
+
+        // DSE 6.9.26 without internode encryption: nothing, whatever the setting
+        for (Boolean legacy : new Boolean[]{ null, false, true })
+        {
+            Run none = assertReady(run(nodeWithInternodeTls("6.9.26", "none", legacy)));
+            assertThat(none.findings("INTERNODE_TLS")).as(String.valueOf(legacy)).isEmpty();
+            assertThat(none.report.upgradePath.runbookSteps).noneMatch(s -> s.contains("internode TLS"));
+        }
+
+        // DSE 6.8.65 and 6.9.6 have no such setting: a warning only, whatever the file says, which asks to remove the key
+        // when the file has it (DSE refuses a key it does not have)
+        for (Boolean legacy : new Boolean[]{ null, false, true })
+        {
+            String remove68 = legacy == null ? "" : "; remove the enable_legacy_ssl_storage_port line from DSE's cassandra.yaml until DSE " +
+                                                    "runs 6.9.7 or later: DSE 6.8.65 does not have that setting, and DSE refuses a " +
+                                                    "cassandra.yaml with a key it does not have";
+            String remove696 = remove68.replace("DSE 6.8.65", "DSE 6.9.6");
+            Run dse68 = assertReady(run(nodeWithInternodeTls("6.8.65", "all", legacy)));
+            assertThat(dse68.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(dse68.findings("INTERNODE_TLS").get(0).remedy)
+            .startsWith("DSE 6.8.65 does not have enable_legacy_ssl_storage_port and always listens with TLS on ssl_storage_port, so DSE " +
+                        "6.8 needs no TLS change for the upgrade" + remove68 + TLS_CARRY);
+            assertThat(dse68.report.upgradePath.runbookSteps).noneMatch(s -> s.startsWith("Section 1, internode TLS"));
+
+            Run dse696 = assertReady(run(nodeWithInternodeTls("6.9.6", "all", legacy)));
+            assertThat(dse696.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(dse696.messages("INTERNODE_TLS"))
+            .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options) on DSE 6.9.6; " + TLS_VALIDATED);
+            assertThat(dse696.findings("INTERNODE_TLS").get(0).remedy)
+            .startsWith("DSE 6.9.6 predates enable_legacy_ssl_storage_port (DSE 6.9.7 is the first release with it) and the required 6.9 " +
+                        "release (runbook section 1, \"Required DSE release\"): after DSE's own upgrade to it, set " +
+                        "enable_legacy_ssl_storage_port: true on every DSE node before the first upgrade (required, runbook section 1, " +
+                        "\"Internode TLS on DSE 6.9\"); until then DSE always listens with TLS on ssl_storage_port" + remove696 + TLS_CARRY);
+            assertThat(dse696.report.upgradePath.runbookSteps).noneMatch(s -> s.startsWith("Section 1, internode TLS"));
+        }
+
+        // a release whose TLS ports the tool does not know (a build number it cannot read): a warning; DSE_RELEASE blocks
+        for (Boolean legacy : new Boolean[]{ null, false, true })
+        {
+            Run unknown = assertBlocked(run(nodeWithInternodeTls("6.9.261", "all", legacy)), "DSE_RELEASE");
+            assertThat(unknown.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+            assertThat(unknown.messages("INTERNODE_TLS"))
+            .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options), and the TLS ports of this node's DSE " +
+                       "release are not known (nodes/local records the release 4.0.0.69261); " + TLS_VALIDATED);
+            assertThat(unknown.findings("INTERNODE_TLS").get(0).remedy)
+            .startsWith((legacy == null ? "if this node runs DSE 6.9.7 or later, set enable_legacy_ssl_storage_port: true on every DSE node " +
+                                          "(required, runbook section 1): add it under server_encryption_options in DSE's cassandra.yaml, then " +
+                                          restart
+                                        : !legacy ? "if this node runs DSE 6.9.7 or later, set enable_legacy_ssl_storage_port: true on every DSE " +
+                                                    "node (required, runbook section 1): change its line under server_encryption_options in " +
+                                                    "DSE's cassandra.yaml to true (do not add a second one), then " + restart
+                                                  : "this cassandra.yaml sets enable_legacy_ssl_storage_port: true: keep it on every DSE node if " +
+                                                    "this node runs DSE 6.9.7 or later (required, runbook section 1), and check that DSE was " +
+                                                    "restarted since it was set: ss -tln lists ssl_storage_port as well as storage_port") +
+                        (legacy == null ? "" : "; if it runs DSE 6.8 or 6.9.0 to 6.9.6, remove the enable_legacy_ssl_storage_port line " +
+                                               "instead (DSE refuses a cassandra.yaml with a key it does not have)") + TLS_CARRY);
+            assertThat(unknown.report.upgradePath.runbookSteps).noneMatch(s -> s.startsWith("Section 1, internode TLS"));
+        }
+
+        // a quoted value DSE reads as true, shown as written
+        DseNodeFixture unknownYes = nodeWithInternodeTls("6.9.261", "all", null);
+        unknownYes.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", "yes"));
+        assertThat(run(unknownYes).findings("INTERNODE_TLS").get(0).remedy)
+        .startsWith("this cassandra.yaml sets enable_legacy_ssl_storage_port: \"yes\" (true for DSE): keep it on every DSE node if this node " +
+                    "runs DSE 6.9.7 or later");
+        DseNodeFixture yesStep = nodeWithInternodeTls("6.9.26", "all", null);
+        yesStep.editYaml("cassandra.yaml", yaml -> serverEncryptionOptions(yaml).put("enable_legacy_ssl_storage_port", "yes"));
+        assertThat(assertReady(run(yesStep)).report.upgradePath.runbookSteps)
+        .anyMatch(s -> s.startsWith("Section 1, internode TLS on DSE 6.9: enable_legacy_ssl_storage_port: \"yes\" (true for DSE) is set in " +
+                                    "this node's cassandra.yaml; check that DSE was restarted since"));
+
+        // no release recorded in nodes/local, and no nodes/local at all
+        DseNodeFixture noRelease = nodeWithInternodeTls("6.9.26", "all", null);
+        noRelease.editLocal(local -> local.remove("release_version"));
+        assertThat(run(noRelease).messages("INTERNODE_TLS"))
+        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options), and the TLS ports of this node's DSE " +
+                   "release are not known (nodes/local records no release); " + TLS_VALIDATED);
+        DseNodeFixture noLocal = nodeWithInternodeTls("6.9.26", "all", null);
+        Files.delete(noLocal.metadata.resolve("nodes").resolve("local"));
+        Run noLocalRun = assertBlocked(run(noLocal), "NOT_A_DSE_NODE");
+        assertThat(noLocalRun.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
+        assertThat(noLocalRun.messages("INTERNODE_TLS"))
+        .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options), and the TLS ports of this node's DSE " +
+                   "release are not known (no nodes/local was read); " + TLS_VALIDATED);
+    }
+
+    /** The releases whose internode TLS needs DSE's legacy TLS port, read with the one parser of DSE's build numbers. */
+    @Test
+    public void theReleasesThatRequireDsesLegacyTlsPort()
+    {
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6926"))).isTrue();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.697"))).isTrue();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6910"))).isTrue();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.696"))).isFalse();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.690"))).isFalse();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6865"))).isFalse();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.680"))).isFalse();
+        // DSE 6.0 to 6.7 (ports not read), a build number of five digits, not a DSE 6 release, or none
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.678"))).isNull();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.6012"))).isNull();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.0.69261"))).isNull();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("5.0.7.0"))).isNull();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(new CassandraVersion("4.0.11.0"))).isNull();
+        assertThat(NodeInspector.requiresLegacySslStoragePort(null)).isNull();
+    }
+
+    /** DSE's reading of a boolean setting: YAML 1.1's true, yes and on in any case, as a Boolean or a string. */
+    @Test
+    public void theBooleansDseReadsAsTrue()
+    {
+        for (Object value : new Object[]{ Boolean.TRUE, "true", "TRUE", "True", "yes", "Yes", "YES", "on", "On", "ON" })
+            assertThat(NodeInspector.isDseTrue(value)).as(String.valueOf(value)).isTrue();
+        for (Object value : new Object[]{ null, Boolean.FALSE, "false", "no", "off", "", "1", "y", "enabled", " true", "on " })
+            assertThat(NodeInspector.isDseTrue(value)).as(String.valueOf(value)).isFalse();
+    }
+
+    private DseNodeFixture nodeWithInternodeTls(String dseVersion, String internodeEncryption, @Nullable Boolean legacySslStoragePort) throws IOException
+    {
+        return withInternodeTls(node(), dseVersion, internodeEncryption, legacySslStoragePort);
+    }
+
+    /**
+     * {@code node} made to run DSE {@code dseVersion} ({@code 6.<minor>.<patch>}, with its peers and its installation),
+     * with {@code internodeEncryption} and, unless null, {@code enable_legacy_ssl_storage_port} in DSE's cassandra.yaml.
+     */
+    static DseNodeFixture withInternodeTls(DseNodeFixture node, String dseVersion, String internodeEncryption, @Nullable Boolean legacySslStoragePort)
+    throws IOException
+    {
+        String release = "4.0.0." + dseVersion.replace(".", "");
+        node.editLocal(local -> {
+            local.put("release_version", release);
+            local.put("dse_version", dseVersion);
+        });
+        node.editPeers(peers -> peers.forEach(peer -> {
+            peer.put("release_version", release);
+            peer.put("dse_version", dseVersion);
+        }));
+        Files.write(node.dseHome.resolve("ds_version.txt"), ("DSVersion=" + dseVersion + "-0c77b67\n").getBytes(StandardCharsets.UTF_8));
+        node.editYaml("cassandra.yaml", yaml -> {
+            Map<String, Object> encryption = serverEncryptionOptions(yaml);
+            encryption.put("internode_encryption", internodeEncryption);
+            encryption.remove("enable_legacy_ssl_storage_port");
+            if (legacySslStoragePort != null)
+                encryption.put("enable_legacy_ssl_storage_port", legacySslStoragePort);
+            encryption.put("keystore", "/etc/dse/keystore");
+            encryption.put("truststore", "/etc/dse/truststore");
+        });
+        return node;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> serverEncryptionOptions(Map<String, Object> yaml)
+    {
+        return (Map<String, Object>) yaml.get("server_encryption_options");
     }
 
     /** The keys of DSE's server_encryption_options HCD 2.0 refuses: only those it does not have, whatever the values. */
