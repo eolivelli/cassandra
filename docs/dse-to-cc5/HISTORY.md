@@ -1278,3 +1278,15 @@ every table of the replicated keyspaces, DSE's own included, so that the full re
 everything and the time limit counts from it. Section 1 item 6 gives the `ALTER` statements generated from
 `system_schema`, the check that no flag is left on and the extended `parent_repair_history` check; section 5 tells the
 operator that nothing replaces NodeSync on HCD 2.0 and that regular repairs must be scheduled (decision 3ac).
+
+## 2026-10-08 — Q48: two rollbacks with internode TLS on DSE 6.9.26
+
+We wrote Q48 (`collect/round2/Q48-tls-rollbacks-6926.md`), the collector's next lab round, in the same checklist form
+as Q44 (expected outputs, stop rules, a commit and push after each section, a restart block, the memory check without
+swap). On two fresh DSE 6.9.26 clusters with `internode_encryption: rack`, it runs the two answers of decision 3ab to
+A44's rollback finding: first DSE's legacy TLS port turned on before the upgrade, with node 3 upgraded and rolled back
+(expected: no node sees it down for long, no failed request); then, without that setting and with node 1 still
+upgraded, node 3 rolled back with the runbook's steps T1 to T3 by hand, to see whether the upgraded node reaches the
+rolled-back node without a restart (expected from the code: yes) and how many requests fail in each window. It also
+asks two source questions whose answers could change the runbook. The lab's rollback playbook does not implement the
+runbook's T0 and T1 yet (a lab follow-up); the lab submodule pointer is `8009c3b`, so no checkout by hand is needed.

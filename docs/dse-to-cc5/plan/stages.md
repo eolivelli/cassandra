@@ -564,6 +564,20 @@ to Q48. Owner decision 3ab: the runbook documents DSE's legacy port on 6.9 (reco
 the restart of the other DSE nodes after a rollback without it; no code. Follow-ups: the preflight's `INTERNODE_TLS`
 text (next code round), the flag on DSE's own tables (owner), Q48 (the mechanism, the NodeSync WARN with the service
 off).
+*Q48 (READY 2026-10-08, `collect/round2/Q48-tls-rollbacks-6926.md`; collector, DSE 6.9.26, lab `8009c3b`, the stage
+12b build of Q44):* two rollbacks with `internode_encryption: rack` on fresh clusters. (1) With option (b) of decision
+3ab, never run so far: DSE's `enable_legacy_ssl_storage_port: true` written on every DSE node with a rolling restart
+before the upgrade, HCD 2.0's `legacy_ssl_storage_port_enabled: false`; node 3 upgraded and rolled back; every node
+expected to see it `UN` within minutes, with no failed request. (2) Without (b): node 3 then node 1 upgraded, node 3
+rolled back, runbook §4 T1 to T3 by hand (T2: node 2's restart, the only other DSE node); the question is whether the
+upgraded node 1 sees node 3 `UN` without a restart (expected from the code: yes, since HCD 2.0 dials DSE 6.9.26 on
+`storage_port` whether it reads node 3's new gossip state or its old HCD 2.0 one), with the canary's failures counted
+per window and coordinator. Two source questions, the only ones of the A44 review's list that could change the
+runbook: the version DSE keeps for a rolled-back node it reaches on `ssl_storage_port` (whether (b) still needs the
+restarts), and the NodeSync cancellation WARN (whether it remains with the flag off, decision 3ac); the others explain
+the mechanism only and are not asked. Lab follow-up: `rollback-node.yml` implements neither T0 nor T1 (it waits for
+the CQL port, so T0 cannot be used with it). The non-seed checks named "Q48 (later)" above move to a later round (the
+lab still makes every node a seed).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
