@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-08 |
-| Completeness | section 1, 2 and 3 answered |
+| Completeness | sections 1, 2, 3 answered (all sections) |
 
 ---
 
