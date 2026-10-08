@@ -1246,3 +1246,22 @@ The owner approved the first version of the runbook (one data center, not for pr
 and to go on with the next stage (decision 3aa). Stage 12 is closed; Q44 section 7's TLS results will update the
 runbook when the collector's run is reviewed. Stage 14 (several data centers and large clusters) starts with the code
 audit of the data-center-dependent paths of `DSE_6` and the in-JVM tests on a two-DC mixed cluster.
+
+## 2026-10-08 — A44 reviewed: internode TLS works in one data center, a rollback with TLS needs care (decision 3ab)
+
+The collector ran Q44 on DSE 6.9.26 with the stage 12b build. DSE accepts and keeps the NodeSync flag off on its own
+tables, and the full repair then covers them; the user-table procedure of the runbook works as written. With stage 8's
+gossip fix DSE asked for no schema in an hour of the mixed phase. The flag drop, with the client traffic taken off
+before each drain, had no refused and no failed request, and F3 with `system_distributed` ran clean. Internode TLS
+worked with one node upgraded in every configuration tried: `all` (DSE's and our legacy port settings in three
+combinations), `rack` and `dc`. One finding: after node 3 was rolled back to DSE with TLS on, DSE nodes 1 and 2 went on
+dialing its `ssl_storage_port`, where the restored DSE (with its shipped `enable_legacy_ssl_storage_port: false`) does
+not listen; they saw it `DN` until each of them was restarted, and every request node 3 coordinated failed. The review
+(`collect/REVIEW-ROUND3.md`, A44 §6) separates what the captures establish from the mechanism inferred from the code
+lineage (the version stored from HCD 2.0's gossip state, a connection port that never moves back up, DSE's
+`hibernate` state keeping the node down), and asks the collector to confirm it (Q48). The owner chose to document it
+rather than work around it in code (decision 3ab): on DSE 6.9 the runbook strongly recommends DSE's legacy TLS port on
+every DSE node before the first upgrade, and after a rollback without it, takes the clients off the rolled-back node
+and restarts the other DSE nodes one at a time until each sees it `UN`. The runbook now calls internode TLS validated
+in one data center, with that caveat. The preflight's `INTERNODE_TLS` text changes in the next code round. The lab
+submodule moves to `8009c3b`, the commit Q44's TLS section ran with.

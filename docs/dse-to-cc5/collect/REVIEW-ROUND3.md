@@ -2053,7 +2053,7 @@ Node 3 upgraded at 17:25:55 UTC; soak from 17:29:52 to 18:30:20 (60 min 28 s), n
 with starts, restarts and upgrades (the A46 review's §3 explanation, the full-state gossip answers of CASSANDRA-19983,
 confirmed by its prediction "none in a steady hour"). The other half of the prediction ("nearly all `endpoint joined`
 or `endpoint alive`") is neither confirmed nor refuted: the hourly counts include section 2's DDL. Runbook §3b
-"Expected load" can replace the counts from builds before the fix (A46 follow-up 3): follow-up 2.
+"Expected load" can replace the counts from builds before the fix (A46 follow-up 3): follow-up 2, done.
 
 ### §3. Section 5: a DSE restart seen from upgraded nodes, the flag drop, F3
 
@@ -2280,15 +2280,15 @@ Our documents (2026-10-08):
 
 ### Follow-ups, by severity
 
-Runbook (decision 3ab):
+Runbook (done with this review, decision 3ab):
 1. **HIGH (runbook)** — §6: (b) as a strongly recommended step of §1 for internode TLS on DSE 6.9; (c) in §4 with
    the rolled-back node's client port closed until every node sees it `UN`; the symptom in §6; the header,
-   "The procedure in brief", §0, §3b step 3 and appendix A.11 to match.
+   "The procedure in brief", §0, §3b step 3 and appendix A.11 to match. *Done (2026-10-08).*
 2. **MEDIUM (runbook)** — the header's validated rows: internode TLS in one data center (6.9.26: `all` in three
    configurations, `rack`, `dc`, one node upgraded; 6.8.65: `all`, our lab), with the rollback caveat; the flag drop
    with client traffic off and F3 with `system_distributed` on 6.9.26 (§3); §3b step 6's measurement; §3b "Expected
    load" with §2's counts; the "follow-up Q44" notes of "Stopping a node", §1 item 6 and §5 F2 replaced by the facts
-   of §1, §3 and §4 (the rule for DSE's own tables unchanged, follow-up 4).
+   of §1, §3 and §4 (the rule for DSE's own tables unchanged, follow-up 4). *Done (2026-10-08).*
 
 Code (next code round, stage 12b's preflight):
 3. **MEDIUM (preflight)** — `INTERNODE_TLS` (`NodeInspector`, `dse-to-cc5-integration`): its message says internode
@@ -2303,7 +2303,7 @@ Owner decisions and later rounds:
    repair then covers them: should the runbook turn it off on DSE's tables too (with the deadline from the repair),
    instead of "leave them unchanged until F3"? `system_traces` keeps `gc_grace_seconds` 0 either way.
 5. **LOW (runbook)** — §5: the `require_client_auth` WARN with `rack` and `dc` in §3b step 4's expected lines, with what
-   it means (upstream; `all` avoids it).
+   it means (upstream; `all` avoids it). *Done (2026-10-08).*
 6. **LOW (runbook)** — Q6.3: a CQL query on `system_distributed.nodesync_status` to see how far NodeSync was behind
    before the service is turned off (§1 item 3).
 7. **LOW (collector, Q48)** — the NodeSync WARN with the service off (Errata): whether DSE's incremental NodeSync

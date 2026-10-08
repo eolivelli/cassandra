@@ -542,12 +542,13 @@ run, DSE's `enable_legacy_ssl_storage_port` for 6.9.7+ only and a way to change 
 rendering `server_encryption_options` and `legacy_ssl_storage_port_enabled`, `upgrade-node.yml` carrying DSE's ports and
 TLS settings, `upgrade-cluster.yml` forwarding the new variables) are closed by lab `ca992d5` (encryption per run, the
 roles, `tasks/carry-tls.yml`) and `d8c6531` (`internode-tls-apply.yml`, `internode-tls-check.yml`), green on our 6.8.65
-lab with `all` and both settings of ours. Section 7 checks `d8c6531` out by hand in the submodule; the pointer stays at
-`0644cca` while Q44 runs and moves after it. On three new 6.9.26 clusters: `all` in the three configurations, `rack`
-with a rollback of the upgraded node, and `dc` in one data center (every pair unencrypted); first runs anywhere of the
-DSE-side setting change on 6.9.7+, of `rack` and `dc`, and of a rollback with TLS. **Q48 (later):** a DSE node that is
-not a seed restarted while every seed it lists runs HCD 2.0, and a rollback in that state; the lab needs a way to make a
-node a non-seed (`gen-inventory.sh` makes every node a seed).
+lab with `all` and both settings of ours. Section 7 checks `d8c6531` out by hand in the submodule (`8009c3b` since the
+update of 2026-10-08: an unset variable keeps DSE 6.9.26's shipped `enable_legacy_ssl_storage_port: false`); the pointer
+stayed at `0644cca` while Q44 ran and moved to `8009c3b` once it was done (2026-10-08). On three new 6.9.26 clusters:
+`all` in the three configurations, `rack` with a rollback of the upgraded node, and `dc` in one data center (every pair
+unencrypted); first runs anywhere of the DSE-side setting change on 6.9.7+, of `rack` and `dc`, and of a rollback with
+TLS. **Q48 (later):** a DSE node that is not a seed restarted while every seed it lists runs HCD 2.0, and a rollback in
+that state; the lab needs a way to make a node a non-seed (`gen-inventory.sh` makes every node a seed).
 *Status (A44, reviewed 2026-10-08, `collect/REVIEW-ROUND3.md`):* Q44 answered in full with the stage 12b build
 (`05d24b6052`). DSE accepts and keeps the NodeSync flag off on its own tables (`gc_grace_seconds` refused on
 `system_traces` only) and the full repair then covers them; the user-table procedure of runbook §1 item 6 works as
@@ -658,6 +659,16 @@ why older releases are out of scope; KMIP named unsupported in the TDE bullet), 
 work step 0 and step 2b (`hint_window_persistent_enabled: false` removed at DSE's rolling restart), P3, and the hint
 passages of §3b "Expected load", step 7 and §4 written for the persistent window only (the hints-directory check kept
 as a general check at each gate and after a rollback).
+*Update (2026-10-08, A44 review and decision 3ab):* `RUNBOOK.md` revised after the approval: internode TLS validated in
+one data center (DSE 6.9.26, one node upgraded: `all` in three configurations, `rack`, `dc`; DSE 6.8.65: `all`) in the
+header and §0, with what stays not validated; §1 "Internode TLS on DSE 6.9" (DSE's `enable_legacy_ssl_storage_port:
+true` on every DSE node at the restarts of step 2b, strongly recommended) and step 2b; §3b step 3 and appendix A.11 to
+match (the preflight's `INTERNODE_TLS` text still says "change nothing on DSE": A44 follow-up 3); §4, right after DSE
+starts on the rolled-back node, the steps for TLS on DSE 6.9 without that setting (its client port kept closed, the
+other DSE nodes restarted one at a time until each sees it `UN`, `nodetool enablebinary`); §6 the symptom; the flag drop
+with the client traffic off and F3 with `system_distributed` validated on 6.9.26; §3b step 4 the `require_client_auth`
+WARN with `rack` and `dc`, step 6 the time a restarted DSE node takes to be `UN` on upgraded nodes, "Expected load" the
+counts with the build that has stage 8's gossip fix.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -1299,6 +1310,26 @@ not; until stage 15, encrypted (TDE) tables are not.
 3aa. (2026-10-08) **First version of the runbook approved** (owner), verbatim: "the first version of the runbook is
 good now, please mark it as done, and continue on the next stage". Stage 12 is done; work continues with stage 14
 (several data centers and large clusters).
+3ab. (2026-10-08) **A rollback with internode TLS on DSE 6.9: documented in the runbook, no code** (owner, answering
+   the A44 review's finding), verbatim: "I prefer options b and c, to be documented in the runbook, option a seems a
+   hack, that will be hard to maintain in the future". After a rollback with internode TLS on DSE 6.9.26 (DSE's
+   `enable_legacy_ssl_storage_port: false`, its shipped value), the other DSE nodes kept dialing the rolled-back node's
+   `ssl_storage_port`, where it no longer listens, and saw it `DN` until each of them was restarted
+   (`collect/REVIEW-ROUND3.md`, A44 §6). The options:
+   (a) *rejected:* a code workaround in HCD 2.0, such as gossiping a distinctive version marker so that DSE notices the
+   change at the rollback;
+   (b) with internode TLS (`internode_encryption` other than `none`) on DSE 6.9.7+, set `enable_legacy_ssl_storage_port:
+   true` (under `server_encryption_options` in DSE's `cassandra.yaml`) on every DSE node, with a rolling restart,
+   before the first upgrade; a rolled-back node then also listens on `ssl_storage_port`;
+   (c) after a rollback without (b), restart the other DSE nodes one at a time until every node sees the rolled-back
+   node `UN`.
+   `RUNBOOK.md`: (b) a strongly recommended step of §1 (with the DSE restarts of its order of work, step 2b; HCD 2.0's
+   settings unchanged); (c) in §4 when the rolled-back node starts DSE, with its client port kept closed until every
+   node sees it `UN` (`start_native_transport: false` for that start where its `cassandra.yaml` has the line, otherwise
+   `nodetool disablebinary` right after the start; an addition proposed to the owner with the options: without it,
+   every request the node coordinates fails), then `nodetool enablebinary`; the symptom in §6; internode TLS validated
+   in one data center in the header and §0. The preflight's `INTERNODE_TLS` text ("not validated", "change nothing on
+   DSE") changes in the next code round (A44 follow-up 3).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
