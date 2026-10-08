@@ -599,6 +599,9 @@ names `scheme/...` instead of `authentication_schemes/...`), follow-up Q44, stag
 changes no product code: the clean-up of the outdated "following stages" texts (startup WARN, `Config` javadoc,
 `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`), listed in the removal ticket; and the report, written after the
 owner's review of this version. Gate: the owner's review.
+*Done (2026-10-08):* the owner approved the first version of the runbook ("the first version of the runbook is good
+now, please mark it as done"), decision 3aa. Stage 12 is closed; the TLS results of Q44 section 7 and later revisions
+go into the runbook as updates. Next: stage 14.
 *Update (2026-10-06, A43 review):* items for the next runbook revision (`collect/REVIEW-ROUND3.md`, A43 follow-ups
 1–5 and 9): internode TLS stays excluded, with the reason (the TLS port, pending Q45); the persistent hint window in
 §3b "Expected load" and §4; section 1 item 0's EC2 instruction applies to every `Ec2Snitch` cluster; the symptom of a
@@ -1278,6 +1281,9 @@ not; until stage 15, encrypted (TDE) tables are not.
    verbatim: "6.8.65 is enough". The runbook requires the latest 6.8 patch release (6.8.66 as of this version,
    decision 3w), and the labs validate the 6.8 line on 6.8.65 only: no 6.8.66 lab run is planned for the first
    version. `RUNBOOK.md` keeps 6.8.66 under "Not validated" and says that no lab run on it is planned.
+3aa. (2026-10-08) **First version of the runbook approved** (owner), verbatim: "the first version of the runbook is
+good now, please mark it as done, and continue on the next stage". Stage 12 is done; work continues with stage 14
+(several data centers and large clusters).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

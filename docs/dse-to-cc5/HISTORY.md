@@ -1239,3 +1239,10 @@ rollback of the upgraded node, and `dc` in one data center, each sub-run committ
 new lab commit out by hand; the submodule pointer stays at `0644cca` until Q44 is done. The owner decided that 6.8.65 is
 enough for the first version: no lab run on DSE 6.8.66 is planned (decision 3z); the runbook keeps 6.8.66 under "Not
 validated" and says so.
+
+## 2026-10-08 — First version of the runbook approved; stage 14 starts
+
+The owner approved the first version of the runbook (one data center, not for production) and asked to mark it as done
+and to go on with the next stage (decision 3aa). Stage 12 is closed; Q44 section 7's TLS results will update the
+runbook when the collector's run is reviewed. Stage 14 (several data centers and large clusters) starts with the code
+audit of the data-center-dependent paths of `DSE_6` and the in-JVM tests on a two-DC mixed cluster.
