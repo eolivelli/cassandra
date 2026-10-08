@@ -1390,3 +1390,24 @@ the replication of DSE's keyspaces, the data set, the full repair and the prefli
 center and `dc2` upgraded with the forwarding check; a `dc2` rollback with T0, T1 and T3 and the node upgraded again;
 `dc1` upgraded with a second forwarding check; the flag drop, F3 and the canary's end. The host needs 17408 MB available
 before the VMs (13312 MB of VMs plus 4096) and 2048 MB with them running.
+
+## 2026-10-08 — Decisions 3al and 3am: rollback handshake ERRORs expected, legacy TLS port blocking
+
+The owner confirmed two stage 14 points (decisions 3ai and 3ag, "ok"): `system_auth` on `NetworkTopologyStrategy` in
+every data center covers `system_distributed` and `system_traces` too (decision 3ai), and the lab's heap reserve is a
+variable, 2048 MB by default and 1280 MB in the two-DC lab, with a floor of 1024 MB (decision 3ag). The ERROR
+`Unexpected error while negotiating internode protocol handshake` that a node rolled back to DSE logs once per upgraded
+peer, when each upgraded node first dials it with the 4.0 handshake before reconnecting at version 11, is expected
+(decision 3al, "ok"; the two-DC 6.8.65 run, where no request failed, and A48): the runbook lists it in §4 after the
+restore and start and in §6, and its log checks (§3b steps 5 and 7, the check after a rollback) no longer count it. For
+the choice decision 3ad left open the owner answered "A blocking finding" (decision 3am): the preflight's
+`INTERNODE_TLS` now blocks on DSE 6.9.7 and later with internode encryption when DSE's `enable_legacy_ssl_storage_port`
+is not set to a value DSE reads as true (`false`, empty, absent, or anything else), so the node and the aggregate are
+not `READY`; it stays a warning with the key set to a value DSE reads as true, on DSE 6.8 and on 6.9.0 to 6.9.6 (which
+do not have the key; a key present there is to be removed), or for a release whose ports the tool does not know, and its
+texts no longer say "not validated in the lab in this version" nor "change nothing on DSE" (A44 follow-up 3). Code:
+stage 12b, PR #34 grown by one commit (`d9a4d081af`, six review rounds, every finding fixed), merged into
+`dse-to-cc5-integration` as `3056e75f9b`. The runbook (§1, §3a P3, §3b step 3, §0, "The procedure in brief", the header,
+the build requirement, appendices A.11 and B) says the preflight blocks and keeps the check by hand as a cross-check,
+since the tool reads DSE's file and not what the running DSE uses. The lab's `m1-logs` still counts the rollback's
+handshake ERRORs (a lab follow-up).

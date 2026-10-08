@@ -2307,7 +2307,10 @@ Code (next code round, stage 12b's preflight):
    upgrade, so that a node rolled back to DSE is reachable (runbook section 1, decision 3ab); HCD 2.0's settings
    unchanged. The test strings of `DsePreflightTest` follow. *2026-10-08 (decision 3ad): the setting is now required;
    the same code round adds the check of it (a blocking finding or a stronger warning naming decision 3ad, the owner
-   decides which).*
+   decides which).* *Done (2026-10-08, decision 3am, "A blocking finding"): both texts replaced, and `INTERNODE_TLS`
+   blocks on DSE 6.9.7+ with internode encryption when DSE's `enable_legacy_ssl_storage_port` is not set to a value DSE
+   reads as true (`false`, empty, absent, or anything else) (stage 12b, `dse-to-cc5-s12b-preflight`); the runbook's
+   check by hand stays as a cross-check.*
 
 Owner decisions and later rounds:
 4. **Owner decision (runbook §1 item 6)** — §1: DSE accepts and keeps the flag off on its own tables, and the full
@@ -2431,7 +2434,8 @@ themselves are not visible on DSE). Q48.3.1 says what that can mean (§4).
   protocol handshake` (report and continue). Its time is not in the capture; one candidate is node 1's first dial at
   15:33:08, which node 3 answered with DSE's version 1536 before node 1 dialed again at 11 (inferred; section 1, where
   no HCD 2.0 node dialed the restored node, has `handshake_errors=0`). Canary-stop totals: 19762 writes and reads, zero
-  failures.
+  failures. *2026-10-08 (decision 3al): this ERROR is expected on a node rolled back to DSE, once per upgraded node at
+  its DSE start (seen again, one per upgraded peer, in the two-DC run on DSE 6.8.65); runbook §4 lists it.*
 
 **What this settles.** Runbook §4's T1 and T3 ran (by hand, T1 right after the lab's rollback ended, DSE having taken
 clients for 9 s, without T0: the lab's playbook cannot use T0) and the upgraded node reached the rolled-back node
@@ -2580,7 +2584,7 @@ Not checkable here (DSE source through the collector only); judged for plausibil
 | Section 1 steps 7–8 | **VALIDATES (b)** | Every node `UN` at the first poll, 22 s after the lab's rollback; zero failed requests; mostly 7001 both ways after it (§1). |
 | Section 2 steps 1–5 | **AS EXPECTED** | First TLS run with two upgraded nodes; W0 zero failures. |
 | Section 2 steps 6–7 | **RESULT (report and continue)** | Node 1 `UN` without restart, as expected; node 2 `UN` too, against Q48's expectation; T2 skipped. §2, §3. |
-| Section 2 steps 8–11 | **AS EXPECTED, ONE (report and continue)** | Node 1's view as the code expects; node 2 on 7000 after T3; `handshake_errors=1` on node 3; zero failures in W1–W3. |
+| Section 2 steps 8–11 | **AS EXPECTED, ONE (report and continue)** | Node 1's view as the code expects; node 2 on 7000 after T3; `handshake_errors=1` on node 3; zero failures in W1–W3. *2026-10-08: that ERROR is expected (decision 3al).* |
 | Q48.3.1 | **PLAUSIBLE (DSE source not here), CONSISTENT WITH THE LABS** | Row 3's `REPAIR` at 11 against A38 Q38.01: contradiction 26. §4. |
 | Q48.3.2 | **PLAUSIBLE** | Settles A44 follow-up 7: no WARN expected with the service and the flags off. §4. |
 
@@ -2620,7 +2624,7 @@ Owner decisions:
    (the first node rolled back) is the likely one. Against: a rolling restart of the DSE nodes before the upgrade, and
    the setting changes DSE's port use (section 1's ports) in a way not yet known to matter (follow-up 5). *Decided
    (2026-10-08, decision 3ad): required ("okay"); the runbook revised; the preflight check goes to the next code
-   round.*
+   round.* *Done (2026-10-08, decision 3am): the preflight blocks a missing setting on DSE 6.9.7+ with internode TLS.*
 3. **Owner decision** — T2's two-minute wait after the node shows itself `UN` (§5), this review's choice from one run;
    keep it, or change it. The runbook marks it pending. *Decided (2026-10-08, decision 3ae): kept ("it's fine, but
    why?"); the reason written next to the wait in runbook §4; measured again in the next lab round (Q50 section 2).*

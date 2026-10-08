@@ -479,7 +479,9 @@ The tests `plan/stages.md` lists for stage 14, item by item:
 
 Open from A44, for the next code round: the text and remedy of the preflight's `INTERNODE_TLS` warning (A44 follow-up
 3: it still says "change nothing on DSE", where decision 3ab recommends DSE's legacy port on DSE 6.9). Not done in this
-round: it is not data-center work, and this round's scope was the stage 14 audit, its tests and fixes.
+round: it is not data-center work, and this round's scope was the stage 14 audit, its tests and fixes. *Done
+(2026-10-08, decision 3am): the texts replaced; `INTERNODE_TLS` blocks on DSE 6.9.7+ without DSE's legacy TLS port
+(stage 12b).*
 
 ## 5. For the multi-DC runbook revision
 

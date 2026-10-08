@@ -720,6 +720,12 @@ procedure in brief", §0, §4 and appendix B to match; T0 and T1 of §4 confirme
 recovery when it was not applied, §6, appendix A.11); §4 T2's two-minute wait accepted, with its reason; the DSE
 restarts after the last rollback with it only when refusals appear. Nothing in the runbook is pending the owner any
 more. Code follow-up for the next round: the preflight's `INTERNODE_TLS` checks the setting (decision 3ad).
+*Update (2026-10-08, decisions 3al and 3am):* the code follow-up done: `INTERNODE_TLS` blocks on DSE 6.9.7+ without
+DSE's legacy TLS port (decision 3am; stage 12b below, `d9a4d081af`). `RUNBOOK.md`: §1 "Internode TLS on DSE 6.9" says
+the preflight blocks and keeps the check by hand as a cross-check (the tool reads DSE's file, not what the running DSE
+uses); §3a P3, §3b step 3, §0, "The procedure in brief", the header, the build requirement, appendices A.11 and B to
+match. DSE's handshake ERROR lines at a rollback are expected (decision 3al): §4 "What to expect in the logs at DSE's
+start", the log checks of §3b steps 5 and 7 and of §4 except them, §6 a row for the line.
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -834,6 +840,19 @@ rounds and a final check; every finding fixed. Tests: `DsePreflightTest` 77, `Cl
 `Dse6StartupChecksTest` 31, `DseTlsPortsTest` 8, the in-JVM test, and the messaging, TLS, SAI pin and startup suites
 pass (the PR lists them; `Dse6SaiVersionPinTest` gains three assertions for the shared build-number reading,
 `Dse6ModeSmokeTest` asserts the new WARN of the mode).
+*Delivered (2026-10-08, decision 3am; PR #34, commit `d9a4d081af` on `dse-to-cc5-s12b-preflight`, umbrella
+`3056e75f9b`):* `INTERNODE_TLS` is blocking on DSE 6.9.7+ (the release of `nodes/local`, read with
+`DseDialectVersions.dse6MinorAndPatch`) with internode encryption on and DSE's `enable_legacy_ssl_storage_port` not set
+to a value DSE reads as true (`false`, empty, absent, or anything else); a warning with the key set to a value DSE reads
+as true (and a restart check with `ss -tln`), on DSE 6.8, on 6.9.0 to 6.9.6 (both without the key: a key present is to
+be removed, A18 Q18.05) and for a release whose ports are not known. The key is read as DSE reads a boolean (`true`,
+`yes`, `on`, any case, quoted or not, not trimmed). The remedy of the blocking finding says to change the line or add it
+and how the DSE nodes take it (before the first upgrade, or in the mixed phase after reporting to the upgrade owner);
+the upgrade path adds a step "Section 1, internode TLS on DSE 6.9". The texts say where internode TLS is validated
+instead of "not validated in the lab in this version", and no longer "change nothing on DSE" (A44 follow-up 3). Reviewed
+in six rounds (17, 11 and 9 findings, then 2, 3 and 3 nits), every finding fixed. Tests: `DsePreflightTest` 80,
+`ClusterAggregateTest` 11 (26 on the integration branch, with stage 14's tests), `DsePreflightToolTest` 2,
+`PaxosRollbackTest` 23, checkstyle clean.
 
 Also pending (2026-10-05, from A41's review, §1–§2; its wording waits for Q42's facts): the tool checks only
 `nodesync.enabled` in DSE's `cassandra.yaml` and the live service (`NodeInspector.java:402-408,1159-1162,1280` at
@@ -1121,6 +1140,10 @@ and across them, the canary at `QUORUM` and `EACH_QUORUM`, placement through bot
 test, DSE's `system.peers` rows on both sides, no `SEVERITY` in `gossipinfo`, the schema-pull counts, the
 `prefer_local` reconnection, the held hints per node (the audit's test 7: size of the hints directories, time per
 node), and DSE's nodes files with two data centers as the fixture of the next code round.
+*Update (2026-10-08, decisions 3ag, 3ai and 3al):* the ERROR lines of the 6.8.65 development run's observation accepted
+as expected, one per upgraded peer on the rolled-back node (decision 3al; runbook §4 lists them; Q49 still asks to
+report them, written before the decision); the lab's heap reserve (decision 3ag) and the reading of `system_auth` on
+`NetworkTopologyStrategy` (decision 3ai) confirmed by the owner ("ok").
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1462,7 +1485,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `nodetool disablebinary` right after the start; an addition proposed to the owner with the options: without it,
    every request the node coordinates fails), then `nodetool enablebinary`; the symptom in §6; internode TLS validated
    in one data center in the header and §0. The preflight's `INTERNODE_TLS` text ("not validated", "change nothing on
-   DSE") changes in the next code round (A44 follow-up 3).
+   DSE") changes in the next code round (A44 follow-up 3). *Update (2026-10-08, decision 3am):* changed; both phrases
+   are gone from the tool.
 3ac. (2026-10-08) **The rollback's client port confirmed; the NodeSync flag off on every replicated table, DSE's own
    included; regular repairs after the upgrade** (owner, answering the addition proposed with decision 3ab and the A44
    review's follow-up 4), verbatim: on the rollback additions T0 (the rolled-back DSE started with
@@ -1504,7 +1528,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `NodeInspector`): on DSE 6.9.7+ with internode encryption on and `enable_legacy_ssl_storage_port` `false` or absent,
    either a blocking finding or a stronger warning that names this decision (the owner decides which); with it, the A44
    review's follow-up 3 (the text "not validated in the lab in this version" and the remedy "change nothing on DSE"
-   replaced; the test strings of `DsePreflightTest` follow).
+   replaced; the test strings of `DsePreflightTest` follow). *Update (2026-10-08):* the owner chose the blocking
+   finding (decision 3am), done in that code round with A44 follow-up 3; the runbook's check by hand stays as a
+   cross-check.
 3ae. (2026-10-08) **T2's two-minute wait accepted** (owner, answering the A48 review's follow-up 3), verbatim: "it's
    fine, but why?". The answer given then: in A48 the DSE node needed up to about 75 s to learn the rolled-back node's
    real version and move from port 7001 to 7000 (precisely: it showed the node `UN` at the first check, at most 75 s
@@ -1530,6 +1556,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    with 1024 MB, heaps of 787 MB, and the preflight tool at its default heap of 512 MB had DSE killed by the kernel's
    OOM killer on all six nodes; the tool now runs with 256 MB). Load and heap sizes close to production are not the aim
    of this lab (decision 3ak).
+   *Update (2026-10-08):* the lab's reserve confirmed by the owner, verbatim: "ok". The 2048 MB reserve of the roles'
+   memory assertion is a lab variable: unchanged (2048 MB) by default, 1280 MB in the two-DC lab, with a floor of 1024
+   MB.
 3ah. (2026-10-08) **`internode_compression: dc` and `internode_encryption: dc` across data centers: lab only** (owner,
    answering question 2 of the audit's section 7), verbatim: "lab only". No HCD 1.2 stand-in that accepts version 11
    inbound is built: `Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` stays `@Ignore`d, and stage 14's gate item
@@ -1545,6 +1574,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    DSE's guidance for several data centers; the lab alters them the same way. Not applied to the runbook yet: its
    one-data-center limitation stays until the two-DC lab gate (audit section 5 lists the change). One data center needs
    no change.
+   *Update (2026-10-08):* the reading confirmed by the owner, verbatim: "ok". `NetworkTopologyStrategy` with replicas
+   in every data center is required for `system_auth`, `system_distributed` and `system_traces` alike, in a cluster
+   with several data centers.
 3aj. (2026-10-08) **The upgrade order across data centers: one data center at a time** (owner, answering question 4 of
    the audit's section 7), verbatim: "one DC at a time". How many nodes may be upgraded at once was not answered: one
    node at a time, as the runbook does today, stays the rule. Our reading, not part of the answer: inside a data center
@@ -1565,6 +1597,43 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    gossip and handshakes with hundreds of peers; 19, the time per node against `gc_grace_seconds` on a large cluster;
    the aggregate's time over real reports) wait until cloud VMs are available, after the team agrees on the design; no
    synthetic benchmark is written now.
+3al. (2026-10-08) **DSE's handshake ERROR lines at a rollback: expected** (owner, answering the observation of the
+   two-DC development run on DSE 6.8.65, `HISTORY.md` 2026-10-08), verbatim: "ok". At each rollback the rolled-back DSE
+   node logs one ERROR `Unexpected error while negotiating internode protocol handshake` (DSE's
+   `InboundHandshakeHandler`) per upgraded peer: each upgraded node first dials it with the 4.0 handshake, as it did
+   while the node ran HCD 2.0, before it reconnects at version 11 (two-DC run on our DSE 6.8.65 lab, build
+   `dse-to-cc5-integration` `bb5e2c6c93`: no request failed; A48 section 2 on DSE 6.9.26, one other node upgraded: one
+   such line on the rolled-back node, `handshake_errors=1` in the lab's `m1-logs`, and none in A48 section 1, where no
+   node ran HCD 2.0 after the rollback). `RUNBOOK.md`: §4, after the restore and start, "What to expect in the logs at
+   DSE's start" lists them as expected (one per upgraded node, on the rolled-back node only); the log checks that ruled
+   out every such ERROR (§3b step 5, the gate of step 7, the check after a rollback in §4) now except them; §6 has a
+   row for the line. The lab's `m1-logs` still counts them as `handshake_errors` (a lab follow-up: accept them on a node
+   rolled back to DSE, one per upgraded peer).
+3am. (2026-10-08) **The preflight's `INTERNODE_TLS` blocks a missing DSE legacy TLS port on DSE 6.9.7+** (owner,
+   answering the choice decision 3ad left open, "a blocking finding or a stronger warning"), verbatim: "A blocking
+   finding". In `dsepreflight`'s node mode, `INTERNODE_TLS` is blocking when DSE's `cassandra.yaml` has
+   `server_encryption_options.internode_encryption` other than `none`, the release `nodes/local` records is DSE 6.9.7 or
+   later (read with the parser of DSE build numbers the TLS ports and the SAI pin use), and
+   `enable_legacy_ssl_storage_port` is not set to a value DSE reads as true (`false`, empty, absent, or anything else);
+   the node is then `BLOCKED` (exit 1) and the aggregate is not `READY` (`NODE_BLOCKED` names the node and the code).
+   The key is read as DSE reads a boolean (`true`, `yes` or `on`, in any case, quoted or not). It stays a warning with
+   the settings to carry when the key is set to a value DSE reads as true (with a check that DSE was restarted since),
+   on DSE 6.8 (no key: DSE needs no TLS change), on DSE 6.9.0 to 6.9.6 (no key either: the release predates the key and
+   the required 6.9 release, and the key is required after DSE's own upgrade to it) and for a release whose ports the
+   tool does not know; on DSE 6.8 and 6.9.0 to 6.9.6, a key present in the file is to be removed, since DSE refuses a
+   `cassandra.yaml` key it does not have (A18 Q18.05); no finding with `internode_encryption: none`. The texts no longer
+   say "not validated in the lab in this version" (they say where internode TLS is validated: one data center; DSE
+   6.9.26 with `all`, `rack` and `dc` and one upgraded node, `rack` with two; DSE 6.8.65 with `all` and one upgraded
+   node) nor "change nothing on DSE" (A44 follow-up 3); the blocking remedy starts "set enable_legacy_ssl_storage_port:
+   true on every DSE node (required, runbook section 1, "Internode TLS on DSE 6.9")", then says to change the key's line
+   or add it and how the DSE nodes that lacked it take it (a restart of each, one at a time, with P1 between them and an
+   `ss -tln` check, before the first upgrade, or, in the mixed phase, after reporting to the upgrade owner). The
+   aggregate's warning for DSE nodes that differ in their TLS settings is kept. Code: stage 12b,
+   `dse-to-cc5-s12b-preflight`, merged into `dse-to-cc5-integration`. `RUNBOOK.md`: §1 "Internode TLS on DSE 6.9" (the
+   preflight blocks; the check by hand stays as a cross-check, since the tool reads DSE's file and not what the running
+   DSE uses), §3a P3, §3b step 3, §0, "The procedure in brief", the header, the build requirement,
+   appendix B (a row for `INTERNODE_TLS`) and appendix A.11 (the finding by release, the texts, and an earlier build's
+   warning).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -1750,7 +1819,9 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   which checks the local replica only: remove the property at the next restart.*
   **Runbook text (DSE log):** *after a node is upgraded, each DSE node logs `Seed gossip version is 11; will not
   connect with that version` when it reconnects to that node; this is expected. An `Unexpected error while
-  negotiating internode protocol handshake` ERROR on a DSE node is not expected: report it.*
+  negotiating internode protocol handshake` ERROR on a DSE node is not expected: report it.* *Update (2026-10-08,
+  decision 3al):* except on a node rolled back to DSE, which logs it once per upgraded node at its DSE start (runbook
+  §4).
 * **Lab M1, open (2026-09-27): upgraded node can keep a restarted DSE node down.** After the lab's second
   restart of DSE node 1 within three minutes, node 3 logged `state jump to NORMAL` for it but never `is now UP`; the DSE
   nodes saw all `UN`, and node 3 showed node 1 `DN` until node 1 was restarted again (three further restarts, with
