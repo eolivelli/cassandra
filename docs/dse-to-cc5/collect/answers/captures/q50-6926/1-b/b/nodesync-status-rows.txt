@@ -1,0 +1,30 @@
+
+ start_token          | end_token            | last_successful_validation                                                                              | last_unsuccessful_validation
+----------------------+----------------------+---------------------------------------------------------------------------------------------------------+------------------------------
+    58969866816385827 |   534096306969907174 | {started_at: '2026-10-08 20:12:05.594000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  8534087480229814145 | -9223372036854775808 | {started_at: '2026-10-08 20:12:05.756000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -6759896004434686199 | -6111767792206711361 | {started_at: '2026-10-08 20:12:05.471000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -6111767792206711361 | -5292874926974182001 | {started_at: '2026-10-08 20:12:05.455000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -3514599043993553988 | -2470680575875222861 | {started_at: '2026-10-08 20:12:05.502000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -1796826870753360529 | -1146118282353992615 | {started_at: '2026-10-08 20:12:05.539000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  7399512260353668435 |  8086634717936370844 | {started_at: '2026-10-08 20:12:05.746000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  6696334129896599764 |  7399512260353668435 | {started_at: '2026-10-08 20:12:05.694000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -9119326590822364633 | -8597780336460043817 | {started_at: '2026-10-08 20:12:05.390000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  8086634717936370844 |  8534087480229814145 | {started_at: '2026-10-08 20:12:05.753000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -2470680575875222861 | -1796826870753360529 | {started_at: '2026-10-08 20:12:05.528000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -8597780336460043817 | -7701772344720609999 | {started_at: '2026-10-08 20:12:05.417000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -1146118282353992615 |  -639922842935028570 | {started_at: '2026-10-08 20:12:05.554000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  5643043098845739307 |  6696334129896599764 | {started_at: '2026-10-08 20:12:05.714000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  -639922842935028570 |    58969866816385827 | {started_at: '2026-10-08 20:12:05.561000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  3807519761490961497 |  4824004995137462572 | {started_at: '2026-10-08 20:12:05.676000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  4824004995137462572 |  5643043098845739307 | {started_at: '2026-10-08 20:12:05.683000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  1295750915248345446 |  2206734411377371600 | {started_at: '2026-10-08 20:12:05.622000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  2206734411377371600 |  2836563372586667781 | {started_at: '2026-10-08 20:12:05.647000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -5292874926974182001 | -4637170268072688221 | {started_at: '2026-10-08 20:12:05.486000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -7701772344720609999 | -6759896004434686199 | {started_at: '2026-10-08 20:12:05.439000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+  2836563372586667781 |  3807519761490961497 | {started_at: '2026-10-08 20:12:05.666000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+   534096306969907174 |  1295750915248345446 | {started_at: '2026-10-08 20:12:05.604000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -4637170268072688221 | -3514599043993553988 | {started_at: '2026-10-08 20:12:05.509000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+ -9223372036854775808 | -9119326590822364633 | {started_at: '2026-10-08 20:12:05.342000+0000', outcome: 0, missing_nodes: null, was_incremental: True} |                         null
+
+(25 rows)

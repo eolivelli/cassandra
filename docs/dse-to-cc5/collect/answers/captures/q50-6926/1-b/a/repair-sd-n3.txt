@@ -1,0 +1,5 @@
+[2026-10-08 20:00:07,936] Starting repair command #3 (dc6d9620-c352-11f1-a0be-0f1890bbd271), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 20:00:08,343] Repair session dc707c50-c352-11f1-a0be-0f1890bbd271 for range [(-3514599043993553988,-2470680575875222861], (-639922842935028570,58969866816385827], (1295750915248345446,2206734411377371600], (-6111767792206711361,-5292874926974182001], (8534087480229814145,-9119326590822364633], (-1796826870753360529,-1146118282353992615], (7399512260353668435,8086634717936370844], (-7701772344720609999,-6759896004434686199]] finished (progress: 8%)
+[2026-10-08 20:00:08,356] Repair completed successfully
+[2026-10-08 20:00:08,357] Repair command #3 finished in 0 seconds
+exit=0
