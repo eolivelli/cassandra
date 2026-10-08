@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed) |
+| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed); then a dated note in appendix A.11 on the aggregate of stage 14's build |
 | Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab round A44 and decisions 3ab and 3ac. **Not for production** (decision 3q). |
 | From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (as of this version DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
@@ -1600,11 +1600,17 @@ and says to change nothing on DSE: on DSE 6.9, set DSE's `enable_legacy_ssl_stor
 version (`SCHEMA_DISAGREEMENT`), one tool build (`MIXED_TOOL_BUILDS`) and a report for every DSE node of every
 `nodes/peers` (`MISSING_REPORT`); `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It warns `INTERNODE_TLS` when DSE
 nodes differ in `internode_encryption` or, with encryption, in `ssl_storage_port`: make them equal on DSE before the
-upgrade (section 0). Rollback mode (`--paxos-rollback`, section 4 steps 5 and 6): exit 0 with the result `READS_LISTED`
-(reads to run in step 6), `NOTHING_TO_READ` or `NO_READ_NEEDED`; exit 1 with `NEEDS_ATTENTION` when a problem or an
-entry that needs a decision is left (section 4 step 5 lists them); exit 2 for a usage error or an inspection failure.
-Its cqlsh files start with `-- INCOMPLETE:` or `-- NOTE:` when the run exited 1, and mark reads to check with
-`-- CHECK`.
+upgrade (section 0). *(2026-10-08, builds with stage 14's first code round)* The aggregate also lists the nodes by data
+center, with the rack of each, and warns `TOPOLOGY_MISMATCH` (it does not block) when the reports record a node with
+more than one data center or rack, in its own `nodes/local` and in the `nodes/peers` of the others: check that node's
+snitch settings and `nodetool status` on the nodes that record it otherwise, then run the tool again on them;
+`DUPLICATE_REPORT` (blocking: more than one report of a node, by host id) now also catches two reports at one broadcast
+address; a report with an empty entry in its peers, findings or settings, or a finding without a code or severity, is
+`UNREADABLE_REPORT` (blocking). Rollback mode (`--paxos-rollback`, section 4 steps 5 and 6): exit 0 with the result
+`READS_LISTED` (reads to run in step 6), `NOTHING_TO_READ` or `NO_READ_NEEDED`; exit 1 with `NEEDS_ATTENTION` when a
+problem or an entry that needs a decision is left (section 4 step 5 lists them); exit 2 for a usage error or an
+inspection failure. Its cqlsh files start with `-- INCOMPLETE:` or `-- NOTE:` when the run exited 1, and mark reads to
+check with `-- CHECK`.
 
 ## Appendix B. DSE features to remove or disable before the upgrade
 

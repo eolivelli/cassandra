@@ -232,3 +232,20 @@ From stage 12b `cbca6167c7` to `3a9f4980b8` (umbrella `05d24b6052`).
 * Supporting changes without a guard: `net/DseDialectVersions.java` (`dse6MinorAndPatch`, DSE's build number, shared
   with `service/Dse6SaiVersionPin.java`), `locator/Ec2Snitch.java` (the accessor `usesLegacyNaming()`, revert or
   keep), the `EC2_NAMING` and `INTERNODE_TLS` checks of `tools/dsepreflight` (deleted with the tool).
+
+## Addendum (2026-10-08): stage 14 code round 1 after `05d24b6052`
+
+From stage 14 `9527f65cd4` to `c6d0c48cf1` (PR #43, umbrella `8d27131132`).
+* Guarded call site: `db/MutationVerbHandler.java` (`forwardToLocalNodes`: the forwarder sends each target of a DSE 6
+  coordinator's `FWD_TO` the message id listed for it, under `DseCompat.enabled()`).
+* Supporting change without a guard: `net/ForwardingInfo.java` (`useSameMessageID`, restored from HCD 1.2; revert it
+  with the call site, as CASSANDRA-18314 did).
+* New tests: `db/MutationVerbHandlerForwardingTest.java`; the in-JVM `distributed/test/dsecompat/TwoDataCenters.java` (a
+  helper) and `MixedModeMultiDcPaxosTest`, `MixedModeMultiDcReadRepairTest`, `MixedModeMultiDcEachQuorumTest`,
+  `MixedModeMultiDcBatchlogCounterTest`, `MixedModeMultiDcViewTest`. Existing tests extended:
+  `net/ForwardingInfoTest.java` (`testUseSameMessageID`), `distributed/test/dsecompat/MixedModeForwardingTest.java`,
+  `tools/dsepreflight/ClusterAggregateTest.java`.
+* The preflight tool (deleted with it): in `tools/dsepreflight/ClusterAggregate.java` the aggregate's listing by data
+  center, the `TOPOLOGY_MISMATCH` warning, `DUPLICATE_REPORT` by broadcast address and `UNREADABLE_REPORT` for a report
+  with empty entries or a finding without a code or severity; in `tools/dsepreflight/DsePreflight.java` the text of
+  `printAggregate` (the nodes by data center) and `dataCenterCounts` (the "Reports read" line by data center).

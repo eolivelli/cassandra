@@ -1,0 +1,596 @@
+# Stage 14: audit of the data-center-dependent paths of `DSE_6` (code round, 2026-10-08)
+
+Scope: the first code round of stage 14 (`plan/stages.md`, "Stage 14"), the code part only. The base is branch
+`dse-to-cc5-integration` at `05d24b6052` (it includes stage 12b); every `file:line` below is on that commit, under
+`src/java/org/apache/cassandra/` unless the path says otherwise or "after commit N" is written. The work is on branch
+`dse-to-cc5-s14-multidc` (PR #43, one commit per item, merged into `dse-to-cc5-integration` as `8d27131132`); "commit 1"
+below is the forwarding fix `9527f65cd4`, commits 2 to 6 are the in-JVM tests, "commit 7" is the preflight aggregate
+`c6d0c48cf1`. The sources of the DSE facts are chiefly the collection answers A43 to A47 (A44 is the collector's lab
+round; A14, A30 and A42 are cited too), with their reviews (`collect/REVIEW-ROUND3.md`). The runbook gets only a dated
+note in appendix A.11 (item 15); its one-data-center limitation, §0, stays until the two-DC lab gate, and section 5
+lists what the multi-DC revision has to change.
+
+Verdicts: **OK** (the code does what a multi-DC cluster needs, nothing to do), **fixed** (a bug, fixed in this round
+with a regression test), **improved** (no bug, a change made in this round for several data centers), **tested**
+(covered by a test of this round), **needs test** (an in-JVM test is possible and not yet written), **needs lab** (HCD
+1.2 cannot stand in for DSE there; the two-DC lab of section 6), **runbook** (text for the multi-DC revision, section
+5). Risk: what goes wrong for a cluster with several data centers if the area is wrong, **high** (requests fail or a
+node does not start), **medium** (writes missed until a repair, an operator surprise), **low** (cosmetic or bounded).
+
+What HCD 1.2 can and cannot stand in for (stage 5 harness, `DseDialectTestBase`): it speaks the pre-4.0 dialect at
+messaging version 11 and DSE's on-disk formats, so every message path between the versions is real. It is of the 4.0
+line, not DSE: as a coordinator it lists the forwarder's message id for every forwarding target (DSE lists one per
+target, item 1; as a forwarder it honours per-target ids, as DSE does); it has none of DSE's gossip (no `SEVERITY`
+rules, no shadow-round or schema-pull behaviour of DSE), none of DSE's view code (the deletions of old view entries DSE
+sends to every data center, A43 Q43.11, DSE-specific, UNVERIFIED) and none of DSE's TLS port rule. The in-JVM tests of
+this round run without gossip and deliver messages in process: no handshake framing, no compression, no TLS, no
+failure detection (a stopped node is seen alive, so writes to it time out and are hinted, which is what the hint
+tests need). The harness can also run real connections (`Feature.NETWORK`, as `Dse6InternodeTlsPortTest` and
+`Dse6GossipTest` do with nodes of this software), but not with HCD 1.2 in the cluster: HCD 1.2 forced to version 11
+fails an assertion that expects version 10 when an inbound pre-4.0 connection requests 11 (`origin/hcd-1.2.3`,
+`InboundConnectionInitiator.java:352-353`; the in-JVM tests run with assertions on), so
+`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` is `@Ignore`d (items 8 and 9).
+
+## 1. Summary
+
+| # | Area | Risk | Verdict | Action |
+|---|---|---|---|---|
+| 1 | Write forwarding to remote data centers (`FWD_TO`/`FWD_FRM`) | high | **fixed**, tested; capture needs lab | an upgraded forwarder now sends each target the id a DSE coordinator listed for it, so the targets answer under their own ids (commit 1); golden bytes of DSE's `FWD_TO` from the two-DC capture |
+| 2 | Batchlog endpoints | low | OK, tested | none |
+| 3 | Counter leader across versions and data centers | medium | OK, tested | none (DSE leader with an upgraded forwarder: fixed by item 1) |
+| 4 | `LOCAL_SERIAL`/`SERIAL` Paxos, commit to every data center, dead replica and hint | medium | OK, tested | lab: rollback at `LOCAL_SERIAL` on two data centers |
+| 5 | Read repair, additional writes to uncontacted replicas | low | OK, tested | none |
+| 6 | `EACH_QUORUM` | medium | OK, tested | lab: `EACH_QUORUM` through DSE coordinators with an upgraded forwarder (item 1) |
+| 7 | Materialized views, pairing across versions | medium | OK, tested; DSE's own deletions need lab | lab: DSE's old-entry deletions reaching upgraded replicas of the other data center |
+| 8 | `internode_compression: dc` | medium | OK by code and unit tests; needs lab | in-JVM blocked (HCD 1.2 at 11 fails an inbound connection requesting 11, an assertion expecting 10): owner decision; lab (risk R12) |
+| 9 | Internode TLS with `dc`/`rack` across data centers | high | OK by code; validated in one data center (A44); needs lab | in-JVM blocked (as item 8): owner decision; lab with `dc` and `rack`, a rollback included; runbook |
+| 10 | Hints held per upgraded node, a whole data center upgraded first | medium | OK (no code); runbook, lab | runbook text; lab measures the held hints |
+| 11 | Seeds and the shadow round across data centers | medium | OK by code; needs lab | lab: DSE non-seed restart with every seed of its data center upgraded |
+| 12 | Snitch, data center and rack carry, EC2 names with several regions | high (EC2), low otherwise | OK; needs lab (cloud) for `Ec2MultiRegionSnitch` | runbook; preflight `TOPOLOGY_MISMATCH` added (item 15); lab: `prefer_local` reconnection, the `system.peers` rows |
+| 13 | Dynamic snitch severity | low | OK | none (lab check that DSE gossips none) |
+| 14 | Schema pulls at scale | low | OK (no code); none in an hour of the mixed phase in one data center (A44) | the two-DC lab per data center |
+| 15 | Preflight aggregate across data centers | low | OK (no check assumes one data center); **improved** | listing by data center and rack, `TOPOLOGY_MISMATCH` (commit 7) |
+| 16 | `system_distributed`, repair history, `system_auth` replication | medium | OK; runbook, owner decision | runbook: repair per data center; decision on `NetworkTopologyStrategy` for `system_auth`; in-JVM test of the stage 9 check (next code round) |
+| 17 | Gossip and handshakes with hundreds of peers | medium (unmeasured) | OK by design; needs a scale measurement | a synthetic benchmark or a production dry run (owner decision) |
+| 18 | A data center outage during the mixed phase | medium | OK (no code); runbook | runbook text; optional lab step |
+| 19 | The time per node against `gc_grace_seconds` at scale | high on a large cluster | OK (no code); runbook, owner decision | the lab measures the time per node; the runbook's time limit at scale |
+
+## 2. The areas
+
+### 2.1 Write forwarding to remote data centers
+
+Code. A coordinator sends a write for a remote data center to one replica there with the `FWD_TO` param listing the
+others (`service/StorageProxy.java:1929-1960`, `sendMessagesToNonlocalDC`; the forwarder is picked at random among
+the replicas with no dynamic-snitch severity, `:1962-1966`); this software lists its own message id for every target
+(`:1946-1948`, "starting with 4.0, use the same message id for all replicas") and keys its callbacks by id and peer.
+The forwarder (`db/MutationVerbHandler.java:131-146`, `forwardToLocalNodes`) sends the mutation to each target with
+`RESPOND_TO` (`FWD_FRM` at the dialect) set to the coordinator; the target answers the coordinator directly. The
+pre-4.0 layouts are in `net/ForwardingInfo.java:69-130` (the serializer, javadoc from `:64`: 4-byte count and 4-byte
+ids below 4.0) and `net/Message.java:1460-1462` (`FWD_FRM` read as a raw address whose length is the param length);
+the aliases in `net/ParamType.java:54-55`. After commit 1: `forwardToLocalNodes` at
+`db/MutationVerbHandler.java:132-151`, `ForwardingInfo.useSameMessageID` at `net/ForwardingInfo.java:61-68` (javadoc
+from `:55`), the serializer at `:84-145` (javadoc from `:79`).
+
+Expected. DSE picks the first live replica of each remote data center as the forwarder, with no regard to the version
+(A43 Q43.01), so an upgraded node forwards DSE's writes whenever it comes first, and a DSE node forwards ours. DSE's
+pre-4.0 `FWD_TO` lists a 4-byte message id of its own for each target, and each target answers the coordinator under
+that id (A43 Q43.01.8-12).
+
+Finding (**bug, fixed**). `forwardToLocalNodes` sent every target the forwarder's own id: CASSANDRA-18314 removed the
+per-target ids (`ForwardingInfo.useSameMessageID`) with the pre-4.0 peers, and the stage 7 port restored the pre-4.0
+layout of `FWD_TO` but not the ids. The targets then answered a DSE coordinator under the forwarder's id, never under
+the ids DSE registered for them, so DSE's callbacks for the targets never completed, however DSE keys them (by id only,
+as Cassandra 3.0, whose dialect DSE speaks, where the forwarder's callback would take one of the answers; or by id and
+peer, where none would match). A data center an upgraded node forwards into gave a DSE coordinator one acknowledgement
+at most, the forwarder's own, and the writes that need more than one acknowledgement from such a data center would
+time out: `ALL`, `EACH_QUORUM` with two or more replicas there, `QUORUM` where the other data centers cannot make the
+quorum, a counter whose leader is DSE at those levels; and DSE would hint targets that had the write (A47: DSE hints a
+write that times out on a node; in 6.8.65+ and 6.9.23+ it stops hinting a node about three hours after the oldest hint
+it holds for it). One data center has no forwarding, so the first version is not affected. The fix (commit 1) restores
+HCD 1.2's forwarding in `DSE_6` mode only: each target gets the id listed for it when the ids differ from the
+forwarder's; `NONE` builds one message for every target as before. `MixedModeForwardingTest` did not see it: as a
+coordinator, HCD 1.2 lists the forwarder's id for every target. The other direction (an upgraded coordinator, a DSE
+forwarder) is right: DSE forwards each target the id listed, which is ours for every target, and our callbacks are
+keyed by id and peer.
+
+Tests. `MutationVerbHandlerForwardingTest` (unit: per-target ids in `DSE_6`, also when only some ids differ and when
+they are negative, as DSE's wrapping ids can be, also over the hop to an upgraded target and the answer to DSE; the
+forwarder's id in `DSE_6` for a 4.0+ coordinator, and in `NONE` whatever `FWD_TO` lists);
+`ForwardingInfoTest.testUseSameMessageID`; the pre-4.0 layout of `FWD_TO` is stage 7's `V11SerializationAuditTest`;
+`MixedModeForwardingTest.upgradedForwarderKeepsTheIdOfEachTarget` (in-JVM, in the layout of section 4: node 4 of this
+software receives a DSE-shaped mutation from node 2, HCD 1.2, injected with `doVerb`, so the decoding of `FWD_TO` at
+version 11 is not exercised there, and forwards it to node 5 (upgraded, at the current version) and node 6 (HCD 1.2,
+at version 11); each answers node 2 at version 11 under its own id; fails without the fix); the existing
+`forwardingAcrossDatacentersInBothDirections`.
+
+Lab. The two-DC capture of DSE's `FWD_TO` and `FWD_FRM` (the golden-bytes unit test of `ForwardingInfo`'s pre-4.0
+layout, unchanged plan), and `EACH_QUORUM` writes through DSE coordinators while an upgraded node is the first replica
+of the other data center (would time out without the fix).
+
+### 2.2 Batchlog endpoints
+
+Code. `locator/ReplicaPlans.java:239-282` (`forBatchlogWrite`): up to two live nodes of the local data center, other
+racks preferred (`filterBatchlogEndpoints`, `:284-294`, strategy `batchlog_endpoint_strategy`), no regard to the
+version; the batch's writes then go to every data center (forwarded to remote ones), and the replay of a batch sends
+each mutation directly to every live replica, hinting the others (`batchlog/BatchlogManager.java:888-928`, no
+forwarding).
+
+Expected. DSE does the same (A43 Q43.02.1): a DSE coordinator stores its batchlog on upgraded nodes of its data center
+and the reverse; the `BATCH_STORE`/`BATCH_REMOVE` verbs at version 11 are stage 7's (`MixedModeBatchTest`,
+`MixedModeDseBatchlogTest`, `DseBatchlogStateTest`).
+
+Verdict: OK. Test: `MixedModeMultiDcBatchlogCounterTest` (the batchlog of every coordinator on exactly the two other
+nodes of its data center, at least one of them of the other version for every coordinator; rows on every replica of
+both data centers; `system.batches` empty on every node afterwards).
+
+### 2.3 Counter leader across versions
+
+Code. `service/StorageProxy.java:2048-2139`: the coordinator picks a random live replica of its own data center as the
+leader (`findSuitableReplica`, `:2092`; only with the dynamic snitch on and
+`cassandra.counter_leader.use_dynamic_snitch` set, false by default, the replicas are sorted by the dynamic snitch,
+`:2106-2110`, and the slowest local one is left out, `:2134-2138`), or, with none and a level that is not
+data-center-local, the closest replica; the leader applies and replicates to every replica of every data center
+(`applyCounterMutationOnLeader`, `:2143`, through `sendToHintedReplicas`, `:2173`, with forwarding). The counter
+mutation at version 11 is stage 7's (`db/CounterMutation.java`, the pre-4.0 sizes).
+
+Expected. DSE picks its leader the same way as this software with the default (A43 Q43.02.2; DSE has no
+dynamic-snitch option for it); a DSE leader replicating through an upgraded forwarder needed the fix of item 1.
+
+Verdict: OK. Test: `MixedModeMultiDcBatchlogCounterTest` (through every node at `LOCAL_QUORUM` and `QUORUM`, at least
+one leader of the other version in the coordinator's data center, the same values on every replica of both data
+centers; a keyspace replicated in `datacenter2` only, written through `datacenter1`, leads on a `datacenter2` replica of
+the other version for both coordinators and is unavailable at `LOCAL_QUORUM`, through both versions).
+
+### 2.4 Paxos at `LOCAL_SERIAL` and `SERIAL`
+
+Code. Participants: `locator/ReplicaPlans.java:624-640` (`forPaxos`: at `LOCAL_SERIAL` the natural and pending replicas
+of the local data center). Commit (v1, the only variant in `DSE_6`): `service/StorageProxy.java:1158-1212`
+(`defaultCommitPaxos`): every natural and pending replica of every data center (`ReplicaPlans.writeAll`, `:1167`),
+waiting per the commit level; a replica seen down gets a hint (`:1202`), one that times out gets a hint through the
+handler's `hintOnFailure`.
+
+Expected. DSE's `commitPaxos` also commits to every data center and hints the dead replicas (A45 Q45.7), so a
+`LOCAL_SERIAL` LWT coordinated by DSE reaches the upgraded replicas of the other data center and the reverse. Hints:
+this software delivers its hints to a DSE node at version 11 (stage 7); DSE keeps the hints it writes for an upgraded
+node, never sending them while the schema versions differ (A47), so a commit an upgraded node missed reaches it through
+read repair or the repair after the flag drop.
+
+Verdict: OK. Test: `MixedModeMultiDcPaxosTest` (coordinators of both versions in both data centers: the `LOCAL_SERIAL`
+prepares and proposes stay local, the `SERIAL` ones reach the other data center, the commit reaches every node of the
+other data center; node 1 commits while node 6, HCD 1.2, is down, hints and delivers it once node 6 is back; node 2,
+HCD 1.2, commits while node 5, upgraded, is down and writes a hint for it; a read at `ALL` repairs node 5; what HCD
+1.2's dispatch does with that hint is not DSE's code and is not checked). Lab: the rollback's Paxos steps at
+`LOCAL_SERIAL` (runbook §4 steps 5-6, `dsepreflight --paxos-rollback`, whose two-DC rules are unit-tested in
+`PaxosRollbackTest.needsTheSerialConsistencyWhereTheQuorumsDiffer` and `checksTheDataCenter`) on a real two-DC layout.
+
+### 2.5 Read repair across data centers
+
+Code. `service/reads/repair/BlockingPartitionRepair.java:210-250` (`maybeSendAdditionalWrites`): when the repairs are
+not acknowledged in time, the merged update goes to the live uncontacted replicas, only local ones for a
+data-center-local level (`:215`); the mutation per version starts at the oldest pre-4.0 version in `DSE_6` (`:193-196`,
+stage 7).
+
+Expected. DSE also sends the additional writes (A45 Q45.12), so across data centers a DSE coordinator's additional
+write reaches upgraded replicas it never read from.
+
+Verdict: OK. Test: `MixedModeMultiDcReadRepairTest` (`QUORUM` reads through both versions in both data centers, a lost
+repair to a stale local replica: the additional writes reach both uncontacted replicas, in the other data center, from
+HCD 1.2 to an upgraded node and from an upgraded node to HCD 1.2).
+
+### 2.6 `EACH_QUORUM`
+
+Code. Writes: `service/DatacenterSyncWriteResponseHandler.java:39-104` (acknowledgements counted per data center).
+Reads and writes: `db/ConsistencyLevel.java:131-154` (`eachQuorumForRead`, `eachQuorumForWrite`), `:181-193`
+(`blockFor`).
+
+Expected. DSE counts per data center too (A43 Q43.11.1). Through DSE coordinators, the remote acknowledgements depend
+on item 1.
+
+Verdict: OK. Test: `MixedModeMultiDcEachQuorumTest` (writes through every node reach every replica, then read back at
+`EACH_QUORUM` through the other version in the other data center; with one acknowledgement lost in `datacenter2` (node
+6's) the writes succeed with the acknowledgements of nodes 4 and 5, with two lost they time out through both versions
+while `QUORUM` succeeds; an `EACH_QUORUM` read of a row held by one contacted replica of each data center returns it and
+repairs the other contacted replica of each).
+
+### 2.7 Materialized views
+
+Code. `db/view/ViewUtils.java:60-104` (`getViewNaturalEndpoint`: the paired view replica is taken in the base
+replica's own data center), `service/StorageProxy.java:1415-1454` (`mutateMV`). The view data at version 11, DSE's
+hidden column, is stage 7's (`DseViewWireFormat`, `DseViewHiddenColumnCatalog`).
+
+Expected. The pairing is the same in DSE (A43 Q43.11.2-5). DSE-specific, UNVERIFIED (A43 review, row Q43.11.2-5): the
+deletions of old view entries are sent to every replica of every data center, reaching upgraded nodes of the other data
+center; HCD 1.2 does not do that.
+
+Verdict: OK for the pairing; needs lab for DSE's own deletions. Test: `MixedModeMultiDcViewTest` (two replicas of three
+in each data center, writers of both versions in both data centers, view rows moved and deleted from the other
+version in the other data center; exactly two replicas of each data center hold each live view row, checked before the
+reads at `ALL`; some view update goes between the versions).
+
+### 2.8 `internode_compression: dc`
+
+Code. `net/OutboundConnectionSettings.java:511-529` (`isInLocalDC`, `shouldCompressConnection`: with `dc`, compress
+when the peer's data center is not the local one; an unknown data center counts as remote); the pre-4.0 LZ4 framing
+on both sides (`net/OutboundConnectionInitiator.java:410`, `net/InboundConnectionInitiator.java:683`), the inbound
+side following the peer's compression bit.
+
+Expected. DSE does not compress inside a data center with `dc` (A43 Q43.03) and counts an unknown data center as local
+(harmless: the receiver follows the bit).
+
+Verdict: OK by code and by the unit tests of the legacy framing (`LegacyLZ4FramingTest`, `DseLegacyLZ4ConnectionTest`);
+an in-JVM test with real connections between HCD 1.2 and upgraded nodes is blocked: HCD 1.2 forced to version 11 fails
+an inbound pre-4.0 connection requesting 11 (an assertion expecting 10, `InboundConnectionInitiator.java:352-353` of
+`origin/hcd-1.2.3`; with assertions off it would answer 10, not 11), so with real connections (`Feature.NETWORK`)
+neither the upgraded nodes nor the other HCD 1.2 nodes can connect to it
+(`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` is `@Ignore`d for that reason); it needs an HCD 1.2 stand-in that
+accepts version 11 inbound (owner decision, section 7), otherwise compression across data centers stays lab-only; needs
+lab: `dc` across data centers with DSE (risk R12) and the DSE-to-DSE capture with `dc` in one data center (the A31
+method).
+
+### 2.9 Internode TLS with `dc` and `rack` across data centers
+
+Code. Which pairs are encrypted: `config/EncryptionOptions.java:749-770` (`shouldEncrypt`, by the snitch's data center
+and rack of the peer). Inbound requirement of a pre-4.0 first message: `net/InboundConnectionInitiator.java:492`,
+`:516` (`pre40EncryptionCheckAddress`, the peer's IP with the default storage port), `:554-557`. Ports (stage 12b):
+the TLS-only listener on `ssl_storage_port` in `DSE_6` (`net/InboundSockets.java:221-231`), the outbound port by DSE
+release (`net/OutboundConnectionSettings.java:454-461`, `withLegacyPortIfNecessary`, javadoc from `:446`;
+`net/DseTlsPorts.java:102-117`).
+
+Expected. With `dc`, only the pairs across data centers are encrypted, on both sides (A43 Q43.04.1); DSE dials an
+upgraded node's `ssl_storage_port` (A45 Q45.2), which the stage 12b listener serves; this software dials DSE on the
+port its release listens on. The snitch takes a peer's data center from the nodes table the stage 3 import fills from
+DSE's `nodes/peers` (`locator/GossipingPropertyFileSnitch.java:91`, `Nodes.getDataCenter`; `system.peers` as a
+fallback, `:96-99`), so the first connections already encrypt the right pairs. A peer in no table counts as
+`DEFAULT_DC` (`:100`), so as remote: with `dc`, this software requires TLS from it and encrypts towards it, where DSE
+counts an unknown data center as local and does not encrypt (A43 Q43.04.1, UNVERIFIED). Harmless in the mixed phase:
+the import fills every DSE peer, and no node joins (stage 9 refuses it); a lab item otherwise.
+
+Lab in one data center (A44, `collect/REVIEW-ROUND3.md`, reviewed 2026-10-08, DSE 6.9.26, one node upgraded, the stage
+12b build): TLS works with `all` in three configurations, `rack` and `dc` (nothing encrypted in one data center with
+`dc`). Its finding: after a rollback with TLS, with DSE's `enable_legacy_ssl_storage_port: false` (its shipped value),
+the other DSE nodes kept dialing the rolled-back node's `ssl_storage_port` and saw it down until each was restarted
+(decision 3ab: DSE's legacy port recommended before the first upgrade, otherwise the restarts, in the runbook). Q48
+runs the remedies, (b) and (c) of decision 3ab, in the lab and asks the version DSE keeps for the rolled-back node and
+the NodeSync WARN; the rest of the mechanism stays open. With several data centers and `internode_encryption: dc`,
+only the DSE nodes of the other data centers encrypt towards the rolled-back node, so those are the ones to restart.
+
+Verdict: OK by code (stage 12b's unit tests and `Dse6InternodeTlsPortTest`); an in-JVM test with TLS between HCD 1.2
+and upgraded nodes is blocked as in item 8 (and HCD 1.2 does not choose its TLS port as DSE does, so it could show only
+the encryption decision by data center); needs lab: TLS with `dc` and with `rack` across data centers, a rollback
+included. Runbook: the same `ssl_storage_port` and `internode_encryption` on every node of every data center (the
+preflight `INTERNODE_TLS` warning already compares them cluster-wide), and decision 3ab's restarts across data centers.
+
+### 2.10 Hints held per upgraded node; a whole data center upgraded first
+
+Code. This software: `service/StorageProxy.java:2916-2960` (`shouldHint`, the persistent window); hints to DSE nodes
+wait for DSE's acknowledgement (`hints/HintsDispatcher.java:141-160`, each page's callbacks awaited; the DSE 6 WARN
+on what was not acknowledged, called at `:162-163`, the method at `:186-198`, javadoc from `:173`); no schema-version
+gate on dispatch (`HintsEndpointProvider.isSameSchemaVersion`, `hints/HintsEndpointProvider.java:92`, has no caller).
+
+Expected. DSE writes hints for an upgraded node while it sees it down and for writes that time out on it, never sends
+them while the schema versions differ, and, in the required releases, stops hinting a node about three hours after
+the oldest hint it holds for it (A45 §2, A47 §1, decision 3w). With several data centers nothing changes per node, but
+the worst case grows: if a whole data center is upgraded first, every DSE node of the other data centers holds hints
+for every node of it (mostly the writes of each node's own downtime, about three hours' worth at most per node), and
+writes those nodes miss after the window wait for read repair or the repair after the flag drop. DSE has no per-node
+count or size limit on the hints it holds, only the rollover of a file at `max_hints_file_size_in_mb` (128 MB), and a
+hint's TTL is the smallest `gc_grace_seconds` of its tables, checked at dispatch (A43 Q43.10.1-2): held hints that
+expire before the flag drop are never applied, and their writes reach the node through F3's repair.
+
+Verdict: OK (no code). Runbook: the order of the upgrade across data centers and the disk to watch on the DSE nodes of
+the other data centers; applications at `LOCAL_QUORUM` (not `LOCAL_ONE`) in a data center being upgraded. Lab: the
+held hints per DSE node in the two-DC run, with the order chosen (section 6).
+
+### 2.11 Seeds and the shadow round across data centers
+
+Code. `gms/GossipDigestSynVerbHandler.java:69-91`, `:104-106`, `:125-130` (an upgraded node answers a shadow-round
+SYN with every state it holds, `GossipDigestAck.shadowRoundAnswer`), `gms/Gossiper.java:2281-2357`.
+
+Expected. DSE's seed list is flat, with no data-center filter (A43 Q43.05.2-3); a DSE node leaves its shadow round on
+the first answer of any seed, of any data center, that is not itself in a shadow round, and only seeds that do not
+answer at all leave a non-seed DSE node without gossip ("Unable to gossip with any peers" after about 60 s; A45
+Q45.9, the 60 s from A43 Q43.05.5 and section 3 of the A45 review).
+
+Verdict: OK by code; needs lab (HCD 1.2 is not a stand-in for DSE's gossip): a DSE non-seed node restarted while every
+seed of its data center is upgraded, and while every seed of the cluster is. Runbook: seeds per data center, upgraded
+last in each data center where possible.
+
+### 2.12 Snitch, data center and rack carry, EC2 names with several regions
+
+Code. The stage 3 import of DSE's `nodes/local` and `nodes/peers` (data center and rack of every node,
+`nodes/CC4NodesFileReader.java:409-410`, `:481-482`); the startup checks of the data center and rack
+(`service/StartupChecks.java:1075-1147`) and the EC2 WARN of stage 12b (`:1046-1073`); `locator/Ec2Snitch.java:121-175`
+(`validate`); the private address and its reconnection (`locator/Ec2MultiRegionSnitch.java:89-91`,
+`locator/GossipingPropertyFileSnitch.java:140-152`, `locator/ReconnectableSnitchHelper.java:88-128`,
+`gms/DseGossipStates.java:473-483`, `:581`).
+
+Expected. Every node keeps the data center and rack DSE gave it; DSE always uses the legacy EC2 names, so every
+upgraded node of an `Ec2Snitch` or `Ec2MultiRegionSnitch` cluster needs `ec2_naming_scheme=legacy` (stage 12b warns,
+`EC2_NAMING`); `Ec2MultiRegionSnitch` gossips the private address and reconnects to peers of its own region on it, and
+DSE reaches an upgraded node's private address only where it reached the DSE node's before (A45 Q45.4).
+
+`system.peers`: the data center and rack of DSE peers in an upgraded node's `system.peers` come from the import and then
+gossip (`DC`, `RACK` keep their ordinals in DSE's gossip, `gms/DseGossipStates.java:47-51`); DSE fills its own
+`system.peers` rows of upgraded nodes from gossip (A43 Q43.09.4, plausible, not checked), and the drivers'
+data-center-aware load balancing reads them.
+
+Verdict: OK; needs lab: `Ec2MultiRegionSnitch` across regions (cloud only; neither lab runs it), `prefer_local`
+reconnection with `GossipingPropertyFileSnitch`, and the `system.peers` rows on both sides with two data centers. The
+preflight now warns when the reports record a node with more than one data center or rack (item 15).
+
+### 2.13 Dynamic snitch severity
+
+Code. `locator/DynamicEndpointSnitch.java:240`, `:321-322` (the severity added to a peer's score; absent: 0); the
+forwarder choice prefers replicas of severity 0 (`service/StorageProxy.java:1962-1966`).
+
+Expected. DSE writes `SEVERITY` only through JMX and reads it only when scoring (A43 Q43.09), so DSE peers gossip
+none and count 0 here; the earlier answers to the contrary (A14) were wrong.
+
+Verdict: OK. Lab: `nodetool gossipinfo` on an upgraded node shows no `SEVERITY` for DSE peers (a check, not a test).
+
+### 2.14 Schema pulls at scale
+
+Code. `schema/MigrationCoordinator.java:777-801` (`exchangesSchemaWith`, `shouldPushSchemaTo`: no schema exchange
+with DSE nodes; their pulls answered with no schema, counted in `nodetool compatstatus`).
+
+Expected. DSE queues a pull only on a peer's `SCHEMA` change, join or alive event (A45 Q45.8, A46 §3); the rate seen
+before stage 8's gossip fix (`8b35773dbc`) is taken to be ours, so in steady state the pulls are few, and their number
+grows with the restarts: each upgraded node's restart makes every DSE node of every data center pull from it once or
+a few times. No data-center filter.
+
+Lab in one data center (A44): no schema pull in an hour of the mixed phase with a build that has stage 8's gossip fix
+(contradiction A43-7 closed).
+
+Verdict: OK (no code). Lab: the pulls counted per DSE node and per data center in the two-DC lab, around the restarts.
+Runbook: the "Expected load" passage per data center once counted.
+
+### 2.15 The preflight aggregate across data centers
+
+Code. `tools/dsepreflight/ClusterAggregate.java:173` (the node lines), `:205-268` (the cluster-wide checks); after
+commit 7, the listing at `:188-242`, `DUPLICATE_REPORT` and `TOPOLOGY_MISMATCH` at `:273-294`, `topologyMismatches` at
+`:371-501` (javadoc from `:346`), the text in `tools/dsepreflight/DsePreflight.java` (`printAggregate`).
+
+Finding. None of the cluster-wide checks assumes one data center: the DSE releases, the schema versions, the cluster
+names, the duplicate and the missing reports (every DSE peer any report lists, whatever its data center) and the
+internode TLS settings are compared across every report. Two gaps for several data centers and hundreds of nodes: the
+listing gave no data center or rack, and nothing compared the topology the nodes record for each other, which the
+upgraded node imports from DSE's `nodes/peers` (stage 3) and, with `GossipingPropertyFileSnitch`, uses before its
+first gossip exchange (item 9).
+
+Verdict: improved (commit 7): each node line carries its data center and rack, the JSON has a `data_centers` map, the
+text lists the nodes by data center, and a new warning `TOPOLOGY_MISMATCH` names a node the reports record with more
+than one data center or rack (in its own `nodes/local` and in the `nodes/peers` of the others, a node without a report
+included; the largest group of nodes recording one data center and rack is counted when it has more than ten nodes,
+any other group names ten nodes at most, a node lists ten data centers and racks at most, its own first and the
+largest group second, and the message a hundred nodes, so that a large cluster's message names the few that differ and
+stays bounded; a node whose only reports were left out as duplicates is named so). A warning, not a refusal: a stale
+record lasts only until gossip, and DSE itself runs with it. A second report of a node (one host id or one broadcast
+address) is left out of the comparison, and a report with neither (its `nodes/local` unreadable) is a node of its own,
+listed under "(unknown)" by host name. `DUPLICATE_REPORT` now also catches two reports at one broadcast address, with
+different host ids or without one, and names the files; a report with an empty entry in its peers, findings or
+settings, or a finding without a code or severity, is `UNREADABLE_REPORT` instead of failing the aggregate.
+`MISSING_REPORT` keeps its rule (a record with a host id is matched by host id only), so a stale record of a node
+replaced at the same address shows in both findings. Runbook appendix A.11 has a dated note on these. Tests:
+`ClusterAggregateTest` (`nodesAreListedByDataCenterAndTheChecksSpanDataCenters`,
+`theReportsReadLineCountsTheDataCenters`, `aNodeRecordedWithAnotherDataCenterOrRackWarns`,
+`topologyMismatchOfADuplicateReportAndOfAPeerMatchedByAddress`, `aLargeGroupOfRecordersIsCounted`,
+`aGroupOfNamedRecordersSizeIsNamed`, `aNodeIsOneNodeWhateverItsRecordsNameItBy`,
+`reportsWithoutAHostIdAreToldApartByAddress`, `aRecordIsComparedOnWhatItHas`, `threeHundredReports`,
+`reportsWithoutHostIdOrAddress`, `twoHostIdsAtOneAddressAreADuplicate`, `reportsWithEmptyEntriesCannotBeUsed`,
+`aTieGoesToTheNodesOwnDataCenterAndRack`, `theDataCentersAndRacksOfANodeAreBounded`).
+
+### 2.16 `system_distributed`, repair history, `system_auth`
+
+Code. Repair is refused during the mixed phase (`service/DseUpgradeGuards.java:49`, `:79-80`), so no repair history is
+written; the replicated system keyspaces keep DSE's definitions (`Dse6SystemKeyspacesTest`). The stage 9 check of
+DSE's access controls reads `system_auth` at `auth_read_consistency_level`, `LOCAL_QUORUM` by default
+(`service/Dse6AccessControlCheck.java:256-263`, `:320-330`); with `SimpleStrategy`, `LOCAL_QUORUM` takes a quorum of
+the whole replication factor (`db/ConsistencyLevel.java:119-124`) and counts only the live replicas of the local data
+center (`locator/ReplicaPlans.java:106-108`, `:152-164`), so it can be unavailable where `system_auth` has no replica in
+the node's data center.
+
+Verdict: OK for `system_distributed` (written again only after the flag drop: F3's repair per data center). Runbook
+and owner decision: whether to require `NetworkTopologyStrategy` with replicas in every data center for `system_auth`
+before the upgrade (DSE's own guidance for several data centers); needs test: the stage 9 check with `system_auth` on
+`SimpleStrategy` and on `NetworkTopologyStrategy` in two data centers, left out of this round's scope (the next code
+round; the wait of a failing check can be shortened with
+`cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds`).
+
+### 2.17 Gossip and handshakes with hundreds of peers
+
+Code. Each upgraded node keeps the connections of every DSE peer at the dialect (stage 6) and translates every gossip
+state map it exchanges with them (`gms/DseGossipStates.java`, stage 8; since `8b35773dbc` it answers a DSE node with
+only the states asked for).
+
+Expected. The costs grow with the number of peers per node, as for DSE itself: a handshake per connection type and
+peer, a translation per gossip message; nothing depends on the data center. The labs have three to six nodes.
+
+Verdict: OK by design; needs a scale measurement (CPU, memory and gossip convergence with hundreds of DSE peers), which
+a six-node lab cannot give: a synthetic benchmark (many peers simulated) or a dry run on a production-like cluster
+(owner decision, section 7).
+
+### 2.18 A data center outage during the mixed phase
+
+Expected. The data-center-local levels go on in the other data centers; `QUORUM`, `EACH_QUORUM` and `ALL` fail as
+their rules say. Upgraded nodes hint the DSE nodes of the down data center and deliver at version 11 when they return
+(stage 7); DSE nodes hint the upgraded nodes of the down data center but never deliver those hints in the mixed phase
+and stop writing them about three hours after the oldest (item 10), so those writes wait for read repair or the repair
+after the flag drop. The runbook's gates at `ALL` (§3b step 7) fail while a data center is down.
+
+Verdict: OK (no code); runbook: no upgrade step while a data center is down, the gates per data center, the hints to
+watch when it returns. Lab: optional, a short outage of one data center in the two-DC run.
+
+### 2.19 The time per node against `gc_grace_seconds` at scale
+
+Expected. Runbook §1 item 6: from the full repair before the first node to the repair after the flag drop, the mixed
+phase must end within the smallest `gc_grace_seconds` of the tables that take deletes; the duration is the number of
+nodes times the minutes per node, plus the repairs. One node at a time on hundreds of nodes may not fit the default of
+ten days.
+
+Verdict: OK (no code); runbook: the time limit at scale, with the minutes per node the lab measures; owner decision:
+how many nodes may be upgraded at once (section 7).
+
+## 3. The bug found
+
+One: item 1, the forwarder's message ids (commit 1, `MutationVerbHandler.forwardToLocalNodes`, gated by
+`DseCompat.enabled()`). It affects only clusters with several data centers, so not the first version. No other
+data-center-dependent bug was found in the paths above.
+
+## 4. Tests added in this round, and the stage 14 test list
+
+| Test | What it proves | Result |
+|---|---|---|
+| `MutationVerbHandlerForwardingTest` (unit), `ForwardingInfoTest.testUseSameMessageID` | per-target ids of a pre-4.0 coordinator kept in `DSE_6`; `NONE` unchanged | pass |
+| `MixedModeForwardingTest.upgradedForwarderKeepsTheIdOfEachTarget` | the regression of item 1, in-JVM: forwarded to an upgraded target at the current version and to an HCD 1.2 target at version 11, each answering the HCD 1.2 coordinator at version 11 | pass; fails without the fix |
+| `MixedModeMultiDcPaxosTest` | item 4 | pass |
+| `MixedModeMultiDcReadRepairTest` | item 5 | pass |
+| `MixedModeMultiDcEachQuorumTest` | item 6 | pass |
+| `MixedModeMultiDcBatchlogCounterTest` | items 2 and 3 | pass |
+| `MixedModeMultiDcViewTest` | item 7 (pairing) | pass |
+| `ClusterAggregateTest` (fifteen new tests) | item 15 | pass |
+
+The in-JVM tests use `TwoDataCenters`: six nodes, `datacenter1` with nodes 1-3 and `datacenter2` with nodes 4-6, one
+rack each, all starting as HCD 1.2 at version 11, nodes 1, 4 and 5 upgraded (one data center partly, the other mostly).
+
+The tests `plan/stages.md` lists for stage 14, item by item:
+
+| Stage 14 test item | This round | Left, and why |
+|---|---|---|
+| In-JVM: the forwarding matrix | coordinator HCD 1.2 (for DSE) → forwarder HCD 1.2 → upgraded target, and coordinator upgraded → forwarder HCD 1.2 → upgraded target: the existing `forwardingAcrossDatacentersInBothDirections`, by success at `ALL` (in its four-node layout the routes recorded under the upgraded coordinator 1 include `4->3`, HCD 1.2 to upgraded); coordinator upgraded → upgraded forwarder → HCD 1.2 target: the same test (`3->4` under coordinator 1); coordinator HCD 1.2 → upgraded forwarder → HCD 1.2 target: the same test; with DSE's per-target ids, to targets of both versions: the regression of commit 1 | none in-JVM (HCD 1.2's forwarder honours per-target ids as DSE does, and an upgraded coordinator lists one id); DSE's own forwarder code: lab |
+| In-JVM: counter writes at `QUORUM`/`LOCAL_QUORUM`, leader of either version | done | none |
+| In-JVM: materialized views with a remote paired replica | done (pairing is per data center, A43 Q43.11) | DSE's old-entry deletions to every data center: lab |
+| In-JVM: `EACH_QUORUM` reads and writes | done | none |
+| In-JVM: hints for a remote data center | done through the hinted Paxos commit: upgraded → HCD 1.2 written and delivered, HCD 1.2 → upgraded written only (DSE never delivers it in the mixed phase) (the hint path of a plain write is the same, `hintOnFailure`; stage 7's `MixedModeHintsTest` covers upgraded → HCD 1.2 in one data center, its reverse is `@Ignore`d: HCD 1.2 does not deliver hints to a node of another schema version) | none |
+| In-JVM: read repair across data centers | done | none |
+| In-JVM: batchlog endpoints | done | none |
+| In-JVM: Paxos at `SERIAL` and `LOCAL_SERIAL` | done | none |
+| In-JVM: `internode_compression: dc`, `internode_encryption: dc` | not done | blocked: HCD 1.2 forced to version 11 fails an inbound pre-4.0 connection requesting 11 (an assertion expecting 10, `InboundConnectionInitiator.java:352-353` of `origin/hcd-1.2.3`; with assertions off it would answer 10, not 11), so with real connections (`Feature.NETWORK`) neither the upgraded nodes nor the other HCD 1.2 nodes can connect to it (`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` is `@Ignore`d for that reason); it needs an HCD 1.2 stand-in that accepts version 11 inbound, otherwise lab only (owner decision, section 7); unit tests of the legacy LZ4 framing and of the TLS ports exist; DSE's own rules: lab |
+| In-JVM: the stage 9 check with `system_auth` on `SimpleStrategy` and on `NetworkTopologyStrategy` | not done | outside this round's scope: next code round, with a short wait (item 16) |
+| In-JVM: data center and rack imported from DSE's nodes files with two data centers | not done | needs DSE nodes files of two data centers, and the fixtures in `test/data/dse-compat` are of one data center (the HCD 1.2 stand-ins write no DSE nodes files): a two-DC fixture from the lab, then a test; the import is unit-tested per peer (stage 3) |
+| In-JVM: `prefer_local` reconnection (`GossipingPropertyFileSnitch`) | not possible | needs gossip and distinct private and public addresses: the in-JVM tests run without gossip, the harness gives each node one address, and with real connections (`Feature.NETWORK`) the connections to HCD 1.2 do not form (items 8 and 9): lab |
+| In-JVM: replica placement across data centers and racks | not done | needs a layout with a rack of two nodes in each data center (three nodes in two racks with RF 2, the minimal topology of the A42 review §1, where `SimpleStrategy` and the rack rule differ; `TwoDataCenters` has one rack per data center): next code round, with `nodetool getendpoints` through both versions |
+| Unit: golden bytes of DSE's `FWD_TO`/`FWD_FRM` | not possible yet | needs the two-DC packet capture: lab |
+| Unit: the preflight's EC2 warning and the aggregate by data center | done (EC2 in stage 12b; the aggregate here) | none |
+| Unit: `PaxosRollbackTest` on a two-DC layout | existing (`needsTheSerialConsistencyWhereTheQuorumsDiffer`, `checksTheDataCenter`) | the rollback on a real two-DC layout: lab |
+| Lab only: seeds and the shadow round, `SEVERITY`, DSE's `system.peers` rows, schema pulls, `Ec2MultiRegionSnitch` | n/a | section 6 |
+| Scale: the preflight aggregate over hundreds of reports | done (`ClusterAggregateTest.threeHundredReports`: READY, `reports_read`, the length of `TOPOLOGY_MISMATCH`) | the time and memory on hundreds of real reports: a synthetic benchmark or a production dry run (item 17) |
+| Scale: gossip and handshakes with hundreds of peers; a data center outage; the time per node | n/a | items 17 to 19 |
+| Tools: lab playbooks for two data centers | not done | the lab repository, with the two-DC lab round once the owner chooses its host (section 6) |
+
+Open from A44, for the next code round: the text and remedy of the preflight's `INTERNODE_TLS` warning (A44 follow-up
+3: it still says "change nothing on DSE", where decision 3ab recommends DSE's legacy port on DSE 6.9). Not done in this
+round: it is not data-center work, and this round's scope was the stage 14 audit, its tests and fixes.
+
+## 5. For the multi-DC runbook revision
+
+Not applied in this round (but for the dated note in appendix A.11); the revision comes after the two-DC lab.
+
+1. Header, §0 and §1 "Build requirement": the one-data-center limitation lifted only for the validated topology; the
+   build requirement moved to a build with this round's code, and its list of fixes gains the forwarding fix (without
+   it, the writes coordinated by DSE that need more than one acknowledgement from a data center an upgraded node
+   forwards into time out); several data centers on DSE 6.8 stay unvalidated (decision 3k).
+2. The order across data centers (one data center at a time, rack by rack, or one node per data center in turn, as the
+   lab decides), how many nodes at once on a large cluster, and the seeds: upgraded last in each data center.
+3. Gates per data center: `nodetool status` and P2's schema versions per data center; table counts at `ALL` replaced by
+   counts that survive a data center being down (per data center at `LOCAL_QUORUM`); P7's output per data center.
+4. Applications: drivers with data-center-aware load balancing and the local data center set; `LOCAL_QUORUM` and
+   `LOCAL_SERIAL` (not `LOCAL_ONE`) in a data center being upgraded; `EACH_QUORUM` supported (item 6).
+5. Hints: the held hints on the DSE nodes of every other data center, worst when a whole data center is upgraded first;
+   the disk to watch there; writes missed after the window wait for read repair or F3.
+6. `system_auth` with `NetworkTopologyStrategy` and replicas in every data center before the first node (per the owner
+   decision), and the stage 9 startup check per data center; the `dse_restrictions_local_check_only` fallback.
+7. Rollback (§4 steps 5-6): `--serial-consistency` per keyspace, the `LOCAL_SERIAL` reads through a node of the same
+   data center; the "not validated" marks removed once the lab runs them.
+8. Flag drop and F3: the repair per data center (`nodetool repair -pr` on every node of every data center, or per data
+   center with `-dc`), `system_distributed` included; the time limit (`gc_grace_seconds`) at scale (item 19).
+9. TLS and compression: the same `ssl_storage_port` and `internode_encryption` on every node of every data center;
+   `internode_compression: dc` across data centers once the lab has run it; after a rollback with TLS on DSE 6.9 without
+   DSE's legacy port (decision 3ab), the restarts of the DSE nodes that encrypt towards the rolled-back node, with `dc`
+   those of the other data centers.
+10. EC2 with several regions: `ec2_naming_scheme=legacy`, `dc_suffix`, the private and broadcast addresses
+    (`Ec2MultiRegionSnitch`), marked not validated unless a cloud lab runs it.
+11. The snitch settings to carry per node: `cassandra-rackdc.properties` (`dc` and `rack` as DSE's `nodes/local` records
+    them, and `prefer_local` as DSE has it) with `GossipingPropertyFileSnitch`, in every data center.
+12. A data center outage during the mixed phase: no upgrade step while it lasts, the hints to watch when it returns
+    (item 18).
+13. The preflight aggregate over every node of every data center, its listing by data center and the
+    `TOPOLOGY_MISMATCH` warning (appendix A.11, which has a dated note on them since this round: a newer build may show
+    them in one data center too, a rack mismatch for instance).
+14. Every passage marked *(several data centers: not validated, stage 14)* validated or changed.
+
+## 6. The two-DC lab (draft plan; the owner decides)
+
+Topology: two data centers of three DSE 6.9.26 nodes and the tools box. In each data center, two racks: one of two
+nodes and one of one node, so that the rack rule places replicas otherwise than `SimpleStrategy` (the A42 review §1:
+three racks of one node cannot exercise it); keyspaces on `NetworkTopologyStrategy` with two and with three replicas in
+each data center; internode TLS on (`dc`, then `rack`) and `internode_compression: dc`. `plan/stages.md` stage 14
+"Lab" planned three racks of one node per data center; this changes it, with the same number of VMs.
+
+Memory. The collector's host has 31510 MiB in `free -m` (31.4 GiB by the kernel's page count, A43 Q43.00). In A44's
+captures (`collect/answers/captures/q44-6926/*/host-free.txt`), with the VMs off `free -m` showed 19084 to 25594 MiB
+available (the `free` column 13119 to 19120 MiB, near A30's ~16 GB available); with today's four VMs running
+(three nodes of 4 GB and the tools box of 2 GB, about 14 GB once busy), 7415 to 11547 MiB available, the runs with TLS
+lowest. `AGENTS.md` ("The lab host") asks for at least 16384 MiB available before the VMs start and at least 2048 MiB
+with them running. Seven VMs at today's size (six nodes of 4 GB and the tools box of 2 GB, about 26 GB) do not fit.
+Options:
+
+| Option | VMs | Memory once busy (about) | Fits the host? | Fidelity, cost |
+|---|---|---|---|---|
+| A. Smaller VMs | 6 nodes of 2 GB (1 GB heap), tools box of 1 GB | 13 GB | yes (6 GB or more left with 19 GB available) | full topology; heaps far below production, GC pauses and timeouts likelier (three of A42's four canary failures came from the host running out of memory), so the canary must stay light; DSE and HCD 2.0 with 1 GB heaps not tried yet |
+| A'. Mid-size VMs | 6 nodes of 3 GB, tools box of 1 GB | 19 GB | only when 21 GB or more are available | full topology, heaps closer to today's |
+| B. Fewer nodes per data center | 2 + 2 nodes of 3 GB, tools box of 1.5 GB | 13.5 GB | yes | two nodes per data center: `LOCAL_QUORUM` (RF 2) is unavailable in a data center during each restart, so the zero-failure canary needs other levels; no rack of two nodes beside a rack of one |
+| C. A second host | data center 1 on the current host (3 nodes of 4 GB), data center 2 and the tools box on a second host with at least 16 GB available | 12 GB and 14 GB | yes | best fidelity: today's VM sizes, a real network between data centers (latency can be added); needs a second machine and networking between the hosts (a routed or bridged network, or a tunnel) and a two-host inventory in the lab playbooks |
+| D. Cloud VMs | seven small instances, optionally in two regions | n/a | n/a | also covers `Ec2MultiRegionSnitch` (item 12); cost and access to decide |
+| E. Development runs on our 6.8.65 lab | two data centers of three nodes of 4 GB, tools box of 2 GB | 26 GB | that host's memory to be checked | not a gate (decision 3k: the gate is 6.9.26); finds problems before the collector's run |
+
+Recommendation: C for the gate if a second host is available, otherwise A (or A' when the host has the memory) with
+the host freed of other workloads and checked as `AGENTS.md` says; E for development runs once its host is checked.
+
+Tests (each with captures, as Q44), per data center and across data centers:
+1. M1 across data centers: the cross-DC handshake and gossip in both directions under `internode_compression: dc` and
+   `internode_encryption: dc`, then `rack`; `nodetool status` from both products in both data centers; `system.peers`
+   rows (data center, rack) on both sides; a packet capture of the cross-DC handshake.
+2. M2 per data center and across them: reads, writes and paging through DSE and upgraded coordinators of both data
+   centers, at `LOCAL_QUORUM`, `QUORUM` and `EACH_QUORUM`.
+3. M3 per data center and across them: LWTs at `LOCAL_SERIAL` and `SERIAL`, counters, hints, logged batches and views
+   (DSE's deletions of old view entries reaching upgraded replicas of the other data center: a view row moved through a
+   DSE coordinator, read at `ALL` in both data centers).
+4. Forwarding: a capture of DSE's `FWD_TO` and `FWD_FRM` (golden bytes for the unit test), DSE forwarding for an
+   upgraded coordinator; `EACH_QUORUM` writes through DSE coordinators while an upgraded node is the first replica of
+   the other data center (item 1).
+5. The canary per data center at `LOCAL_QUORUM`, and at `QUORUM` and `EACH_QUORUM`, through DSE and upgraded
+   coordinators of both data centers: zero failed requests.
+6. Placement: `nodetool getendpoints` through a DSE and an upgraded node for keys of the keyspaces with two and three
+   replicas per data center (the racks of two and one nodes).
+7. The upgrade order chosen for the gate (one data center at a time, or one node per data center in turn), with the
+   held hints of every DSE node measured (`du` of the hints directories) and the time per node.
+8. Seeds: a DSE non-seed node restarted while every seed of its data center is upgraded, then while every seed is.
+9. `prefer_local=true` with `GossipingPropertyFileSnitch`: the reconnection to the private address in both directions
+   inside a data center (where the lab's addresses allow it).
+10. M5 rollback at `LOCAL_SERIAL` with `dsepreflight --paxos-rollback` on the two-DC layout, with TLS (`dc`), with and
+    without DSE's legacy port (decision 3ab: which DSE nodes need the restart), and a rollback with TLS while another
+    node stays upgraded (the upgraded node's view of the rolled-back node; A44 follow-up 8).
+11. Schema pulls counted per reason per DSE node for an hour (Q44's script), per data center, around the restarts.
+12. The stage 9 check on an upgraded node's restart with `system_auth` on `NetworkTopologyStrategy` (and, as a
+    development run, on `SimpleStrategy`).
+13. The preflight on all six nodes and the aggregate (listing by data center, no `TOPOLOGY_MISMATCH`).
+14. M4: the full upgrade, the flag drop and F3's repair per data center, with TLS on, so with two or more upgraded nodes
+    and through the flag drop (A44 follow-up 8).
+15. A DSE-to-DSE capture with `dc` in one data center (the A31 method): DSE compresses nothing there (A43 Q43.03).
+16. `nodetool gossipinfo` on an upgraded node: no `SEVERITY` for DSE peers.
+17. Optional: a short outage of one data center (item 18).
+
+## 7. Owner decisions needed
+
+1. The two-DC lab host: option A, A', B, C, D or E (section 6), and the topology with a rack of two nodes in each data
+   center.
+2. The stage gate's "in-JVM two-DC tests green" for `internode_compression: dc` and `internode_encryption: dc` (items 8
+   and 9): an HCD 1.2 stand-in that accepts version 11 inbound (a change to the HCD 1.2 peer jar the tests use), or
+   these two items lab-only.
+3. `system_auth` (and `system_distributed`, `system_traces`) on `NetworkTopologyStrategy` with replicas in every data
+   center: required before the upgrade, or recommended only (item 16).
+4. The upgrade order across data centers for the gate run (one data center at a time, or one node per data center in
+   turn), and whether more than one node may be upgraded at once on a large cluster (both after the lab's measurements;
+   item 19).
+5. How to measure at scale (item 17): a synthetic benchmark of many simulated peers, or a dry run on a production-like
+   cluster.
