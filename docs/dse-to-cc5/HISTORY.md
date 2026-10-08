@@ -1304,3 +1304,19 @@ for now. Runbook: an A.11 note only; the one-data-center limitation stays until 
 and the runbook changes for the multi-DC revision listed in the audit. Owner decisions pending: the lab host, the
 compression/TLS gate item, `system_auth` replication, the upgrade order across data centers, how to measure at scale.
 The docs branch was also merged into `dse-to-cc5-integration` (the umbrella PR shows the approved runbook).
+
+## 2026-10-08 — A48 reviewed: both rollbacks with internode TLS worked
+
+The collector answered Q48 on DSE 6.9.26 with `internode_encryption: rack`. With DSE's legacy TLS port turned on before
+the upgrade (option (b) of decision 3ab), the rolled-back node was `UN` everywhere 22 s after the rollback, with no
+failed request: (b) is validated. Without it, but with another node still on HCD 2.0, both the upgraded node and the
+other DSE node saw the rolled-back node `UN` 30 s after the rollback, without the restart A44 had needed. The review
+(`collect/REVIEW-ROUND3.md`, A48) compares the two runs: of the differences found, the upgraded node is the one with a
+plausible bearing; it reaches the rolled-back node and, by inference, breaks the loop A44 described (partly open, one
+run each). A44's symptom is now expected after the rollback of the only upgraded node. The runbook keeps T0 to T3 as the
+safety net, says "can" where it said the DSE nodes "see it `DN`", describes both runs in its troubleshooting entry,
+makes T2 wait two minutes after the node shows itself `UN` (pending the owner), and says what to do if repair or
+NodeSync is refused after the last rollback with (b). Two source answers, as the collector read DSE's source: DSE can
+raise a peer's version from gossip without a restart, and the NodeSync WARN of A44 does not occur with the service and
+the flags off. Owner decisions: whether (b) becomes required, T2's wait, and whether to restart every DSE node after the
+last rollback with (b) in every case.

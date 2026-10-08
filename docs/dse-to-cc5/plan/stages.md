@@ -578,6 +578,22 @@ restarts), and the NodeSync cancellation WARN (whether it remains with the flag 
 the mechanism only and are not asked. Lab follow-up: `rollback-node.yml` implements neither T0 nor T1 (it waits for
 the CQL port, so T0 cannot be used with it). The non-seed checks named "Q48 (later)" above move to a later round (the
 lab still makes every node a seed).
+*Status (A48, reviewed 2026-10-08, `collect/REVIEW-ROUND3.md`):* Q48 answered in full (lab `8009c3b`, build
+`05d24b6052`). Option (b) of decision 3ab validated in one run: with DSE's `enable_legacy_ssl_storage_port: true` and
+HCD 2.0's `legacy_ssl_storage_port_enabled: false`, every node saw the rolled-back node `UN` 22 s after the rollback's
+end, with no failed request. Without (b), with node 1 still upgraded (the first TLS run with two upgraded nodes), node 1
+and the DSE node 2 saw the rolled-back node 3 `UN` 30 s after the rollback's end, without a restart; T1 and T3 ran by
+hand, T2 had no node to restart; no failed request. Of the candidates compared, the upgraded node at the rollback is the
+one difference with a plausible bearing: A44's symptom most likely needs that no node reaches the rolled-back node, as
+after the rollback of the only upgraded node (inferred; one run each, chance not excluded; partly open). Source answers
+(the collector's reading of DSE's source, plausible): DSE raises a peer's stored version from its gossiped `NET_VERSION`
+without a restart; to a peer at 11 or 12 it refuses the verb groups `AUTH`, `NODESYNC`, `BACKUP` and, at 11, `REPAIR`
+(contradiction 26 with A38 open); the NodeSync cancellation WARN does not occur with the service or the flag off (A44
+follow-up 7 closed). Runbook revised: the header, "The procedure in brief", §0, §1, §4 (T2 waits two minutes after the
+node shows itself `UN`, pending the owner; restarts of every DSE node if repair or NodeSync is refused after the last
+rollback with (b)) and §6 (the conditions of both runs). Owner decisions: (b) required or strongly recommended; T2's
+wait; those restarts in every case. Next collector checks: the repair on DSE after a rollback with (b), and A44's
+rollback again with one DSE restart only.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -1046,6 +1062,10 @@ is at `:79-145` (javadoc from `:79`, code `:84-145`). The runbook keeps its one-
 section 5 lists the multi-DC revision. Owner decisions pending: the lab host and topology, the in-JVM gate item for
 compression and TLS, `NetworkTopologyStrategy` for `system_auth`, the upgrade order across data centers and the nodes at
 once, how to measure at scale.
+*Status (A48, 2026-10-08):* of this stage's TLS lab items (A44 follow-up 8), A48 ran internode TLS with two upgraded
+nodes (`rack`, one data center) and a rollback while another node stayed upgraded, and a rollback with DSE's legacy TLS
+port (stage 11, status A48); TLS through the flag drop, with more than two upgraded nodes and between data centers
+remain for the two-DC lab.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 

@@ -1,0 +1,361 @@
+
+PLAY [Refuse to upgrade an unhealthy cluster] **********************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Read the ring state] *****************************************************
+ok: [dse-node-3.lab]
+
+TASK [Assert every node is Up/Normal] ******************************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the schema versions] ************************************************
+ok: [dse-node-3.lab]
+
+TASK [Assert one schema version per product population] ************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Upgrade dse-node-3.lab to CC5] *******************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Fix the upgrade timestamp for the whole play] ****************************
+ok: [dse-node-3.lab]
+
+TASK [Read the DSE release of this node] ***************************************
+ok: [dse-node-3.lab]
+
+TASK [Fix the SAI on-disk version DSE 6.9.26 writes] ***************************
+ok: [dse-node-3.lab]
+
+TASK [Derive the ports and the internode TLS settings to carry from DSE's cassandra.yaml] ***
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/carry-tls.yml for dse-node-3.lab
+
+TASK [Load the keys of server_encryption_options HCD 2.0 accepts (cc5 role constant)] ***
+ok: [dse-node-3.lab]
+
+TASK [Assert lab_cc5_legacy_ssl_storage_port_enabled is unset, true or false] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the cassandra.yaml DSE runs with] ***********************************
+ok: [dse-node-3.lab]
+
+TASK [Derive the ports and the internode TLS settings to carry] ****************
+ok: [dse-node-3.lab]
+
+TASK [Assert DSE's internode_encryption is one HCD 2.0 takes] ******************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert DSE's server_encryption_options holds no key HCD 2.0 lacks] *******
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert DSE's two store types are equal, or both unset] *******************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert DSE's store paths are absolute and its keystore password is set] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Check that the cassandra user can read DSE's stores] *********************
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-keystore.p12)
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-truststore.p12)
+
+TASK [Assert the cassandra user can read DSE's stores] *************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Fix the internode TLS settings HCD 2.0 takes] ****************************
+ok: [dse-node-3.lab]
+
+TASK [Report the ports and the internode TLS settings carried] *****************
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab: storage_port 7000, ssl_storage_port 7001, internode_encryption rack, server_encryption_options keys carried: keystore, keystore_password, require_client_auth, require_endpoint_verification, store_type, truststore, truststore_password (passwords not shown), DSE's enable_legacy_ssl_storage_port true not carried, legacy_ssl_storage_port_enabled false"
+}
+
+TASK [Flush every table] *******************************************************
+changed: [dse-node-3.lab]
+
+TASK [Snapshot every keyspace before the upgrade] ******************************
+changed: [dse-node-3.lab]
+
+TASK [Create the rollback directory] *******************************************
+changed: [dse-node-3.lab]
+
+TASK [Back up the DSE configuration and node metadata] *************************
+changed: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra.yaml)
+changed: [dse-node-3.lab] => (item=/opt/dse/resources/dse/conf/dse.yaml)
+changed: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/cassandra-rackdc.properties)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata/nodes/local)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata/nodes/peers)
+
+TASK [Record the pending hints and the ring as seen before the switch] *********
+changed: [dse-node-3.lab]
+
+TASK [Remember the latest rollback point] **************************************
+changed: [dse-node-3.lab]
+
+TASK [Drain and stop DSE] ******************************************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Check whether DSE is running on dse-node-3.lab] ********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Read the native transport status of dse-node-3.lab] ****************
+ok: [dse-node-3.lab]
+
+TASK [dse : Take client traffic off dse-node-3.lab] ****************************
+skipping: [dse-node-3.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-3.lab] *************
+skipping: [dse-node-3.lab]
+
+TASK [dse : Drain dse-node-3.lab] **********************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Stop DSE on dse-node-3.lab] ****************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-3.lab] ******************
+ok: [dse-node-3.lab]
+
+TASK [Refuse manual starts of DSE on this node (drop-in)] **********************
+changed: [dse-node-3.lab]
+
+TASK [Disable the DSE service] *************************************************
+changed: [dse-node-3.lab]
+
+TASK [Install and configure CC5 with this node's DSE identity] *****************
+included: cc5 for dse-node-3.lab
+
+TASK [cc5 : Gather service facts] **********************************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Record whether CC5 is currently running] ***************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Assert a CC5 tarball source is configured] *************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Check the controller-side tarball] *********************************
+ok: [dse-node-3.lab -> localhost]
+
+TASK [cc5 : Assert the controller-side tarball exists] *************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Assert this host has an inventory private_ip] **********************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Assert the cluster declares at least one seed] *********************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Assert the host has enough memory for the configured heap] *********
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Assert the internode TLS settings are ones this build takes] *******
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Assert the internode TLS stores are configured] ********************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Install the JDK and cqlsh prerequisites] ***************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Discover the JDK home] *********************************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Record the JDK home] ***********************************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Create the service user] *******************************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Create the data and log directories] *******************************
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra)
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra/data)
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra/commitlog)
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra/saved_caches)
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra/hints)
+ok: [dse-node-3.lab] => (item=/var/lib/cassandra/cdc_raw)
+changed: [dse-node-3.lab] => (item=/var/lib/cassandra/metadata)
+ok: [dse-node-3.lab] => (item=/var/log/cassandra)
+
+TASK [cc5 : Checksum the controller-side CC5 tarball] **************************
+ok: [dse-node-3.lab -> localhost]
+
+TASK [cc5 : Download the CC5 tarball] ******************************************
+skipping: [dse-node-3.lab]
+
+TASK [cc5 : Checksum the downloaded CC5 tarball] *******************************
+skipping: [dse-node-3.lab]
+
+TASK [cc5 : Fix the checksum of the tarball to install] ************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Read the checksum of the tarball installed under /opt/cc5-5.0.7.0-SNAPSHOT] ***
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Remove /opt/cc5-5.0.7.0-SNAPSHOT, it holds a different build] ******
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Create the versioned install directory] ****************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Extract CC5 5.0.7.0-SNAPSHOT from the controller-side tarball] *****
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Extract CC5 5.0.7.0-SNAPSHOT from the downloaded tarball] **********
+skipping: [dse-node-3.lab]
+
+TASK [cc5 : Record the checksum of the installed tarball] **********************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Point /opt/cc5 at the installed version] ***************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Check the extracted layout] ****************************************
+ok: [dse-node-3.lab] => (item=/opt/cc5/bin/cassandra)
+ok: [dse-node-3.lab] => (item=/opt/cc5/bin/nodetool)
+ok: [dse-node-3.lab] => (item=/opt/cc5/conf/cassandra.yaml)
+ok: [dse-node-3.lab] => (item=/opt/cc5/conf/jvm17-server.options)
+
+TASK [cc5 : Assert the tarball extracted into the expected layout] *************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Snapshot the pristine cassandra.yaml] ******************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Read the pristine cassandra.yaml] **********************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Render cassandra.yaml] *********************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Read back the rendered cassandra.yaml] *****************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Assert the rendered cassandra.yaml is what the node needs] *********
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Assert the rendered cassandra.yaml carries the internode TLS settings] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Check that the cassandra user can read the internode TLS stores] ***
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-keystore.p12)
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-truststore.p12)
+
+TASK [cc5 : Assert the cassandra user can read the internode TLS stores] *******
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [cc5 : Configure the rack and datacenter] *********************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Set the root log level] ********************************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Create the cqlsh configuration directory] **************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Write the cqlsh configuration] *************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Install the CC5 systemd unit] **************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Create the CC5 systemd drop-in directory] **************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Configure the CC5 service environment] *****************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Reload systemd] ****************************************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Determine whether a restart is required] ***************************
+ok: [dse-node-3.lab]
+
+TASK [Write the DSE 6 upgrade marker (CC5 refuses to start without the mode while it exists)] ***
+changed: [dse-node-3.lab]
+
+TASK [Start CC5 and wait for it to join the ring] ******************************
+included: cc5 for dse-node-3.lab
+
+TASK [cc5 : Start CC5 on dse-node-3.lab] ***************************************
+changed: [dse-node-3.lab]
+
+TASK [cc5 : Wait for CC5 to accept CQL connections] ****************************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Wait for dse-node-3.lab to report Up/Normal] ***********************
+ok: [dse-node-3.lab]
+
+TASK [cc5 : Assert dse-node-3.lab joined the ring] *****************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Report] ******************************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab: DSE stopped, CC5 installed under /opt/cc5, configuration rendered, rollback point /var/lib/cassandra/rollback/20261008T145858Z, CC5 started and UN."
+}
+
+PLAY RECAP *********************************************************************
+dse-node-3.lab             : ok=86   changed=25   unreachable=0    failed=0    skipped=5    rescued=0    ignored=0   
+

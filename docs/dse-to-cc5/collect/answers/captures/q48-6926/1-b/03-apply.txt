@@ -1,0 +1,583 @@
+
+PLAY [Refuse to change an unhealthy cluster] ***********************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-1.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+
+TASK [Assert the node runs DSE or HCD 2.0] *************************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED is unset, true or false] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the ring] ***********************************************************
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Assert the node sees every node Up/Normal] *******************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [Apply the internode TLS settings, one node at a time] ********************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-1.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+
+TASK [Write DSE's server_encryption_options] ***********************************
+included: dse for dse-node-1.lab
+
+TASK [dse : Read the DSE release of this node] *********************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Take the release installed on the node for the version rules] ******
+ok: [dse-node-1.lab]
+
+TASK [dse : Assert dse_internode_encryption is a value DSE takes] **************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert dse_enable_legacy_ssl_storage_port is empty, true or false] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only where DSE has it] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only with internode encryption] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Read the pristine cassandra.yaml] **********************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Read the cassandra.yaml DSE runs with] *****************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Fix the node's server_encryption_options and the wanted one] *******
+ok: [dse-node-1.lab]
+
+TASK [dse : Assert the node runs with the internode encryption of the inventory] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Check the node's TLS stores] ***************************************
+ok: [dse-node-1.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-keystore.p12)
+ok: [dse-node-1.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-truststore.p12)
+
+TASK [dse : Assert the node's TLS stores exist] ********************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Fix whether the block changes] *************************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Leave the restart marker before the file changes] ******************
+changed: [dse-node-1.lab]
+
+TASK [dse : Write server_encryption_options into cassandra.yaml] ***************
+changed: [dse-node-1.lab]
+
+TASK [dse : Read back the cassandra.yaml] **************************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Assert the cassandra.yaml carries the intended internode TLS settings] ***
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Record whether the file changed] ***********************************
+ok: [dse-node-1.lab]
+
+TASK [Write HCD 2.0's legacy_ssl_storage_port_enabled] *************************
+skipping: [dse-node-1.lab]
+
+TASK [Fix whether this run changed the node's file] ****************************
+ok: [dse-node-1.lab]
+
+TASK [Look for a marker left by an interrupted run] ****************************
+ok: [dse-node-1.lab]
+
+TASK [Drain and stop DSE] ******************************************************
+included: dse for dse-node-1.lab
+
+TASK [dse : Check whether DSE is running on dse-node-1.lab] ********************
+ok: [dse-node-1.lab]
+
+TASK [dse : Read the native transport status of dse-node-1.lab] ****************
+ok: [dse-node-1.lab]
+
+TASK [dse : Take client traffic off dse-node-1.lab] ****************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-1.lab] *************
+ok: [dse-node-1.lab]
+
+TASK [dse : Drain dse-node-1.lab] **********************************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Stop DSE on dse-node-1.lab] ****************************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-1.lab] ******************
+ok: [dse-node-1.lab]
+
+TASK [Start DSE and wait for it to rejoin] *************************************
+included: dse for dse-node-1.lab
+
+TASK [dse : Start DSE on dse-node-1.lab] ***************************************
+changed: [dse-node-1.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-1.lab]
+
+TASK [dse : Wait for dse-node-1.lab to report Up/Normal] ***********************
+ok: [dse-node-1.lab]
+
+TASK [dse : Assert dse-node-1.lab joined the ring] *****************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-1.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-1.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-1.lab]
+
+TASK [Drain and stop HCD 2.0] **************************************************
+skipping: [dse-node-1.lab]
+
+TASK [Start HCD 2.0 and wait for it to rejoin] *********************************
+skipping: [dse-node-1.lab]
+
+TASK [Wait until the node sees every node Up/Normal] ***************************
+ok: [dse-node-1.lab]
+
+TASK [Remove the marker] *******************************************************
+changed: [dse-node-1.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab (dse): internode_encryption rack, enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN"
+}
+
+PLAY [Apply the internode TLS settings, one node at a time] ********************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-2.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-2.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-2.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-2.lab]
+
+TASK [Write DSE's server_encryption_options] ***********************************
+included: dse for dse-node-2.lab
+
+TASK [dse : Read the DSE release of this node] *********************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Take the release installed on the node for the version rules] ******
+ok: [dse-node-2.lab]
+
+TASK [dse : Assert dse_internode_encryption is a value DSE takes] **************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert dse_enable_legacy_ssl_storage_port is empty, true or false] ***
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only where DSE has it] ***
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only with internode encryption] ***
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Read the pristine cassandra.yaml] **********************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Read the cassandra.yaml DSE runs with] *****************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Fix the node's server_encryption_options and the wanted one] *******
+ok: [dse-node-2.lab]
+
+TASK [dse : Assert the node runs with the internode encryption of the inventory] ***
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Check the node's TLS stores] ***************************************
+ok: [dse-node-2.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-keystore.p12)
+ok: [dse-node-2.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-truststore.p12)
+
+TASK [dse : Assert the node's TLS stores exist] ********************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Fix whether the block changes] *************************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Leave the restart marker before the file changes] ******************
+changed: [dse-node-2.lab]
+
+TASK [dse : Write server_encryption_options into cassandra.yaml] ***************
+changed: [dse-node-2.lab]
+
+TASK [dse : Read back the cassandra.yaml] **************************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Assert the cassandra.yaml carries the intended internode TLS settings] ***
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Record whether the file changed] ***********************************
+ok: [dse-node-2.lab]
+
+TASK [Write HCD 2.0's legacy_ssl_storage_port_enabled] *************************
+skipping: [dse-node-2.lab]
+
+TASK [Fix whether this run changed the node's file] ****************************
+ok: [dse-node-2.lab]
+
+TASK [Look for a marker left by an interrupted run] ****************************
+ok: [dse-node-2.lab]
+
+TASK [Drain and stop DSE] ******************************************************
+included: dse for dse-node-2.lab
+
+TASK [dse : Check whether DSE is running on dse-node-2.lab] ********************
+ok: [dse-node-2.lab]
+
+TASK [dse : Read the native transport status of dse-node-2.lab] ****************
+ok: [dse-node-2.lab]
+
+TASK [dse : Take client traffic off dse-node-2.lab] ****************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-2.lab] *************
+ok: [dse-node-2.lab]
+
+TASK [dse : Drain dse-node-2.lab] **********************************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Stop DSE on dse-node-2.lab] ****************************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-2.lab] ******************
+ok: [dse-node-2.lab]
+
+TASK [Start DSE and wait for it to rejoin] *************************************
+included: dse for dse-node-2.lab
+
+TASK [dse : Start DSE on dse-node-2.lab] ***************************************
+changed: [dse-node-2.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-2.lab]
+
+TASK [dse : Wait for dse-node-2.lab to report Up/Normal] ***********************
+ok: [dse-node-2.lab]
+
+TASK [dse : Assert dse-node-2.lab joined the ring] *****************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-2.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-2.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-2.lab]
+
+TASK [Drain and stop HCD 2.0] **************************************************
+skipping: [dse-node-2.lab]
+
+TASK [Start HCD 2.0 and wait for it to rejoin] *********************************
+skipping: [dse-node-2.lab]
+
+TASK [Wait until the node sees every node Up/Normal] ***************************
+ok: [dse-node-2.lab]
+
+TASK [Remove the marker] *******************************************************
+changed: [dse-node-2.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab (dse): internode_encryption rack, enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN"
+}
+
+PLAY [Apply the internode TLS settings, one node at a time] ********************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-3.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-3.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-3.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-3.lab]
+
+TASK [Write DSE's server_encryption_options] ***********************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Read the DSE release of this node] *********************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Take the release installed on the node for the version rules] ******
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert dse_internode_encryption is a value DSE takes] **************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert dse_enable_legacy_ssl_storage_port is empty, true or false] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only where DSE has it] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Assert enable_legacy_ssl_storage_port is set only with internode encryption] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Read the pristine cassandra.yaml] **********************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Read the cassandra.yaml DSE runs with] *****************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Fix the node's server_encryption_options and the wanted one] *******
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert the node runs with the internode encryption of the inventory] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Check the node's TLS stores] ***************************************
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-keystore.p12)
+ok: [dse-node-3.lab] => (item=/opt/dse/resources/cassandra/conf/certs/node-truststore.p12)
+
+TASK [dse : Assert the node's TLS stores exist] ********************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Fix whether the block changes] *************************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Leave the restart marker before the file changes] ******************
+changed: [dse-node-3.lab]
+
+TASK [dse : Write server_encryption_options into cassandra.yaml] ***************
+changed: [dse-node-3.lab]
+
+TASK [dse : Read back the cassandra.yaml] **************************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert the cassandra.yaml carries the intended internode TLS settings] ***
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Record whether the file changed] ***********************************
+ok: [dse-node-3.lab]
+
+TASK [Write HCD 2.0's legacy_ssl_storage_port_enabled] *************************
+skipping: [dse-node-3.lab]
+
+TASK [Fix whether this run changed the node's file] ****************************
+ok: [dse-node-3.lab]
+
+TASK [Look for a marker left by an interrupted run] ****************************
+ok: [dse-node-3.lab]
+
+TASK [Drain and stop DSE] ******************************************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Check whether DSE is running on dse-node-3.lab] ********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Read the native transport status of dse-node-3.lab] ****************
+ok: [dse-node-3.lab]
+
+TASK [dse : Take client traffic off dse-node-3.lab] ****************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for the clients to move away from dse-node-3.lab] *************
+ok: [dse-node-3.lab]
+
+TASK [dse : Drain dse-node-3.lab] **********************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Stop DSE on dse-node-3.lab] ****************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for the CQL port to close on dse-node-3.lab] ******************
+ok: [dse-node-3.lab]
+
+TASK [Start DSE and wait for it to rejoin] *************************************
+included: dse for dse-node-3.lab
+
+TASK [dse : Start DSE on dse-node-3.lab] ***************************************
+changed: [dse-node-3.lab]
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-3.lab]
+
+TASK [dse : Wait for dse-node-3.lab to report Up/Normal] ***********************
+ok: [dse-node-3.lab]
+
+TASK [dse : Assert dse-node-3.lab joined the ring] *****************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-3.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-3.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-3.lab]
+
+TASK [Drain and stop HCD 2.0] **************************************************
+skipping: [dse-node-3.lab]
+
+TASK [Start HCD 2.0 and wait for it to rejoin] *********************************
+skipping: [dse-node-3.lab]
+
+TASK [Wait until the node sees every node Up/Normal] ***************************
+ok: [dse-node-3.lab]
+
+TASK [Remove the marker] *******************************************************
+changed: [dse-node-3.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab (dse): internode_encryption rack, enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=53   changed=7    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-2.lab             : ok=52   changed=7    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-3.lab             : ok=52   changed=7    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+
