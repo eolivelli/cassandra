@@ -1290,3 +1290,17 @@ upgraded, node 3 rolled back with the runbook's steps T1 to T3 by hand, to see w
 rolled-back node without a restart (expected from the code: yes) and how many requests fail in each window. It also
 asks two source questions whose answers could change the runbook. The lab's rollback playbook does not implement the
 runbook's T0 and T1 yet (a lab follow-up); the lab submodule pointer is `8009c3b`, so no checkout by hand is needed.
+
+## 2026-10-08 — Stage 14 code round 1 merged
+
+Stage 14 code round 1 (several data centers), PR #43, merged into `dse-to-cc5-integration` as `8d27131132`; docs
+`bb38cec7bc`. An audit of 19 data-center-dependent areas (`plan/stage14-multidc-audit.md`). One bug fixed in `DSE_6`
+mode: an upgraded forwarder gave every `FWD_TO` target its own message id instead of the ids a DSE coordinator lists,
+so DSE-coordinated writes needing more than one acknowledgement from that data center would time out (several data
+centers only; the first version is not affected). Two-DC in-JVM tests green (forwarding, Paxos, read repair,
+`EACH_QUORUM`, batchlog, counters, views). The preflight aggregate lists nodes by data center and rack and warns
+`TOPOLOGY_MISMATCH`. In-JVM compression and TLS tests are blocked (HCD 1.2 cannot accept version 11 inbound): lab only
+for now. Runbook: an A.11 note only; the one-data-center limitation stays until the two-DC lab. Draft two-DC lab plan
+and the runbook changes for the multi-DC revision listed in the audit. Owner decisions pending: the lab host, the
+compression/TLS gate item, `system_auth` replication, the upgrade order across data centers, how to measure at scale.
+The docs branch was also merged into `dse-to-cc5-integration` (the umbrella PR shows the approved runbook).
