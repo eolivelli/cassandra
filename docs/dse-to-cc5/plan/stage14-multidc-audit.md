@@ -491,6 +491,12 @@ Not applied in this round (but for the dated note in appendix A.11); the revisio
    forwards into time out); several data centers on DSE 6.8 stay unvalidated (decision 3k).
 2. The order across data centers (one data center at a time, rack by rack, or one node per data center in turn, as the
    lab decides), how many nodes at once on a large cluster, and the seeds: upgraded last in each data center.
+   *After decision 3aj (2026-10-08):* one data center at a time, one node at a time, the seeds last in each data center;
+   the order of work names the data centers in the order chosen by the operator and forbids starting one while another
+   is partly upgraded (after a rollback, that data center is finished first); the hints text of item 5 then describes
+   the order taken, which is the worst case (every DSE node of the other data centers holds its hints for each node of
+   the data center being upgraded until it is upgraded itself), with the disk to watch there; the time limit of item 8
+   counts the nodes of every data center one after the other.
 3. Gates per data center: `nodetool status` and P2's schema versions per data center; table counts at `ALL` replaced by
    counts that survive a data center being down (per data center at `LOCAL_QUORUM`); P7's output per data center.
 4. Applications: drivers with data-center-aware load balancing and the local data center set; `LOCAL_QUORUM` and
@@ -498,7 +504,14 @@ Not applied in this round (but for the dated note in appendix A.11); the revisio
 5. Hints: the held hints on the DSE nodes of every other data center, worst when a whole data center is upgraded first;
    the disk to watch there; writes missed after the window wait for read repair or F3.
 6. `system_auth` with `NetworkTopologyStrategy` and replicas in every data center before the first node (per the owner
-   decision), and the stage 9 startup check per data center; the `dse_restrictions_local_check_only` fallback.
+   decision), and the stage 9 startup check per data center; the `dse_restrictions_local_check_only` fallback. *After
+   decision 3ai (2026-10-08):* a precondition of section 1 for a cluster with several data centers: `system_auth`,
+   `system_distributed` and `system_traces` (and DSE's replicated keyspaces, as DSE recommends) on
+   `NetworkTopologyStrategy` with replicas in every data center (three, or as many as the data center has nodes), set
+   with `ALTER KEYSPACE` before the full repair of section 1 item 6, which then also copies their rows to the new
+   replicas (an `ALTER` moves no data: until that repair an authentication read can land on a replica without the role);
+   a check in the order of work (`DESCRIBE KEYSPACE` of each, or a preflight finding in a later code round); the stage 9
+   check then reads `system_auth` at `LOCAL_QUORUM` in each node's own data center.
 7. Rollback (§4 steps 5-6): `--serial-consistency` per keyspace, the `LOCAL_SERIAL` reads through a node of the same
    data center; the "not validated" marks removed once the lab runs them.
 8. Flag drop and F3: the repair per data center (`nodetool repair -pr` on every node of every data center, or per data
@@ -583,14 +596,20 @@ Tests (each with captures, as Q44), per data center and across data centers:
 ## 7. Owner decisions needed
 
 1. The two-DC lab host: option A, A', B, C, D or E (section 6), and the topology with a rack of two nodes in each data
-   center.
+   center. *Decided 2026-10-08 (decision 3ag):* "use small VMs, this is a functional test, not load test": option A,
+   with the topology of section 6 (the lab sizes the node VMs at 2048 MB with heaps of about 530 MB, the tools box at
+   1024 MB).
 2. The stage gate's "in-JVM two-DC tests green" for `internode_compression: dc` and `internode_encryption: dc` (items 8
    and 9): an HCD 1.2 stand-in that accepts version 11 inbound (a change to the HCD 1.2 peer jar the tests use), or
-   these two items lab-only.
+   these two items lab-only. *Decided 2026-10-08 (decision 3ah):* "lab only".
 3. `system_auth` (and `system_distributed`, `system_traces`) on `NetworkTopologyStrategy` with replicas in every data
-   center: required before the upgrade, or recommended only (item 16).
+   center: required before the upgrade, or recommended only (item 16). *Decided 2026-10-08 (decision 3ai):* "required"
+   (taken to cover the three keyspaces of the question); section 5 item 6 has the runbook text it implies.
 4. The upgrade order across data centers for the gate run (one data center at a time, or one node per data center in
    turn), and whether more than one node may be upgraded at once on a large cluster (both after the lab's measurements;
-   item 19).
+   item 19). *Decided 2026-10-08 (decision 3aj):* "one DC at a time"; the nodes at once were not answered, so one node
+   at a time stays, as the runbook does; section 5 item 2 has the runbook text.
 5. How to measure at scale (item 17): a synthetic benchmark of many simulated peers, or a dry run on a production-like
-   cluster.
+   cluster. *Decided 2026-10-08 (decision 3ak):* neither for now: "we will think later to testing a scale, once the team
+   agrees on the design we will have access to cloud VMs, but we have to demonstrate that this story works well end to
+   end at small scale". Items 17 and 19 wait for cloud VMs; the gate is the two-DC run end to end.

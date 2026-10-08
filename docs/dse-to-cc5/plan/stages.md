@@ -1039,6 +1039,17 @@ the audit, its tests, the tools and the runbook, plus the two-DC lab rounds with
 Gate: the in-JVM two-DC tests green; M1–M5 green on the collector's two-DC 6.9.26 lab (M1 with the cross-DC handshake
 and gossip under `internode_compression: dc` and TLS) with zero failed canary requests; the runbook's multi-DC
 sections reviewed by the owner. DSE 6.8 with several data centers is not part of the gate (decision 3k).
+*Update (2026-10-08, decisions 3ag to 3ak):* the gate is the story end to end at small scale, on the collector's two-DC
+DSE 6.9.26 lab (two data centers of three nodes, in each a rack of two and a rack of one, small VMs): M1–M5 per data
+center and across them as above, the whole upgrade one data center at a time, a rollback (with the `LOCAL_SERIAL` path)
+and the flag drop with its repair, with zero failed canary requests and no wrong read (only the node being switched may
+be unavailable); `internode_compression: dc` and internode TLS (`dc`, then `rack`; on DSE 6.9.26 with DSE's
+`enable_legacy_ssl_storage_port: true`, decision 3ad, and once without it only to rehearse T0 to T3 as the recovery)
+across data centers in the lab, since they are lab only (decision 3ah), with the capture of the cross-DC handshake and
+of DSE's `FWD_TO`/`FWD_FRM` that the golden-bytes test needs; the in-JVM two-DC tests green without items 8 and 9 of the
+audit (compression and TLS by data center); the multi-DC runbook sections reviewed by the owner. Scale testing (hundreds
+of nodes) is deferred until cloud VMs are available (decision 3ak). The first round of the collector (Q49, a draft so
+far) runs the upgrade path without TLS; TLS by data center and the captures follow in a later round.
 
 *Status (2026-10-08), code round 1* (PR #43, branch `dse-to-cc5-s14-multidc`, `9527f65cd4`..`c6d0c48cf1`, merged into
 `dse-to-cc5-integration` as `8d27131132`; the audit is `plan/stage14-multidc-audit.md`): the code audit of the
@@ -1083,6 +1094,21 @@ once, how to measure at scale.
 nodes (`rack`, one data center) and a rollback while another node stayed upgraded, and a rollback with DSE's legacy TLS
 port (stage 11, status A48); TLS through the flag drop, with more than two upgraded nodes and between data centers
 remain for the two-DC lab.
+
+*Status (2026-10-08), owner decisions 3ag to 3ak* (answering the audit's section 7): the two-DC lab runs on small VMs (a
+functional test, not a load test), with the audit's topology (two data centers of three nodes, in each a rack of two and
+a rack of one) in place of the three racks of one node planned above; compression and TLS by data center are lab only;
+`system_auth` (with `system_distributed` and `system_traces`) on `NetworkTopologyStrategy` with replicas in every data
+center is required for a multi-DC cluster; the upgrade goes one data center at a time, one node at a time (the nodes at
+once were not answered), seeds last in each data center; scale testing waits for cloud VMs. The gate is updated above.
+Next: the lab support for two data centers (lab branch `two-dc`) with a development run on our DSE 6.8.65 lab, then the
+collector's round on DSE 6.9.26 (Q49); the runbook's one-data-center limitation stays until that round. *Update
+(2026-10-08):* the lab support is on the lab's master (`264ac25`, from branch `two-dc`; the submodule pointer is not
+moved yet), and the 6.8.65 development run with the stage 14 build passed end to end without TLS (preflight aggregate,
+`dc2` then `dc1`, the forwarding check through DSE coordinators into an upgraded data center, a `dc2` rollback while
+`dc1` was DSE with the runbook's T0, T1 and T3, the flag drop and F3; no failed request, no wrong read); `HISTORY.md`
+has the details, and the one observation, the ERROR lines DSE logs when the upgraded nodes first dial a rolled-back node
+with the 4.0 handshake. The collector's round Q49 is drafted, not yet sent.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1448,6 +1474,10 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `ALTER` is refused or does not stick; `gc_grace_seconds` of DSE's tables unchanged), the order of work, "The
    procedure in brief", §0 (an abandoned upgrade), §4 "Time limit", §5 "NodeSync after the upgrade", appendix B; T0 and
    T1 of §4 marked confirmed. The lab's `rollback-node.yml` implements neither T0 nor T1 (a lab follow-up).
+   *Update (2026-10-08):* the lab's master (`264ac25`) implements T0, T1 and T3 (`rollback-node.yml -e
+   lab_rollback_client_port_closed=true`; T2 stays with the operator); run twice, on DSE 6.8.65 without TLS (the case of
+   §4 did not apply, the steps ran as a rehearsal). The runbook's sentence that T0, T1 and T3 were not run changes with
+   its multi-DC revision.
 3ad. (2026-10-08) **DSE's legacy TLS port required with internode TLS on DSE 6.9.7+** (owner, answering the A48
    review's follow-up 2, put to the owner as "Make (b) required for TLS clusters on DSE 6.9.7+?"), verbatim: "okay".
    Option (b) of decision 3ab becomes required: with `server_encryption_options.internode_encryption` other than `none`
@@ -1477,6 +1507,52 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    involved in repair are on an incompatible major version` or a DSE node logs `Group <x> does not support messaging
    version <x>`, not in every case (conditional, as runbook §4 already said). `RUNBOOK.md` §4: the "pending" mark
    removed. The next lab round (Q50 section 1) checks whether those refusals appear.
+3ag. (2026-10-08) **The two-DC lab on small VMs** (owner, answering question 1 of the stage 14 audit's section 7),
+   verbatim: "use small VMs, this is a functional test, not load test". Option A of the audit's section 6: the
+   collector's host runs the topology of that section, two data centers of three nodes (in each a rack of two nodes and
+   a rack of one) and the tools box, on node VMs and a tools box small enough to fit with a margin (A44's captures:
+   19084 to 25594 MiB available with the VMs off). The lab (master `264ac25` of the lab repository) sizes them at 2048
+   MB per node and 1024 MB for the tools box, about 13 GB in all; the canary stays light. A 2048 MB VM reports 1963 MB
+   (`free -m`); the roles' memory assertion (heap plus a reserve for off-heap memory, at most the VM's memory) keeps its
+   form, with the reserve, 2048 MB so far, a lab setting lowered to 1280 MB for these VMs: heaps of 531 MB (a first run
+   with 1024 MB, heaps of 787 MB, and the preflight tool at its default heap of 512 MB had DSE killed by the kernel's
+   OOM killer on all six nodes; the tool now runs with 256 MB). Load and heap sizes close to production are not the aim
+   of this lab (decision 3ak).
+3ah. (2026-10-08) **`internode_compression: dc` and `internode_encryption: dc` across data centers: lab only** (owner,
+   answering question 2 of the audit's section 7), verbatim: "lab only". No HCD 1.2 stand-in that accepts version 11
+   inbound is built: `Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` stays `@Ignore`d, and stage 14's gate item
+   "the in-JVM two-DC tests green" no longer includes items 8 and 9 of the audit (compression and TLS by data center);
+   the two-DC lab covers them (`dc` compression across data centers, TLS with `dc` and `rack`).
+3ai. (2026-10-08) **`system_auth` on `NetworkTopologyStrategy` with replicas in every data center: required for a
+   cluster with several data centers** (owner, answering question 3 of the audit's section 7), verbatim: "required". The
+   question named `system_auth`, and `system_distributed` and `system_traces` in parentheses; the answer is taken to
+   cover the three. The multi-DC revision of the runbook makes it a precondition before the first node, with the `ALTER
+   KEYSPACE` and the repair of those keyspaces on every node that must follow it (an `ALTER` moves no data); the stage 9
+   check of DSE's access controls then reads `system_auth` at `LOCAL_QUORUM` from replicas of the node's own data
+   center. DSE's own replicated keyspaces (`dse_security`, `dse_leases`, `dse_perf` and the others a cluster has) follow
+   DSE's guidance for several data centers; the lab alters them the same way. Not applied to the runbook yet: its
+   one-data-center limitation stays until the two-DC lab gate (audit section 5 lists the change). One data center needs
+   no change.
+3aj. (2026-10-08) **The upgrade order across data centers: one data center at a time** (owner, answering question 4 of
+   the audit's section 7), verbatim: "one DC at a time". How many nodes may be upgraded at once was not answered: one
+   node at a time, as the runbook does today, stays the rule. Our reading, not part of the answer: inside a data center
+   the seeds go last (stage 14), and which data center goes first is the operator's choice; the lab upgrades `dc2`
+   first, then `dc1`, so that a rollback of a `dc2` node runs while `dc1` is still DSE, and `upgrade-cluster.yml`
+   refuses a plan that would start a data center while another is partly upgraded. Consequence for the hints (audit item
+   10): this order is the worst case named there, every DSE node of the data centers still on DSE holding its hints for
+   the nodes of the upgraded data center until it is upgraded itself (about three hours of them per node at most, the
+   persistent window).
+3ak. (2026-10-08) **Scale testing deferred; the stage 14 gate is the story end to end at small scale** (owner, answering
+   question 5 of the audit's section 7), verbatim: "we will think later to testing a scale, once the team agrees on the
+   design we will have access to cloud VMs, but we have to demonstrate that this story works well end to end at small
+   scale". Stage 14's gate becomes the story end to end on two data centers of three nodes (the collector's DSE 6.9.26
+   lab, decision 3ag): the lab milestones of the stage, the whole upgrade, a rollback, the flag drop and its repair,
+   with zero failed canary requests and no wrong read (only the node being switched may be unavailable), compression and
+   TLS by data center in the lab (decision 3ah), plus the in-JVM tests (without items 8 and 9) and the owner's review of
+   the multi-DC runbook sections (the gate paragraph of stage 14 has it in full). The scale items of the audit (17,
+   gossip and handshakes with hundreds of peers; 19, the time per node against `gc_grace_seconds` on a large cluster;
+   the aggregate's time over real reports) wait until cloud VMs are available, after the team agrees on the design; no
+   synthetic benchmark is written now.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
