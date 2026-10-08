@@ -2,14 +2,14 @@
 
 | | |
 |---|---|
-| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed); then a dated note in appendix A.11 on the aggregate of stage 14's build; then the results of the collector's lab round A48 (a rollback with internode TLS on DSE 6.9.26 with DSE's legacy TLS port, and one without it while another node stayed upgraded); then decisions 3ad to 3af (DSE's legacy TLS port required with internode TLS on DSE 6.9, T2's two-minute wait accepted, the DSE restarts after the last rollback only when refusals appear) |
-| Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab rounds A44 and A48 and decisions 3ab to 3af. **Not for production** (decision 3q). |
+| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed); then a dated note in appendix A.11 on the aggregate of stage 14's build; then the results of the collector's lab round A48 (a rollback with internode TLS on DSE 6.9.26 with DSE's legacy TLS port, and one without it while another node stayed upgraded); then decisions 3ad to 3af (DSE's legacy TLS port required with internode TLS on DSE 6.9, T2's two-minute wait accepted, the DSE restarts after the last rollback only when refusals appear); then decisions 3al and 3am (DSE's handshake ERROR lines at a rollback expected; the preflight blocks internode TLS on DSE 6.9.7+ without DSE's legacy TLS port, in builds with stage 12b's code round of 2026-10-08) |
+| Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab rounds A44 and A48 and decisions 3ab to 3af, 3al and 3am. **Not for production** (decision 3q). |
 | From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (as of this version DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
-| Build required | An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of 2026-10-07 (the revision of 2026-10-08 adds no build requirement), run on JDK 17 (section 1, "Build requirement") |
+| Build required | An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of 2026-10-07 (the revisions of 2026-10-08 add no build requirement; a build with stage 12b's code round of 2026-10-08 also blocks a missing DSE legacy TLS port in the preflight, decision 3am), run on JDK 17 (section 1, "Build requirement") |
 | Scope | One data center. Racks as tested: three racks of one node each. Clusters without encrypted (TDE) tables, and without a KMIP key provider. |
 | Validated | DSE 6.8.65 (our lab, three nodes in three racks, earlier builds of this work): milestones M1–M5, the full rolling upgrade and the flag drop (M4, 2026-10-03), a rollback with `dsepreflight --paxos-rollback` (M5b, 2026-10-04). DSE 6.9.26 (the collector's lab, three nodes in three racks): M1 with an earlier build (A34, A35); with a build that meets the build requirement of section 1: M2 and M3 (A41, A42), M5 and M4 with the flag drop, F3 without its `system_distributed` repair, and F4 (A42, 2026-10-06), replica placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2 (decision 3s). The stage 11 gate on 6.9.26 is met with four documented exceptions, none a fault of HCD 2.0 (`collect/REVIEW-ROUND3.md`, A42). Then, on 6.9.26 with that build (A44, 2026-10-07/08): the NodeSync procedure of section 1 item 6 (the flag off on every user table and every table of DSE's keyspaces, kept across a DSE restart, then the full repair, which covered them all; the statements typed out, not generated); the flag drop with the client traffic taken off before each drain (no refused and no failed request) and F3 with its `system_distributed` repair; **internode TLS in one data center**, one node upgraded per cluster: `internode_encryption: all` with the configuration of section 3b step 3, and again with DSE's `enable_legacy_ssl_storage_port` and HCD 2.0's `legacy_ssl_storage_port_enabled` changed on the running nodes (DSE's `false` with HCD 2.0's `true`, then both `true`), `rack` (three racks of one node: every pair encrypted) and `dc` (one data center: nothing encrypted), each with every node `UN` and no failed request; and a rollback with `rack`, in which the other DSE nodes saw the rolled-back node `DN` until each of them was restarted (it was the only upgraded node; section 4, "With internode TLS on DSE 6.9"; decision 3ab). Then, on 6.9.26 with the same build and `rack` (A48, 2026-10-08, one run each): DSE's `enable_legacy_ssl_storage_port: true` set on every DSE node with a rolling restart before the upgrade, with HCD 2.0's `legacy_ssl_storage_port_enabled: false` (section 1, "Internode TLS on DSE 6.9"), through the mixed phase and a rollback: every node saw the rolled-back node `UN` at the first check, 22 s after the end of the lab's rollback (which ends once the node shows itself `UN` and the schema agrees), with no failed request; and, without that setting, two upgraded nodes, then the rollback of one of them while the other stayed upgraded, with T1 and T3 of section 4 run by hand: the upgraded node and the other DSE node both saw the rolled-back node `UN` at the first check, 30 s after the end of the lab's rollback, with no restart (T2 had no node to restart) and no failed request. DSE 6.8.65 (our lab, 2026-10-07, with the TLS code of the build requirement, one node upgraded): internode TLS with `all` and both settings of `legacy_ssl_storage_port_enabled`, the upgraded node connected to the DSE nodes' `ssl_storage_port` and they to its own. |
-| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS with more than two upgraded nodes, through the flag drop and between data centers (the TLS runs upgraded one or two nodes of one data center), `rack` and `dc` on DSE 6.8, a rollback with internode TLS on DSE 6.8, or with `all`, or with DSE's legacy TLS port and more than one upgraded node (the TLS rollbacks ran with `rack`, and with that port with one upgraded node), step T0 of section 4, and the repair on DSE or NodeSync after the last rollback with DSE's legacy TLS port (section 4); EC2 snitches (neither lab runs on EC2; section 1 item 0); compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; an abandoned upgrade (section 0); the generator of section 1 item 6 (its statements ran in the lab, typed out); the NodeSync procedure, the flag drop with client traffic taken off before each drain and F3 with `system_distributed` on DSE 6.8; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03); DSE 6.8.66, the required 6.8 release (the labs ran 6.8.65 and 6.9.26; no lab run on 6.8.66 is planned: the owner decided that 6.8.65 is enough for the first version). Each is marked where it applies. |
+| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS with more than two upgraded nodes, through the flag drop and between data centers (the TLS runs upgraded one or two nodes of one data center), `rack` and `dc` on DSE 6.8, a rollback with internode TLS on DSE 6.8, or with `all`, or with DSE's legacy TLS port and more than one upgraded node (the TLS rollbacks ran with `rack`, and with that port with one upgraded node), step T0 of section 4, and the repair on DSE or NodeSync after the last rollback with DSE's legacy TLS port (section 4); the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only, no lab round has run a build with it yet); EC2 snitches (neither lab runs on EC2; section 1 item 0); compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; an abandoned upgrade (section 0); the generator of section 1 item 6 (its statements ran in the lab, typed out); the NodeSync procedure, the flag drop with client traffic taken off before each drain and F3 with `system_distributed` on DSE 6.8; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03); DSE 6.8.66, the required 6.8 release (the labs ran 6.8.65 and 6.9.26; no lab run on 6.8.66 is planned: the owner decided that 6.8.65 is enough for the first version). Each is marked where it applies. |
 
 ## The procedure in brief
 
@@ -35,7 +35,7 @@ only, the latest DSE 6.8 or 6.9 patch release only, and only clusters without en
    version to pin (section 2). Restart every DSE node once, one at a time, so that the configuration changes take
    effect (section 1, "Order of work", step 2b). With internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that
    restart (required, decision 3ad: without it, a node rolled back to DSE can stay unreachable for the other DSE nodes
-   until they are restarted; section 1, "Internode TLS on DSE 6.9").
+   until they are restarted; the preflight blocks without it, decision 3am; section 1, "Internode TLS on DSE 6.9").
 2. **Run the preflight tool on every DSE node** (section 1, item 0). `dsepreflight` only reads the node's files and
    reports `READY` (exit 0) or blocking findings (exit 1), each with what to do; exit 2 means it could not inspect the
    node. Fix the findings and run it again until every node and the aggregate of all the reports are `READY`. Write
@@ -281,10 +281,11 @@ other drivers (Java driver 3.x, the DSE drivers) were not checked (appendix C). 
     decisions 3ab and 3ad); on DSE 6.8 nothing changes. The lab ran the mixed phase with it and HCD 2.0's
     `legacy_ssl_storage_port_enabled: true` (A44, c3), and with HCD 2.0's `false`, through a rollback (A48). Every node,
     DSE and upgraded, must use the same `ssl_storage_port` (a node dials every peer's `ssl_storage_port` with its own
-    value), and every DSE node the same `internode_encryption`. The preflight warns `INTERNODE_TLS` with these settings
-    (its text still says to change nothing on DSE and that internode TLS is not validated, and it does not check DSE's
-    legacy TLS port: this section and section 1 take precedence). After the flag drop the upgraded nodes talk on
-    `storage_port` only.
+    value), and every DSE node the same `internode_encryption`. The preflight reports `INTERNODE_TLS` with these
+    settings: a warning, or a blocking finding on DSE 6.9.7 and later when DSE's `enable_legacy_ssl_storage_port` is not
+    set to a value DSE reads as true (section 1, decision 3am; in builds with stage 12b's code round of 2026-10-08: an
+    earlier build warns only, and its text still says to change nothing on DSE and that internode TLS is not validated,
+    which this section and section 1 overrule). After the flag drop the upgraded nodes talk on `storage_port` only.
   * **A rollback with TLS on DSE 6.9** without DSE's legacy TLS port (the setting section 1 requires was not applied,
     for example on a cluster where internode encryption was turned on later without it, or where the step was
     skipped): the restored DSE node listens on `storage_port` only, while the other DSE nodes dialed it on
@@ -358,8 +359,10 @@ comes from it. As a minimum, the build must have these fixes, which earlier buil
   holds no `system.paxos` sstable as a problem (exit 1), and states that problem correctly when there are several data
   directories;
 - with internode encryption on, HCD 2.0 in `DSE_6` mode listens with TLS on `ssl_storage_port` for the DSE nodes and
-  dials each DSE node on the port its release listens on (without it, the configuration of section 0 fails in at
-  least one direction with any DSE version), and `dsepreflight` warns `EC2_NAMING` and `INTERNODE_TLS` (2026-10-07).
+  dials each DSE node on the port its release listens on (without it, the configuration of section 0 fails in at least
+  one direction with any DSE version), and `dsepreflight` warns `EC2_NAMING` and `INTERNODE_TLS` (2026-10-07;
+  `INTERNODE_TLS` blocks on DSE 6.9.7+ without DSE's legacy TLS port in builds with stage 12b's code round of
+  2026-10-08, header).
 
 A quick check of a tarball: in the output of `tools/bin/dsepreflight --help`, `--paxos-rollback` is listed and the
 description of `--paxos-dir` says that only the directory given is read, not its subdirectories. This shows only that
@@ -367,7 +370,10 @@ the tool has the rollback mode and the `--paxos-dir` check, not the other fixes.
 build, take the tool from a tarball of a build that meets this requirement: it only reads files. On a started upgraded
 node with internode encryption (with `legacy_ssl_storage_port_enabled: false` and `ssl_storage_port` other than
 `storage_port`), its log shows the extra TLS socket: `DSE 6 compatibility mode: also listening for TLS-only internode
-connections on …` (section 3b step 4).
+connections on …` (section 3b step 4). On a DSE node with internode encryption, the tool of a build with stage 12b's
+code round of 2026-10-08 (the one that blocks a missing DSE legacy TLS port, decision 3am) lists among its
+`runbook_steps` on DSE 6.9.7 and later a step that starts `Section 1, internode TLS on DSE 6.9:`, and its
+`INTERNODE_TLS` text no longer says "not validated in the lab in this version"; an earlier build still says it.
 
 **Internode TLS on DSE 6.9: DSE's legacy TLS port** (required; decisions 3ab and 3ad). With internode TLS (DSE's
 `server_encryption_options.internode_encryption` other than `none`) on DSE 6.9 (6.9.26, the required release, like
@@ -380,11 +386,18 @@ server_encryption_options:
 DSE 6.9.26 ships the key set to `false` in that block: change that line, do not add a second one. It takes effect at
 the DSE restarts of step 2b of the order of work below, before the first upgrade. After each node's restart, check on
 it that DSE listens on `ssl_storage_port` as well as on `storage_port` (`ss -tln` lists both ports, 7001 and 7000 by
-default) and that `nodetool status` shows every node `UN` (P1). The preflight tool does not check this setting (its
-`INTERNODE_TLS` warning still says to change nothing on DSE): before the first upgrade and before each node (section 3a,
-P3), check on every DSE node that `grep -nE '^\s*enable_legacy_ssl_storage_port:' /etc/dse/cassandra/cassandra.yaml`
-(the path of a package install) prints exactly one line, ending in `true`, and that
-`ss -tln '( sport = :7000 or sport = :7001 )'` lists both ports (with the default `storage_port` and
+default) and that `nodetool status` shows every node `UN` (P1). The preflight tool of a build with stage 12b's code
+round of 2026-10-08 checks the setting in DSE's `cassandra.yaml` (decision 3am; an earlier build only warns): with
+internode encryption on DSE 6.9.7 or later (the release `nodes/local` records), it reports `INTERNODE_TLS` as a
+blocking finding when the key is not set to a value DSE reads as true (`false`, empty, absent, or anything else), so
+neither the node nor the aggregate of section 1 item 0 is `READY` until it is set (a warning when it is set to a value
+DSE reads as true, on DSE 6.8 and 6.9.0 to 6.9.6, which do not have the key, or for a release whose ports the tool does
+not know; the blocking finding has run in unit tests only, not in a lab). The tool reads the file, not what the
+running DSE uses: keep the check by hand as a cross-check. Before the first upgrade and before each node (section 3a,
+P3), check on every DSE node that
+`grep -nE '^\s*enable_legacy_ssl_storage_port:' /etc/dse/cassandra/cassandra.yaml` (the path of a package install)
+prints exactly one line, ending in `true` (the tool also takes `yes` or `on`, as DSE does: write `true` instead), and
+that `ss -tln '( sport = :7000 or sport = :7001 )'` lists both ports (with the default `storage_port` and
 `ssl_storage_port`). If internode encryption is turned on after step 2b, before the first upgrade, set this key in that
 same rolling restart.
 *Why:* each DSE node dials an upgraded node on its `ssl_storage_port` (section 0) and, after that node is rolled back to
@@ -706,8 +719,11 @@ no SAI rebuild either.
 - P2. `nodetool describecluster` on every node: one schema version before the first upgrade; in the mixed phase
   exactly two, one listing only DSE nodes and one listing only upgraded nodes.
 - P3. `dse -v` gives the same release on every DSE node, the required one (section 1, "Required DSE release"). With
-  internode TLS on DSE 6.9: on every DSE node, the check of section 1, "Internode TLS on DSE 6.9" (DSE's legacy TLS
-  port on, both ports listening).
+  internode TLS on DSE 6.9: on every DSE node, the check by hand of section 1, "Internode TLS on DSE 6.9" (DSE's legacy
+  TLS port on, both ports listening). In the mixed phase, this is the only check of the key on the DSE nodes other than
+  the next one: P0 checks only the next node, where `INTERNODE_TLS` blocks on DSE 6.9.7 or later when the key is not set
+  to a value DSE reads as true (decision 3am, builds with stage 12b's code round of 2026-10-08), and the aggregate of
+  section 1 item 0 checked them all before the first upgrade; with an earlier build this check by hand is the only one.
 - P4. `nodetool nodesyncservice status` says `The NodeSync service is not running`, and DSE's `cassandra.yaml` has
   `enabled: false` under `nodesync:`.
 - P5. `find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -- '-big-'`
@@ -831,8 +847,8 @@ batches as possible (section 4 step 0 says why any left are harmless).
    required setting for a rollback, decision 3ad: leave it. If a DSE node lacks it, report to the upgrade owner before
    this upgrade; it can be set in the mixed phase too, with a restart of that DSE node as "Stopping a node" says: the
    lab did so with one node upgraded, A44 c3).
-   The preflight warning `INTERNODE_TLS` names the keys HCD 2.0 does not have, the empty ones it refuses and the
-   relative paths it found.
+   The preflight finding `INTERNODE_TLS` (a warning here: P0 allows no blocking finding) names the keys HCD 2.0 does
+   not have, the empty ones it refuses and the relative paths it found.
 3b. Do not delete DSE's hints files: HCD 2.0 converts them at its first start (step 4) and delivers them, to upgraded
    and DSE nodes alike (decision 3l). Hints for a host id no longer in the ring, for a table that no longer exists or
    past their expiry are dropped and counted.
@@ -867,7 +883,9 @@ batches as possible (section 4 step 0 says why any left are harmless).
    Ec2MultiRegionSnitch> names this node's data center …` may appear (appendix A.2). If the node refuses to start, look
    its text up in appendix A.
 5. Expected on DSE nodes, once per reconnection: `WARN ... Seed gossip version is 11; will not connect with that
-   version`. Not expected: `ERROR ... Unexpected error while negotiating internode protocol handshake` — report it.
+   version`. Not expected here: `ERROR ... Unexpected error while negotiating internode protocol handshake` — report
+   it (a node rolled back to DSE logs it once per upgraded node at its DSE start, which is expected there: section 4,
+   decision 3al).
 6. After a DSE node restarts, an upgraded node can show it `DN` after the DSE node itself reports NORMAL: for a few
    seconds in most restarts, and up to a few minutes for a DSE seed restarted while every other seed it lists ran HCD
    2.0 (A42 §4 step 2: less than about four, not measured; A44: the upgraded nodes showed such a seed `UN` 21 s after
@@ -890,10 +908,11 @@ batches as possible (section 4 step 0 says why any left are harmless).
    be used, start the upgraded nodes with `-Dcassandra.internode_compatibility_mode.dse_version=none` and every DSE
    node with `-Ddse.disable_endpoint_group_range_reads=true` (rolling restart), otherwise SAI queries coordinated by
    DSE fail.
-7. Gate before the next node: P1 and P2 on every node; table counts at ALL; P7 on the new node with one line at 11
-   per remaining DSE node; no `Unexpected error while negotiating internode protocol handshake` on any DSE node since
-   step 0; monitoring green, with only this node briefly unavailable; the hints check of "Expected load" below on
-   every DSE node. Wait at least one minute before the next node.
+7. Gate before the next node: P1 and P2 on every node; table counts at ALL; P7 on the new node with one line at 11 per
+   remaining DSE node; no `Unexpected error while negotiating internode protocol handshake` on any DSE node since step 0
+   (other than the lines section 4 expects on a node rolled back to DSE, at its DSE start); monitoring green, with only
+   this node briefly unavailable; the hints check of "Expected load" below on every DSE node. Wait at least one minute
+   before the next node.
 
 **Starting an upgraded node while other replicas are down.** It reads DSE's access controls from `system_auth` at the
 authorizer's consistency level (`auth_read_consistency_level`, LOCAL_QUORUM by default) and waits up to
@@ -1126,17 +1145,26 @@ DSE. **With internode TLS on DSE 6.9 and without DSE's legacy TLS port** (the se
 applied): before starting DSE, step T0 at the end of this section; as soon as DSE has started, T1 to T3; then the rest
 of the restore below.
 
-Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to
-do if the version was pinned (section 2). Batchlog entries left at the stop are lost to DSE (step 0 makes sure there
-are none), and LWT rounds that never reached a quorum are lost. Restoring `system` also restores `system.paxos`,
-completely: no row HCD 2.0 wrote survives, and DSE reads the rest without error; steps 5 and 6 above prevent the two
-anomalies seen at M5 (not tested: lost promises, an HCD 2.0 coordinator for the reads, states made by real traffic
-rather than written into `system.paxos`) *(several data centers: not validated, stage 14)*. Keep
-`metadata/dse-upgrade-in-progress` while the cluster is mixed. Expect DSE to deliver the hints it held for the node as
-soon as it runs DSE again. Re-apply NodeSync off and internode compression on the rolled-back node: its restored
-`cassandra.yaml` is the backup taken before those settings, if they were set later. Then check, with the node on DSE:
-P1, P2 and P4 (section 3a), table counts at ALL, serial reads of a few LWT partitions through every node, and no ERROR
-in its `system.log` since DSE started. Each DSE node then delivers to it the hints it held for the node, up to about
+**What to expect in the logs at DSE's start** (decision 3al). The rolled-back node logs one ERROR `Unexpected error
+while negotiating internode protocol handshake` (DSE's `InboundHandshakeHandler`) per upgraded node, after DSE starts
+(the time was not measured): each upgraded node first dials it with the 4.0 handshake, as it did while the node ran HCD
+2.0, then reconnects at version 11, DSE's dialect. This is expected: in the two-data-center lab on DSE 6.8.65 the
+rolled-back node logged one such line per upgraded node and no request failed; in A48 (DSE 6.9.26, one other node
+upgraded) it logged one. None is expected when no other node runs HCD 2.0 (A48, the rollback of the only upgraded node),
+nor on the other DSE nodes. Report any other ERROR, more than one of these lines per upgraded node at each DSE start of
+this node, or these lines on another DSE node.
+
+Materialized views: rebuild them on that node (DSE reads view rows written by HCD 2.0 as dead). SAI: nothing to do if
+the version was pinned (section 2). Batchlog entries left at the stop are lost to DSE (step 0 makes sure there are
+none), and LWT rounds that never reached a quorum are lost. Restoring `system` also restores `system.paxos`, completely:
+no row HCD 2.0 wrote survives, and DSE reads the rest without error; steps 5 and 6 above prevent the two anomalies seen
+at M5 (not tested: lost promises, an HCD 2.0 coordinator for the reads, states made by real traffic rather than written
+into `system.paxos`) *(several data centers: not validated, stage 14)*. Keep `metadata/dse-upgrade-in-progress` while
+the cluster is mixed. Expect DSE to deliver the hints it held for the node as soon as it runs DSE again. Re-apply
+NodeSync off and internode compression on the rolled-back node: its restored `cassandra.yaml` is the backup taken before
+those settings, if they were set later. Then check, with the node on DSE: P1, P2 and P4 (section 3a), table counts at
+ALL, serial reads of a few LWT partitions through every node, and no ERROR in its `system.log` since DSE started other
+than the handshake lines expected above. Each DSE node then delivers to it the hints it held for the node, up to about
 three hours of them (section 3b, "Expected load"); DSE sends them only once the node is `UN` with DSE's schema version
 (P2), at its `hinted_handoff_throttle_in_kb` (expected from DSE's rule of sending hints to peers with its own schema
 version; not checked in the labs). Before any other node is upgraded or rolled back, run the `ls` line of section 3b on
@@ -1273,6 +1301,7 @@ next lab round checks whether they appear.
 | `Server is shutting down` at a client | "Stopping a node"; appendix C |
 | A DSE node `DN` on an upgraded node after its restart | section 3b step 6, section 3 "Seeds" |
 | After a rollback with internode TLS, the other DSE nodes show the rolled-back node `DN` and requests through it fail | below; section 4, "With internode TLS on DSE 6.9" |
+| ERROR `Unexpected error while negotiating internode protocol handshake` on a DSE node | expected on a node rolled back to DSE, once per upgraded node at its DSE start (section 4, "What to expect in the logs at DSE's start"); anywhere else, report it (section 3b step 5) |
 | `hints not acknowledged by DSE 6 node` | section 3, "Hints to DSE nodes" |
 | `unable to convert the hints file` | section 3b step 4; appendix A, "Hints" |
 | A DSE coordinator fails SAI queries (`Cannot write message … to legacy node`) | section 3b step 6b |
@@ -1645,18 +1674,34 @@ disjunction (OR) in the WHERE clause`, `a row-filter expression of kind <n>`, `a
 
 Node mode (section 1 item 0, P0): exit 0 = ready (warnings included), 1 = at least one blocking finding, 2 = the node
 could not be inspected. Every finding has a stable code, a message and a remedy; the blocking codes and what they ask
-are in appendix B, the security ones in "Security first". In node mode two warnings ask for settings in HCD 2.0 rather
-than a change on DSE (for `INTERNODE_TLS` on DSE 6.9, section 1 adds one DSE setting): `EC2_NAMING`
-(`ec2_naming_scheme=legacy` and DSE's `dc_suffix`, section 1 item 0) and `INTERNODE_TLS` (DSE encrypts internode
-traffic: carry the keys of `server_encryption_options` HCD 2.0 accepts and `ssl_storage_port`, keep
-`legacy_ssl_storage_port_enabled: false`, sections 0 and 3b step 3; the warning still calls internode TLS not validated
-and says to change nothing on DSE, and it does not check DSE's legacy TLS port: on DSE 6.9, set DSE's
-`enable_legacy_ssl_storage_port: true` all the same and check it by hand, as section 1 requires, decision 3ad). The node
-report also lists the runbook steps that apply (`runbook_steps`). Aggregate mode (`--aggregate <directory>`) exits 1
-unless every report is ready, with one DSE release (`MIXED_RELEASES`), one schema version (`SCHEMA_DISAGREEMENT`), one
-tool build (`MIXED_TOOL_BUILDS`) and a report for every DSE node of every `nodes/peers` (`MISSING_REPORT`);
-`UPGRADED_PEERS` notes the nodes already on HCD 2.0. It warns `INTERNODE_TLS` when DSE nodes differ in
-`internode_encryption` or, with encryption, in `ssl_storage_port`: make them equal on DSE before the upgrade (section
+are in appendix B, the security ones in "Security first". In node mode two findings ask for settings in HCD 2.0 (and
+`INTERNODE_TLS` on DSE 6.9.7 and later for one DSE setting, section 1): `EC2_NAMING` (a warning:
+`ec2_naming_scheme=legacy` and DSE's `dc_suffix`, section 1 item 0) and `INTERNODE_TLS` (DSE encrypts internode traffic:
+carry the keys of `server_encryption_options` HCD 2.0 accepts and `ssl_storage_port`, keep
+`legacy_ssl_storage_port_enabled: false`, sections 0 and 3b step 3). *(2026-10-08, builds with stage 12b's code round of
+that date, decision 3am; the blocking finding has run in unit tests only, not in a lab)* `INTERNODE_TLS` blocks on DSE
+6.9.7 and later (the release `nodes/local` records) when DSE's `cassandra.yaml` does not set
+`server_encryption_options.enable_legacy_ssl_storage_port` to a value DSE reads as true (`false`, empty, absent, or
+anything else): its remedy starts `set enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section
+1, "Internode TLS on DSE 6.9")`, then says to change the key's line or add it, and how the DSE nodes that did not set it
+to `true` take it (a restart of each, one at a time, as "Stopping a node" says, with P1 between them and `ss -tln` after
+each, before the first upgrade: at the restarts of step 2b of the order of work if they are still to come, otherwise in
+a rolling restart of its own; once `UPGRADED_PEERS` shows the mixed phase, after reporting to the upgrade owner, section
+3b step 3), then the settings to carry; the node's `runbook_steps` add `Section 1, internode TLS on DSE 6.9: …`. The
+tool reads the key as DSE does (`true`, `yes` or `on`, in any case, quoted or not; a quoted value with spaces is not
+true). With the key set to a value DSE reads as true it is a warning (`keep enable_legacy_ssl_storage_port: true on
+every DSE node …`, and check with `ss -tln` that DSE was restarted since). On DSE 6.8, which does not have the key, a
+warning that DSE needs no TLS change; on DSE 6.9.0 to 6.9.6 (no key either), a warning that the release predates the key
+and the required 6.9 release and that the key is required after DSE's own upgrade to it (on both, if DSE's file has the
+key, to remove it: DSE refuses a `cassandra.yaml` key it does not have); for a release whose ports the tool does not
+know, a warning naming the requirement on 6.9.7 and later; each with the settings to carry. An earlier build only warns,
+calls internode TLS not validated and says to change nothing on DSE: section 1 overrules it, and its check by hand is
+then the only check of the key. The node report also lists the runbook steps that apply (`runbook_steps`). Aggregate
+mode (`--aggregate <directory>`) exits 1 unless every report is ready (`NODE_BLOCKED` names each node with a blocking
+finding and its codes, `INTERNODE_TLS` included), with one DSE release (`MIXED_RELEASES`), one schema version
+(`SCHEMA_DISAGREEMENT`), one tool build (`MIXED_TOOL_BUILDS`) and a report for every DSE node of every `nodes/peers`
+(`MISSING_REPORT`); `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It warns `INTERNODE_TLS` when DSE nodes differ
+in `internode_encryption` or, with encryption, in `ssl_storage_port`: make them equal on DSE before the upgrade (section
 0). *(2026-10-08, builds with stage 14's first code round)* The aggregate also lists the nodes by data center, with the
 rack of each, and warns `TOPOLOGY_MISMATCH` (it does not block) when the reports record a node with more than one data
 center or rack, in its own `nodes/local` and in the `nodes/peers` of the others: check that node's snitch settings and
@@ -1693,6 +1738,7 @@ start.
 | Legacy authentication tables | check their content is migrated to `roles`, `role_members`, `role_permissions`; drop them | blocks [`LEGACY_AUTH_TABLES`] |
 | Keyspaces, types or tables HCD 2.0 cannot load | change them on DSE as the finding says | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
 | sstables in formats DSE 6 did not write or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
+| Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port (`server_encryption_options.enable_legacy_ssl_storage_port` not set to a value DSE reads as true: `false`, empty, absent or anything else) | set `enable_legacy_ssl_storage_port: true` on every DSE node, with the DSE restarts of step 2b, or a rolling restart of its own after it (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3) | blocks [`INTERNODE_TLS`] (2026-10-08, builds with stage 12b's code round of that date) |
 | A DSE release other than 6.8/6.9, or several releases | bring every node to one DSE 6.8 or 6.9 release (6.9 preferred, decision 3k) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
 | `authentication_options.transitional_mode` | make every client log in with valid credentials; set `transitional_mode: disabled` | warns [`TRANSITIONAL_MODE`] |

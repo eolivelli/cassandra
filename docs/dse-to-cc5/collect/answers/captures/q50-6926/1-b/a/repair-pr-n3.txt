@@ -1,0 +1,19 @@
+[2026-10-08 19:59:54,991] Starting repair command #1 (d4c28b10-c352-11f1-a0be-0f1890bbd271), repairing keyspace system_auth with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 19:59:55,217] Repair session d4d0e2f0-c352-11f1-a0be-0f1890bbd271 for range [(-3514599043993553988,-2470680575875222861], (-639922842935028570,58969866816385827], (1295750915248345446,2206734411377371600], (-6111767792206711361,-5292874926974182001], (8534087480229814145,-9119326590822364633], (-1796826870753360529,-1146118282353992615], (7399512260353668435,8086634717936370844], (-7701772344720609999,-6759896004434686199]] finished (progress: 8%)
+[2026-10-08 19:59:55,227] Repair completed successfully
+[2026-10-08 19:59:55,235] Repair command #1 finished in 0 seconds
+[2026-10-08 19:59:55,259] Starting repair command #2 (d4f1b160-c352-11f1-a0be-0f1890bbd271), repairing keyspace dse_system with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: {}, dataCenters: {}, hosts: {}, previewKind: NONE, # of ranges: 8, pull repair: false, force repair: false)
+[2026-10-08 20:00:05,275] Did not get replies from all endpoints.
+[2026-10-08 20:00:05,277] Repair command #2 finished with error
+2026-10-08 20:00:05,282: error: Repair job has failed with the error message: [2026-10-08 20:00:05,275] Did not get replies from all endpoints.
+-- StackTrace --
+java.lang.RuntimeException: Repair job has failed with the error message: [2026-10-08 20:00:05,275] Did not get replies from all endpoints.
+	at org.apache.cassandra.tools.RepairRunner.progress(RepairRunner.java:136)
+	at org.apache.cassandra.utils.progress.jmx.JMXNotificationProgressListener.handleNotification(JMXNotificationProgressListener.java:77)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.dispatchNotification(ClientNotifForwarder.java:636)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.doRun(ClientNotifForwarder.java:558)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$NotifFetcher.run(ClientNotifForwarder.java:477)
+	at java.management/com.sun.jmx.remote.internal.ClientNotifForwarder$LinearExecutor.lambda$execute$0(ClientNotifForwarder.java:109)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+exit=2

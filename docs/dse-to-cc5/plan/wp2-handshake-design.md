@@ -125,7 +125,9 @@ address (A12 Q12.07). Peers behind NAT are out of scope (same as DSE ↔ DSE).
   6.9.7, `storage_port` (which 6.9.7+ serves with TLS: read for `internode_encryption: all`, not for `dc` and
   `rack`) from 6.9.7, the version taken from the gossiped `NET_VERSION` or the stored release; an unknown version
   follows `legacy_ssl_storage_port_enabled` (`DseTlsPorts`). No DSE-side setting is needed; the preflight warns
-  `INTERNODE_TLS` with the settings to carry.
+  `INTERNODE_TLS` with the settings to carry. *2026-10-08 (decisions 3ad and 3am): for the upgrade itself, still none;
+  but on DSE 6.9.7+ DSE's `enable_legacy_ssl_storage_port: true` is required so that a node rolled back to DSE is
+  reachable, and the preflight blocks without it.*
 
 ## 7. Tests
 

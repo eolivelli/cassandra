@@ -1,0 +1,18 @@
+
+ role    | username | resource       | permission | granted | restricted | grantable
+---------+----------+----------------+------------+---------+------------+-----------
+ q50a_n1 |  q50a_n1 | <keyspace lab> |     SELECT |    True |      False |     False
+
+(1 rows)
+
+ role    | username | resource       | permission | granted | restricted | grantable
+---------+----------+----------------+------------+---------+------------+-----------
+ q50a_n2 |  q50a_n2 | <keyspace lab> |     SELECT |    True |      False |     False
+
+(1 rows)
+
+ role    | username | resource       | permission | granted | restricted | grantable
+---------+----------+----------------+------------+---------+------------+-----------
+ q50a_n3 |  q50a_n3 | <keyspace lab> |     SELECT |    True |      False |     False
+
+(1 rows)
