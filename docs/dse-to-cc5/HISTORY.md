@@ -1345,3 +1345,37 @@ it shows whether the conditional restarts of decision 3af are ever needed, and r
 Section 2 repeats A44's rollback without that setting, with T1 and full logging; if the DSE nodes stay cut off, it
 restarts node 1 alone first, to see whether node 2 then recovers by itself; if they recover on their own, it gives the
 second measurement for T2's two-minute wait.
+
+## 2026-10-08 — Stage 14: owner decisions 3ag to 3ak, two-DC lab support and a 6.8.65 run
+
+The owner answered the five questions of the stage 14 audit (`plan/stages.md`, decisions 3ag to 3ak, quoted verbatim
+there): the two-DC lab on small VMs ("this is a functional test, not load test"); compression and TLS by data center
+lab only; `system_auth` on `NetworkTopologyStrategy` in every data center required for a multi-DC cluster; one data
+center at a time (one node at a time stays, the nodes at once were not answered); scale testing deferred until cloud VMs
+are available, the gate being the story end to end at small scale (its lab items, compression and TLS by data center
+and the forwarding capture included). The audit's open questions carry dated notes, and its section 5 says how
+decisions 3ai and 3aj change the planned runbook text; the runbook keeps its one-data-center limitation until the
+collector's two-DC round.
+
+The lab repository (branch `two-dc`, merged into its master as `264ac25`; the submodule pointer of this branch is not
+moved yet) adds two data centers (`LAB_TOPOLOGY=two-dc`: six nodes, in each data center a rack of two and a rack of one,
+one seed per data center): the data set on `NetworkTopologyStrategy` in both data centers, the canary per data center at
+`LOCAL_QUORUM` with conditional updates at `LOCAL_SERIAL`, counts at `LOCAL_QUORUM` through each data center, the
+upgrade one data center at a time with the seeds last, a forwarding check, the preflight and its aggregate as a
+playbook, and the runbook's rollback steps T0, T1 and T3. The default one-data-center lab keeps its inventory and its
+behaviour, except for two runbook alignments (upgraded nodes now get DSE's `prefer_local`, the flag drop also repairs
+`system_distributed`, F3) and some outputs (the canary's events name keys by their full id, its status file and unit
+description, a few messages). Node VMs of 2048 MB (1963 MB usable) with heaps of 531 MB: a first run with heaps of 787
+MB and the preflight tool at its default heap of 512 MB had DSE killed by the kernel's OOM killer on all six nodes; the
+tool now runs with 256 MB. A development run on our DSE 6.8.65 lab with the stage 14 build (`dse-to-cc5-integration`
+`bb5e2c6c93`), without TLS, went end to end: the preflight aggregate READY with the nodes by data center and rack and no
+`TOPOLOGY_MISMATCH`; `dc2` upgraded node by node, then `dc1`; writes at `EACH_QUORUM` and `ALL` and counter increments
+at `ALL` through every coordinator, DSE ones included, while `dc2` was fully upgraded and again with `dc1` partly
+upgraded, all acknowledged (the forwarding fix works); a `dc2` node rolled back while `dc1` was DSE, with T0, T1 and T3,
+and upgraded again; the flag drop and F3. The canary: 53088 writes and reads and 13170 conditional updates, no failed
+request and no wrong read (that run's canary rotated its coordinators unevenly while a node was down: in the data center
+not being upgraded each writer read through itself only, and the conditional updates favoured some nodes; fixed since,
+and a second, shorter run with `dc2` mixed and a node down used every pair). One observation for the owner: at the
+rollback, each upgraded node first dialled the rolled-back DSE node with the 4.0 handshake, which DSE logged as an ERROR
+(`Unexpected error while negotiating internode protocol handshake`, one per upgraded peer) before the reconnection at
+version 11. Q49, the collector's two-DC round on DSE 6.9.26, is drafted and not yet sent.
