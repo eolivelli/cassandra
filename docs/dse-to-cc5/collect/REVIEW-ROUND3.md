@@ -2182,7 +2182,9 @@ steps has not been read:
   connection (A45 §1): nodes 1 and 2 cannot reach 7001, so node 3's later states (heartbeat, `NORMAL`, `TOKENS`) never
   reach them, `hibernate` stays, node 3 stays down for them, and node 3 hears from nobody (fact 5). The A45 review's §1
   had foreseen this shape for a refused direction ("no gossip exchange completes … each side then shows the other
-  `DN`").
+  `DN`"). *2026-10-08 (A48): A48 suggests that a node that reaches the rolled-back node breaks the loop: with node 1 on
+  HCD 2.0 at the rollback, the DSE node 2 saw node 3 `UN` at the first check and dialed it on 7000 afterwards, without a
+  restart (one run; the mechanism inferred, A48 §3).*
 * *Why a restart ends it.* After its restart a DSE node has no stored version for node 3, assumes its own (`DSE_697`,
   A45 Q45.2 row (a), established), dials 7000, where DSE 6.9.26 accepts TLS (A45 Q45.3 item 2 and this round's rack
   run), and the exchange completes.
@@ -2212,7 +2214,10 @@ link of the chain, not as its cause: as a dead state it keeps node 3 down on nod
 the `NET_VERSION` 1536 from being stored; the cause is the port (7001 refused), chosen from the version stored from HCD
 2.0's state. With DSE's `enable_legacy_ssl_storage_port: true` the rolled-back node listens on 7001, the exchange
 completes and the later states replace it (expected, not run; which version that reconnection settles at, after the
-stored 12, is Q48.7, and a lab rollback with the setting, follow-up 8, decides it).
+stored 12, is Q48.7, and a lab rollback with the setting, follow-up 8, decides it). *2026-10-08 (A48 §1, §4): run; every
+node saw the rolled-back node `UN` 22 s after the rollback's end, with no failed request; afterwards the DSE nodes and
+the rolled-back node connected to each other mostly on `ssl_storage_port`, which fits a reconnection at the stored
+version (Q48.3.1 rows 1 and 2).*
 
 **Consequences.** On DSE 6.9.7+ (6.9.26, the required release) with internode TLS for a pair (`all`; `rack` across
 racks; `dc` across data centers), a rolled-back node is seen `DN` by every DSE node that dialed it while it ran HCD
@@ -2221,8 +2226,11 @@ nodes' WARN or ERROR lines says why. Restarting the DSE nodes one at a time ends
 by a DSE node that still sees the rolled-back node `DN` fail for the ranges where it and the restarted node are both
 replicas (the 446 failures of node 2 fit node 1's restart at G2, when node 2 saw two of the three replicas down;
 inferred, the events of that time were dropped). Upgraded nodes are expected to reach the rolled-back node: they dial
-DSE 6.9.26 on `storage_port` by release (not run: no other node was upgraded at the rollback). DSE 6.8 always listens
-with TLS on `ssl_storage_port` (A46 §1, 6.8.65 jar), so a rolled-back 6.8 node is reachable (expected, not run).
+DSE 6.9.26 on `storage_port` by release (not run: no other node was upgraded at the rollback; *2026-10-08: confirmed
+by A48 section 2, where the DSE node 2 also saw the rolled-back node `UN` without a restart; A48 suggests that "every
+DSE node that dialed it … until each of them restarts" holds only when no other node reaches the rolled-back node,
+A48 §3*). DSE 6.8 always listens with TLS on `ssl_storage_port` (A46 §1, 6.8.65 jar), so a rolled-back 6.8 node is
+reachable (expected, not run).
 Options put to the owner: (a) a code workaround in HCD 2.0 (for example a distinctive gossiped version that makes DSE
 reconnect at the rollback); (b) DSE's `enable_legacy_ssl_storage_port: true` on every DSE node before the first
 upgrade (a rolling restart: c3 ran with it); (c) after a rollback without (b), restart the other DSE nodes one at a
@@ -2244,7 +2252,7 @@ every node sees it `UN`, an addition proposed to the owner with the options.*
 | Section 6 Q6.1–Q6.4 | **PLAUSIBLE (DSE source not here), CONSISTENT WITH THE LAB** | One `UNANSWERED` (Q6.3 item 2) with where it looked. §4. |
 | Section 7 c1, c2, c3 | **CONFIRMED** | As the A46 restated table; c3's 6 lines are the two DSE restarts. §5. |
 | Section 7 rack (steps 10–13) | **CONFIRMED** | DSE accepts TLS on `storage_port` with `rack`; WARN `require_client_auth` ×4. §5. |
-| Section 7 rack, step 14 | **FINDING** | Nodes 1, 2 see node 3 `DN` from 08:11:51 until their restarts (09:40–09:42), which alone end it; 32948 failed requests (32502 via node 3, 446 via node 2). §6, decision 3ab. |
+| Section 7 rack, step 14 | **FINDING** | Nodes 1, 2 see node 3 `DN` from 08:11:51 until their restarts (09:40–09:42), which alone end it; 32948 failed requests (32502 via node 3, 446 via node 2). §6, decision 3ab. *2026-10-08: not seen in A48 with another node upgraded at the rollback; condition inferred, A48 §3.* |
 | Section 7 dc | **CONFIRMED** | Plain on 7000 both ways, TLS-only socket open, INFO `(dc)`. §5. |
 
 ### Contradictions resolved and new
@@ -2252,7 +2260,7 @@ every node sees it `UN`, an addition proposed to the owner with the options.*
 | # | Statements | Resolution |
 |---|---|---|
 | A43-7 | A35 and the labs (thousands of pulls an hour) against A43 (three events) | closed: none in a steady hour with stage 8's fix (§2) |
-| 23 (new) | Q44 step 14 ("nodes 1 and 2 … may first dial its `ssl_storage_port` … failed connections right after its start") and the A46 review (a rollback expected to work) against the lab (`DN` for good) | the port is not chosen again for an existing connection, and the `hibernate` state blocks the exchange (§6, inferred; Q48); partly open (§6 "Open"; Q48.5, Q48.6); *update (2026-10-08):* Q48 asks only the proposed questions 7 and 4 (as its 3.1 and 3.2); 1, 2, 3, 5 and 6 explain the mechanism without changing the runbook and are not asked, so this stays partly open |
+| 23 (new) | Q44 step 14 ("nodes 1 and 2 … may first dial its `ssl_storage_port` … failed connections right after its start") and the A46 review (a rollback expected to work) against the lab (`DN` for good) | the port is not chosen again for an existing connection, and the `hibernate` state blocks the exchange (§6, inferred; Q48); partly open (§6 "Open"; Q48.5, Q48.6); *update (2026-10-08):* Q48 asks only the proposed questions 7 and 4 (as its 3.1 and 3.2); 1, 2, 3, 5 and 6 explain the mechanism without changing the runbook and are not asked, so this stays partly open; *A48 (2026-10-08):* see the A48 table, row 23 |
 | 24 (new) | A44 G4 ("failures … during the ~35-minute window") against the captures | the window is node 3's whole time on DSE before G2/G3, 08:11:35 to about 09:42 (≈90 min); 446 of the failures are node 2's (Errata) |
 | 20 | A45-v2 row 7 against A45 Q45.4 item 1 | unchanged: open, LOW |
 
@@ -2267,7 +2275,8 @@ The answer:
 * Step 14's warnings: the step asked for the lines after the rollback's start; there are none on either node (the two
   of node 1, at 08:02, are before it). Not asked, recorded: with the NodeSync service off (`m1-prepare`), node 1 logged
   at 08:02:47 and 08:02:57 two WARN that node 3 "had a problem cancelling the incremental validation" of `lab.types_all`
-  and `lab.scratch` (follow-up 7).
+  and `lab.scratch` (follow-up 7). *2026-10-08 (A48 §4): that the service was already off at 08:02 is not shown (the
+  `m1-prepare` capture has no times); the forced shutdown of node 1's service fits Q48.3.2 better.*
 * Summary table, "rack after rollback": "every node `UN` … yes (after G2+G3)" is right; G1 to G3 also show that node 3
   saw neither DSE node up before (`alive_replicas: 1`).
 
@@ -2307,10 +2316,12 @@ Owner decisions and later rounds:
 6. **LOW (runbook)** — Q6.3: a CQL query on `system_distributed.nodesync_status` to see how far NodeSync was behind
    before the service is turned off (§1 item 3).
 7. **LOW (collector, Q48)** — the NodeSync WARN with the service off (Errata): whether DSE's incremental NodeSync
-   maintenance runs while the service is stopped.
+   maintenance runs while the service is stopped. *Answered (A48 Q48.3.2): no, nor for a table whose flag is off; the
+   two WARNs more likely came from the forced shutdown of the service in `m1-prepare` (A48 §4). Closed.*
 8. **LOW (lab, stage 14)** — a rollback with TLS and DSE's legacy port `true` (decision 3ab (b)), and a rollback with
    TLS while another node stays upgraded (the upgraded node's view of the rolled-back node); TLS with two or more
-   upgraded nodes and the flag drop.
+   upgraded nodes and the flag drop. *2026-10-08: the two rollbacks and TLS with two upgraded nodes ran in A48 (§1,
+   §2); TLS through the flag drop and with more than two upgraded nodes remain.*
 
 ### Q48: proposed questions (simple form, for a later round)
 
@@ -2338,3 +2349,292 @@ Rules as in Q46 (read, do not infer; file and line; no DSE code; log texts with 
 7. **The version of a reconnection.** When DSE reconnects to a peer whose stored version is 12 and the peer, a DSE
    6.9.26 node, answers on `ssl_storage_port`, which version does the connection settle at, and what does DSE store
    for the peer afterwards (file:line)?
+
+## A48 — two rollbacks with internode TLS on DSE 6.9.26 (received and reviewed 2026-10-08)
+
+**Verdict: Q48 is answered in full (sections 1 to 3). Section 1 validates option (b) of decision 3ab: with DSE's
+`enable_legacy_ssl_storage_port: true` on every DSE node and HCD 2.0's `legacy_ssl_storage_port_enabled: false`, every
+node saw the rolled-back node `UN` at the first check, with no failed request. Section 2 contradicts what Q48 expected
+from A44: without (b), and with node 1 still on HCD 2.0, the DSE node 2 saw the rolled-back node 3 `UN` at the first
+check, 30 s after the end of the lab's rollback, without a restart.** Of the candidates compared with A44's rack
+rollback, one differs with a plausible bearing on gossip: an upgraded node at the rollback; the mechanism behind the
+difference is inferred and partly open (§3). Build `05d24b6052` (sha256 `c21d9df5…`, step 1.1), lab `8009c3b` (steps
+1.1 and 2.1), the same as A44 section 7. Answer commits: `5c4567428f` ("A48: section 1", 17:07 CEST), `a1ed536437`
+("A48: section 2", 17:52), `5fc9fa57d6` ("A48: section 3", 17:52) and `1f99503daf` ("A48: final", 17:53). Reviewed
+against the committed captures (`collect/answers/captures/q48-6926/`). Rules: **not met in two respects**, neither
+changing a result: (1) Q48 asks, for every step, its UTC time and "as expected" or what differed; the answer gives one
+date per section ("Steps run: 2026-10-08 (UTC)") and the times of the commands that write one, so some times below
+are read from the captures or estimated ("about 15:34:50"); (2) a DSE call expression in a collector's sentence
+(Q48.3.1 row 4, the call that stores the version, with its arguments), where the rule allows no DSE code (row 1's
+version notations are borderline). The two deviations handled as (report and continue) are written up as asked: step
+2.7's last line with `node2-sees=UN` (then T2 skipped, as step 9 says), and step 2.11's `m1-logs` failing on
+`handshake_errors=1` on the DSE node 3 alone, with its `logs-…` file pasted. Section 3's log texts use `<x>`. Four
+statements of the answer differ from its captures (Errata).
+
+### §1. Section 1: a rollback with DSE's legacy TLS port on (option (b))
+
+* **Steps 1–4.** Fresh `rack` cluster; DSE's setting `true` written on the three DSE nodes, each `restarted (settings
+  changed); sees every node UN`; check c0: every DSE node listening on `[7000, 7001]`, three `UN`. At c0 (14:57:27 UTC)
+  the DSE nodes are connected with each other on `storage_port` only (`lab/c0/tls-dse-node-1.lab.txt`: no peer port
+  7001). As expected.
+* **Steps 5–6.** Node 3 upgraded with HCD 2.0's `false` (the carried line as expected, DSE's `true` not carried); c1:
+  node 3 `connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000`, INFO line
+  present; `compatstatus` both DSE peers at `11 (pre-4.0 dialect)`; canary mark after a RED made only of node 3's
+  upgrade (`coordinator_unavailable=1`, no failure). As expected: **first run of the runbook's TLS configuration with
+  DSE's setting `true` and ours `false`**.
+* **Step 7, the rollback.** 15:02:45 → 15:04:30 UTC (`failed=0`); node 3 listens on 7000 and 7001; the first poll line,
+  15:04:52, is `node1-sees=UN node2-sees=UN node3-sees=UN`, 22 s after the playbook's end (it ends once the node shows
+  itself `UN` and the schema agrees). As expected.
+* **Step 8.** Nodes 1 and 2 connected to node 3's 7001 (three connections each, `10-n3-inbound.txt`), as the review
+  expected. The check at 15:05:18 (`lab/rollback/tls-dse-node-*.lab.txt`) adds what the answer does not say: node 3,
+  freshly started on DSE, dials nodes 1 and 2 on 7000 (one connection each) **and on 7001** (two each). Every node `UN`
+  in every view; verify passes; canary since the mark: 3529 writes and as many reads, **zero failures**, one
+  `coordinator_unavailable` (node 3's rollback). Node 3 coordinated 662 writes in that window, none failed: on HCD 2.0
+  from the mark (15:02:10) to 15:02:52, then on DSE from 15:04:23 (`lab/canary-events.jsonl`, `coordinator_up`),
+  before the first poll. `m1-logs` `failed=0`, `handshake_errors=0` on the three nodes. As expected.
+
+**What this settles.** Option (b) works as the runbook says, in one run: a rolled-back node is reachable at once, no
+restart, no failed request. The ports tell more: with (b) the DSE nodes talked to each other on `storage_port` before
+the upgrade, and after the rollback they and the rolled-back node connect to each other mostly on `ssl_storage_port`
+(node 3 also has one connection to 7000 on each of nodes 1 and 2, likely opened before a handshake lowered the
+version), the port DSE 6.9.26 uses for a peer whose stored messaging version is below `DSE_697` (A45 Q45.2 row (b)).
+So, when those connections opened, the DSE nodes held a version below `DSE_697` for node 3, and node 3 one for nodes 1
+and 2 (inferred from the ports; the ports show the version only at the moment each connection opened, and the versions
+themselves are not visible on DSE). Q48.3.1 says what that can mean (§4).
+
+### §2. Section 2: a rollback without (b), while node 1 stays upgraded
+
+* **Steps 1–5.** Fresh `rack` cluster, DSE's shipped `false`, every DSE node listening on 7000 only; node 3 upgraded
+  (≈15:25:45 UTC, node 1's log: `Node /192.168.57.13 has restarted, now UP` at 15:25:47), then node 1 (its HCD 2.0
+  generation 1791473381, 15:29:41): **the first run of internode TLS with two upgraded nodes**. c1: both upgraded nodes
+  `connected from 192.168.57.12 on 7001` and to the other two on 7000, node 2 dialing node 3 on 7001 only
+  (`lab/c1/tls-dse-node-2.lab.txt`, two connections); both upgraded nodes hold node 2 at `11 (pre-4.0 dialect)`; W0
+  with no failure (its RED is the two upgrades). As expected.
+* **Step 6, the rollback and T1.** 15:32:03 → 15:33:54 (`failed=0`); T1 at 15:34:00 (`not running`); node 3 listens
+  on 7000 only (the case of runbook §4 applies). As expected.
+* **Step 7, the question.** First and only poll line, 15:34:24: `node1-sees=UN node2-sees=UN node3-sees=UN`. Node 1
+  sees node 3 `UN` without a restart, as expected; **node 2 too: the (report and continue) case**, T2 skipped as step 9
+  says.
+* **Step 8.** As the code expects for node 1: node 3 at `11 (pre-4.0 dialect)` and `NET_VERSION 1536, DSE 6.9.26`
+  (`handshake reply with the DSE messaging version 1536`), connections both ways, the INFO `Identified
+  /192.168.57.13:7000 as a DSE 6 node` at 15:33:08. Node 1's log (`14d-n1-log-n3.txt`) gives the timeline of §3. Node
+  2's `gossipinfo` (`14e-`, about 15:34:50) holds node 3 with its DSE generation 1791473589 (15:33:09), `heartbeat:194`,
+  `STATUS:73:NORMAL,…`, `NET_VERSION:3:1536` and its `TOKENS`. W1: zero failures; node 3 was a coordinator again from
+  15:33:51 to 15:33:57 (`lab/canary-events.jsonl`: `coordinator_up`, then `coordinator_down` for T1) and failed nothing.
+* **Steps 9–10.** T2 skipped; W2 GREEN; three `UN` in every view; T3 at 15:36:02 (`running`).
+* **Step 11.** Check after T3 (15:41:53): node 1 as expected; nodes 2 and 3 on DSE, listening on 7000. Their
+  connections (`lab/after-t3/tls-dse-node-2.lab.txt`, `-3`): node 2 dials node 3 on **7000** (three connections) and
+  node 3 dials node 2 on 7000 (three); nothing between them on 7001. Verify passes; W3 zero failures; `m1-logs`
+  `handshake_errors=1` on node 3 only, `InboundHandshakeHandler.java:124 - Unexpected error while negotiating internode
+  protocol handshake` (report and continue). Its time is not in the capture; one candidate is node 1's first dial at
+  15:33:08, which node 3 answered with DSE's version 1536 before node 1 dialed again at 11 (inferred; section 1, where
+  no HCD 2.0 node dialed the restored node, has `handshake_errors=0`). Canary-stop totals: 19762 writes and reads, zero
+  failures.
+
+**What this settles.** Runbook §4's T1 and T3 ran (by hand, T1 right after the lab's rollback ended, DSE having taken
+clients for 9 s, without T0: the lab's playbook cannot use T0) and the upgraded node reached the rolled-back node
+without a restart (runbook §4 T2's "Upgraded nodes need no restart", until now expected). It also adds two facts on DSE:
+node 3, a freshly started DSE, first dialed node 1 on 7000 (15:33:09) and then on 7001 (15:33:31–32), presumably once
+node 1's gossip state, with `NET_VERSION` 12, had reached it, so DSE chooses the port of a new connection from a version
+it learns while running (inferred); and node 2 changed the port it dials node 3 on, from 7001 in the mixed phase to
+7000, **without a restart** (node 2's process is the same, pid 9349 in c1 and after T3, and its generation 1791472452 in
+`14e-` predates node 3's upgrade).
+
+### §3. Why A44 and A48 differ
+
+**The two runs side by side** (A44 section 7 rack, step 14; A48 section 2):
+
+| Candidate | A44 | A48 section 2 | Bearing |
+|---|---|---|---|
+| Lab, build | `8009c3b`, `05d24b6052` | the same | same |
+| DSE nodes' TLS settings | `rack`, DSE's `false`, `require_client_auth` and `require_endpoint_verification` `true`, 7000/7001, PKCS12 | identical (the settings block of `lab-rack/rollback/` and `lab/after-t3/tls-dse-node-*`) | same |
+| Seeds | every node (`gen-inventory.sh` at `8009c3b`: `dse_seed: true` for each node; HCD 2.0's seeds are the DSE seeds) | the same | same |
+| DSE nodes restarted between node 3's upgrade and the rollback | none recorded (the last restarts are `m1-prepare`'s, before verify at 08:04:06) | none (node 2's generation 1791472452, 15:14:12, before node 3's upgrade) | same |
+| The DSE nodes' connections to node 3 in the mixed phase (c1, raw `ss` lines) | node 1: two to 7001; node 2: one to 7001 **and one to 7000** (`lab-rack/c1/tls-dse-node-2.lab.txt`, 08:08:45) | node 2: two to 7001, none to 7000 | differs in detail; a version below `DSE_697` stored in both (7001 used); no bearing expected, since node 3's stop closes every connection and a new one takes its port from the stored version (inferred); if anything, A44's 7000 connection runs against the explanation below |
+| Time node 3 ran HCD 2.0 (as a canary coordinator) | 08:07:40–08:10:04, about 2.5 min | 15:26:08–15:32:10, about 6 min | differs; no mechanism known that depends on it |
+| Rollback timing | 08:09:58 start, DSE generation 08:10:57 (59 s) | 15:32:03 start, generation 15:33:09 (66 s) | same within seconds |
+| First state of node 3 seen by the others | `STATUS hibernate,true`, `heartbeat:0`, no `TOKENS` on nodes 1 and 2, still at 09:39 | node 1 marked node 3 down on its new generation (`is now DOWN` at 15:33:09.948, no `has restarted, now UP`): consistent with the same first state (inferred); node 2's first view not captured | likely the same |
+| Client traffic on node 3 | port open from 08:11:35, every request failed | T1 at 15:34:00; open 15:33:51–57, no failure | differs; no bearing on gossip expected (inferred) |
+| Canary load | the lab canary | the same | same |
+| **Nodes on HCD 2.0 at the rollback** | **none** (node 3 was the only upgraded node) | **node 1** (upgraded, so restarted, at 15:29:41, before the rollback) | **differs, plausible bearing** |
+
+**Node 1's view** (`14d-n1-log-n3.txt`, UTC): 15:32:34 node 3 down (HCD 2.0's drain); 15:33:08 node 1 dials node 3 on
+7000 and identifies it as DSE 6 from the handshake reply, then connects at 11; 15:33:09 node 3 connects to node 1's
+7000; 15:33:09.948 node 3 marked down (its new generation); 15:33:31–32 node 3 connects to node 1's 7001; 15:33:32.850
+`state jump to NORMAL`; 15:33:33.963 node 3 `is now UP` (after an echo sent again). Node 1 chooses DSE 6.9.26's
+`storage_port` by release, so it reached node 3 whatever version it held.
+
+**Established (by the captures).**
+1. Of the candidates compared (table), one differs with a plausible bearing on gossip: at the rollback, node 1 ran HCD
+   2.0 in A48, and every other node ran DSE in A44. Others differ without a known bearing (the client port, T1 in A48
+   only; the time on HCD 2.0; the mixed-phase connection detail).
+2. Node 1 reached node 3 at 15:33:08, a second before node 3's gossip generation, and had node 3's `NORMAL` state 24 s
+   later.
+3. Node 2 saw node 3 `UN` at most 75 s after node 3's gossip generation, without a restart; at about 15:34:50 it held
+   node 3's `NORMAL` state with `heartbeat:194` and its `TOKENS`, where A44's DSE nodes still held `hibernate` at
+   `heartbeat:0` after 88 minutes.
+4. Node 2 moved the port it dials node 3 on from 7001 to 7000 without a restart (§2: same pid 9349 in c1 and after T3,
+   generation 1791472452): A44 §6's inferred chain expected the version stored for node 3, and so the port, to stay as
+   they were until a restart.
+5. A freshly started DSE node changed the port of its new connections to a peer while running: node 3 dialed node 1 on
+   7000, then on 7001 (§2). That the cause is node 1's `NET_VERSION` 12 learned from gossip is inferred.
+
+**Inferred (the most likely explanation).** A44 §6 holds that the loop has no way out because each gossip exchange needs
+a message each way, and the DSE nodes cannot reach node 3: node 3's later states never reach them. In A48 node 1 can
+reach node 3 (fact 2) and gossips with node 2, so node 3's later state can reach node 2, relayed by node 1; or directly
+from node 3, over connections node 3 opens to node 2's 7000 once its gossip moves on through node 1. That second path
+assumes an answer to A44's open fact (1): in A44 node 3 had no connection to nodes 1 and 2 at 09:39, for a reason not
+known; the guess is that node 3 opens connections to a DSE peer only once its gossip has moved on through a reachable
+node. With node 3's later state, node 2 can store `DSE_697` for node 3 in two ways that Q48.3.1 names: the gossiped
+`NET_VERSION` 1536 (rows 2 and 4; DSE notifies every state a message carries, A38 Q38.03, contradiction 19, so a full
+state with `STATUS NORMAL` carries the version again), or node 3's inbound handshake on node 2's 7000 (row 2). Node 2's
+next connections to node 3 then use `storage_port`. So the A44 symptom most likely depends on a condition: that no node
+reaches the rolled-back node and gossips with the DSE nodes, which holds after the rollback of the only upgraded node,
+before any DSE node restarts. A44's G2 does not test this: after node 1's restart node 2 was watched for only 8 s before
+G3.
+
+**Open.**
+* Which path and which writer moved node 2 (relay or direct; gossip or handshake): node 2's log of 15:33–15:35 is not
+  in the captures (Q48 asked for its `gossipinfo` only), nor whether node 2 ever held node 3's `hibernate` state.
+* A44's two open facts (§6 "Open") stay open: why node 3 had no connection to nodes 1 and 2 at 09:39, and how they got
+  its first state. The explanation above is complete only if the first has an answer consistent with it.
+* Chance is not excluded: each case ran once. One lab check settles it (follow-up 6 below).
+
+**For the runbook.** (b) is validated and stays strongly recommended. Without (b), T0 to T3 stay: the A44 failure is
+real, and the case where it is expected (the rollback of the only upgraded node, often the first node) is the most
+likely rollback; T2 already restarts only the DSE nodes that show the node `DN`, which fits both runs. Changes made with
+this review (§5): the runbook says "can" where it said the DSE nodes "see it `DN` until restarted", describes the two
+runs' conditions in §6, and T2 waits two minutes after the node shows itself `UN` before it looks (pending the owner),
+so that it does not restart a DSE node that would have recovered.
+
+### §4. Section 3: the source questions
+
+Not checkable here (DSE source through the collector only); judged for plausibility and against the labs.
+
+* **Q48.3.1, the version DSE keeps for a rolled-back node.** Row 1: a reconnection to a peer stored at 11 or 12 uses
+  that version, and the DSE 6.9.26 peer settles on it (`OutboundMessagingConnection.java:449,467`,
+  `InboundHandshakeHandler.java:234,245,255`, `ProtocolVersion.java:142`). Row 2: the handshake stores the negotiated
+  version (`OutboundMessagingConnection.java:544`, `InboundHandshakeHandler.java:304`), and a gossiped `NET_VERSION`
+  1536 is stored as `DSE_697` (`StorageService.updateNetVersion`, `StorageService.java:2899,2939,3846`): the three
+  writers of A45 Q45.2 item 3. Row 3: to a peer stored at OSS 11 or 12 DSE refuses the verb groups `AUTH`, `NODESYNC`,
+  `BACKUP`, and at 11 `REPAIR`, with `Group <x> does not support messaging version <x>.` or, for repair, `Some nodes
+  involved in repair are on an incompatible major version. Repair is not supported in mixed major version clusters.`
+  (`MessagingVersion.java:54,153`, `VerbGroup.java:229`, `RepairVerbs.java:53,151`). Row 4: yes, through the gossiped
+  `NET_VERSION`, without a restart. **PLAUSIBLE, CONSISTENT WITH THE LABS**: section 1's ports fit rows 1 and 2 (a
+  reconnection on 7001 at a version below `DSE_697`, stored on both sides), and section 2's port change fits row 4 or
+  row 2. Row 3's `REPAIR` at 11 sits uneasily with A38 Q38.01, which found every repair verb mapped to an OSS verb (its
+  scope, the read, write, repair and core verbs, says nothing of `AUTH`, `NODESYNC` and `BACKUP`): two checks at
+  different places (the group's versions here, the OSS verb mapping there) can both hold; not settled (contradiction
+  26, LOW).
+  *What it settles about A44:* row 4 removes the premise that DSE cannot raise a running peer's version; A44's chain
+  now rests on the dead-state skip (the `hibernate` state keeping `onChange` from storing the version, read in the
+  lineage, not in DSE) and on node 3's later states never arriving, the part A48 broke (§3). *What it means with (b):*
+  after a rollback the DSE nodes and the rolled-back node talk at 11 or 12 until something raises the version (row 4;
+  not observed). That is new: before the upgrade the same two DSE nodes talked at `DSE_697`, and at 11 or 12 DSE's own
+  groups (`AUTH`, `NODESYNC`, `BACKUP`, and `REPAIR` at 11) are refused between them, as they are between DSE nodes and
+  upgraded nodes. While other nodes run HCD 2.0 the runbook already avoids those (no repair, NodeSync off); after the
+  last rollback, the runbook's repair on DSE could be refused at 11, and NodeSync turned back on after an abandoned
+  upgrade could be refused. The runbook now says what to do if they are, restarting every DSE node, the rolled-back
+  ones included (§5); whether to restart them in every case is an owner decision; a lab check settles it (follow-up 5).
+* **Q48.3.2, the NodeSync WARN.** The text matches A44's lines word for word (`Validator.java:678`); cancellation when
+  a coordinator cancels a running validation (forced shutdown of the service, topology or schema changes, a failed or
+  cancelled validation), sent as `NODESYNC.CANCEL_SEGMENT` to the replicas; **no** while the service is not running,
+  **no** for a table whose flag is off (`NodeSyncService.java:238`, `ValidationExecutor.java:381`,
+  `ValidationScheduler.java:665,695,739`, `NodeSyncHelpers.java:221`). **PLAUSIBLE.** Against A44: its two WARNs
+  (08:02:47 and 08:02:57) came before the verify at 08:04:06, so during or just before `m1-prepare`, which restarts
+  each node and turns the service off; the capture has no times, so "with the NodeSync service off" (A44 Errata) is
+  not shown, and a cancellation at the forced shutdown of node 1's service fits the answer better. *Settles:* with the
+  service off (runbook §1 item 3) and the flag off on every table (decision 3ac), the WARN is not expected in the mixed
+  phase; the runbook needs no text (A44 follow-up 7 closed).
+
+### §5. Runbook changes (done with this review)
+
+* Header: A48 in "Validated" (option (b) with HCD 2.0's `false` through a rollback; two upgraded nodes with `rack`; the
+  rollback with another node still upgraded, T1 and T3 by hand), and A44's rollback marked as that of the only upgraded
+  node; "Not validated" now lists more than two upgraded nodes, a rollback with `all`, (b) with more than one upgraded
+  node, step T0, and the repair on DSE or NodeSync after the last rollback with (b), instead of the combinations A48
+  ran.
+* "The procedure in brief", §0 and §1 ("Internode TLS on DSE 6.9"): "can stay unreachable" and "can see it `DN`" instead
+  of a certainty; A48's results for (b) (22 s, no failure) instead of "expected; not run". Times are given from "the end
+  of the lab's rollback", defined where first used (it ends once the node shows itself `UN` and the schema agrees).
+* §4 "With internode TLS on DSE 6.9": the conditions of A44 and A48; T2 waits two minutes after the node shows itself
+  `UN` (pending the owner's decision), then restarts only the DSE nodes that show the node `DN`; upgraded nodes showed
+  it `UN` (A48); which T steps ran where; after the last rollback with (b), if the repair on DSE fails with `Some nodes
+  involved in repair are on an incompatible major version` or a DSE node logs `Group <x> does not support messaging
+  version <x>`, restart every DSE node, the rolled-back ones included, one at a time, and repeat what failed (from
+  Q48.3.1 row 3; not run; doing it in every case pending the owner).
+* §6, the troubleshooting entry: the rolled-back node the only upgraded node in A44; a "When it was seen" paragraph
+  (once in A44; not in A48 with an upgraded node present; expect it after the rollback of the only upgraded node, check
+  after any rollback); in "Cause", A48's difference as inferred; the remedy restarts, after T2's wait, only the DSE
+  nodes that still show the node `DN`.
+
+### Verdicts
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Section 1 steps 1–4 | **AS EXPECTED** | (b) applied with three restarts; DSE on `[7000, 7001]`; DSE–DSE on 7000. |
+| Section 1 steps 5–6 | **AS EXPECTED** | First run of DSE's `true` with ours `false`; mixed phase green. |
+| Section 1 steps 7–8 | **VALIDATES (b)** | Every node `UN` at the first poll, 22 s after the lab's rollback; zero failed requests; mostly 7001 both ways after it (§1). |
+| Section 2 steps 1–5 | **AS EXPECTED** | First TLS run with two upgraded nodes; W0 zero failures. |
+| Section 2 steps 6–7 | **RESULT (report and continue)** | Node 1 `UN` without restart, as expected; node 2 `UN` too, against Q48's expectation; T2 skipped. §2, §3. |
+| Section 2 steps 8–11 | **AS EXPECTED, ONE (report and continue)** | Node 1's view as the code expects; node 2 on 7000 after T3; `handshake_errors=1` on node 3; zero failures in W1–W3. |
+| Q48.3.1 | **PLAUSIBLE (DSE source not here), CONSISTENT WITH THE LABS** | Row 3's `REPAIR` at 11 against A38 Q38.01: contradiction 26. §4. |
+| Q48.3.2 | **PLAUSIBLE** | Settles A44 follow-up 7: no WARN expected with the service and the flags off. §4. |
+
+### Contradictions resolved and new
+
+| # | Statements | Resolution |
+|---|---|---|
+| 23 | Q44 step 14 and the A46 review (a rollback expected to work) against the lab (`DN` for good) | *update (2026-10-08, A48):* with (b) the rollback works (§1); without (b), with an upgraded node present, it also worked (§2); A44's chain most likely holds where no node reaches the rolled-back node (inferred, §3); its open facts stay open |
+| 25 (new) | Q48 section 2 (node 2 `DN` until T2, as in A44) against A48 (node 2 `UN` at the first check, then on 7000) | Q48 wrong: most likely an upgraded node breaks the loop (inferred, §3); which path moved node 2 is open |
+| 26 (new) | A38 Q38.01 (every repair verb mapped to an OSS verb) against Q48.3.1 row 3 (`REPAIR` refused to a peer at 11) | open, LOW: possibly two checks at different places; matters only for the repair after the last rollback with (b) (follow-up 5) |
+
+### Errata
+
+The answer:
+* Step 2.1: "available 22765 MB"; `2-nob/host-free.txt` says 20064 (still above 16384).
+* Step 2.2: "available 7954 MB"; `2-nob/vms/host-free.txt` says 6625 (still above 2048). And the e2e line reads
+  `Internode encryption: rack; enable_legacy_ssl_storage_port: unset`; the answer adds `(shipped default: false)` inside
+  the quoted line. True of DSE 6.9.26, not in the capture.
+* Canary table, row "Total": 19762 writes and reads are the canary-stop totals (`24-canary-stop.txt`), 507 more than the
+  sum of the four windows (19255), the requests after the W3 report; the row presents them as the sum.
+Not errors, not said: the ports after section 1's rollback (node 3 dials nodes 1 and 2 on 7001 too) and node 2's
+connections on 7000 after T3 (§1, §2).
+
+Our documents (2026-10-08):
+* Q48 section 2 expected node 2 to show node 3 `DN` until T2 (from A44); it did not (§3).
+* A44 §6 "Consequences" said the rolled-back node is seen `DN` by every DSE node that dialed it while it ran HCD 2.0;
+  A48 suggests that this holds only when no other node reaches it (dated note there).
+
+### Follow-ups, by severity
+
+Runbook (done with this review):
+1. **MEDIUM (runbook)** — §5 above: the header, "The procedure in brief", §0, §1, §4 and §6. *Done (2026-10-08).*
+
+Owner decisions:
+2. **Owner decision** — whether (b) becomes **required** with internode TLS on DSE 6.9 instead of strongly recommended.
+   For: it worked at once and keeps a rollback free of DSE restarts and failed requests, and without it the case of A44
+   (the first node rolled back) is the likely one. Against: a rolling restart of the DSE nodes before the upgrade, and
+   the setting changes DSE's port use (section 1's ports) in a way not yet known to matter (follow-up 5).
+3. **Owner decision** — T2's two-minute wait after the node shows itself `UN` (§5), this review's choice from one run;
+   keep it, or change it. The runbook marks it pending.
+4. **Owner decision** — after the last rollback with (b), restart every DSE node, the rolled-back ones included, before
+   the repair on DSE (and before NodeSync is turned back on after an abandoned upgrade) in every case, or only when the
+   refusals of §4 appear (the runbook's text now). Follow-up 5 informs it.
+
+Collector and lab:
+5. **MEDIUM (collector)** — after a rollback with (b) of the only upgraded node: the runbook's repair on DSE
+   (`nodetool repair -full -pr`, then the same for `system_distributed`, on each node in turn), its exit codes, and
+   every DSE node's log lines with `does not support messaging version` or `incompatible major version`; then NodeSync
+   turned back on for one table, and a `CREATE ROLE` and a `GRANT` through each DSE node, with the same log lines.
+   Settles whether (b) needs DSE restarts before that repair, NodeSync or an access-control change (Q48.3.1 row 3,
+   contradiction 26).
+6. **MEDIUM (collector)** — A44's rack rollback again (node 3 the only upgraded node, no (b)), with runbook §4's T1 and
+   T3 (so that node 3 coordinates nothing while it is cut off), each DSE node's log lines naming node 3 from the
+   rollback's start, node 2's `gossipinfo` during its poll, and the time node 3 first shows itself `UN` (T2's anchor).
+   If both DSE nodes still show node 3 `DN` 5 minutes after the rollback, restart DSE on node 1 only and poll node 2 for
+   5 minutes without restarting it; while node 1 restarts, requests node 2 coordinates for ranges node 1 and node 3 both
+   hold are expected to fail at `QUORUM` (A44's 446). `DN` again confirms the condition (chance excluded); node 2
+   recovering after node 1's restart alone confirms that one reachable node breaks the loop (§3), and T2 could then stop
+   after the first restart.
+7. **LOW (lab)** — `rollback-node.yml` implements neither T0 nor T1 (unchanged, decision 3ac).
