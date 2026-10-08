@@ -1,0 +1,33 @@
+canary run ed0bb72e, state running, started 2026-10-08T20:31:33Z, last status 2026-10-08T20:45:14Z (5 s ago), counted since mark q50n-w1 (2026-10-08T20:35:45Z)
+consistency QUORUM, table lab.canary, keys 500
+totals: writes=9870, reads=9871, write_failures=35, read_failures=34, wrong_reads=0, coordinator_unavailable=2
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 8bdacbd5-9c82-3acc-975e-7b3d9113527c  writes=4843, reads=4842, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 8bdacbd5-9c82-3acc-975e-7b3d9113527c  writes=4841, reads=4844, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     dse  4.0.0.6926         up=False schema 8bdacbd5-9c82-3acc-975e-7b3d9113527c  writes=186, reads=185, write_failures=35, read_failures=34, wrong_reads=0, coordinator_unavailable=2
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=3187, reads=3188
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=3189, reads=3189
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=75, reads=64, read_failures=11
+  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=199, reads=198
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=3186, reads=3187
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=3188, reads=3189
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=77, reads=64, read_failures=11
+  dse:dse-node-2.lab->hcd:dse-node-3.lab               writes=199, reads=199
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=64, reads=75, write_failures=11
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=64, reads=76, write_failures=12
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=65, reads=65, write_failures=12, read_failures=12
+  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=199, reads=199
+  hcd:dse-node-3.lab->dse:dse-node-2.lab               writes=198, reads=198
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=199, reads=199
+DSE schema baseline 8bdacbd5-9c82-3acc-975e-7b3d9113527c; changed: None
+HCD 2.0 schema versions seen: ['5061956e-e414-3ef4-96a4-228eeb49144f']
+events logged 77 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: RED: write_failures=35; read_failures=34; coordinator dse-node-3.lab was unavailable 2 time(s)
+WARNING: mark q50n-w2 saved over a red report: the next gate counting from it skips this window
+marked q50n-w2 at 2026-10-08T20:45:14Z (run ed0bb72e, writes 14089, reads 14090)
+
+read repairs (nodetool netstats, since each node started):
+  dse-node-1.lab DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 3 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              1         0 Small messages                  n/a         0          42385         0 Gossip messages                 n/a      1042           3920         0 
+  dse-node-2.lab DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 2 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              5         0 Small messages                  n/a         0          42514         0 Gossip messages                 n/a       964           3980         0 
+  dse-node-3.lab DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 0 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0              0         0 Small messages                  n/a         0              0         0 Gossip messages                 n/a         0           1001         0 
