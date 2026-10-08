@@ -1007,6 +1007,46 @@ Gate: the in-JVM two-DC tests green; M1–M5 green on the collector's two-DC 6.9
 and gossip under `internode_compression: dc` and TLS) with zero failed canary requests; the runbook's multi-DC
 sections reviewed by the owner. DSE 6.8 with several data centers is not part of the gate (decision 3k).
 
+*Status (2026-10-08), code round 1* (PR #43, branch `dse-to-cc5-s14-multidc`, `9527f65cd4`..`c6d0c48cf1`, merged into
+`dse-to-cc5-integration` as `8d27131132`; the audit is `plan/stage14-multidc-audit.md`): the code audit of the
+data-center-dependent paths of `DSE_6` is written, nineteen areas with a risk and a verdict each. One bug found and
+fixed: an upgraded node forwarding a DSE coordinator's write into its data center (`FWD_TO`) sent every target the
+forwarder's message id instead of the id DSE lists for each target, so the targets never answered under the ids DSE
+registered for them, however DSE keys its callbacks, and the writes coordinated by DSE that need more than one
+acknowledgement from a data center an upgraded node forwards into (`ALL`, `EACH_QUORUM`, some `QUORUM` layouts, counters
+with a DSE leader at those levels) would time out; one data center has no forwarding, so the first version is not
+affected. In-JVM tests on a two-DC mixed cluster (six nodes, HCD 1.2 for DSE, one data center partly and the other
+mostly upgraded), all green: the regression test of the fix; Paxos at `LOCAL_SERIAL` and `SERIAL` with the commit
+reaching the other data center and a hinted commit for a dead replica of each version; read repair's additional writes
+to uncontacted replicas of the other data center; `EACH_QUORUM` writes and reads; batchlog endpoints and the counter
+leader of either version; materialized views. No check of the preflight aggregate assumes one data center; it now lists
+the nodes by data center, with each node's rack, and warns `TOPOLOGY_MISMATCH` when the reports record a node with more
+than one data center or rack (runbook appendix A.11 gets a dated note); a unit test runs it over three hundred reports.
+Of the stage's test list (the audit's section 4 has the table): left for the next code round, the stage 9 check with
+`system_auth` on `SimpleStrategy` and `NetworkTopologyStrategy`, replica placement across data centers and racks through
+both versions (a layout with a rack of two nodes in each data center), and the text of the preflight's `INTERNODE_TLS`
+warning (A44 follow-up 3, not data-center work, outside this round's scope); after the two-DC lab provides a fixture,
+the import of DSE's nodes files with two data centers; blocked in-JVM, `internode_compression: dc` and
+`internode_encryption: dc`: HCD 1.2 forced to version 11 fails an inbound pre-4.0 connection requesting 11 (an assertion
+expecting 10, `InboundConnectionInitiator.java:352-353` of `origin/hcd-1.2.3`; with assertions off it would answer 10,
+not 11), so real connections with HCD 1.2 in the cluster do not form
+(`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` is `@Ignore`d for it), and the gate's "in-JVM two-DC tests green"
+for these two items needs an owner decision (an HCD 1.2 stand-in that accepts 11, or lab only); lab: `prefer_local`
+reconnection (it needs gossip and distinct private and public addresses: the in-JVM tests run without gossip, the
+harness gives each node one address, and real connections to HCD 1.2 do not form), DSE's own forwarder code and DSE's
+deletions of old view entries in every data center (HCD 1.2 has no such code), and the golden bytes of DSE's
+`FWD_TO`/`FWD_FRM` (they need the two-DC capture); with the lab round, the lab playbooks for two data centers; lab only
+as planned: seeds and the shadow round, `SEVERITY`, DSE's `system.peers` rows, schema pulls, `Ec2MultiRegionSnitch`;
+scale (gossip with hundreds of peers, the aggregate's time over real reports): a synthetic benchmark or a production dry
+run. The audit's section 6 drafts the two-DC lab for the owner: two racks per data center, one of two nodes, in place of
+the three racks of one node planned above; seven VMs of today's size do not fit the collector's host (smaller or
+mid-size VMs, fewer nodes per data center, a second host, cloud VMs, or development runs on our 6.8.65 lab). After the
+fix, the pre-4.0 serializer this stage's text cites as `ForwardingInfo.java:64-130` (javadoc from `:64`, code `:69-130`)
+is at `:79-145` (javadoc from `:79`, code `:84-145`). The runbook keeps its one-data-center limitation; the audit's
+section 5 lists the multi-DC revision. Owner decisions pending: the lab host and topology, the in-JVM gate item for
+compression and TLS, `NetworkTopologyStrategy` for `system_auth`, the upgrade order across data centers and the nodes at
+once, how to measure at scale.
+
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
 Owner requirement 2026-10-07, verbatim: "we have fixed all the known TDE issues in HCD 2.0, in branch

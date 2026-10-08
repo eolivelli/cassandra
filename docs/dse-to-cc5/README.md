@@ -55,9 +55,10 @@ collector.
 | `collect/answers/` | The collector's answers (`A01` onward) and their captures. | everyone |
 | `collect/REVIEW-ROUND1.md` | Our review of round 1: confirmed, contradicted, unanswered items. Read before trusting an answer. | everyone |
 | `collect/round2/` | Round-2 questionnaires (`Q12` onward): contradictions, byte-level gaps, lab milestones. | collector |
-| `plan/stages.md` | The staged plan: stages 0–14, order, test plan, the owner's decisions. | engineers |
+| `plan/stages.md` | The staged plan: stages 0–15, order, test plan, the owner's decisions. | engineers |
 | `plan/implementation-plan.md` | Work packages, sequencing, milestones, risks. | engineers |
 | `plan/compat-mode-design.md` | Design of the configuration flag and its lifecycle. | engineers |
+| `plan/stage14-multidc-audit.md` | Stage 14: the audit of the data-center-dependent paths of the compatibility mode, the multi-DC runbook changes, the two-DC lab draft. | engineers |
 | `plan/removal-ticket.md` | The code to remove once DSE 6 support is dropped: guarded call sites, new files, data that outlives the flag drop. | engineers |
 | `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
 
