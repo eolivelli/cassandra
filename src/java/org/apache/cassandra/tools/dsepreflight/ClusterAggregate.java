@@ -21,7 +21,9 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,12 +49,24 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * {@code *.json} file of one directory, as the operator collected them) and checks the cluster as a whole. It reads
  * nothing but the reports, so it runs anywhere, and in time linear in the number of nodes. The cluster is ready when:
  * every report reads and comes from this tool; no report has a blocking finding; every node runs the same DSE release,
- * with one schema version and one cluster name; no node is reported twice; and every node a report lists as a DSE peer
+ * with one schema version and one cluster name; no node is reported twice (one host id or one broadcast address); and
+ * every node a report lists as a DSE peer
  * has a report of its own (a peer recorded with a release of this software is an upgraded node and needs none). It warns
- * when the DSE nodes differ in their internode TLS settings ({@code internode_encryption}, {@code ssl_storage_port}).
+ * when the DSE nodes differ in their internode TLS settings ({@code internode_encryption}, {@code ssl_storage_port}), and
+ * when the reports record a node with more than one data center or rack, in its own {@code nodes/local} and in the
+ * {@code nodes/peers} of the others ({@code TOPOLOGY_MISMATCH}). Every check is cluster-wide, whatever the number of data
+ * centers; the nodes are listed by data center, with the rack of each (the JSON groups them by rack too).
  */
 final class ClusterAggregate
 {
+    /** The data center or rack of a node whose nodes/local records none (or could not be read). */
+    static final String UNKNOWN = "(unknown)";
+    /**
+     * In TOPOLOGY_MISMATCH, the largest group of nodes recording one data center and rack is counted when it has more than
+     * this many nodes, and named otherwise.
+     */
+    static final int NAMED_RECORDERS = 10;
+
     static final ObjectReader READER = JsonUtils.JSON_OBJECT_MAPPER.readerFor(NodeReport.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
     /** The aggregate report, written as JSON with {@code --json}. */
@@ -76,9 +90,12 @@ final class ClusterAggregate
         public int reportsRead;
         @JsonProperty("findings")
         public List<Finding> findings = new ArrayList<>();
-        /** one line per node report: file, node, result, counts */
+        /** one line per node report: file, node, data center, rack, result, counts */
         @JsonProperty("nodes")
         public List<Map<String, Object>> nodes = new ArrayList<>();
+        /** the nodes of the reports by data center, then by rack, as each node's {@code nodes/local} records them */
+        @JsonProperty("data_centers")
+        public Map<String, Map<String, List<String>>> dataCenters = new TreeMap<>();
         /** the warnings of the node reports, by code, with the nodes that have them */
         @JsonProperty("warnings_by_code")
         public Map<String, List<String>> warningsByCode = new TreeMap<>();
@@ -128,7 +145,12 @@ final class ClusterAggregate
                             report.peers = new ArrayList<>();
                         if (report.findings == null)
                             report.findings = new ArrayList<>();
-                        reports.put(file, report);
+                        if (report.peers.contains(null) || report.findings.stream().anyMatch(f -> f == null || f.code == null || f.severity == null)
+                            || (report.upgradePath != null && report.upgradePath.settings != null && report.upgradePath.settings.containsValue(null)))
+                            unreadable.add(file.getFileName() + " (an empty entry in peers, findings or upgrade_path.settings, or a finding without " +
+                                           "a code or severity)");
+                        else
+                            reports.put(file, report);
                     }
                 }
                 catch (IOException | RuntimeException e)
@@ -157,6 +179,9 @@ final class ClusterAggregate
         boolean authorizationOn = false;
         long rolePermissionsRows = 0;
         Map<String, List<String>> hostIds = new TreeMap<>();
+        // the reports by broadcast address, and the host ids they give ("" for none): one address is one node
+        Map<String, List<String>> byBroadcastAddress = new TreeMap<>();
+        Map<String, Set<String>> hostIdsByAddress = new TreeMap<>();
         Set<String> reportedHosts = new TreeSet<>();
         Set<String> reportedAddresses = new TreeSet<>();
         List<String> blockedNodes = new ArrayList<>();
@@ -167,10 +192,15 @@ final class ClusterAggregate
             Map<String, Object> line = new LinkedHashMap<>();
             line.put("file", entry.getKey().getFileName().toString());
             line.put("node", node);
+            line.put("data_center", dataCenterOf(report));
+            line.put("rack", rackOf(report));
             line.put("result", report.result);
             line.put("blocking", report.count(Finding.Severity.BLOCKING));
             line.put("warnings", report.count(Finding.Severity.WARNING));
             aggregate.nodes.add(line);
+            aggregate.dataCenters.computeIfAbsent(dataCenterOf(report), dc -> new TreeMap<>())
+                                 .computeIfAbsent(rackOf(report), rack -> new ArrayList<>())
+                                 .add(node);
             if (report.blocked() || !NodeReport.READY.equals(report.result))
             {
                 Set<String> codes = new TreeSet<>();
@@ -190,10 +220,18 @@ final class ClusterAggregate
                 authorizationOn = true;
             if (report.accessControls != null && report.accessControls.rolePermissionsRows != null)
                 rolePermissionsRows += report.accessControls.rolePermissionsRows;
+            // the reports of one node, named with their files for DUPLICATE_REPORT
+            String nodeAndFile = node + " (" + entry.getKey().getFileName() + ')';
             if (report.node.hostId != null)
             {
-                hostIds.computeIfAbsent(report.node.hostId, h -> new ArrayList<>()).add(node);
+                hostIds.computeIfAbsent(report.node.hostId, h -> new ArrayList<>()).add(nodeAndFile);
                 reportedHosts.add(report.node.hostId);
+            }
+            if (report.node.broadcastAddress != null)
+            {
+                byBroadcastAddress.computeIfAbsent(report.node.broadcastAddress, a -> new ArrayList<>()).add(nodeAndFile);
+                hostIdsByAddress.computeIfAbsent(report.node.broadcastAddress, a -> new TreeSet<>())
+                                .add(report.node.hostId == null ? "" : report.node.hostId);
             }
             if (report.node.broadcastAddress != null)
                 reportedAddresses.add(report.node.broadcastAddress);
@@ -201,6 +239,7 @@ final class ClusterAggregate
                 reportedAddresses.add(report.node.listenAddress);
         }
         aggregate.warningsByCode.values().forEach(nodes -> nodes.sort(null));
+        aggregate.dataCenters.values().forEach(racks -> racks.values().forEach(nodes -> nodes.sort(null)));
 
         if (!blockedNodes.isEmpty())
             findings.add(blocking("NODE_BLOCKED", "nodes with blocking findings: " + list(blockedNodes),
@@ -236,9 +275,23 @@ final class ClusterAggregate
             if (nodes.size() > 1)
                 duplicates.add(hostId + ": " + nodes);
         });
+        // two reports of one broadcast address are of one node, unless they are already named above (one host id)
+        byBroadcastAddress.forEach((address, nodes) -> {
+            Set<String> ids = hostIdsByAddress.get(address);
+            if (nodes.size() > 1 && !(ids.size() == 1 && !ids.contains("")))
+                duplicates.add("address " + address + ": " + nodes);
+        });
         if (!duplicates.isEmpty())
-            findings.add(blocking("DUPLICATE_REPORT", "more than one report for the same node (host id): " + list(duplicates),
+            findings.add(blocking("DUPLICATE_REPORT", "more than one report for the same node (host id or broadcast address): " + list(duplicates),
                                   "keep the latest report of each node"));
+
+        List<String> mismatches = topologyMismatches(reports);
+        if (!mismatches.isEmpty())
+            findings.add(Finding.warning("TOPOLOGY_MISMATCH", "the reports record nodes with more than one data center or rack: " + list(mismatches),
+                                         "a node should be recorded with the same data center and rack everywhere: check its snitch settings and " +
+                                         "nodetool status on the nodes that record it otherwise, then run the tool again on those nodes (with a " +
+                                         "snitch that learns its peers' data center and rack from gossip, such as GossipingPropertyFileSnitch, an " +
+                                         "upgraded node takes them from DSE's nodes/peers until gossip gives them)"));
 
         Map<String, Set<String>> missing = new TreeMap<>();
         Map<String, Set<String>> upgraded = new TreeMap<>();
@@ -288,6 +341,212 @@ final class ClusterAggregate
         // the note the node report adds to a default port
         int note = port.indexOf(' ');
         return "internode_encryption " + encryption + ", ssl_storage_port " + (note < 0 ? port : port.substring(0, note));
+    }
+
+    /**
+     * The nodes the reports record with more than one data center or more than one rack: in the node's own
+     * {@code nodes/local}, when it has a report, and in the {@code nodes/peers} of the others, also for a node without a
+     * report. For each, every data center and rack recorded, with where.
+     * <p>
+     * A peer record names its node by host id, or by address when it has no host id or names one no report has (a node
+     * without a report is the same whether a record names it by host id or only by address, when another record gives
+     * both; an address that the records give more than one host id, a node replaced at that address, leads to no host
+     * id); a record without a data center or rack is not compared on it. A second report of a node (DUPLICATE_REPORT: one
+     * host id, or one broadcast address) is left out: the reports with a host id are taken first, each in the order of
+     * the file names, and a report is left out when an earlier one, kept or not, has its host id or its broadcast address;
+     * a report with neither is a node of its own. A node whose only reports were left out is named as such ("its report
+     * left out as a duplicate").
+     * <p>
+     * For each node its own data center and rack come first, then those of the largest group of the others (its own on a
+     * tie), then the rest. The largest group of nodes recording one data center and rack is given as a count when it has
+     * more than {@link #NAMED_RECORDERS} nodes, any other group names its first {@link #NAMED_RECORDERS} nodes only, a
+     * node lists {@link #NAMED_RECORDERS} data centers and racks at most, and the message {@code NodeInspector.list}'s
+     * number of nodes, so that it names the few that differ in a large cluster and stays bounded.
+     * <p>
+     * MISSING_REPORT matches a peer record that has a host id by its host id only; here a record whose host id has no
+     * report is matched by address too (the broadcast addresses of the reports first, then their listen addresses), so a
+     * stale record of a node replaced at the same address shows in both: as missing, and as recording that address's node
+     * with the old node's data center and rack.
+     */
+    private static List<String> topologyMismatches(Map<Path, NodeReport> reports)
+    {
+        Map<String, NodeReport> byHostId = new TreeMap<>();
+        // a peer record's address is looked up among the broadcast addresses of the reports first, then their listen ones
+        Map<String, NodeReport> byAddress = new TreeMap<>();
+        Map<String, NodeReport> byListenAddress = new TreeMap<>();
+        Map<NodeReport, String> names = new IdentityHashMap<>();
+        Map<NodeReport, String> files = new IdentityHashMap<>();
+        List<NodeReport> distinct = new ArrayList<>();
+        // the host ids and broadcast addresses of every report examined, kept or not, so that the reports left out are the
+        // ones DUPLICATE_REPORT names, transitively
+        Set<String> seenHostIds = new TreeSet<>();
+        Set<String> seenBroadcastAddresses = new TreeSet<>();
+        // the reports with a host id first, so that one without a host id at the same address is the one left out
+        for (boolean withHostId : new boolean[]{ true, false })
+        {
+            for (Map.Entry<Path, NodeReport> entry : reports.entrySet())
+            {
+                NodeReport report = entry.getValue();
+                if ((report.node.hostId != null) != withHostId)
+                    continue;
+                String name = describe(entry.getKey(), report);
+                String file = entry.getKey().getFileName().toString();
+                // both are recorded whatever the other says: a report left out still makes the next one with its
+                // broadcast address a duplicate (DUPLICATE_REPORT names them all)
+                boolean seenHostId = report.node.hostId != null && !seenHostIds.add(report.node.hostId);
+                boolean seenAddress = report.node.broadcastAddress != null && !seenBroadcastAddresses.add(report.node.broadcastAddress);
+                if (seenHostId || seenAddress)
+                    continue;
+                distinct.add(report);
+                names.put(report, name);
+                files.put(report, file);
+                if (report.node.hostId != null)
+                    byHostId.put(report.node.hostId, report);
+                if (report.node.broadcastAddress != null)
+                    byAddress.putIfAbsent(report.node.broadcastAddress, report);
+                if (report.node.listenAddress != null)
+                    byListenAddress.putIfAbsent(report.node.listenAddress, report);
+            }
+        }
+
+        // by node: its name, its own data center and rack, and the data centers and racks the others record, with the recorders
+        Map<String, String> subjects = new TreeMap<>();
+        Map<String, String> own = new TreeMap<>();
+        Map<String, Map<String, Set<String>>> recorded = new TreeMap<>();
+        Map<String, Set<String>> dataCenters = new TreeMap<>();
+        Map<String, Set<String>> racks = new TreeMap<>();
+        for (NodeReport report : distinct)
+        {
+            String key = key(report, files.get(report));
+            subjects.put(key, names.get(report));
+            own.put(key, topology(report.node.dataCenter, report.node.rack));
+            collect(key, report.node.dataCenter, report.node.rack, dataCenters, racks);
+        }
+        // the host id the records give an address, for a record of a node without a report that names no host id; an
+        // address given more than one host id (a node replaced at that address) leads to none
+        Map<String, Set<String>> hostIdsOfAddress = new TreeMap<>();
+        for (NodeReport report : distinct)
+            for (NodeReport.Peer peer : report.peers)
+                if (peer.hostId != null && peer.address != null)
+                    hostIdsOfAddress.computeIfAbsent(peer.address, a -> new TreeSet<>()).add(peer.hostId);
+        Map<String, String> hostIdOfAddress = new TreeMap<>();
+        hostIdsOfAddress.forEach((address, hostIds) -> {
+            if (hostIds.size() == 1)
+                hostIdOfAddress.put(address, hostIds.iterator().next());
+        });
+        for (NodeReport report : distinct)
+        {
+            for (NodeReport.Peer peer : report.peers)
+            {
+                NodeReport subject = peer.hostId == null ? null : byHostId.get(peer.hostId);
+                if (subject == null && peer.address != null)
+                    subject = byAddress.containsKey(peer.address) ? byAddress.get(peer.address) : byListenAddress.get(peer.address);
+                if (subject == report)
+                    continue;
+                String hostId = peer.hostId != null ? peer.hostId : peer.address == null ? null : hostIdOfAddress.get(peer.address);
+                String key;
+                if (subject != null)
+                    key = key(subject, files.get(subject));
+                else if (hostId != null || peer.address != null)
+                    key = hostId != null ? "host " + hostId : "address " + peer.address;
+                else
+                    continue;
+                // as the key: by host id when the record gives one, else by address
+                boolean leftOut = hostId != null ? seenHostIds.contains(hostId) : peer.address != null && seenBroadcastAddresses.contains(peer.address);
+                subjects.putIfAbsent(key, (peer.address == null ? "(no address)" : peer.address) +
+                                          (hostId == null ? "" : " (host id " + hostId + ')') +
+                                          (leftOut ? " (its report left out as a duplicate)" : " (no report)"));
+                recorded.computeIfAbsent(key, k -> new TreeMap<>())
+                        .computeIfAbsent(topology(peer.dataCenter, peer.rack), t -> new TreeSet<>())
+                        .add(names.get(report));
+                collect(key, peer.dataCenter, peer.rack, dataCenters, racks);
+            }
+        }
+
+        List<String> mismatches = new ArrayList<>();
+        for (Map.Entry<String, String> subject : subjects.entrySet())
+        {
+            String key = subject.getKey();
+            if (dataCenters.getOrDefault(key, Collections.emptySet()).size() < 2 && racks.getOrDefault(key, Collections.emptySet()).size() < 2)
+                continue;
+            Map<String, Set<String>> byTopology = recorded.getOrDefault(key, Collections.emptyMap());
+            String ownTopology = own.get(key);
+            // the largest group of recorders (the node's own data center and rack on a tie) is given as a count when it is
+            // large: the others are what to look at
+            String largest = byTopology.entrySet().stream()
+                                       .max(Comparator.<Map.Entry<String, Set<String>>>comparingInt(e -> e.getValue().size())
+                                                      .thenComparing(e -> e.getKey().equals(ownTopology)))
+                                       .map(Map.Entry::getKey).orElse(null);
+            // its own data center and rack first, then the largest group, then the others: a cut keeps the two views to compare
+            List<String> items = new ArrayList<>();
+            if (ownTopology != null)
+                items.add(ownTopology + " in its nodes/local" +
+                          (byTopology.containsKey(ownTopology) ? " and in the nodes/peers of " + nodes(byTopology.get(ownTopology), ownTopology.equals(largest)) : ""));
+            if (largest != null && !largest.equals(ownTopology))
+                items.add(largest + " in the nodes/peers of " + nodes(byTopology.get(largest), true));
+            byTopology.forEach((topology, by) -> {
+                if (!topology.equals(ownTopology) && !topology.equals(largest))
+                    items.add(topology + " in the nodes/peers of " + nodes(by, false));
+            });
+            List<String> shown = items;
+            if (items.size() > NAMED_RECORDERS)
+            {
+                shown = new ArrayList<>(items.subList(0, NAMED_RECORDERS));
+                shown.add("and " + (items.size() - NAMED_RECORDERS) + " other data centers and racks");
+            }
+            mismatches.add(subject.getValue() + " (" + String.join("; ", shown) + ')');
+        }
+        mismatches.sort(null);
+        return mismatches;
+    }
+
+    /**
+     * How a node with a report is told from the others: its host id, else its broadcast address (the rules of
+     * DUPLICATE_REPORT), else the report's file, so that two reports with neither are two nodes.
+     */
+    private static String key(NodeReport report, String file)
+    {
+        if (report.node.hostId != null)
+            return "host " + report.node.hostId;
+        return report.node.broadcastAddress != null ? "address " + report.node.broadcastAddress : "file " + file;
+    }
+
+    /**
+     * The nodes recording a data center and rack: counted when they are the largest group and more than
+     * {@link #NAMED_RECORDERS}, otherwise named, the first {@link #NAMED_RECORDERS} only when there are more.
+     */
+    private static String nodes(Set<String> nodes, boolean largest)
+    {
+        if (nodes.size() <= NAMED_RECORDERS)
+            return "[" + String.join(", ", nodes) + ']';
+        if (largest)
+            return nodes.size() + " nodes";
+        return "[" + String.join(", ", new ArrayList<>(nodes).subList(0, NAMED_RECORDERS)) + "] and " + (nodes.size() - NAMED_RECORDERS) + " more";
+    }
+
+    private static void collect(String key, String dataCenter, String rack, Map<String, Set<String>> dataCenters, Map<String, Set<String>> racks)
+    {
+        if (dataCenter != null)
+            dataCenters.computeIfAbsent(key, k -> new TreeSet<>()).add(dataCenter);
+        if (rack != null)
+            racks.computeIfAbsent(key, k -> new TreeSet<>()).add(rack);
+    }
+
+    private static String topology(String dataCenter, String rack)
+    {
+        return "data center " + (dataCenter == null ? UNKNOWN : dataCenter) + ", rack " + (rack == null ? UNKNOWN : rack);
+    }
+
+    /** The data center a report's {@code nodes/local} records, or {@link #UNKNOWN}. */
+    private static String dataCenterOf(NodeReport report)
+    {
+        return report.node.dataCenter == null ? UNKNOWN : report.node.dataCenter;
+    }
+
+    /** The rack a report's {@code nodes/local} records, or {@link #UNKNOWN}. */
+    private static String rackOf(NodeReport report)
+    {
+        return report.node.rack == null ? UNKNOWN : report.node.rack;
     }
 
     private static String describe(Path file, NodeReport report)
