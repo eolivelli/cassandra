@@ -386,3 +386,20 @@ c2 evidence:
 - `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
 - Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; `RESULT: RED: coordinator dse-node-3.lab was unavailable 2 time(s)` — allowed RED reason (two restarts).
 - Connection errors on node 3 since its start: **0** **(reported and continued)**.
+
+### Sub-run c3 (both `enable_legacy_ssl_storage_port: true`)
+
+**Step 7.8** — Memory: `MEMORY LOW: stop` (available 8369 MB, swap 3573 MB) — swap rule waived. `internode-tls-apply.yml` (`LAB_INTERNODE_ENCRYPTION=all LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED=true`): `failed=0`. Report lines:
+- `dse-node-1.lab (dse): internode_encryption all, enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN`
+- `dse-node-2.lab (dse): internode_encryption all, enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN`
+- `dse-node-3.lab (cc5): legacy_ssl_storage_port_enabled true, unchanged, not restarted; sees every node UN`
+
+As expected.
+
+c3 evidence:
+- Check: `failed=0`. Node 3: `dse-node-3.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled true, listening on [7000, 7001], sees 3 node(s) UN, INFO line absent (not expected), connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000` — as expected (same as c2, node 3 not restarted). DSE nodes: `enable_legacy_ssl_storage_port true, listening on [7000, 7001]` **(reported and continued)**.
+- `compatstatus`: `192.168.57.11:7000   11  (pre-4.0 dialect)` and `192.168.57.12:7000   11  (pre-4.0 dialect)` — as expected.
+- Canary: `totals: write_failures=0, read_failures=0, wrong_reads=0`; RED only with allowed reasons.
+- Connection errors on node 3 (counted from its c2 restart): **6** **(reported and continued)**.
+
+**Step 7.9** — verify `failed=0`, passes `Assert every counter holds the expected value`; m1-logs `failed=0`; canary-stop `failed=0`, `write_failures=0, read_failures=0, wrong_reads=0` — as expected.
