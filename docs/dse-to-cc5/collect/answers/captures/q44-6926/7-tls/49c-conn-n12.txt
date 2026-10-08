@@ -1,0 +1,6 @@
+== node 1 connections to node 3
+none
+== node 2 connections to node 3
+none
+== node 3 listening
+LISTEN 0      500    192.168.57.13:7000       0.0.0.0:*   
