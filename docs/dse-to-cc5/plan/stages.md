@@ -1048,8 +1048,8 @@ be unavailable); `internode_compression: dc` and internode TLS (`dc`, then `rack
 across data centers in the lab, since they are lab only (decision 3ah), with the capture of the cross-DC handshake and
 of DSE's `FWD_TO`/`FWD_FRM` that the golden-bytes test needs; the in-JVM two-DC tests green without items 8 and 9 of the
 audit (compression and TLS by data center); the multi-DC runbook sections reviewed by the owner. Scale testing (hundreds
-of nodes) is deferred until cloud VMs are available (decision 3ak). The first round of the collector (Q49, a draft so
-far) runs the upgrade path without TLS; TLS by data center and the captures follow in a later round.
+of nodes) is deferred until cloud VMs are available (decision 3ak). The first round of the collector (Q49, READY
+2026-10-08) runs the upgrade path without TLS; TLS by data center and the captures follow in a later round.
 
 *Status (2026-10-08), code round 1* (PR #43, branch `dse-to-cc5-s14-multidc`, `9527f65cd4`..`c6d0c48cf1`, merged into
 `dse-to-cc5-integration` as `8d27131132`; the audit is `plan/stage14-multidc-audit.md`): the code audit of the
@@ -1108,7 +1108,19 @@ moved yet), and the 6.8.65 development run with the stage 14 build passed end to
 `dc2` then `dc1`, the forwarding check through DSE coordinators into an upgraded data center, a `dc2` rollback while
 `dc1` was DSE with the runbook's T0, T1 and T3, the flag drop and F3; no failed request, no wrong read); `HISTORY.md`
 has the details, and the one observation, the ERROR lines DSE logs when the upgraded nodes first dial a rolled-back node
-with the 4.0 handshake. The collector's round Q49 is drafted, not yet sent.
+with the 4.0 handshake. The collector's round Q49 is written (READY, below).
+*Q49 (READY 2026-10-08, `collect/round2/Q49-two-dc-6926.md`; collector, DSE 6.9.26, lab `264ac25` checked out by
+hand, a new build of `dse-to-cc5-integration` with the stage 14 merge; it runs after Q50):* the gate's upgrade path
+without TLS on two data centers of three nodes: the preflight aggregate, the canary at `LOCAL_QUORUM` per data center
+with `LOCAL_SERIAL`, `dc2` then `dc1` with the seeds last, the forwarding check with `dc2` upgraded and again with `dc1`
+partly upgraded, a `dc2` rollback with T0, T1 and T3 while `dc1` is DSE, the flag drop and F3; the VMs checked for
+kernel OOM kills at every section (DSE 6.9.26 has not run on 2048 MB VMs before). Left for the next two-DC round,
+with TLS by data center and the captures (Q49 repeats the 6.8.65 development run and keeps the first round short): the
+rollback's `LOCAL_SERIAL` path (`dsepreflight --paxos-rollback`, runbook §4 steps 5 and 6), M2 and M3 per data center
+and across them, the canary at `QUORUM` and `EACH_QUORUM`, placement through both versions (`getendpoints`), the seeds
+test, DSE's `system.peers` rows on both sides, no `SEVERITY` in `gossipinfo`, the schema-pull counts, the
+`prefer_local` reconnection, the held hints per node (the audit's test 7: size of the hints directories, time per
+node), and DSE's nodes files with two data centers as the fixture of the next code round.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
