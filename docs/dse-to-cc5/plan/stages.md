@@ -703,6 +703,11 @@ counts with the build that has stage 8's gossip fix.
 replicated keyspaces, DSE's own included, with generated `ALTER` statements and checks; the time limit counts from the
 full repair for every table; §5 "NodeSync after the upgrade" (regular repairs on HCD 2.0); the order of work, "The
 procedure in brief", §0, §4 and appendix B to match; T0 and T1 of §4 confirmed by the owner.
+*Update (2026-10-08, decisions 3ad to 3af):* `RUNBOOK.md`: DSE's legacy TLS port required with internode TLS on DSE 6.9
+(the header, "The procedure in brief", §0, §1 and §3a P3 with a check by hand, §3b step 3, §4 with T0 to T3 as the
+recovery when it was not applied, §6, appendix A.11); §4 T2's two-minute wait accepted, with its reason; the DSE
+restarts after the last rollback with it only when refusals appear. Nothing in the runbook is pending the owner any
+more. Code follow-up for the next round: the preflight's `INTERNODE_TLS` checks the setting (decision 3ad).
 
 ### Stage 12b — Preflight inspection tool for DSE nodes (4 to 6 days) — owner requirement 2026-09-28
 
@@ -1431,6 +1436,35 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `ALTER` is refused or does not stick; `gc_grace_seconds` of DSE's tables unchanged), the order of work, "The
    procedure in brief", §0 (an abandoned upgrade), §4 "Time limit", §5 "NodeSync after the upgrade", appendix B; T0 and
    T1 of §4 marked confirmed. The lab's `rollback-node.yml` implements neither T0 nor T1 (a lab follow-up).
+3ad. (2026-10-08) **DSE's legacy TLS port required with internode TLS on DSE 6.9.7+** (owner, answering the A48
+   review's follow-up 2, put to the owner as "Make (b) required for TLS clusters on DSE 6.9.7+?"), verbatim: "okay".
+   Option (b) of decision 3ab becomes required: with `server_encryption_options.internode_encryption` other than `none`
+   on DSE 6.9.7+ (6.9.26, the required release), set `enable_legacy_ssl_storage_port: true` on every DSE node, applied
+   at the rolling restart of runbook §1's order of work, step 2b, before the first upgrade (A48 §1: with it, every node
+   saw the rolled-back node `UN` 22 s after the end of the lab's rollback, with no failed request; without it, the
+   rollback of the only upgraded node cut that node off until every other DSE node was restarted, A44 §6).
+   `RUNBOOK.md`: "required" where it said "strongly recommended" or "recommended" ("The procedure in brief", §0, §1 and
+   appendix A.11), and added to the header, §3b step 3, §4 and §6; a check by hand in §1 and in §3a P3 (the preflight
+   does not check the setting); §4's T0 to T3 remain as the recovery when (b) was not applied (internode encryption
+   turned on later without the setting, or the step skipped). For the next code round (preflight, `INTERNODE_TLS` in
+   `NodeInspector`): on DSE 6.9.7+ with internode encryption on and `enable_legacy_ssl_storage_port` `false` or absent,
+   either a blocking finding or a stronger warning that names this decision (the owner decides which); with it, the A44
+   review's follow-up 3 (the text "not validated in the lab in this version" and the remedy "change nothing on DSE"
+   replaced; the test strings of `DsePreflightTest` follow).
+3ae. (2026-10-08) **T2's two-minute wait accepted** (owner, answering the A48 review's follow-up 3), verbatim: "it's
+   fine, but why?". The answer given: in A48 the DSE node needed up to about 75 s to learn the rolled-back node's real
+   version and move from port 7001 to 7000 (precisely: it showed the node `UN` at the first check, at most 75 s after
+   the node's gossip generation, and was later seen dialing 7000; whether gossip or a handshake gave it the version is
+   inferred, A48 §3, facts 3 and 4); checking earlier would make the operator restart a DSE node that was about to
+   recover on its own, and a restart costs availability; two minutes cover that bound, with margin. It rests on one
+   run; the next lab round measures it again. `RUNBOOK.md` §4 T2: the wait without the "pending" mark, with this reason
+   next to it.
+3af. (2026-10-08) **The DSE restarts after the last rollback with (b) only when refusals appear** (owner, answering the
+   A48 review's follow-up 4), verbatim: "okay". After the last rollback with DSE's legacy TLS port, the runbook restarts
+   every DSE node, the rolled-back ones included, one at a time, only if the repair on DSE fails with `Some nodes
+   involved in repair are on an incompatible major version` or a DSE node logs `Group <x> does not support messaging
+   version <x>`, not in every case (conditional, as runbook §4 already said). `RUNBOOK.md` §4: the "pending" mark
+   removed. The next lab round checks whether those refusals appear.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

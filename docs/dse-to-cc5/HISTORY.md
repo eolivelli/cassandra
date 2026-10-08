@@ -1320,3 +1320,16 @@ NodeSync is refused after the last rollback with (b). Two source answers, as the
 raise a peer's version from gossip without a restart, and the NodeSync WARN of A44 does not occur with the service and
 the flags off. Owner decisions: whether (b) becomes required, T2's wait, and whether to restart every DSE node after the
 last rollback with (b) in every case.
+
+## 2026-10-08 — Owner answers to the A48 review: DSE's legacy TLS port required (decisions 3ad to 3af)
+
+The owner answered the three questions of the A48 review. DSE's `enable_legacy_ssl_storage_port: true` is now
+required on every DSE node of a DSE 6.9.7+ cluster with internode encryption, set at the rolling restart of runbook §1
+(step 2b) before the first upgrade (decision 3ad); the runbook says "required" wherever it said "(strongly)
+recommended", tells the operator to check the setting by hand, and keeps §4's T0 to T3 as the recovery for a cluster
+where it was not applied. Making the preflight check it (a blocking finding or a stronger warning, the owner to choose)
+goes to the next code round, together with the new `INTERNODE_TLS` text of the A44 review. T2's two-minute wait is kept
+(decision 3ae), with its reason now next to it in the runbook: in A48 the DSE node recovered by itself, at most about
+75 s after the rolled-back node's start, and an earlier check would restart a node about to recover on its own.
+The restart of every DSE node after the last rollback with (b) stays conditional on the refusals appearing (decision
+3af). The runbook no longer marks anything as pending the owner.
