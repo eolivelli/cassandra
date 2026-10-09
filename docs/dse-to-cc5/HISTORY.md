@@ -1429,3 +1429,19 @@ failure only of `Assert no DSE node logged a handshake error` on the rolled-back
 while negotiating internode protocol handshake` lines (at most one per upgraded peer, nodes 4 and 6), is expected;
 anything else stops the run. The lab follow-up (`m1-logs` accepting these lines on a node rolled back to DSE) is still
 open.
+
+## 2026-10-09 — A50 reviewed: refusals after a rollback with DSE's legacy TLS port, and A44's case again
+
+The collector answered Q50 on DSE 6.9.26 with `internode_encryption: rack`, node 3 the only upgraded node each time.
+With DSE's legacy TLS port on, the rolled-back node was `UN` everywhere at once, but one DSE node and the rolled-back
+node went on connecting to each other mostly on `ssl_storage_port`: DSE refused NodeSync between them, and the repairs
+they coordinated failed with `Did not get replies from all endpoints.`, without any of the refusal texts the runbook
+named. Restarting every DSE node, the runbook's remedy, ended both. Without that port, A44's case gave A44's result
+again, so it depends on a condition, not on chance; after one DSE node was restarted the other recovered by itself about
+two minutes later, and the DSE logs show most of the mechanism A44's review had inferred. The review
+(`collect/REVIEW-ROUND3.md`, A50) explains the repair failures as far as the captures allow (in the Apache lineage, a
+timed-out prepare message between that pair; how it was lost is not captured). The runbook now names the signs that call
+for the restarts (any failed repair, `Cannot write message … to legacy node`; pending the owner), requires every node
+`UN` in every view before a repair is repeated and a failed repair to be rerun whole, and makes T2 wait three minutes
+after the first restarted DSE node shows every node `UN` before restarting another one. Owner decisions proposed: that
+wait, the new signs, and whether to restart the DSE nodes after the last rollback with the legacy port in every case.

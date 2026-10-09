@@ -606,6 +606,26 @@ at +1, +2 and +5 minutes, the time node 3 first shows itself `UN`); if nodes 1 a
 after the rollback, node 1 alone is restarted and node 2 watched for 10 minutes before its own restart; if only one
 still does, that one is watched for 10 minutes, then restarted; if they recover by themselves, the times are the second
 measurement for T2's wait (decision 3ae).
+*Status (A50, reviewed 2026-10-09, `collect/REVIEW-ROUND3.md`):* Q50 answered in full (lab `8009c3b`, build
+`05d24b6052`). (1) With (b), after the rollback of the only upgraded node, every node saw it `UN` 7 s after the
+rollback's end, but one DSE node and the rolled-back node still connected to each other mostly on `ssl_storage_port`:
+DSE refused NodeSync between them (`Cannot write message READS.NODESYNC … to legacy node`, two segments with the
+rolled-back node missing), and the repairs either of them coordinated failed on one keyspace each with `Did not get
+replies from all endpoints.` (in the Apache lineage, the prepare phase timing out; the message lost is not shown);
+role changes passed. None of the refusal texts the runbook named appeared. Restarting every DSE node ended it (every
+connection on `storage_port`, NodeSync clean, five of the six repair runs clean; the sixth, started right after the
+last restart, failed on Q50's timing, `Endpoint not alive`, and was not repeated). Runbook §4: the signs of decision
+3af corrected (any failed repair, the `Cannot write message` line; pending the owner), P1 on every node before
+repeating, a failed repair rerun whole. (2) Without (b), A44's case again gave A44's result (both DSE nodes `DN` 7 min
+52 s after the rolled-back node showed itself `UN`): a condition, not chance. Node 1 alone was restarted, and node 2
+recovered without a restart 1 min 58 s after node 1 showed every node `UN`: node 1 most likely passed the rolled-back
+node's state on (by elimination), and both sides reset their connections after 11 failed echo attempts. The DSE logs
+show most of A44's inferred mechanism (the one `storage_port` dial at the rolled-back node's start, its first state
+`hibernate`, then `ssl_storage_port` only; the rolled-back node applying no state of the DSE nodes). T2's two-minute
+wait kept; T2 now waits three minutes after the restarted DSE node shows every node `UN` before restarting another DSE
+node (pending the owner). Owner decisions proposed: that wait; and, after the last rollback with (b), the DSE restarts
+in every case or on a connection to a DSE peer's `ssl_storage_port` instead of on the corrected signs (themselves
+pending).
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
