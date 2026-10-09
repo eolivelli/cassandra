@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | Bob |
 | Date | 2026-10-09 |
-| Completeness | in progress |
+| Completeness | Sections 0 to 5 answered (dc cluster); section 6 (all) not run — less than 3 hours remaining at end of section 5 |
 
 ---
 
