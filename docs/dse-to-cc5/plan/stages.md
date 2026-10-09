@@ -1177,6 +1177,29 @@ keyspaces of replication factor 1 and 2 stays for the next round (the data set p
 `getendpoints` shows only the same nodes and data centers). The rollback's handshake ERROR lines are expected in Q49
 too (decision 3al: at most one per upgraded peer, on the rolled-back node only; "Q49 still asks to report them" above
 no longer holds).
+*Status (A49, 2026-10-09):* the collector's two-DC round on DSE 6.9.26 (Q49; build `48749214c4`, lab `264ac25`),
+reviewed in `collect/REVIEW-ROUND3.md`, A49: every section as expected. Preflight aggregate `READY` by data center and
+rack; `dc2` then `dc1`, the seed last in each; the forwarding check 25/25 with `dc2` all upgraded and again with `dc1`
+partly upgraded (the forwarding fix works on DSE 6.9.26); a `dc2` rollback with T0, T1 and T3 while `dc1` ran DSE, two
+handshake ERRORs for two upgraded peers (decision 3al); the flag drop, F3 data center by data center, F4; the canary
+56353 writes and reads and 13989 conditional updates at `LOCAL_SERIAL`, no failure, no wrong read; no OOM kill on the
+2048 MB VMs. The read-only captures show no mismatch between the versions (tokens, host ids, data centers and racks
+agree in `system.peers`, `system.peers_v2`, the nodes files and the ring; `dse_version` 6.8.1 for upgraded nodes by
+design; no `SEVERITY`: audit item 13 and the `system.peers` check of item 12 closed). DSE's nodes files with two data
+centers, the fixture of the next code round, are in
+`collect/answers/captures/q49-6926/1-fresh/07-nodes-{local,peers}-n1..6.msgpack` (all on DSE) and
+`2-dc2/06-nodes-{local,peers}-n{1,4}.msgpack` (mixed phase). With our 6.8.65 run, this shows the story end to end
+without TLS; **the gate is not met**: open are internode TLS between data centers (`dc`, then `rack`, DSE's legacy port,
+a rollback), the rollback's `LOCAL_SERIAL` path (runbook §4 steps 5 and 6), M2 and M3 across data centers, the canary at
+`QUORUM` and `EACH_QUORUM`, the captures of the cross-DC handshake and of `FWD_TO`/`FWD_FRM`, three in-JVM items (the
+stage 9 check on `SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks, the import of
+two-DC nodes files) and the owner's review of the runbook. Of these, the review counts as blocking for lifting the
+runbook's one-data-center limitation the rollback's `LOCAL_SERIAL` path (B1) and, for clusters with internode TLS,
+internode TLS between data centers (B2); the others go to its "not validated" list. The multi-DC revision of the runbook
+is written out in the audit's section 8, not applied. Owner decisions pending (A49 follow-ups 1 to 4): lift the
+limitation now for clusters without internode TLS, or after the next two-DC round has run B1 and B2 (our
+recommendation); that round's scope; the in-JVM `prefer_local` item, lab only or in the gate; and, for the TLS round,
+which DSE nodes T2 restarts across data centers with `internode_encryption: dc`.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 

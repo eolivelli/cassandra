@@ -1468,3 +1468,25 @@ the header (nothing pending the owner any more). Lab follow-up, listed only: `ro
 lab's `264ac25`; its comment on T2 to update) and a future step for the full DSE restart after the last rollback. Open
 for the owner: whether the restart also applies to a last rollback on DSE 6.9 without internode TLS (not validated; the
 runbook asks for a report on any failed repair or refusal line).
+
+## 2026-10-09 — A49 reviewed: two data centers on DSE 6.9.26, end to end without TLS
+
+The collector ran Q49 on two data centers of three DSE 6.9.26 nodes (2048 MB VMs, a rack of two and a rack of one in
+each), with a new build of `dse-to-cc5-integration` that has stage 14's forwarding fix. Everything went as expected: the
+preflight aggregate `READY` with the nodes by data center and rack; `dc2` upgraded node by node, then `dc1`, the seed
+last in each; writes at `EACH_QUORUM` and `ALL` and counter increments at `ALL` through all six nodes, DSE ones
+included, while `dc2` was fully upgraded and again with `dc1` partly upgraded, all acknowledged (the fix works on DSE
+6.9.26); a `dc2` node rolled back while `dc1` was DSE, with two handshake ERRORs on it and two upgraded peers, as
+decision 3al expects, and upgraded again; the flag drop and its repair per data center. The canary made 56353 writes and
+reads and 13989 conditional updates at `LOCAL_SERIAL` with no failure and no wrong read; the kernel killed nothing. The
+read-only captures show the two products agreeing on every node's tokens, host id, data center and rack, in their system
+tables, DSE's nodes files and the ring; DSE gossips no `SEVERITY`; DSE lists upgraded nodes with `dse_version` 6.8.1, as
+this build intends. DSE's nodes files of both data centers are kept as the fixture of the next code round. The run
+repeats our 6.8.65 development run. The review (`collect/REVIEW-ROUND3.md`, A49) judges stage 14's gate not met: TLS
+between data centers, the rollback's `LOCAL_SERIAL` path, M2 and M3 across data centers, the canary at `QUORUM` and
+`EACH_QUORUM`, the captures for the golden-bytes test, three in-JVM tests and the owner's review of the runbook remain.
+It counts two of them as blocking for lifting the runbook's one-data-center limitation (the rollback's `LOCAL_SERIAL`
+path, and TLS between data centers for clusters that use it) and writes out the multi-DC revision of the runbook in the
+stage 14 audit's section 8, not applied. Owner decisions proposed: lift the limitation now for clusters without
+internode TLS, or after the next two-DC round (recommended); that round's scope; the in-JVM `prefer_local` item; for the
+TLS round, which DSE nodes T2 restarts across data centers.

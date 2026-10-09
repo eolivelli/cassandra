@@ -316,7 +316,10 @@ data-center-aware load balancing reads them.
 
 Verdict: OK; needs lab: `Ec2MultiRegionSnitch` across regions (cloud only; neither lab runs it), `prefer_local`
 reconnection with `GossipingPropertyFileSnitch`, and the `system.peers` rows on both sides with two data centers. The
-preflight now warns when the reports record a node with more than one data center or rack (item 15).
+preflight now warns when the reports record a node with more than one data center or rack (item 15). *2026-10-09
+(A49): the `system.peers` rows checked on both sides with two data centers (DSE 6.9.26): every node's data center,
+rack, host id and tokens agree; DSE fills its rows of upgraded nodes from gossip and keeps the columns they no longer
+gossip (`collect/REVIEW-ROUND3.md`, A49 §3). `Ec2MultiRegionSnitch` and `prefer_local` stay open.*
 
 ### 2.13 Dynamic snitch severity
 
@@ -327,6 +330,8 @@ Expected. DSE writes `SEVERITY` only through JMX and reads it only when scoring 
 none and count 0 here; the earlier answers to the contrary (A14) were wrong.
 
 Verdict: OK. Lab: `nodetool gossipinfo` on an upgraded node shows no `SEVERITY` for DSE peers (a check, not a test).
+*2026-10-09 (A49): checked on DSE 6.9.26 with two data centers, before and after the switch, through both products:
+no `SEVERITY` (`collect/REVIEW-ROUND3.md`, A49 §3). Closed.*
 
 ### 2.14 Schema pulls at scale
 
@@ -486,6 +491,8 @@ round: it is not data-center work, and this round's scope was the stage 14 audit
 ## 5. For the multi-DC runbook revision
 
 Not applied in this round (but for the dated note in appendix A.11); the revision comes after the two-DC lab.
+*2026-10-09 (A49): written out in section 8, ready to apply in one step; not applied, pending the owner (A49 follow-up
+1).*
 
 1. Header, §0 and §1 "Build requirement": the one-data-center limitation lifted only for the validated topology; the
    build requirement moved to a build with this round's code, and its list of fixes gains the forwarding fix (without
@@ -513,7 +520,10 @@ Not applied in this round (but for the dated note in appendix A.11); the revisio
    with `ALTER KEYSPACE` before the full repair of section 1 item 6, which then also copies their rows to the new
    replicas (an `ALTER` moves no data: until that repair an authentication read can land on a replica without the role);
    a check in the order of work (`DESCRIBE KEYSPACE` of each, or a preflight finding in a later code round); the stage 9
-   check then reads `system_auth` at `LOCAL_QUORUM` in each node's own data center.
+   check then reads `system_auth` at `LOCAL_QUORUM` in each node's own data center. *Corrected (2026-10-09, A49
+   review): the full repair of item 6 comes too late for the copy (days later, and after the `ALTER` the new replicas
+   serve authentication reads empty); decision 3ai asks for the repair of those keyspaces right after the `ALTER`, with
+   their NodeSync flags already off: section 8.4, item 7.*
 7. Rollback (§4 steps 5-6): `--serial-consistency` per keyspace, the `LOCAL_SERIAL` reads through a node of the same
    data center; the "not validated" marks removed once the lab runs them.
 8. Flag drop and F3: the repair per data center (`nodetool repair -pr` on every node of every data center, or per data
@@ -615,3 +625,214 @@ Tests (each with captures, as Q44), per data center and across data centers:
    cluster. *Decided 2026-10-08 (decision 3ak):* neither for now: "we will think later to testing a scale, once the team
    agrees on the design we will have access to cloud VMs, but we have to demonstrate that this story works well end to
    end at small scale". Items 17 and 19 wait for cloud VMs; the gate is the two-DC run end to end.
+
+## 8. The multi-DC runbook revision, as proposed after A49 (2026-10-09; not applied)
+
+Section 5 listed what the revision changes; this section writes it out, so that it can be applied to `RUNBOOK.md` in one
+step once the owner decides (`collect/REVIEW-ROUND3.md`, A49 §7 and follow-up 1). It rests on A49 (DSE 6.9.26, two data
+centers of three nodes, without TLS), our 6.8.65 development run of 2026-10-08, decisions 3ai (`system_auth`,
+`system_distributed` and `system_traces` on `NetworkTopologyStrategy` in every data center, required, with the repair
+that must follow the `ALTER`), 3aj (one data center at a time; one node at a time stays) and 3ao (every DSE node
+restarted after the last rollback with internode TLS on DSE 6.9), and the audit's items. Rules marked *(our proposal)*
+are not in an owner decision: the owner confirms them with the revision. Two variants, by the owner's answer to A49's
+follow-up 1: **(a)** applied now, for clusters without internode TLS, several data centers with internode TLS being out
+of scope, and the rollback's `LOCAL_SERIAL` path not validated; **(b)** applied after the next two-DC round has run the
+rollback's `LOCAL_SERIAL` path (B1) and internode TLS between data centers (B2), with what that round shows. The text
+below is (a); the marks *[(b)]* say what changes for (b). Section and line numbers are those of `RUNBOOK.md` at
+`0e9032703fd`.
+
+**8.1 Header.**
+* Version: append "; revised <date> for several data centers (stage 14: the collector's two-DC round A49 on DSE 6.9.26,
+  our 6.8.65 development run, decisions 3ai and 3aj)".
+* Status: unchanged ("Not for production", decision 3q).
+* Build required, the whole cell: "An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of
+  2026-10-07 and, with several data centers, stage 14's first code round of 2026-10-08 (the forwarding fix, merged as
+  `8d27131132`; section 1, "Build requirement"); a build with stage 12b's code round of 2026-10-08 also blocks a missing
+  DSE legacy TLS port in the preflight (decision 3am); run on JDK 17 (section 1, "Build requirement")".
+* Scope, the whole cell: "One or more data centers; several data centers only on DSE 6.9 (on DSE 6.8 they are not
+  validated, decision 3k) and only without internode TLS (`internode_encryption: none` on every node; several data
+  centers with internode TLS are out of scope in this version) *[(b): with or without internode TLS, as validated]*.
+  Racks as tested: three racks of one node each (one data center); two data centers of three nodes, each with a rack
+  of two nodes and a rack of one (with three replicas per data center, so the rack rule itself did not run). Clusters
+  without encrypted (TDE) tables, and without a KMIP key provider."
+* Validated: append "Several data centers, without internode TLS (A49, 2026-10-09, DSE 6.9.26, the collector's lab;
+  and our DSE 6.8.65 lab, 2026-10-08, a development run with the same build line): two data centers of three nodes,
+  `internode_compression: dc`, `system_auth`, `system_distributed`, `system_traces` and DSE's replicated keyspaces on
+  `NetworkTopologyStrategy` with three replicas in each data center; the preflight aggregate by data center and rack;
+  the full repair; one data center at a time, one node at a time, the seed last in each; writes at `EACH_QUORUM` and
+  `ALL` and counter increments at `ALL` through every node, DSE ones included, with one data center fully upgraded and
+  the other on DSE, then partly upgraded (the forwarding fix of the build requirement); a rollback of a node that is
+  not a seed, with its data center's seed on HCD 2.0 and the other data center on DSE (section 4 without steps 5 and 6,
+  and T0, T1 and T3 as a rehearsal); the flag drop, F3 data center by data center, F4; a client at `LOCAL_QUORUM` with
+  conditional updates at `LOCAL_SERIAL` in each data center, through a data-center-aware policy: no failed request and
+  no wrong read (56353 writes and reads and 13989 conditional updates in A49). DSE's `system.peers` and HCD 2.0's
+  `system.peers_v2` agree on every node's data center, rack, host id and tokens through the mixed phase."
+* Not validated, item by item: "Several data centers;" → the list of 8.8; "more than three nodes" → "more than three
+  nodes in a data center or six in all"; "a rack with more than one node" → "the rack rule (racks of two nodes ran in
+  A49, with three replicas per data center, so every node held every key)"; "internode TLS with more than two upgraded
+  nodes, through the flag drop and between data centers" → "internode TLS with more than two upgraded nodes and through
+  the flag drop" (between data centers it is out of scope, Scope) *[(b): as the round shows]*; "compression between data
+  centers;" removed (A49, 6.8.65 run); "the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only, no lab
+  round has run a build with it yet)" → "the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only; A49
+  ran a build with it, without internode TLS, where it does not act)"; "DSE's own rule for `internode_compression: dc`
+  (Q43.03)" kept (no DSE-to-DSE capture with `dc` yet; A49 ran `dc` across data centers without capturing the framing).
+
+**8.2 "The procedure in brief".** In the last sentence of "What it is": "covers one data center and DSE core only" →
+"covers one or more data centers (several only on DSE 6.9 and without internode TLS *[(b): as validated]*) and DSE core
+only". Phase 3 gains, first: "With several data centers, one data center at a time, the seeds last in each (section 3,
+"Order across data centers")."
+
+**8.3 Section 0, the first bullet,** replaced by:
+
+* **First version: not for production** (decision 3q). This version is for review by the upgrade owner's team and must
+  not be used on a production cluster. It is validated on one data center with three racks of one node each, on DSE
+  6.8.65 and 6.9.26, and on two data centers of three nodes, each with a rack of two and a rack of one, on DSE 6.9.26
+  (and on our DSE 6.8.65 lab as a development run), without internode TLS (header). Several data centers on DSE 6.8 stay
+  unvalidated (decision 3k): the procedure is the same. Several data centers with internode TLS are out of scope in this
+  version *[(b): drop this sentence]*. With several data centers: `system_auth`, `system_distributed`, `system_traces`
+  and DSE's replicated keyspaces must be on `NetworkTopologyStrategy` with replicas in every data center, and repaired,
+  before the first node (section 1 item 7, decision 3ai); the upgrade goes one data center at a time (section 3,
+  decision 3aj); the rollback's Paxos step (section 4 steps 5 and 6) has run in one data center only, where `SERIAL` and
+  `LOCAL_SERIAL` use the same quorum *[(b): drop this clause]*. The validation at scale (the labs have three and six
+  nodes) is deferred until cloud VMs are available (decision 3ak); racks of more than one node have not exercised the
+  rack rule (A42 §1, A49). The preflight tool lists the nodes by data center and warns `TOPOLOGY_MISMATCH` when the
+  reports record a node with more than one data center or rack (appendix A.11). Passages that apply only with several
+  data centers and have not run in a lab are marked *(several data centers: not validated)*.
+
+The TLS bullet's last paragraph, "Compression between data centers is not validated either, nor internode TLS between
+data centers: stage 14 validates both." → "`internode_compression: dc` between data centers ran without TLS (A49, our
+6.8.65 run); several data centers with internode TLS are out of scope in this version *[(b): validated as the round
+shows]*."
+
+**8.4 Section 1.**
+* "Build requirement", a new bullet after the TLS one: "with several data centers, an upgraded node that forwards a DSE
+  coordinator's write into its data center sends each target the message id DSE listed for it (stage 14's first code
+  round, 2026-10-08; without it, writes coordinated by DSE that need more than one acknowledgement from a data center an
+  upgraded node forwards into time out: `ALL`, `EACH_QUORUM`, `QUORUM` where the other data centers cannot make the
+  quorum, counters with a DSE leader at those levels)". Its first sentence, "that includes the whole DSE 6 compatibility
+  work as of 2026-10-07" → "that includes the whole DSE 6 compatibility work as of 2026-10-07 and, with several data
+  centers, stage 14's first code round of 2026-10-08 (the forwarding fix below)".
+* A new item, **7. Several data centers: the replication of the replicated system keyspaces** (decision 3ai; skip with
+  one data center): "On a DSE node: `SELECT keyspace_name, replication FROM system_schema.keyspaces;`. Each of
+  `system_auth`, `system_distributed`, `system_traces` and DSE's keyspaces replicated per data center (`dse_security`,
+  `dse_leases`, `dse_perf`, and any other the cluster has that is on `SimpleStrategy` or `NetworkTopologyStrategy`;
+  leave those on `EverywhereStrategy` or `LocalStrategy`) must be on `NetworkTopologyStrategy` with every data center
+  listed, with three replicas, or as many as the data center has nodes if fewer. Otherwise, as DSE's own guidance for
+  several data centers says, in this order: (1) the NodeSync flag is off on every table of these keyspaces (item 6,
+  first part: DSE's repair skips a table whose flag is on); (2) `ALTER KEYSPACE <keyspace> WITH replication = {'class':
+  'NetworkTopologyStrategy', '<dc1>': 3, '<dc2>': 3};` (every data center, its exact name from `nodetool status`), once
+  per keyspace, through one DSE node; (3) at once, `nodetool repair -full <keyspace>` for each altered keyspace on every
+  node of every data center, one node at a time, every command exiting 0: an `ALTER KEYSPACE` moves no data, and until
+  this repair an authentication read can land on a new replica without the role; a failed command is run again, whole,
+  on its node, with P1 on every node; (4) then the order of work goes on (item 0 at step 5). These are schema changes,
+  so they come before item 0 (step 3b of the order of work). Why: the stage 9 startup check of an upgraded node reads
+  `system_auth` at `LOCAL_QUORUM`, which with `SimpleStrategy` can find no replica in the node's data center (the node
+  then refuses to start after the wait, section 3, "Starting an upgraded node while other replicas are down"); and F3
+  repairs `system_distributed` per data center. In A49 the lab altered the keyspaces when it created the cluster and ran
+  `nodetool repair -full <keyspace>` on every node right after; it copied nothing, there being no data yet and the
+  NodeSync flags still on."
+* Order of work: after step 3, "3b. Several data centers: item 7 (the `ALTER` and its repair; schema changes, so before
+  item 0)"; after step 4, "4b. Several data centers: write down the order of the data centers (the operator's choice)
+  and, in each, the nodes that are not seeds, then the seeds (section 3, "Order across data centers")". Item 0's
+  "(after any schema change of item 6)" → "(after any schema change of items 6 and 7)".
+* Item 0: append "With several data centers, run it on every node of every data center and aggregate all the reports
+  together: the aggregate lists the nodes by data center and rack (`Reports read: <n>, in <m> data centers`); every
+  data center and rack must be the one `nodetool status` shows, and no `TOPOLOGY_MISMATCH` may be left unexplained
+  (appendix A.11)."
+* Item 6 (the full repair): "every node in turn" → "every node of every data center in turn, one data center after the
+  other (A49: `dc1`, then `dc2`)"; the time limit: "Plan the order and the pace of the nodes to fit" → "Plan the order
+  and the pace of the nodes of every data center, one data center after the other (decision 3aj), to fit".
+
+**8.5 Section 3.**
+* A new paragraph at the top, **Order across data centers** (decision 3aj): "With several data centers, upgrade one data
+  center at a time, in the order written down in section 1, one node at a time, the seeds of that data center last.
+  Never upgrade a node of another data center while one is partly upgraded. After a rollback (section 4), the data
+  center of the rolled-back node is finished first (the node upgraded again, or the data center's other upgraded nodes
+  rolled back) *(our proposal)*; this takes precedence over the previous rule: the re-upgrade of a node rolled back in a
+  data center already finished is allowed while another data center is partly upgraded, and nothing else is upgraded
+  until it is done *(our proposal)*. Make no upgrade step while a data center is down or unreachable (its nodes `DN` in
+  `nodetool status`): wait until every node of every data center is `UN`, then check the hints (below) *(our proposal)*.
+  The lab upgraded `dc2`, then `dc1`; nothing depends on which goes first."
+* P1, P2: "on every node" → "on every node of every data center"; P2: "in the mixed phase exactly two, one listing
+  only DSE nodes (of any data center) and one listing only upgraded nodes". P3: "the same release on every DSE node"
+  → "the same release on every DSE node of every data center". P7: "one line per DSE node" → "one line per DSE node of
+  every data center".
+* Step 7 (the gate): "table counts at ALL" → "table counts at `ALL` and at `LOCAL_QUORUM` through a node of each data
+  center (all equal)"; "monitoring green" per data center. The counts at `ALL` stay (audit section 5 item 3 proposed
+  replacing them): no upgrade step runs while a data center is down (above), so they are always possible at a gate, and
+  they are the only count that reads every replica.
+* "Starting an upgraded node while other replicas are down": the passage marked *(several data centers: not
+  validated, stage 14)* (l. 932) is replaced by "With several data centers `system_auth` has replicas in every data
+  center (section 1 item 7), so the check reads in the node's own data center: `nodetool compatstatus` shows `DSE access
+  controls ignored : 0 (found by a LOCAL_QUORUM read)` (A49, every upgraded node)."
+* "Seeds": "The labs list every node as a seed." (l. 937) → "The one-data-center labs list every node as a seed; the
+  two-data-center lab has one seed per data center, the first node of each." The marked sentence (l. 946) becomes
+  "With several data centers, the seeds of each data center go last in it (section 1). A49 rolled back a DSE node that
+  is not a seed while its data center's seed ran HCD 2.0 and the other data center's seed ran DSE: it rejoined. A DSE
+  node started while every seed of the cluster runs HCD 2.0 (possible only after the last seed's upgrade, for a node
+  rolled back then) is not validated, as above."
+* "Expected load": after the A44 sentence, "With two data centers (A49, DSE 6.9.26): each upgraded node counted about
+  three pulls per DSE node of either data center at its start (15 with five DSE peers, down to 3 with one; node 4,
+  `dc2`'s seed, 10 with three), and none afterwards." In the hints passage, after "until that DSE node is itself
+  upgraded": "With several data centers upgraded one at a time, every DSE node of the data centers still on DSE holds
+  such hints for every node of the data centers already upgraded, until it is upgraded itself (A49: the last DSE node,
+  node 1, held five files, one per upgraded node, 18 to 21 KB and 187 to 221 hints each, at the lab's load); check the
+  hints directory of the DSE nodes of every data center at each gate."
+* Step 3 (the settings to carry), append: "With several data centers: each node keeps the data center and rack DSE
+  recorded in its `nodes/local` (`cassandra-rackdc.properties` as DSE had it, `prefer_local` included); every node of
+  every data center uses the same `ssl_storage_port` (and, out of scope here, the same `internode_encryption`); with
+  `Ec2Snitch` or `Ec2MultiRegionSnitch`, `ec2_naming_scheme=legacy` and DSE's `dc_suffix`, and with
+  `Ec2MultiRegionSnitch` the private and broadcast addresses as DSE had them *(several data centers: not validated)*."
+* Step 6b: append "With several data centers, the same on DSE nodes of every data center (A49). `nodetool gossipinfo`
+  on an upgraded node shows DSE's own states under this software's names for their ordinals: `X_11_PADDING` for
+  `DSE_GOSSIP_STATE`, `X2` to `X7` for DSE's ports and schema compatibility version. DSE's `system.peers` keeps, for an
+  upgraded node, the `server_id`, `jmx_port`, `storage_port_ssl` and `native_transport_port_ssl` it stored when the
+  node ran DSE (they are no longer gossiped)."
+
+**8.6 Section 4.**
+* "Time limit": "every node in turn" → "every node of every data center in turn" in the repair after the last rollback.
+* After the restore, before "What to expect in the logs": "With several data centers, finish the data center of the
+  rolled-back node before any other node is upgraded (section 3, "Order across data centers") *(our proposal)*."
+* "What to expect in the logs at DSE's start": append "A49 (DSE 6.9.26, two data centers, two upgraded peers in the
+  node's data center, the other data center on DSE): two such lines."
+* Steps 5, 6 and the end of the restore (l. 1088, 1129, 1139, 1176): the marks stay for B1, shortened to *(several data
+  centers: not validated)* *[(b): removed, with the round's result]*.
+* "With internode TLS on DSE 6.9" and the restart after the last rollback (decision 3ao): unchanged; several data
+  centers with internode TLS are out of scope (Scope) *[(b): as the round shows]*.
+
+**8.7 Section 5 and the appendices.**
+* F1: "P1 passes and there is one schema version" → "P1 passes on every node of every data center and there is one
+  schema version".
+* F2: append "With several data centers, the nodes of one data center, then the next (A49: `dc1`, then `dc2`). At the
+  first start in `NONE` the schema version changes: HCD 2.0 makes then the additions to the replicated system keyspaces
+  that `DSE_6` defers; for a few seconds the nodes can show several schema versions (A49's client saw three new ones
+  within a second), then one."
+* F3: "on each node in turn" → "on each node of every data center in turn, one data center after the other (A49: 3.9 to
+  5.8 s per node for the keyspaces, 2.5 to 4.3 s for `system_distributed`)", and the same for its second "on each node".
+* Appendix A.11: the dated note of 2026-10-08 on the aggregate by data center gains "seen on real reports in A49: six
+  nodes in two data centers, no `TOPOLOGY_MISMATCH`".
+* Appendix C, "Load balancing": the marked sentence (l. 1872) becomes "With several data centers: the drivers'
+  data-center-aware policy with the local data center set, `LOCAL_QUORUM` and `LOCAL_SERIAL` in a data center being
+  upgraded (not `LOCAL_ONE`: a read served by an upgraded node can miss the writes it missed while it switched, which
+  the DSE nodes hold as hints until their own upgrade, section 3b "Expected load"). Writes at `EACH_QUORUM` and `ALL`
+  through every node ran in A49; reads at `QUORUM` or `EACH_QUORUM`, and anything at `QUORUM`, are not validated. An
+  upgraded node appears in DSE's `system.peers` with `dse_version` 6.8.1 (section 3b step 6b)."
+
+**8.8 "Not validated", for several data centers** (the header's list and §0, each item also marked where it applies):
+the rollback's Paxos step on several data centers (section 4 steps 5 and 6: `--serial-consistency` per keyspace, the
+`LOCAL_SERIAL` reads through a node of the same data center; B1) *[(b): removed]*; reads and paging at `QUORUM` and
+`EACH_QUORUM`, writes at `QUORUM`, LWTs at `SERIAL`, logged batches and materialized views across data centers in a lab
+(the in-JVM tests of stage 14 cover them with HCD 1.2 for DSE; DSE's own deletions of old view entries in the other data
+centers are unverified); a DSE node forwarding a write to an upgraded node of its data center (A49's checks did not
+record which forwarder took each write); the rack rule (replica placement with a rack of more than one node); a DSE node
+started while every seed of the cluster runs HCD 2.0; `prefer_local` reconnection to a private address;
+`Ec2MultiRegionSnitch` across regions (the header's "EC2 snitches" item stays); a data center outage during the mixed
+phase (no upgrade step while it lasts); the hints held per DSE node and the time per node at scale (more than six
+nodes); several data centers on DSE 6.8. (Not part of the cell: several data centers with internode TLS are out of scope
+in (a), Scope.)
+
+**8.9 The passages marked *(several data centers: not validated, stage 14)*, one by one** (lines of `RUNBOOK.md` at
+`0e9032703fd`): l. 230 (§0, the marking rule): replaced by the last sentence of 8.3, the mark shortened to *(several
+data centers: not validated)*; l. 932 (§3, `system_auth` on `SimpleStrategy`): replaced (8.5); l. 946 (§3, seeds):
+replaced (8.5); l. 1088, 1129, 1139 and 1176 (§4 steps 5, 6 and the restore, the Paxos step): kept for B1, shortened
+*[(b): removed]*; l. 1872 (appendix C): replaced (8.7).
