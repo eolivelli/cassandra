@@ -1,0 +1,19 @@
+
+ keyspace_name      | replication
+--------------------+-------------------------------------------------------------------------------------------
+        system_auth | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}
+      system_schema |                                   {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+   dse_system_local |                                   {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+         dse_system |                              {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+         dse_leases | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}
+         solr_admin |                              {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+       dse_insights |                              {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+ dse_insights_local |                                   {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+ system_distributed | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}
+     system_backups |                              {'class': 'org.apache.cassandra.locator.EverywhereStrategy'}
+             system |                                   {'class': 'org.apache.cassandra.locator.LocalStrategy'}
+           dse_perf | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}
+      system_traces | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}
+       dse_security | {'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'}
+
+(14 rows)

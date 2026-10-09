@@ -1,0 +1,207 @@
+
+PLAY [Repair the DSE cluster] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-1.lab]
+
+TASK [Repair dse-node-1.lab] ***************************************************
+skipping: [dse-node-1.lab]
+
+TASK [Report the repair outcome] ***********************************************
+skipping: [dse-node-1.lab]
+
+TASK [Refuse the other options with dse_repair_runbook] ************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Run nodetool repair -full -pr, then nodetool repair -full -pr system_distributed] ***
+changed: [dse-node-1.lab] => (item=)
+changed: [dse-node-1.lab] => (item=system_distributed)
+
+TASK [Create the capture directory] ********************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Save the outputs] ********************************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Assert both repairs ended with exit 0] ***********************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "dse-node-1.lab (dc1): ['0:00:03.674453', '0:00:02.519518'] (repair, system_distributed)"
+}
+
+PLAY [Repair the DSE cluster] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+
+TASK [Repair dse-node-1.lab] ***************************************************
+skipping: [dse-node-2.lab]
+
+TASK [Report the repair outcome] ***********************************************
+skipping: [dse-node-2.lab]
+
+TASK [Refuse the other options with dse_repair_runbook] ************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Run nodetool repair -full -pr, then nodetool repair -full -pr system_distributed] ***
+changed: [dse-node-2.lab] => (item=)
+changed: [dse-node-2.lab] => (item=system_distributed)
+
+TASK [Create the capture directory] ********************************************
+ok: [dse-node-2.lab -> localhost]
+
+TASK [Save the outputs] ********************************************************
+changed: [dse-node-2.lab -> localhost]
+
+TASK [Assert both repairs ended with exit 0] ***********************************
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "dse-node-2.lab (dc1): ['0:00:03.922828', '0:00:02.829743'] (repair, system_distributed)"
+}
+
+PLAY [Repair the DSE cluster] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-3.lab]
+
+TASK [Repair dse-node-1.lab] ***************************************************
+skipping: [dse-node-3.lab]
+
+TASK [Report the repair outcome] ***********************************************
+skipping: [dse-node-3.lab]
+
+TASK [Refuse the other options with dse_repair_runbook] ************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Run nodetool repair -full -pr, then nodetool repair -full -pr system_distributed] ***
+changed: [dse-node-3.lab] => (item=)
+changed: [dse-node-3.lab] => (item=system_distributed)
+
+TASK [Create the capture directory] ********************************************
+ok: [dse-node-3.lab -> localhost]
+
+TASK [Save the outputs] ********************************************************
+changed: [dse-node-3.lab -> localhost]
+
+TASK [Assert both repairs ended with exit 0] ***********************************
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "dse-node-3.lab (dc1): ['0:00:03.259794', '0:00:03.001520'] (repair, system_distributed)"
+}
+
+PLAY [Repair the DSE cluster] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-4.lab]
+
+TASK [Repair dse-node-1.lab] ***************************************************
+skipping: [dse-node-4.lab]
+
+TASK [Report the repair outcome] ***********************************************
+skipping: [dse-node-4.lab]
+
+TASK [Refuse the other options with dse_repair_runbook] ************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Run nodetool repair -full -pr, then nodetool repair -full -pr system_distributed] ***
+changed: [dse-node-4.lab] => (item=)
+changed: [dse-node-4.lab] => (item=system_distributed)
+
+TASK [Create the capture directory] ********************************************
+ok: [dse-node-4.lab -> localhost]
+
+TASK [Save the outputs] ********************************************************
+changed: [dse-node-4.lab -> localhost]
+
+TASK [Assert both repairs ended with exit 0] ***********************************
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "dse-node-4.lab (dc2): ['0:00:03.060044', '0:00:03.431039'] (repair, system_distributed)"
+}
+
+PLAY [Repair the DSE cluster] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-5.lab]
+
+TASK [Repair dse-node-1.lab] ***************************************************
+skipping: [dse-node-5.lab]
+
+TASK [Report the repair outcome] ***********************************************
+skipping: [dse-node-5.lab]
+
+TASK [Refuse the other options with dse_repair_runbook] ************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Run nodetool repair -full -pr, then nodetool repair -full -pr system_distributed] ***
+changed: [dse-node-5.lab] => (item=)
+changed: [dse-node-5.lab] => (item=system_distributed)
+
+TASK [Create the capture directory] ********************************************
+ok: [dse-node-5.lab -> localhost]
+
+TASK [Save the outputs] ********************************************************
+changed: [dse-node-5.lab -> localhost]
+
+TASK [Assert both repairs ended with exit 0] ***********************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "dse-node-5.lab (dc2): ['0:00:03.022150', '0:00:03.202721'] (repair, system_distributed)"
+}
+
+PLAY [Repair the DSE cluster] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-6.lab]
+
+TASK [Repair dse-node-1.lab] ***************************************************
+skipping: [dse-node-6.lab]
+
+TASK [Report the repair outcome] ***********************************************
+skipping: [dse-node-6.lab]
+
+TASK [Refuse the other options with dse_repair_runbook] ************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Run nodetool repair -full -pr, then nodetool repair -full -pr system_distributed] ***
+changed: [dse-node-6.lab] => (item=)
+changed: [dse-node-6.lab] => (item=system_distributed)
+
+TASK [Create the capture directory] ********************************************
+ok: [dse-node-6.lab -> localhost]
+
+TASK [Save the outputs] ********************************************************
+changed: [dse-node-6.lab -> localhost]
+
+TASK [Assert both repairs ended with exit 0] ***********************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "dse-node-6.lab (dc2): ['0:00:03.225525', '0:00:03.723919'] (repair, system_distributed)"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=6    changed=3    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-2.lab             : ok=6    changed=2    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-3.lab             : ok=6    changed=2    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-4.lab             : ok=6    changed=2    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-5.lab             : ok=6    changed=2    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+dse-node-6.lab             : ok=6    changed=2    unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+
