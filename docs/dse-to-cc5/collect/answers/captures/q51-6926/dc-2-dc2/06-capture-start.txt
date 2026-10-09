@@ -1,0 +1,29 @@
+[WARNING]: Could not match supplied host pattern, ignoring: cc5
+[WARNING]: Could not match supplied host pattern, ignoring: ref
+
+PLAY [Start the internode capture] *********************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Install tcpdump] *********************************************************
+ok: [dse-node-6.lab]
+ok: [dse-node-5.lab]
+
+TASK [Find the interface carrying the private IP] ******************************
+ok: [dse-node-6.lab]
+ok: [dse-node-5.lab]
+
+TASK [Remove the files of a previous capture with the same tag] ****************
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Start tcpdump in the background (as root, so an existing file never blocks it)] ***
+changed: [dse-node-6.lab]
+changed: [dse-node-5.lab]
+
+PLAY RECAP *********************************************************************
+dse-node-5.lab             : ok=5    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-6.lab             : ok=5    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+

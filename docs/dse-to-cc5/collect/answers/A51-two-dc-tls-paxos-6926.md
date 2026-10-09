@@ -46,3 +46,40 @@ Step 5 (TLS evidence, all nodes on DSE): `failed=0`; six lines:
 - `"dse-node-5.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q51-dc-tls-dse/tls-dse-node-5.lab.txt"`
 - `"dse-node-6.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q51-dc-tls-dse/tls-dse-node-6.lab.txt"`
 
+
+---
+
+### Section 2 — The canaries; dse-node-5 and dse-node-6 upgraded; TLS and forwarding with dc2 partly upgraded (D=dc-2-dc2)
+
+Step 1: `MEMORY OK` (available 10165 MB, minimum 2048).
+
+Step 2 (three canaries started): all three `failed=0`;
+- `"consistency LOCAL_QUORUM, table lab.canary, keys 500"`, `"conditional updates: 50 keys per lane, one round in 5, serial consistency LOCAL_SERIAL"`, `"RESULT: GREEN"`
+- `"consistency QUORUM, table paxos_serial.canary, keys 500"`, `"conditional updates: 50 keys per lane, one round in 5, serial consistency SERIAL"`, `"RESULT: GREEN"`
+- `"consistency EACH_QUORUM, table paxos_serial.canary, keys 500"`, `"conditional updates: 50 keys per lane, one round in 5, serial consistency SERIAL"`, `"RESULT: GREEN"`
+
+Step 3 (Paxos before): `failed=0`; `PASS  C: 777 inserted through dse-node-4.lab(dse) (True)`; `PASS  C: 1000 committed through dse-node-4.lab(dse) (True)`; only dse-node-5.lab has a proposal (61 bytes, v1536) newer than its commit_at; `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`.
+
+Step 4 (upgrade dse-node-5 and dse-node-6): `failed=0`; `"Upgraded 2 node(s): ['dse-node-5.lab', 'dse-node-6.lab']"`; three `RESULT: GREEN`.
+
+Step 5 (TLS evidence, dc2 partly upgraded): `failed=0`; six lines:
+- `"dse-node-1.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7001 192.168.57.16:7001; captures/q51-dc-tls-mixed/tls-dse-node-1.lab.txt"`
+- `"dse-node-2.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7001 192.168.57.16:7000 192.168.57.16:7001; captures/q51-dc-tls-mixed/tls-dse-node-2.lab.txt"`
+- `"dse-node-3.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.15:7001 192.168.57.16:7001; captures/q51-dc-tls-mixed/tls-dse-node-3.lab.txt"`
+- `"dse-node-4.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q51-dc-tls-mixed/tls-dse-node-4.lab.txt"`
+- `"dse-node-5.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q51-dc-tls-mixed/tls-dse-node-5.lab.txt"`
+- `"dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q51-dc-tls-mixed/tls-dse-node-6.lab.txt"`
+
+Step 6 (forwarding, dc): all recaps `failed=0`; `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`;
+- node 5 FWD_FRM: `192.168.57.14 -> 192.168.57.15:7000  813 packet(s) with FWD_FRM`; `192.168.57.15 -> 192.168.57.14:7000  685 packet(s) with FWD_FRM`
+- node 6 FWD_FRM: `192.168.57.14 -> 192.168.57.16:7000  814 packet(s) with FWD_FRM`; `192.168.57.16 -> 192.168.57.14:7000  866 packet(s) with FWD_FRM`
+
+pcap files (kept until A51 reviewed):
+- `q51-dc-fwd-dse-node-5.lab.pcap`: 6188653 bytes, sha256 `0f66f0fcd11871b10d5712d893f473fe99c2ab37c52af3903988ff5b2265bf2f`
+- `q51-dc-fwd-dse-node-6.lab.pcap`: 8762796 bytes, sha256 `db51e3836043853d6a4c8985dd84b2d02972e2f217ad947bc31c0054ebf69610`
+
+Step 7 (canaries since start, mark q51-open): three lines, `write_failures=0, read_failures=0, wrong_reads=0`, `cas_failures=0, cas_wrong=0`, RED only for dse-node-5 and dse-node-6 (1 time each — the upgrade); six OOM lines `node N: kernel OOM kills 0`.
+- `local-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=15118, reads=15118, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2, cas_writes=3679, serial_reads=3778, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
+- `quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=8193, reads=8193, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2, cas_writes=1998, serial_reads=2048, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
+- `each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=8237, reads=8237, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2, cas_writes=2009, serial_reads=2059, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
+
