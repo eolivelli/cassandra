@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | bob |
 | Date | 2026-10-08 |
-| Completeness | section 1 answered |
+| Completeness | sections 1, 2 answered (all sections) |
 
 ---
 
@@ -105,3 +105,124 @@ Steps run: 2026-10-08 (UTC).
 - `16-canary-stop.txt` (whole run):
   - `totals: writes=21868, reads=21868, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=5`
   - Clean-up: deleted 500 canary partitions, rows left: 0.
+
+---
+
+## Section 2 — A44's rollback again: no legacy TLS port, node 3 the only upgraded node (A48 follow-up 6)
+
+Steps run: 2026-10-08 (UTC).
+
+### Step 2.1 — Destroy & Host Memory
+- `lab 8009c3b`
+- Destroy completed cleanly (`Lab destroyed.`).
+- Host memory check: `MEMORY OK` (available 20884 MB >= 16384 MB).
+
+### Step 2.2 — Fresh DSE 6.9.26 cluster deployment with internode_encryption: rack
+- `01-e2e.txt`: `SUCCESS — DSE 6.9.26 deployed.`
+- `Internode encryption: rack; enable_legacy_ssl_storage_port: unset`
+
+### Step 2.3 — Dataset, M1-Prepare, Verify, Post-deploy TLS Check (c0)
+- Memory check: `MEMORY OK` (available 6958 MB >= 2048 MB).
+- `02-dataset.txt`: `failed=0`.
+- `02-m1-prepare.txt`: `failed=0`, NodeSync disabled across all nodes.
+- `02-verify.txt`: `failed=0`, all table counts match expected values, all counters verified.
+- `03-check-c0.txt`: `failed=0`.
+  - Report lines:
+    - `dse-node-1.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/c0/tls-dse-node-1.lab.txt`
+    - `dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/c0/tls-dse-node-2.lab.txt`
+    - `dse-node-3.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/c0/tls-dse-node-3.lab.txt`
+
+### Step 2.4 — Canary Start and Upgrade Node 3 to HCD 2.0
+- `05-canary-start.txt`: `failed=0`, `RESULT: GREEN`.
+- `06-upgrade-n3.txt`: `failed=0`, `Upgraded 1 node(s): ['dse-node-3.lab']`.
+- Carried options: `storage_port 7000, ssl_storage_port 7001, internode_encryption rack, server_encryption_options keys carried: keystore, keystore_password, require_client_auth, require_endpoint_verification, store_type, truststore, truststore_password, DSE's enable_legacy_ssl_storage_port false not carried, legacy_ssl_storage_port_enabled false`.
+
+### Step 2.5 — Mixed Phase Checks and Canary Mark (W0)
+- `07-check-c1.txt`: `failed=0`.
+  - Report lines:
+    - `dse-node-1.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/c1/tls-dse-node-1.lab.txt`
+    - `dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/c1/tls-dse-node-2.lab.txt`
+    - `dse-node-3.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 3 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000; captures/q50-nob/c1/tls-dse-node-3.lab.txt`
+- `07b-compatstatus.txt`: `192.168.57.11:7000` and `192.168.57.12:7000` at messaging version 11 (`pre-4.0 dialect`).
+- `07c-canary-w0.txt`: `marked q50n-w1 at 2026-10-08T20:35:45Z`. Totals: `writes=4219, reads=4219, write_failures=0, read_failures=0, wrong_reads=0`.
+
+### Step 2.6 — Background Poll, Rollback of Node 3, and T1
+- Background poll PID saved in `10-poll-pid.txt`.
+- Rollback start: `2026-10-08 20:36:12` (`11-rollback-start.txt`)
+- Rollback end: `2026-10-08 20:37:58` (`12a-rollback-end.txt`)
+- T1 (disable binary on node 3): executed at `2026-10-08 20:38:03` (`13-t1.txt`), returned `not running`.
+- Listening ports (`13b-n3-listen.txt`): node 3 listening on `192.168.57.13:7000` only, no socket on 7001.
+
+### Step 2.7 — Gossip Samples of Node 3 from Nodes 1 and 2
+Samples collected from nodes 1 and 2 at +60s, +120s, +300s after rollback end:
+- In `14-gossip-n1.txt`:
+  - `+60s` (20:39:01): `generation:1791491836`, `heartbeat:0`, `STATUS:8:hibernate,true`, `NET_VERSION:3:1536`, `TOKENS: not present`.
+  - `+120s` (20:40:01): `generation:1791491836`, `heartbeat:0`, `STATUS:8:hibernate,true`, `NET_VERSION:3:1536`, `TOKENS: not present`.
+  - `+300s` (20:44:42): `generation:1791491836`, `heartbeat:0`, `STATUS:8:hibernate,true`, `NET_VERSION:3:1536`, `TOKENS: not present`.
+- In `14-gossip-n2.txt`:
+  - `+60s` (20:39:03): `generation:1791491836`, `heartbeat:0`, `STATUS:8:hibernate,true`, `NET_VERSION:3:1536`, `TOKENS: not present`.
+  - `+120s` (20:40:03): `generation:1791491836`, `heartbeat:0`, `STATUS:8:hibernate,true`, `NET_VERSION:3:1536`, `TOKENS: not present`.
+  - `+300s` (20:44:45): `generation:1791491836`, `heartbeat:0`, `STATUS:8:hibernate,true`, `NET_VERSION:3:1536`, `TOKENS: not present`.
+
+### Step 2.8 — Decision at 5 Minutes & Canary W1
+- Decision outcome (`15-case.txt`): `20:45:15 node1-sees=DN node2-sees=DN CASE A`.
+- Established connections at decision (`at-decision/fail-n*-conn.txt`):
+  - Node 1 and Node 2: established bidirectional connections on port 7000.
+  - Node 3: established outbound connections to node 1:7000 (`192.168.57.13:33205 -> 192.168.57.11:7000`) and node 2:7000 (`192.168.57.13:34891 -> 192.168.57.12:7000`).
+  - Node 1 and Node 2: no outbound connections to node 3 (only inbound sockets accepted from node 3 on port 7000).
+- `15b-canary-w1.txt` (window W1 from rollback to decision):
+  - Marked `q50n-w2 at 2026-10-08T20:45:14Z`.
+  - Totals: `writes=9870, reads=9871, write_failures=35, read_failures=34, wrong_reads=0, coordinator_unavailable=2`.
+  - Failures were restricted entirely to coordinator `dse-node-3.lab` before T1 disabled binary transport.
+
+### Step 2.9 — Execution of CASE A Remediation & Recovery Timeline
+- Step 2.9.1 — Restart Node 1 alone:
+  - Restart command start: `2026-10-08 20:45:47` (`16-restart-n1.txt`), `exit=0`.
+  - Status poll `seen 1 300` (`17-seen-n1.txt`): reached `node1-UN-count=3 node1-sees-n3=UN` at `20:46:52` (65 s).
+- Step 2.9.2 — Observe Node 2 without restart:
+  - Wait poll `seen 2 600` (`18-wait-n2.txt`): started `20:47:00`.
+  - Node 2 saw `node2-UN-count=1` and `node2-sees-n3=DN` during node 1 restart, then `node2-UN-count=2 node2-sees-n3=DN` once node 1 came back.
+  - At `20:48:55` (115 s after poll start, ~2 minutes after node 1 rejoined), node 2 transitioned to `node2-UN-count=3 node2-sees-n3=UN`.
+  - **Node 2 recovered without requiring its own restart.**
+
+### Ring Status Timeline from `10-poll.txt`
+- `20:37:23 node1-sees=DN node2-sees=DN node3-sees=UN` (first line with `node3-sees=UN`, during node 3 DSE startup, before rollback completion at `20:37:58` and T1 at `20:38:03`).
+- `20:46:59 node1-sees=UN node2-sees=DN node3-sees=UN` (first line where node 1 shows node 3 `UN`, following node 1 restart).
+- `20:49:08 node1-sees=UN node2-sees=UN node3-sees=UN` (first line where node 2 shows node 3 `UN`, having recovered on its own without a restart).
+
+### Step 2.10 — Canary W2 and T3
+- `20-canary-w2.txt` (window W2 from decision to T3):
+  - Marked `q50n-w3 at 2026-10-08T20:49:05Z`.
+  - Totals: `writes=3009, reads=3008, write_failures=927, read_failures=928, wrong_reads=0, coordinator_unavailable=1`.
+  - Coordinator `dse-node-1.lab`: `writes=1171, reads=1172, write_failures=0, read_failures=0`.
+  - Coordinator `dse-node-2.lab`: `writes=1838, reads=1836, write_failures=927, read_failures=928` (during node 1 restart, node 2 still held node 3 `DN`, leaving only 1 replica alive for quorum).
+  - Coordinator `dse-node-3.lab`: `writes=0, reads=0, write_failures=0, read_failures=0` (client binary disabled by T1).
+- Ring status confirmation (`20b-t3-status.txt`): `== node 1: 3`, `== node 2: 3`, `== node 3: 3`.
+- T3 (enable binary on node 3): executed at `2026-10-08 20:49:36` (`21-t3-binary.txt`), returned `running`.
+
+### Step 2.11 — Canary W3, Final Verification, and Section End
+- `22-check-after-t3.txt`: `failed=0`.
+  - Report lines:
+    - `dse-node-1.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/after-t3/tls-dse-node-1.lab.txt`
+    - `dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/after-t3/tls-dse-node-2.lab.txt`
+    - `dse-node-3.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port false, listening on [7000], sees 3 node(s) UN; captures/q50-nob/after-t3/tls-dse-node-3.lab.txt`
+- `23-verify.txt`: `failed=0`, all table counts match expected values, all counters verified.
+- `24-canary-w3.txt` (window W3 after T3):
+  - Totals: `writes=6672, reads=6672, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0`.
+  - Coordinator `dse-node-1.lab`: `writes=2314, reads=2314, write_failures=0, read_failures=0`.
+  - Coordinator `dse-node-2.lab`: `writes=2313, reads=2313, write_failures=0, read_failures=0`.
+  - Coordinator `dse-node-3.lab`: `writes=2045, reads=2045, write_failures=0, read_failures=0`.
+- `25-m1-logs.txt`: `failed=0`, `handshake_errors=0` across all 3 nodes.
+- `26-system-log-n*.txt`: log line counts since rollback start: node 1 = 1971 lines, node 2 = 1754 lines, node 3 = 1178 lines.
+- `27-canary-stop.txt` (entire canary run):
+  - Totals: `writes=24270, reads=24270, write_failures=962, read_failures=962, wrong_reads=0, coordinator_unavailable=4`.
+  - Clean-up: deleted 500 canary partitions, rows left: 0.
+
+### Canary Summary by Window and Coordinator
+
+| Window | Scope | Total Writes | Total Reads | Write Failures | Read Failures | Node 1 Failures (W / R) | Node 2 Failures (W / R) | Node 3 Failures (W / R) | Result |
+|---|---|---|---|---|---|---|---|---|---|
+| W0 | Canary start to rollback mark | 4219 | 4219 | 0 | 0 | 0 / 0 | 0 / 0 | 0 / 0 | GREEN |
+| W1 | Rollback to decision mark | 9870 | 9871 | 35 | 34 | 0 / 0 | 0 / 0 | 35 / 34 | RED (n3 only) |
+| W2 | Decision to T3 mark | 3009 | 3008 | 927 | 928 | 0 / 0 | 927 / 928 | 0 / 0 | RED (n2 during n1 restart) |
+| W3 | After T3 to end | 6672 | 6672 | 0 | 0 | 0 / 0 | 0 / 0 | 0 / 0 | GREEN |

@@ -1,0 +1,24 @@
+canary run ed0bb72e, state running, started 2026-10-08T20:31:33Z, last status 2026-10-08T20:31:59Z (5 s ago), counted since the start
+consistency QUORUM, table lab.canary, keys 500
+totals: writes=411, reads=411, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 8bdacbd5-9c82-3acc-975e-7b3d9113527c  writes=137, reads=136, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 8bdacbd5-9c82-3acc-975e-7b3d9113527c  writes=137, reads=137, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+  dse-node-3.lab     dse  4.0.0.6926         up=True  schema 8bdacbd5-9c82-3acc-975e-7b3d9113527c  writes=137, reads=138, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=45, reads=45
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=46, reads=46
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=46, reads=46
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=45, reads=45
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=46, reads=46
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=46, reads=46
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=46, reads=46
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=45, reads=45
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=46, reads=46
+DSE schema baseline 8bdacbd5-9c82-3acc-975e-7b3d9113527c; changed: None
+HCD 2.0 schema versions seen: []
+events logged 2 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+NOTE: no green gate yet: counted since the run start
+RESULT: GREEN
+marked uc-preflight at 2026-10-08T20:31:59Z (run ed0bb72e, writes 411, reads 411)
+marked last-gate at 2026-10-08T20:31:59Z (run ed0bb72e, writes 411, reads 411)

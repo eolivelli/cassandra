@@ -1,0 +1,300 @@
+TPC/all/TIMED_UNKNOWN                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/TRUNCATE                                     0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/UNKNOWN                                      0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/UPDATE_NOTIFICATION                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/VIEW_ACQUIRE_LOCK                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_AWAIT_COMMITLOG_SEGMENT                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_AWAIT_COMMITLOG_SYNC                   0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_DEFRAGMENT                             0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_INTERNAL                               0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_LOCAL                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_MEMTABLE_FULL                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_REMOTE                                 0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_RESPONSE                               0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_SWITCH_FOR_MEMTABLE                    0            N/A            N/A       N/A           0           0             42       N/A               N/A
+ValidationExecutor                                   0              0            N/A       N/A         N/A         N/A              0         0                 0
+ViewBuildExecutor                                    0              0            N/A       N/A         N/A         N/A              0         0                 0
+CompactionManager                 0         0
+MessagingService                n/a       0/0
+Buffer pool size for cached reads: 4.000MiB, for direct reads: 3.000MiB
+Cached reads buffer pool BufferPool for long lived buffers: Size-tiered from 4.000KiB to 4.000KiB buffers, using 1024 buffers per slab.
+Sub pools:
+Buffer size 4.000KiB: 564.000KiB used, 4.000MiB allocated, 1 slabs.
+Overflow: 0.000KiB
+Direct reads buffer pool BufferPool for temporary buffers: allocated 3.000MiB, used 0.000KiB, overflow 0.000KiB, overflow allocations mean rate 0.000000
+Global memtable buffer pool size: onHeap = 2.477KiB, offHeap = 1.459KiB
+Cache Type                     Size                 Capacity               KeysToSave
+KeyCache                          0                 89128960                      all
+RowCache                          0                        0                      all
+Table                       Memtable ops,data
+system_schema.keyspaces                   0,0
+system_schema.hidden_columns                 0,0
+system_schema.edges                       0,0
+system_schema.views                       0,0
+system_schema.columns                     0,0
+system_schema.types                       0,0
+system_schema.indexes                     0,0
+system_schema.vertices                    0,0
+system_schema.dropped_columns                 0,0
+system_schema.aggregates                  0,0
+system_schema.triggers                    0,0
+system_schema.tables                      0,0
+system_schema.functions                   0,0
+system_auth.roles                         0,0
+system_auth.role_members                  0,0
+system_auth.role_permissions                 0,0
+dse_system_local.solr_resources                 0,0
+dse_system.encrypted_keys                 0,0
+dse_leases.logs                           0,0
+dse_leases.leases                         0,0
+solr_admin.solr_resources                 0,0
+dse_insights.insights_config                 0,0
+dse_insights.tokens                       0,0
+dse_insights_local.insights_config                 0,0
+system_distributed.nodesync_status                 0,0
+system_distributed.nodesync_user_validations                 0,0
+system_distributed.parent_repair_history                 0,0
+system_distributed.repair_history                 0,0
+system_distributed.restore_task_state                 0,0
+system_distributed.backups                 0,0
+system_distributed.backup_task_state                 0,0
+system_distributed.view_build_status                 0,0
+system_backups.backup_stores                 0,0
+system_backups.backup_configurations                 0,0
+lab.batched_a                             0,0
+lab.batched_b                             0,0
+lab.lwt                                   0,0
+lab.canary                                0,0
+lab.wide                                  0,0
+lab.wide_by_v                             0,0
+lab.scratch                               0,0
+lab.counters                              0,0
+lab.types_all                             0,0
+lab.ttl_tomb                              0,0
+dse_perf.node_slow_log                    0,0
+system_traces.sessions                    0,0
+system_traces.events                      0,0
+dse_security.digest_tokens                 0,0
+dse_security.role_options                 0,0
+dse_security.spark_security                 0,0
+system.compaction_history               1,266
+system.IndexInfo                          0,0
+system.repairs                            0,0
+system.size_estimates                     0,0
+system.paxos                              0,0
+system.built_views                        0,0
+system.peer_events                        0,0
+system.range_xfers                        0,0
+system.peers                              0,0
+system.batches                            0,0
+system.transferred_ranges                 0,0
+system.view_builds_in_progress                 0,0
+system.local                              0,0
+system.sstable_activity                   4,0
+system.nodesync_checkpoints                 0,0
+system.available_ranges                   0,0
+system.prepared_statements               5,655
+
+INFO  [DSE main thread] 2026-10-08 20:37:49,717  SchemaTool.java:254 - All ring nodes are in the NORMAL state now.
+INFO  [DSE main thread] 2026-10-08 20:37:49,718  PluginManager.java:326 - Activating plugins which do not require native transport
+INFO  [DSE main thread] 2026-10-08 20:37:49,721  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.InternalQueryRouterPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:49,722  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.ThreadPoolPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:49,722  ThreadPoolPlugin.java:106 - Starting pool with 4 core threads (32 max) with queue size: 32000
+INFO  [DSE main thread] 2026-10-08 20:37:49,826  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.DseSystemPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:49,841  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.DseClientToolPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:49,847  PluginManager.java:447 - Activating plugin: com.datastax.bdp.insights.InsightsPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:50,032  InsightsUnixSocketClient.java:458 - Connection to collectd established
+INFO  [DSE main thread] 2026-10-08 20:37:51,129  InsightsUnixSocketClient.java:646 - Starting metric reporting with 30 sec interval
+INFO  [DSE main thread] 2026-10-08 20:37:51,197  PluginManager.java:447 - Activating plugin: com.datastax.bdp.cassandra.metrics.PerformanceObjectsPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:51,318  PluginManager.java:447 - Activating plugin: com.datastax.bdp.cassandra.cql3.CqlSlowLogPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:51,319  PerformanceObjectsKeyspace.java:781 - Using the existing table node_slow_log
+INFO  [DSE main thread] 2026-10-08 20:37:51,323  PluginManager.java:447 - Activating plugin: com.datastax.bdp.leasemanager.LeasePlugin
+INFO  [DSE main thread] 2026-10-08 20:37:51,339  LeasePlugin.java:185 - Lease service up and running.
+INFO  [DSE main thread] 2026-10-08 20:37:51,345  PluginManager.java:447 - Activating plugin: com.datastax.bdp.plugin.health.NodeHealthPlugin
+INFO  [DSE main thread] 2026-10-08 20:37:51,351  PluginManager.java:333 - Activation of plugins which do not require native transport finished
+INFO  [DSE main thread] 2026-10-08 20:37:51,433  Server.java:218 - Using Netty Version: [netty-all=netty-all-4.1.137.1.dse.7af8d0c, netty-buffer=netty-buffer-4.1.137.1.dse.7af8d0c (repository: dirty), netty-codec=netty-codec-4.1.137.1.dse.7af8d0c (repository: dirty), netty-codec-dns=netty-codec-dns-4.1.137.1.dse.7af8d0c, netty-codec-haproxy=netty-codec-haproxy-4.1.137.1.dse.7af8d0c, netty-codec-http=netty-codec-http-4.1.137.1.dse.7af8d0c (repository: dirty), netty-codec-http2=netty-codec-http2-4.1.137.1.dse.7af8d0c, netty-codec-memcache=netty-codec-memcache-4.1.137.1.dse.7af8d0c, netty-codec-mqtt=netty-codec-mqtt-4.1.137.1.dse.7af8d0c, netty-codec-redis=netty-codec-redis-4.1.137.1.dse.7af8d0c, netty-codec-smtp=netty-codec-smtp-4.1.137.1.dse.7af8d0c, netty-codec-socks=netty-codec-socks-4.1.137.1.dse.7af8d0c, netty-codec-stomp=netty-codec-stomp-4.1.137.1.dse.7af8d0c, netty-codec-xml=netty-codec-xml-4.1.137.1.dse.7af8d0c, netty-common=netty-common-4.1.137.1.dse.7af8d0c (repository: dirty), netty-handler=netty-handler-4.1.137.1.dse.7af8d0c (repository: dirty), netty-handler-proxy=netty-handler-proxy-4.1.137.1.dse.7af8d0c, netty-handler-ssl-ocsp=netty-handler-ssl-ocsp-4.1.137.1.dse.337ff75, netty-resolver=netty-resolver-4.1.137.1.dse.7af8d0c (repository: dirty), netty-resolver-dns=netty-resolver-dns-4.1.137.1.dse.7af8d0c, netty-resolver-dns-classes-macos=netty-resolver-dns-classes-macos-4.1.137.1.dse.7af8d0c, netty-transport=netty-transport-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-classes-epoll=netty-transport-classes-epoll-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-classes-kqueue=netty-transport-classes-kqueue-4.1.137.1.dse.7af8d0c, netty-transport-native-epoll=netty-transport-native-epoll-4.1.137.1.dse.7af8d0c, netty-transport-native-kqueue=netty-transport-native-kqueue-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-native-unix-common=netty-transport-native-unix-common-4.1.137.1.dse.7af8d0c, netty-transport-rxtx=netty-transport-rxtx-4.1.137.1.dse.7af8d0c, netty-transport-sctp=netty-transport-sctp-4.1.137.1.dse.7af8d0c (repository: dirty), netty-transport-udt=netty-transport-udt-4.1.137.1.dse.7af8d0c (repository: dirty)]
+INFO  [DSE main thread] 2026-10-08 20:37:51,434  Server.java:219 - Effective settings: Netty Epoll = true, AIO = false, data directories on SSD = true, system RAM = 3.819GiB, Max Direct Mem = 855.000MiB, file cache size = 427.000MiB
+INFO  [DSE main thread] 2026-10-08 20:37:51,434  Server.java:226 - Starting listening for CQL clients on /192.168.57.13:9042 (unencrypted)...
+INFO  [DSE main thread] 2026-10-08 20:37:51,437  PluginManager.java:326 - Activating plugins which require native transport
+INFO  [DSE main thread] 2026-10-08 20:37:51,437  PluginManager.java:333 - Activation of plugins which require native transport finished
+INFO  [DSE main thread] 2026-10-08 20:37:51,642  DseDaemon.java:828 - DSE startup complete.
+WARN  [mainIOThread-0] 2026-10-08 20:37:54,734  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+WARN  [mainIOThread-0] 2026-10-08 20:37:55,065  DseAuthenticator.java:886 - Plain text authentication without client / server encryption is strongly discouraged
+INFO  [RMI TCP Connection(12)-127.0.0.1] 2026-10-08 20:38:01,551  PluginManager.java:498 - Deactivating plugins which require native transport
+INFO  [RMI TCP Connection(12)-127.0.0.1] 2026-10-08 20:38:01,553  PluginManager.java:508 - Deactivation of plugins which require native transport finished
+INFO  [RMI TCP Connection(12)-127.0.0.1] 2026-10-08 20:38:01,555  Server.java:244 - Stop listening for CQL clients
+INFO  [OptionalTasks:1] 2026-10-08 20:42:43,260  StatusLogger.java:174 - 
+Pool Name                                       Active        Pending   Backpressure   Delayed      Shared      Stolen      Completed   Blocked  All Time Blocked
+AuthzStage                                           0              0            N/A       N/A         N/A         N/A              0         0                 0
+LwtStage                                             0              0            N/A       N/A         N/A         N/A              0         0                 0
+RequestResponseStage                                 0              0            N/A       N/A         N/A         N/A              0         0                 0
+AntiCompactionExecutor                               0              0            N/A       N/A         N/A         N/A              0         0                 0
+AntiEntropyStage                                     0              0            N/A       N/A         N/A         N/A              0         0                 0
+BackgroundIoStage                                    0              0            N/A       N/A         N/A         N/A              0         0                 0
+CacheCleanupExecutor                                 0              0            N/A       N/A         N/A         N/A              0         0                 0
+CompactionExecutor                                   0              0            N/A       N/A         N/A         N/A            150         0                 0
+GossipStage                                          0              0            N/A       N/A         N/A         N/A             64         0                 0
+HintsDispatcher                                      0              0            N/A       N/A         N/A         N/A              0         0                 0
+InternalResponseStage                                0              0            N/A       N/A         N/A         N/A              1         0                 0
+IoStage                                              0              0            N/A       N/A         N/A         N/A              0         0                 0
+MemtableFlushWriter                                  0              0            N/A       N/A         N/A         N/A             14         0                 0
+MemtablePostFlush                                    0              0            N/A       N/A         N/A         N/A            150         0                 0
+MemtableReclaimMemory                                0              0            N/A       N/A         N/A         N/A             14         0                 0
+MigrationStage                                       0              0            N/A       N/A         N/A         N/A              1         0                 0
+MiscStage                                            0              0            N/A       N/A         N/A         N/A              0         0                 0
+PendingRangeCalculator                               0              0            N/A       N/A         N/A         N/A              1         0                 0
+PerDiskMemtableFlushWriter_0                         0              0            N/A       N/A         N/A         N/A             14         0                 0
+Repair-Task                                          0              0            N/A       N/A         N/A         N/A              0         0                 0
+Sampler                                              0              0            N/A       N/A         N/A         N/A              0         0                 0
+SecondaryIndexManagement                             0              0            N/A       N/A         N/A         N/A              1         0                 0
+TPC/all                                            N/A            N/A            N/A       N/A         N/A         N/A            N/A       N/A               N/A
+TPC/all/AUTHENTICATION                               0            N/A            N/A       N/A           0           0              4       N/A               N/A
+TPC/all/AUTHORIZATION                                0            N/A            N/A       N/A           0           0              7       N/A               N/A
+TPC/all/BACKPRESSURED_MESSAGE_DECODE                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BACKPRESSURE_RESCHEDULE                      0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BACKUP_OPERATION                             0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BATCH_REMOVE                                 0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BATCH_REPLAY                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BATCH_STORE                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/BATCH_STORE_RESPONSE                         0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BLOCKING_OPERATION_RESTART                   0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/BUFFER_POOL_CLEANUP                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/CLEAN_BACKUPS_OPERATION                      0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/CONTINUOUS_PAGING                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/COUNTER_ACQUIRE_LOCK                         0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/EXECUTE_STATEMENT                            0            N/A            N/A       N/A           0           0             39       N/A               N/A
+TPC/all/FRAME_DECODE                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/HINT_DISPATCH                                0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/HINT_RESPONSE                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/INCREMENTAL_NODESYNC_MAINTENANCE             0            N/A            N/A       N/A           0           0            895       N/A               N/A
+TPC/all/LWT_COMMIT                                   0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/LWT_PREPARE                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/LWT_PREPARE_AWAIT_LOCK                       0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/LWT_PROPOSE                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/LWT_PROPOSE_AWAIT_LOCK                       0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/NETWORK_BACKPRESSURE                         0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/NODESYNC_VALIDATION                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/OUTBOUND_FLUSH                               0            N/A            N/A       N/A           0           0            488       N/A               N/A
+TPC/all/OUTBOUND_SCHEDULED_FLUSH                     0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/PARALLEL_MESSAGE_DECODE                      0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/POPULATE_VIRTUAL_TABLE                       0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_DISK_ASYNC                              0            N/A            N/A       N/A           0           0             45       N/A               N/A
+TPC/all/READ_DISK_RETRY                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_DISK_WOULD_BLOCK                        0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_INTERNAL                                0            N/A            N/A       N/A           0           0             16       N/A               N/A
+TPC/all/READ_LOCAL                                   0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/READ_RANGE_INTERNAL                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_RANGE_LOCAL                             0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/READ_RANGE_NODESYNC                          0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/READ_RANGE_REMOTE                            0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/READ_RANGE_RESPONSE                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_REMOTE                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/READ_RESPONSE                                0            N/A            N/A       N/A           0           0             16       N/A               N/A
+TPC/all/READ_SECONDARY_INDEX                         0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_SPECULATE                               0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_SWITCH_FOR_ITERATOR                     0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/READ_TIMEOUT                                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/RESTORE_OPERATION                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SAVE_LOCAL_NODE                              0            N/A            N/A       N/A           0           0              3       N/A               N/A
+TPC/all/SAVE_PEER_NODES                              0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SOLR_ACQUIRE_LOCK                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SOLR_INDEXING                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/SYSTEM_KEYSPACE_ACQUIRE_LOCK                 0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/TIMED_TIMEOUT                                0            N/A            N/A       N/A           0           0           3384       N/A               N/A
+TPC/all/TIMED_UNKNOWN                                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/TRUNCATE                                     0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/UNKNOWN                                      0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/UPDATE_NOTIFICATION                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/VIEW_ACQUIRE_LOCK                            0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_AWAIT_COMMITLOG_SEGMENT                0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_AWAIT_COMMITLOG_SYNC                   0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_DEFRAGMENT                             0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_INTERNAL                               0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_LOCAL                                  0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_MEMTABLE_FULL                          0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_REMOTE                                 0              0            N/A       N/A           0           0              0       N/A                 0
+TPC/all/WRITE_RESPONSE                               0            N/A            N/A       N/A           0           0              0       N/A               N/A
+TPC/all/WRITE_SWITCH_FOR_MEMTABLE                    0            N/A            N/A       N/A           0           0             92       N/A               N/A
+ValidationExecutor                                   0              0            N/A       N/A         N/A         N/A              0         0                 0
+ViewBuildExecutor                                    0              0            N/A       N/A         N/A         N/A              0         0                 0
+CompactionManager                 0         0
+MessagingService                n/a       0/0
+Buffer pool size for cached reads: 4.000MiB, for direct reads: 3.000MiB
+Cached reads buffer pool BufferPool for long lived buffers: Size-tiered from 4.000KiB to 4.000KiB buffers, using 1024 buffers per slab.
+Sub pools:
+Buffer size 4.000KiB: 976.000KiB used, 4.000MiB allocated, 1 slabs.
+Overflow: 0.000KiB
+Direct reads buffer pool BufferPool for temporary buffers: allocated 3.000MiB, used 0.000KiB, overflow 0.000KiB, overflow allocations mean rate 0.000000
+Global memtable buffer pool size: onHeap = 67.234KiB, offHeap = 37.546KiB
+Cache Type                     Size                 Capacity               KeysToSave
+KeyCache                          0                 89128960                      all
+RowCache                          0                        0                      all
+Table                       Memtable ops,data
+system_schema.keyspaces                   0,0
+system_schema.hidden_columns                 0,0
+system_schema.edges                       0,0
+system_schema.views                       0,0
+system_schema.columns                     0,0
+system_schema.types                       0,0
+system_schema.indexes                     0,0
+system_schema.vertices                    0,0
+system_schema.dropped_columns                 0,0
+system_schema.aggregates                  0,0
+system_schema.triggers                    0,0
+system_schema.tables                      0,0
+system_schema.functions                   0,0
+system_auth.roles                         0,0
+system_auth.role_members                  0,0
+system_auth.role_permissions                 0,0
+dse_system_local.solr_resources                 0,0
+dse_system.encrypted_keys                 0,0
+dse_leases.logs                           0,0
+dse_leases.leases                         0,0
+solr_admin.solr_resources                 0,0
+dse_insights.insights_config                 0,0
+dse_insights.tokens                       0,0
+dse_insights_local.insights_config                 0,0
+system_distributed.nodesync_status                 0,0
+system_distributed.nodesync_user_validations                 0,0
+system_distributed.parent_repair_history                 0,0
+system_distributed.repair_history                 0,0
+system_distributed.restore_task_state                 0,0
+system_distributed.backups                 0,0
+system_distributed.backup_task_state                 0,0
+system_distributed.view_build_status                 0,0
+system_backups.backup_stores                 0,0
+system_backups.backup_configurations                 0,0
+lab.batched_a                             0,0
+lab.batched_b                             0,0
+lab.lwt                                   0,0
+lab.canary                                0,0
+lab.wide                                  0,0
+lab.wide_by_v                             0,0
+lab.scratch                               0,0
+lab.counters                              0,0
+lab.types_all                             0,0
+lab.ttl_tomb                              0,0
+dse_perf.node_slow_log                    0,0
+system_traces.sessions                    0,0
+system_traces.events                      0,0
+dse_security.digest_tokens                 0,0
+dse_security.role_options                 0,0
+dse_security.spark_security                 0,0
+system.compaction_history               1,266
+system.IndexInfo                          0,0
+system.repairs                            0,0
+system.size_estimates               315,33459
+system.paxos                              0,0
+system.built_views                        0,0
+system.peer_events                        0,0
+system.range_xfers                        0,0
+system.peers                              0,0
+system.batches                            0,0
+system.transferred_ranges                 0,0
+system.view_builds_in_progress                 0,0
+system.local                              0,0
+system.sstable_activity               19,1155
+system.nodesync_checkpoints                 0,0
+system.available_ranges                   0,0
+system.prepared_statements               5,655
+

@@ -1,0 +1,300 @@
+solr_admin.solr_resources                 0,0
+system_auth.roles                       3,262
+system_auth.role_members                  0,0
+system_auth.role_permissions             12,2218
+system_distributed.nodesync_status         5782,104296
+system_distributed.nodesync_user_validations                 0,0
+system_distributed.parent_repair_history            36,58248
+system_distributed.repair_history                 0,0
+system_distributed.restore_task_state                 0,0
+system_distributed.backups                 0,0
+system_distributed.backup_task_state                 0,0
+system_distributed.view_build_status               6,180
+system_traces.sessions                    0,0
+system_traces.events                      0,0
+dse_security.digest_tokens                 0,0
+dse_security.role_options                 0,0
+dse_security.spark_security                 0,0
+dse_leases.logs                           0,0
+dse_leases.leases                         0,0
+dse_perf.node_slow_log                    0,0
+lab.lwt                              200,4100
+lab.batched_a                        100,3990
+lab.batched_b                        100,3990
+lab.canary                        10336,40259
+lab.wide                          5000,215000
+lab.wide_by_v                     5000,225000
+lab.scratch                               0,0
+lab.types_all                      600,260669
+lab.counters                        300,11176
+lab.ttl_tomb                        254,12442
+
+INFO  [CoreThread-0] 2026-10-08 20:41:41,571  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:42,973  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:43,446  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:43,548  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:43,750  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:44,053  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:44,454  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:44,956  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:45,559  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:46,260  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:47,062  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:47,964  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:48,966  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:50,068  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:51,270  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:52,572  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:53,974  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:54,449  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:54,551  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:54,753  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:55,055  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:55,457  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:55,959  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:56,562  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:57,264  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:58,067  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:58,968  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:41:59,971  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:01,073  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:02,278  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:03,581  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:04,982  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:05,547  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:05,649  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:05,851  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:06,153  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:06,555  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:07,057  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:07,659  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:08,360  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:09,163  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:10,064  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:11,066  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:12,168  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:13,370  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:14,672  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:16,074  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:16,455  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:16,558  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:16,759  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:17,062  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:17,466  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:17,968  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:18,570  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:19,272  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:20,075  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:20,976  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:21,978  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:23,081  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:24,283  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:25,585  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:26,988  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:27,462  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:27,564  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:27,766  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:28,067  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:28,469  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:28,970  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:29,572  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:30,274  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:31,076  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:31,978  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:32,980  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:34,083  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:35,284  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:36,586  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:37,988  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:38,464  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:38,566  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:38,768  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:39,069  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:39,471  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:39,973  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:40,576  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:41,278  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:42,080  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:42,982  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:43,984  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:45,086  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:46,288  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:47,590  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:48,993  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:49,466  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:49,568  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:49,770  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:50,075  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:50,477  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:50,979  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:51,581  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:52,283  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:53,085  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:53,987  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:54,989  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:56,091  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:57,293  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:58,595  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:42:59,997  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:00,469  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:00,573  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:00,774  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:01,076  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:01,478  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:01,980  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:02,583  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:03,284  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:04,087  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:04,988  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:05,990  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:07,092  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:08,295  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:09,597  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:10,998  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:11,471  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:11,573  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:11,775  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:12,077  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:12,479  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:12,981  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:13,583  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:14,285  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:15,087  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:15,989  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:16,991  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:18,093  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:19,295  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:20,597  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:21,999  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:22,474  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:22,577  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:22,778  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:23,080  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:23,482  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:23,984  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:24,587  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:25,289  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:26,090  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:26,993  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:27,995  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:29,098  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:30,300  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:31,602  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:33,004  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:33,477  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:33,579  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:33,781  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:34,083  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:34,486  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:34,988  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:35,590  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:36,292  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:37,094  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:37,996  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:38,998  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:40,100  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:41,302  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:42,604  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:44,006  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:44,479  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:44,581  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:44,783  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:45,086  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:45,487  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:45,989  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:46,591  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:47,293  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:48,095  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:48,998  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:49,999  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:51,101  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:52,303  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:53,606  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:55,007  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:55,582  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:55,683  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:55,886  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:56,188  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:56,589  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:57,091  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:57,694  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:58,395  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:43:59,198  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:00,100  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:01,102  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:02,204  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:03,406  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:04,708  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:06,110  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:06,484  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:06,588  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:06,790  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:07,092  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:07,494  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:07,996  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:08,598  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:09,299  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:10,101  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:11,003  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:12,005  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:13,107  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:14,309  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:15,611  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:17,013  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:17,486  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:17,588  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:17,791  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:18,092  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:18,494  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:18,996  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:19,598  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:20,300  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:21,102  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:22,004  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:23,005  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:24,107  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:25,309  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:26,611  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:28,013  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:28,488  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:28,590  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:28,792  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:29,094  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:29,496  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:29,998  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:30,601  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:31,302  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:32,104  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:33,006  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:34,007  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:35,109  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:36,312  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:37,614  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:39,016  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:40,491  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:40,593  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:40,795  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:41,099  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:41,502  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:42,004  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:42,606  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:43,308  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:44,110  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:45,012  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:46,014  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:47,116  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:48,318  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:49,621  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:51,022  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:51,598  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:51,700  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:51,905  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:52,214  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:52,615  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:53,117  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:53,719  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:54,421  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:55,223  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:56,125  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:57,127  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001
+INFO  [CoreThread-0] 2026-10-08 20:44:58,229  NettyFactory.java:210 - Creating SSL handler for 192.168.57.13:7001

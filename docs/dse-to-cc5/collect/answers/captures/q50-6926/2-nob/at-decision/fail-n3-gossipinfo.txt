@@ -1,0 +1,31 @@
+/192.168.57.11
+  generation:0
+  heartbeat:0
+  TOKENS: not present
+/192.168.57.12
+  generation:0
+  heartbeat:0
+  TOKENS: not present
+/192.168.57.13
+  generation:1791491836
+  heartbeat:536
+  STATUS:50:NORMAL,-2831000851929228669
+  LOAD:481:671014.0
+  SCHEMA:22:8bdacbd5-9c82-3acc-975e-7b3d9113527c
+  DC:18:dc1
+  RACK:20:rack3
+  RELEASE_VERSION:6:4.0.0.6926
+  INTERNAL_IP:16:192.168.57.13
+  NATIVE_TRANSPORT_ADDRESS:5:192.168.57.13
+  DSE_GOSSIP_STATE:516:{"graph":false,"active":"true","cluster_name":"dse-lab","dse_version":"6.9.26","partitioner_name":"org.apache.cassandra.dht.Murmur3Partitioner","workloads":"Cassandra","workload":"Cassandra","server_id":"52-54-00-BA-DE-17","secondaryIndexStatus":{"secondaryIndexStatusOriginalSize":"44","compressedSecondaryIndexStatus":"8B17ImxhYi50eXBlc19hbGxfdGV4dF9zYWkiOiJCVUlMRF9TVUNDRUVERUQifQ=="},"health":0.5}
+  NET_VERSION:3:1536
+  HOST_ID:4:8322aec3-1025-44e0-af6b-401529f183f7
+  NATIVE_TRANSPORT_READY:70:true
+  NATIVE_TRANSPORT_PORT:9:9042
+  NATIVE_TRANSPORT_PORT_SSL:10:9042
+  STORAGE_PORT:11:7000
+  STORAGE_PORT_SSL:12:7001
+  JMX_PORT:13:7199
+  SCHEMA_COMPATIBILITY_VERSION:7:2
+  TOKENS:49:<hidden>
+
