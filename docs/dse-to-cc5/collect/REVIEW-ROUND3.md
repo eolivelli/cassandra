@@ -2655,13 +2655,14 @@ Owner decisions:
    keep it, or change it. The runbook marks it pending. *Decided (2026-10-08, decision 3ae): kept ("it's fine, but
    why?"); the reason written next to the wait in runbook §4; measured again in the next lab round (Q50 section 2).*
    *2026-10-09 (A50): measured again: in A44's case neither DSE node recovered by itself (+7 min 52 s); the wait kept; a
-   wait after the first restart proposed (A50 follow-up 2).*
+   wait after the first restart proposed (A50 follow-up 2).* *Superseded (2026-10-09, decision 3an): no fixed wait;
+   T2 is a health-gated rolling restart of the other DSE nodes.*
 4. **Owner decision** — after the last rollback with (b), restart every DSE node, the rolled-back ones included, before
    the repair on DSE (and before NodeSync is turned back on after an abandoned upgrade) in every case, or only when the
    refusals of §4 appear (the runbook's text now). Follow-up 5 informs it. *Decided (2026-10-08, decision 3af): only
    when the refusals appear ("okay"); the next lab round (Q50 section 1) checks whether they do.* *2026-10-09 (A50):
    they appeared, with other signs than the runbook named; the signs corrected in the runbook; the question put to the
-   owner again (A50 follow-up 3).*
+   owner again (A50 follow-up 3).* *Superseded (2026-10-09, decision 3ao): the restarts in every case.*
 
 Collector and lab:
 5. **MEDIUM (collector)** — after a rollback with (b) of the only upgraded node: the runbook's repair on DSE
@@ -2681,7 +2682,9 @@ Collector and lab:
    after the first restart. *Asked in Q50 section 2 (2026-10-08), with node 2 watched for 10 minutes after node 1's
    restart.* *Answered (A50, 2026-10-09): `DN` again (condition confirmed), and node 2 recovered without a restart 1 min
    58 s after node 1's restart showed every node `UN` (A50 §2). Closed.*
-7. **LOW (lab)** — `rollback-node.yml` implements neither T0 nor T1 (unchanged, decision 3ac).
+7. **LOW (lab)** — `rollback-node.yml` implements neither T0 nor T1 (unchanged, decision 3ac). *2026-10-09: at the
+   lab's master `264ac25` it implements T0, T1 and T3 (decision 3ac's update; the A50 runs used `8009c3b`); see A50
+   follow-up 5.*
 
 ## A50 — TLS rollback checks on DSE 6.9.26 (received 2026-10-08, reviewed 2026-10-09)
 
@@ -2826,7 +2829,8 @@ signs need correcting, and the repair step needs three precisions: any exit code
 `nodetool repair` leaves every keyspace after the failed one unrepaired, so it is rerun whole; after a restart, P1 on
 every node (every node `UN` in every view) before the repair. Done in the runbook (§3 below; the new signs pending the
 owner). Since the sign appeared in the one run, whether to restart every DSE node after the last rollback with (b) in
-every case is put to the owner again (follow-up 3).
+every case is put to the owner again (follow-up 3). *2026-10-09: decided, in every case (decision 3ao); the signs now
+only call for a report when they appear after those restarts.*
 
 ### §2. Section 2: A44's rollback again, without DSE's legacy TLS port
 
@@ -2943,7 +2947,10 @@ other DSE nodes recovered without a restart about two minutes later; restarting 
 A44's G3 did, 8 s after node 1 showed every node `UN` at G2) costs a restart each for nothing. T2 now waits three
 minutes after the restarted DSE node shows every node `UN` before it restarts any other DSE node that still shows the
 node `DN` (pending the owner, follow-up 2). The requests a DSE node coordinates while another restarts fail only while
-it holds both nodes down (fact 6), so the wait adds no failure.
+it holds both nodes down (fact 6), so the wait adds no failure. *2026-10-09: not adopted (decision 3an): no fixed wait,
+neither the two minutes before the first restart nor the three after it; T2 restarts every other DSE node, one at a
+time, each once the previous one passes a health gate (every node `UN` in every view, 10-minute stop-and-report
+timeout).*
 
 ### §3. Runbook changes (done with this review)
 
@@ -2966,6 +2973,12 @@ it holds both nodes down (fact 6), so the wait adds no failure.
 * §6 entry: seen in A44 and A50; the symptom's `ss` sentence corrected (the rolled-back node's own connection to each
   DSE node's `storage_port` stays up; the DSE nodes have none to it); the cause with what A50's logs show; the remedy
   with T2's wait after the first restart.
+
+*2026-10-09 (decisions 3an and 3ao):* the three "pending" marks above are gone. T2's waits (decision 3ae's two minutes
+and the proposed three) are replaced by the restart gate and its 10-minute stop-and-report timeout; the restart of every
+DSE node after the last rollback is done in every case, before any repair or other operation (decision 3af's
+conditional restarts replaced), and with or without DSE's legacy TLS port; the repair-step precisions of this section
+stay.
 
 ### Verdicts
 
@@ -3023,13 +3036,17 @@ Runbook (done with this review):
 1. **MEDIUM (runbook)** — §3 above: the header, "The procedure in brief", §0, §1, §4 (the repair step, T2, the signs and
    steps after the last rollback with (b)) and §6. *Done (2026-10-09).*
 
-Owner decisions (proposed, not decided):
+Owner decisions (proposed, decided 2026-10-09):
 2. **Owner decision (T2)** — after the first DSE node's restart, wait three minutes after it shows every node `UN`
    before restarting any other DSE node that still shows the rolled-back node `DN` (the runbook marks it pending). For:
    in A50 the other DSE node recovered by itself 1 min 58 s after the restarted node showed every node `UN` (3 min 3 s
    after its restart command; one run), and each avoided restart saves a node's downtime; the wait adds no failed
    request (§2 fact 6). Against: one run; if the other DSE nodes do not recover, the rollback takes three minutes
-   longer, once.
+   longer, once. *Decided (2026-10-09, decision 3an): not as proposed. The owner: "this is fine for the lab, but 3
+   minutes it's not a magic number. how does it translate into the runbook?"; with follow-up 3's answer, T2 is a
+   health-gated rolling restart of the other DSE nodes, one at a time (the restarted node shows every node `UN` and
+   every node shows it `UN`, polled every 10 s), with a 10-minute stop-and-report timeout per gate and no fixed wait;
+   decision 3ae's two-minute wait is superseded. Done in the runbook.*
 3. **Owner decision (decision 3af)** — after the last rollback with (b), restart every DSE node, the rolled-back ones
    included, (a) only on a sign of refusal, with the corrected signs now in the runbook (a failed repair, `Cannot write
    message <verb> … to legacy node`, the two texts from DSE's source; the two new signs applied ahead of the owner's
@@ -3037,7 +3054,12 @@ Owner decisions (proposed, not decided):
    node's `ssl_storage_port` (`ss -tn`), checked before the repair. Facts: the signs appeared in the one run (A50);
    before the upgrade, with (b), DSE nodes connect to each other on 7000 only (A48, A50 c0); after the restarts, on 7000
    only. Our recommendation: (c), which keeps the restarts conditional but detects the state before anything fails; (b)
-   is the simplest. The runbook keeps (a) until the owner answers.
+   is the simplest. The runbook keeps (a) until the owner answers. *Decided (2026-10-09, decision 3ao): "b: always",
+   superseding decision 3af. After the last rollback with internode TLS on DSE 6.9, with or without DSE's legacy TLS
+   port (without it, after T0 to T3), every DSE node, the rolled-back nodes included, is restarted behind decision
+   3an's gate before any repair, NodeSync or other operation; a DSE node T2 restarted in that rollback counts. Done in
+   the runbook. Open with the owner: whether the restart also applies to a last rollback on DSE 6.9 without internode
+   TLS (decision 3ao; not validated, the runbook asks for a report there).*
 
 Collector, lab and our questionnaires:
 4. **LOW (collector, optional)** — the mechanism of the repair failures (§1): the same section 1 again with `system.log`
@@ -3045,6 +3067,10 @@ Collector, lab and our questionnaires:
    runbook's remedy does not depend on it.
 5. **LOW (lab)** — `m1-logs.yml` could print the times and the peer of the `Cannot write message … to legacy node` lines
    (it counts them by verb only); `rollback-node.yml` still implements neither T0 nor T1 (decision 3ac).
+   *2026-10-09: at the lab's master `264ac25`, `rollback-node.yml` implements T0, T1 and T3 (decision 3ac's update; T2
+   stays with the operator, now the rolling restart of decision 3an, while the playbook's header comment still describes
+   it as the restarts of the DSE nodes that show the node `DN`: to be updated); the lab has no step yet for the restart
+   of every DSE node after the last rollback (decision 3ao). Listed, not implemented.*
 6. **LOW (our questionnaires)** — a check after a DSE restart polls every node's view, not the restarted node's only;
    refusal searches include `Cannot write message <verb> … to legacy node`; a section that ends with a repair keeps the
    DSE logs of its window.

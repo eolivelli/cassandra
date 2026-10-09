@@ -626,6 +626,9 @@ wait kept; T2 now waits three minutes after the restarted DSE node shows every n
 node (pending the owner). Owner decisions proposed: that wait; and, after the last rollback with (b), the DSE restarts
 in every case or on a connection to a DSE peer's `ssl_storage_port` instead of on the corrected signs (themselves
 pending).
+*Update (2026-10-09):* both decided (decisions 3an and 3ao): T2 is a rolling restart of the other DSE nodes behind a
+health gate with a 10-minute stop-and-report timeout, no fixed wait; after the last rollback with internode TLS on DSE
+6.9, every DSE node is restarted that way in every case, before any repair or other operation. Nothing is pending.
 
 ### Stage 12 — Runbook, removal ticket, clean-up (2 days) — WP12
 
@@ -1569,12 +1572,16 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    about to recover on its own, and a restart costs availability; two minutes cover that bound, with margin. It rests on
    one run; the next lab round (Q50 section 2) measures it again. `RUNBOOK.md` §4 T2: the wait without the "pending"
    mark, with this reason next to it.
+   *Superseded (2026-10-09, decision 3an):* T2 has no fixed wait any more; it is a rolling restart of the other DSE
+   nodes behind a health gate with a stop-and-report timeout. The two-minute wait is gone from the runbook.
 3af. (2026-10-08) **The DSE restarts after the last rollback with (b) only when refusals appear** (owner, answering the
    A48 review's follow-up 4), verbatim: "okay". After the last rollback with DSE's legacy TLS port, the runbook restarts
    every DSE node, the rolled-back ones included, one at a time, only if the repair on DSE fails with `Some nodes
    involved in repair are on an incompatible major version` or a DSE node logs `Group <x> does not support messaging
    version <x>`, not in every case (conditional, as runbook §4 already said). `RUNBOOK.md` §4: the "pending" mark
    removed. The next lab round (Q50 section 1) checks whether those refusals appear.
+   *Superseded (2026-10-09, decision 3ao):* A50 saw the refusals without those texts; every DSE node is now restarted
+   after the last rollback in every case, before any repair or other operation.
 3ag. (2026-10-08) **The two-DC lab on small VMs** (owner, answering question 1 of the stage 14 audit's section 7),
    verbatim: "use small VMs, this is a functional test, not load test". Option A of the audit's section 6: the
    collector's host runs the topology of that section, two data centers of three nodes (in each a rack of two nodes and
@@ -1664,6 +1671,65 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    DSE uses), §3a P3, §3b step 3, §0, "The procedure in brief", the header, the build requirement,
    appendix B (a row for `INTERNODE_TLS`) and appendix A.11 (the finding by release, the texts, and an earlier build's
    warning).
+3an. (2026-10-09) **T2: a health-gated rolling restart of the other DSE nodes, with a stop-and-report timeout and no
+   fixed wait** (owner, answering the A50 review's follow-up 2, which proposed that T2, after the first DSE node's
+   restart, wait three minutes after it shows every node `UN` before restarting any other DSE node that still shows the
+   rolled-back node `DN`), verbatim: "this is fine for the lab, but 3 minutes it's not a magic number. how does it
+   translate into the runbook?". The answer given then, which the owner's next answer (decision 3ao, "b: always") makes
+   the design: with decision 3ao every DSE node is restarted after the last rollback anyway, so no fixed wait is needed
+   to avoid an unnecessary restart. T2 (runbook §4, the recovery when DSE's legacy TLS port was not applied) becomes an
+   ordinary health-gated rolling restart of the other DSE nodes, one at a time: restart the next DSE node ("Stopping a
+   node": drain, restart); wait until it shows every node `UN` (the rolled-back node included) and every other node
+   shows it `UN` (`nodetool status` from each node, every 10 s); only then the next node. The only number is a
+   stop-and-report timeout per gate, 10 minutes, chosen far above what the labs measured (63 to 77 s from the lab's
+   restart command for a restarted DSE node to show every node `UN`, A44 and A50; 3 min 3 s from the first restart
+   command until the other DSE node recovered by itself, A50 §2, which is not a condition of the gate), so that a
+   healthy cluster never reaches it: a safety bound, not a tuning value; waiting longer is cheap for the rolled-back
+   node, since T1 keeps its clients off and the other replicas carry the load (but a DSE node that shows both the
+   restarting node and the rolled-back node down fails the requests it coordinates on their shared ranges until the gate
+   is met, A50 §2 fact 6: the runbook says so and asks for a report before the 10 minutes if such failures go on).
+   Supersedes decision 3ae's two-minute wait and the three-minute wait the A50 review proposed; both are removed from
+   the runbook. Our reading of the design, not part of the answer: T2 starts with one check, not a wait, once the
+   rolled-back node shows itself `UN` (if every node already shows it `UN`, nothing is restarted), then restarts every
+   other DSE node, also one that recovers by its turn (the same rule in every rollback; after the last rollback it would
+   be restarted anyway). In a rollback that is not the last, that check can come before a DSE node that would recover by
+   itself has done so (A48's recovered within about 75 s of the rolled-back node's DSE start), so T2 may restart DSE
+   nodes for nothing there, and each restart can fail requests on a DSE node that still shows the rolled-back node `DN`:
+   accepted for one rule without a timing judgement, and written so in the runbook. The 10 minutes are counted from
+   `systemctl restart dse`; the runbook's other bounds of §4 (an upgraded node that does not show the rolled-back node
+   `UN`; a DSE node still showing it `DN` with the legacy port, which sends the operator to §6) use the same value
+   instead of the earlier 5 minutes. The lab questionnaires keep exact timings, for measurement. `RUNBOOK.md`: §4 (the
+   restart gate, defined once and used by T2 and by decision 3ao's restart; T2 rewritten; the lab paragraph), "The
+   procedure in brief", §0, §6, the header.
+3ao. (2026-10-09) **After the last rollback, a health-gated rolling restart of every DSE node, always** (owner,
+   answering the A50 review's follow-up 3, which asked whether, after the last rollback with DSE's legacy TLS port,
+   every DSE node is restarted (a) only on a sign of refusal, (b) in every case, or (c) when a DSE node has an
+   established connection to another DSE node's `ssl_storage_port`), verbatim: "b: always". Supersedes decision 3af
+   (restarts only when refusals appear). After the last rollback, the one after which no node runs HCD 2.0 any more,
+   with internode TLS on DSE 6.9, every DSE node, the rolled-back nodes included, is restarted one at a time behind
+   decision 3an's gate and timeout, before any repair, before NodeSync is turned back on, and before any other
+   operation. Reason (A50 §1): with DSE's legacy TLS port, DSE nodes can keep connections on `ssl_storage_port` to the
+   rolled-back node, refuse messages to it as if it still ran HCD 2.0 (`Cannot write message READS.NODESYNC … to legacy
+   node`), and fail repairs; the restarts cleared all of it. Without the legacy port, T0 to T3 apply first, then this
+   restart too. How they combine (our wording, the simpler safe one): every DSE node must restart once after the last
+   rolled-back node started DSE; a DSE node that T2 restarted in that rollback counts, so after a T2 that restarted
+   every other DSE node only the last rolled-back node is left, and it goes last (as in A50, where it was the only one;
+   whether the order matters is not known). The hints check of the runbook's restore may go on during these restarts (a
+   DSE node keeps its hints files across a restart: expected, not checked). Scope: internode TLS on DSE 6.9, the case
+   asked; the refusals depend on the version DSE stores for a peer and the port is only their visible sign with TLS, so
+   the last rollback on DSE 6.9 without internode TLS is listed as not validated (no lab ran the repair on DSE or
+   NodeSync after it), and a failure or refusal line after any last rollback is reported (a question for the owner:
+   whether the restart should apply there too). A rollback that is not the last (another node still on HCD 2.0) keeps T0
+   to T3 where they apply and no full restart; if the remaining upgraded nodes are rolled back later, the full restart
+   follows the rollback that leaves no node on HCD 2.0, and after a new upgrade and a new rollback of every node it is
+   done again. The repair step of the A50 review stays (every command exits 0, a failed one rerun whole, every node `UN`
+   in every view first); a failure or a `Cannot write message <verb> … to legacy node` line after the restarts is
+   reported to the upgrade owner. `RUNBOOK.md`: §4 (a paragraph after T3: what the last rollback is, the restart, its
+   reason; "Time limit" and the restore point to it), "The procedure in brief", §0 (internode TLS, a schema change on
+   DSE), §1 ("Why", item 6's abandoned upgrade), §6, the header. Lab follow-up, listed and not implemented: the lab's
+   `rollback-node.yml` (T0, T1 and T3 at its master `264ac25`, T2 with the operator; its header comment still describes
+   T2 as the restarts of the DSE nodes that show the node `DN`, to be updated to the restart gate) and a future step for
+   the full DSE restart after the last rollback.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
