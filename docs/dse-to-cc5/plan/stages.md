@@ -1200,6 +1200,29 @@ is written out in the audit's section 8, not applied. Owner decisions pending (A
 limitation now for clusters without internode TLS, or after the next two-DC round has run B1 and B2 (our
 recommendation); that round's scope; the in-JVM `prefer_local` item, lab only or in the gate; and, for the TLS round,
 which DSE nodes T2 restarts across data centers with `internode_encryption: dc`.
+*Update (2026-10-09, decisions 3ap to 3as):* the runbook's one-data-center limitation stays until the next two-DC round
+(B1 and B2) is reviewed; the audit's section 8 is then applied in its variant (b) (3ap). The gate's in-JVM item no
+longer includes the `prefer_local` reconnection, lab only and "not validated" (3aq). The two rules for several data
+centers (a data center with a rolled-back node finished first; no upgrade step while a data center is down) are decided
+(3ar). The next round's scope (3as): B1 and B2, `dc` then `all`, with the canary at `QUORUM` and `EACH_QUORUM` and two
+captures (the rolled-back node's handshakes at its DSE start; DSE's forwarder inside `dc2`); M2 and M3 across data
+centers, the placement check on replication factors 1 and 2, the seeds test, `rack` across data centers and the golden
+bytes of `FWD_TO` wait for a later round. Open: which DSE nodes T2 restarts with `dc` (A49 follow-up 4); the round
+records the facts. *Update (decision 3at, the same day):* T2 with `dc` restarts only the DSE nodes that show the
+rolled-back node `DN`; the round checks it. Questions for the owner from this round's preparation: whether 3at's
+narrowing applies to T2 in one data center too; whether the restart gate (3an) should also wait for the restarted DSE
+node's client port; whether the multi-DC revision (3ap) may be applied without `rack` and without the flag drop under
+internode TLS (decision 3as).
+*Q51 (READY 2026-10-09, `collect/round2/Q51-two-dc-tls-paxos-6926.md`; collector, DSE 6.9.26, Q49's build `48749214c4`
+(no code change since), lab `0deb724` checked out by hand):* B1 and B2 on two data centers, `internode_encryption: dc`
+with DSE's legacy port on: the canary at `LOCAL_QUORUM`, `QUORUM` and `EACH_QUORUM`; open Paxos rounds made as at M5 in
+`paxos_local` (`LOCAL_SERIAL`) and `paxos_serial` (`SERIAL`); `dse-node-5` and `dse-node-6` upgraded; the TLS evidence
+and the forwarding check with a capture inside `dc2` (DSE's forwarder towards upgraded nodes); the rollback of
+`dse-node-5` with steps 5 and 6 before the restore (the reads through `dse-node-4`, DSE in `dc2`) and a capture of its
+handshakes; the values per data center after it; then T2 with `dc` (decision 3at): DSE's legacy port off, a second
+rollback of `dse-node-5`, and only the DSE nodes that show it `DN` restarted; `dc2` finished; then, if the collector's
+time allows, the same with `all` (without T2 and the captures). Our development run on DSE 6.8.65 (2026-10-09,
+`HISTORY.md`) ran the same steps except the legacy port, which DSE 6.8 does not have.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1753,6 +1776,78 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `rollback-node.yml` (T0, T1 and T3 at its master `264ac25`, T2 with the operator; its header comment still describes
    T2 as the restarts of the DSE nodes that show the node `DN`, to be updated to the restart gate) and a future step for
    the full DSE restart after the last rollback.
+3ap. (2026-10-09) **The runbook's one-data-center limitation stays until the two-DC round with TLS and the rollback's
+   Paxos steps is reviewed** (owner, answering the A49 review's follow-up 1, which asked whether to lift the limitation
+   (a) now, for clusters without internode TLS, with the rollback's `LOCAL_SERIAL` path not validated, or (b) after the
+   next two-DC round has run B1, the rollback's `LOCAL_SERIAL` path, and B2, internode TLS between data centers),
+   verbatim: "wait for TLS checks, let's run them now". Option (b): `RUNBOOK.md` keeps its limitation (unchanged); the
+   multi-DC revision written out in the stage 14 audit's section 8 is applied in its variant (b), in one step, once the
+   round (Q51) is answered and reviewed, with what it shows.
+3aq. (2026-10-09) **`prefer_local` reconnection: lab only** (owner, answering the A49 review's follow-up 3, "Lab only
+   (as for 8 and 9), or kept in the in-JVM gate?", with our recommendation "lab only, listed 'not validated' until a lab
+   with two addresses per node runs it"), verbatim: "yes". Stage 14's gate item "the in-JVM two-DC tests green" no
+   longer includes the `prefer_local` reconnection (nor, as before, audit items 8 and 9: decision 3ah); it stays in the
+   "not validated" list of the runbook's multi-DC revision (audit section 8.8; today's `RUNBOOK.md` does not list it)
+   until a lab with two addresses per node runs it (no lab round plans it).
+3ar. (2026-10-09) **Two rules for several data centers: a data center with a rolled-back node is finished first; no
+   upgrade step while a data center is down** (owner, answering the two rules the A49 review proposed in the audit's
+   section 8, "finish a DC that had a rollback before moving on" and "no upgrade step while a DC is down"), verbatim:
+   "yes". After a rollback, the data center of the rolled-back node is finished (the node upgraded again, or the data
+   center's other upgraded nodes rolled back) before any node of another data center is upgraded. Our reading, not put
+   to the owner: the re-upgrade of a node rolled back in a data center already finished is allowed while another data
+   center is partly upgraded, and nothing else is upgraded until it is done. No upgrade step is made while a data center
+   is down or unreachable (its nodes `DN` in `nodetool status`); wait until every node of every data center is `UN`,
+   then check the hints. Both are now decided: the audit's section 8 drops its *(our proposal)* marks on them. The lab's
+   `upgrade-cluster.yml` already refuses a plan that starts a data center while another is partly upgraded (decision
+   3aj); `RUNBOOK.md` takes the rules with the multi-DC revision (decision 3ap).
+3as. (2026-10-09) **The next two-DC round: B1 and B2, with the cheap extras** (owner, answering the A49 review's
+   follow-up 2 on the round's scope, verbatim: "run them now", given with decision 3ap; nothing else was answered). Our
+   reading, the round's design (Q51; developed on our DSE 6.8.65 lab first): the core is B1, the rollback's Paxos steps
+   (runbook §4 steps 5 and 6, as written: `dsepreflight --paxos-rollback` before the restore, the `SERIAL` and
+   `LOCAL_SERIAL` reads through a DSE node of the rolled-back node's data center) on two data centers, with open rounds
+   made as at M5 in a keyspace written at `LOCAL_SERIAL` and one written at `SERIAL` (a value a quorum accepted, a
+   proposal of the rolled-back node alone, and a proposal of its pre-upgrade snapshot), checked per data center after
+   the rollback; and B2, internode TLS between data centers, `dc` first, then `all` if the collector's time allows, with
+   DSE's legacy TLS port on (decision 3ad) and HCD 2.0's `legacy_ssl_storage_port_enabled: false`. The rollback runs
+   while `dc2` is partly upgraded, so that a DSE node of `dc2` coordinates its `LOCAL_SERIAL` reads. Added because they
+   are cheap in the same run: the canary at `QUORUM` and at `EACH_QUORUM` (two more canary instances, conditional
+   updates at `SERIAL`), a capture on the rolled-back node at its DSE start (which peer dials with which handshake: the
+   per-peer attribution of decision 3al's ERROR lines, A49 follow-up 9), and a capture in `dc2` during the forwarding
+   check while a DSE node of `dc2` can forward to upgraded ones (DSE's forwarder towards an upgraded target, A49 §5;
+   intra-DC traffic is plain under `dc`). Deferred to a later round: M2 and M3 across data centers beyond the canaries,
+   the placement check on keyspaces of replication factor 1 and 2, the seeds test, the held hints per DSE node at each
+   gate (A49 follow-up 9, the audit's test 7), and the golden bytes of DSE's `FWD_TO` (sent across data centers, so
+   encrypted under `dc` and `all`: they need a round without internode TLS). Of B2 as A49 and the stage 14 gate define
+   it (`dc`, then `rack`, a rollback, through the flag drop), the round runs `dc` and then `all`, each with a rollback
+   (`all` also encrypts inside a data center, so the rolled-back node's own data center is encrypted too, which `dc`
+   does not cover), but neither `rack` across data centers nor `dc1`'s upgrade and the flag drop with internode TLS:
+   they stay open. Whether decision 3ap's revision may be applied with this partial B2 (those items then listed "not
+   validated"), or waits for a round with them, is a question for the owner. The A49 review's follow-up 4 (which DSE
+   nodes T2 restarts with `internode_encryption: dc`) was answered the same day: decision 3at.
+3at. (2026-10-09) **T2 with `internode_encryption: dc`: restart only the DSE nodes that see the rolled-back node `DN`**
+   (owner, answering the A49 review's follow-up 4, "with `internode_encryption: dc`, only the DSE nodes of the other
+   data centers encrypt towards a rolled-back node; whether T2 should restart only those"), verbatim: "let's restart the
+   fewer number of nodes possible, because in theory it is less disruptive". After a rollback that is not the last, T2
+   (runbook §4, the recovery when DSE's legacy TLS port was not applied) checks every DSE node's view of the rolled-back
+   node (`nodetool status` on each) once the rolled-back node shows itself `UN`, and restarts, one at a time behind
+   decision 3an's restart gate, only the DSE nodes that show it `DN`; each one's view is read again just before its
+   turn, and a node that shows it `UN` by then is not restarted (our reading of "the fewer number of nodes possible").
+   The rule is the observation, not the theory: in theory, with `dc`, those are the DSE nodes of the other data centers,
+   which reach the rolled-back node over TLS, while the DSE nodes of its own data center talk to it in plain on
+   `storage_port` and are not affected; the runbook says "typically the DSE nodes of the other data centers" as the
+   expectation, and a DSE node of the same data center that shows it `DN` is restarted too (and reported). For several
+   data centers this narrows T2 as decision 3an worded it (every other DSE node, also one that recovers by its turn) to
+   the nodes seen `DN` at that check. Whether the same narrowing applies to T2 in one data center (the runbook's T2
+   today, which restarts every other DSE node once any shows the node `DN`) was not asked: a question for the owner; the
+   runbook's one-DC T2 stays as it is. Decision 3ao (every DSE node restarted after the last rollback, with or without
+   the legacy port) is unchanged. Q51 checks the theory on DSE 6.9.26: at a `dc` rollback without DSE's legacy port, the
+   view of every DSE node per data center, and the restart of only those that show the node `DN` (expected: the `dc1`
+   DSE nodes `DN`, the `dc2` DSE node `UN` without a restart; a `dc2` DSE node `DN` is report and continue, and
+   restarted too). The lab: `rollback-node.yml -e lab_rollback_t2=true` (with `lab_rollback_client_port_closed=true`)
+   does that, with a gate stricter than decision 3an's: it also waits for the restarted node's client port (DSE startup
+   complete; the lab run of 2026-10-09 saw a write time out through a DSE coordinator whose forwarder showed `UN` while
+   its start went on: a question for the owner, whether the runbook's gate should wait for it too). `RUNBOOK.md`:
+   unchanged until the multi-DC revision (audit section 8.6 has the text).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

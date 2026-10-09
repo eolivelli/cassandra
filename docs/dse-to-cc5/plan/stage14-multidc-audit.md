@@ -492,7 +492,8 @@ round: it is not data-center work, and this round's scope was the stage 14 audit
 
 Not applied in this round (but for the dated note in appendix A.11); the revision comes after the two-DC lab.
 *2026-10-09 (A49): written out in section 8, ready to apply in one step; not applied, pending the owner (A49 follow-up
-1).*
+1).* *Decided the same day (decision 3ap): applied after the next two-DC round (Q51) is reviewed, in its variant (b);
+section 8's rules for a rollback and for a data center that is down are decided (3ar).*
 
 1. Header, §0 and §1 "Build requirement": the one-data-center limitation lifted only for the validated topology; the
    build requirement moved to a build with this round's code, and its list of fixes gains the forwarding fix (without
@@ -628,18 +629,31 @@ Tests (each with captures, as Q44), per data center and across data centers:
 
 ## 8. The multi-DC runbook revision, as proposed after A49 (2026-10-09; not applied)
 
+*Owner decisions of 2026-10-09 (`plan/stages.md`, 3ap to 3at):* variant **(b)**: the revision waits for the next
+two-DC round, Q51 (B1, the rollback's Paxos steps, and B2, internode TLS between data centers), and is applied in one
+step once that round is reviewed, with what it shows (3ap: "wait for TLS checks, let's run them now"); `RUNBOOK.md`
+keeps its limitation until then. The two rules this section proposed, a data center with a rolled-back node finished
+first and no upgrade step while a data center is down, are decided (3ar: "yes"): their marks *(our proposal)* are
+replaced by *(decision 3ar)* below. The `prefer_local` reconnection is lab only (3aq: "yes"): it stays in the "not
+validated" list of 8.8. Which DSE nodes T2 restarts with `internode_encryption: dc` (A49 follow-up 4): only those that
+show the rolled-back node `DN` at T2's check, typically the DSE nodes of the other data centers (decision 3at: "let's
+restart the fewer number of nodes possible, because in theory it is less disruptive"); 8.6 has the text, which Q51
+checks on DSE 6.9.26. The text below is still written as variant (a), with the *[(b)]* marks;
+applying it means taking every *[(b)]* change with Q51's result.
+
 Section 5 listed what the revision changes; this section writes it out, so that it can be applied to `RUNBOOK.md` in one
 step once the owner decides (`collect/REVIEW-ROUND3.md`, A49 §7 and follow-up 1). It rests on A49 (DSE 6.9.26, two data
 centers of three nodes, without TLS), our 6.8.65 development run of 2026-10-08, decisions 3ai (`system_auth`,
 `system_distributed` and `system_traces` on `NetworkTopologyStrategy` in every data center, required, with the repair
 that must follow the `ALTER`), 3aj (one data center at a time; one node at a time stays) and 3ao (every DSE node
 restarted after the last rollback with internode TLS on DSE 6.9), and the audit's items. Rules marked *(our proposal)*
-are not in an owner decision: the owner confirms them with the revision. Two variants, by the owner's answer to A49's
-follow-up 1: **(a)** applied now, for clusters without internode TLS, several data centers with internode TLS being out
-of scope, and the rollback's `LOCAL_SERIAL` path not validated; **(b)** applied after the next two-DC round has run the
-rollback's `LOCAL_SERIAL` path (B1) and internode TLS between data centers (B2), with what that round shows. The text
-below is (a); the marks *[(b)]* say what changes for (b). Section and line numbers are those of `RUNBOOK.md` at
-`0e9032703fd`.
+were not in an owner decision when this section was written; decision 3ar has since confirmed the two rules (marked
+*(decision 3ar)* now; the exception for a re-upgrade is marked *(our reading of decision 3ar)*). Two variants, by the
+owner's answer to A49's follow-up 1: **(a)** applied now, for clusters without internode TLS, several data centers with
+internode TLS being out of scope, and the rollback's `LOCAL_SERIAL` path not validated; **(b)** applied after the next
+two-DC round has run the rollback's `LOCAL_SERIAL` path (B1) and internode TLS between data centers (B2), with what that
+round shows. The text below is (a); the marks *[(b)]* say what changes for (b). Section and line numbers are those of
+`RUNBOOK.md` at `0e9032703fd`.
 
 **8.1 Header.**
 * Version: append "; revised <date> for several data centers (stage 14: the collector's two-DC round A49 on DSE 6.9.26,
@@ -748,11 +762,11 @@ shows]*."
   center at a time, in the order written down in section 1, one node at a time, the seeds of that data center last.
   Never upgrade a node of another data center while one is partly upgraded. After a rollback (section 4), the data
   center of the rolled-back node is finished first (the node upgraded again, or the data center's other upgraded nodes
-  rolled back) *(our proposal)*; this takes precedence over the previous rule: the re-upgrade of a node rolled back in a
+  rolled back) *(decision 3ar)*; this takes precedence over the previous rule: the re-upgrade of a node rolled back in a
   data center already finished is allowed while another data center is partly upgraded, and nothing else is upgraded
-  until it is done *(our proposal)*. Make no upgrade step while a data center is down or unreachable (its nodes `DN` in
-  `nodetool status`): wait until every node of every data center is `UN`, then check the hints (below) *(our proposal)*.
-  The lab upgraded `dc2`, then `dc1`; nothing depends on which goes first."
+  until it is done *(our reading of decision 3ar)*. Make no upgrade step while a data center is down or unreachable (its
+  nodes `DN` in `nodetool status`): wait until every node of every data center is `UN`, then check the hints (below)
+  *(decision 3ar)*. The lab upgraded `dc2`, then `dc1`; nothing depends on which goes first."
 * P1, P2: "on every node" → "on every node of every data center"; P2: "in the mixed phase exactly two, one listing
   only DSE nodes (of any data center) and one listing only upgraded nodes". P3: "the same release on every DSE node"
   → "the same release on every DSE node of every data center". P7: "one line per DSE node" → "one line per DSE node of
@@ -792,11 +806,21 @@ shows]*."
 **8.6 Section 4.**
 * "Time limit": "every node in turn" → "every node of every data center in turn" in the repair after the last rollback.
 * After the restore, before "What to expect in the logs": "With several data centers, finish the data center of the
-  rolled-back node before any other node is upgraded (section 3, "Order across data centers") *(our proposal)*."
+  rolled-back node before any other node is upgraded (section 3, "Order across data centers") *(decision 3ar)*."
 * "What to expect in the logs at DSE's start": append "A49 (DSE 6.9.26, two data centers, two upgraded peers in the
   node's data center, the other data center on DSE): two such lines."
 * Steps 5, 6 and the end of the restore (l. 1088, 1129, 1139, 1176): the marks stay for B1, shortened to *(several data
   centers: not validated)* *[(b): removed, with the round's result]*.
+* T2 (decision 3at, *[(b)]*: with Q51's result): replace "Otherwise restart every other DSE node" with "Otherwise, with
+  one data center, restart every other DSE node", and after that sentence (it ends "including any that shows this node
+  `UN` again by its turn") add the case of several data centers: "With several data centers, restart only the DSE nodes
+  that showed this node `DN` at the check, one at a time, each behind the restart gate; the list is fixed at the check,
+  and each node's view is read again just before its turn: a node that shows this node `UN` by then is not restarted
+  (decision 3at). With `internode_encryption: dc` these are typically the DSE nodes of the other data centers, which
+  reach this node over TLS; the DSE nodes of its own data center talk to it in plain on `storage_port` and are expected
+  to show it `UN`. Write down each DSE node's view, by data center, and report a DSE node of this node's data center
+  that shows it `DN` (restart it too)." The rule is what each node shows, never the theory: a node is restarted because
+  its view shows `DN`, whatever its data center.
 * "With internode TLS on DSE 6.9" and the restart after the last rollback (decision 3ao): unchanged; several data
   centers with internode TLS are out of scope (Scope) *[(b): as the round shows]*.
 

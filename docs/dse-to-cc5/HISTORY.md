@@ -1490,3 +1490,78 @@ path, and TLS between data centers for clusters that use it) and writes out the 
 stage 14 audit's section 8, not applied. Owner decisions proposed: lift the limitation now for clusters without
 internode TLS, or after the next two-DC round (recommended); that round's scope; the in-JVM `prefer_local` item; for the
 TLS round, which DSE nodes T2 restarts across data centers.
+
+## 2026-10-09 — Decisions 3ap to 3as: the next two-DC round first, `prefer_local` lab only, the two multi-DC rules
+
+The owner answered the A49 review's follow-ups. On lifting the runbook's one-data-center limitation now for clusters
+without internode TLS, or after the next two-DC round: "wait for TLS checks, let's run them now" (decision 3ap): the
+limitation stays, and the multi-DC revision written out in the stage 14 audit's section 8 is applied in its variant (b)
+once the next round, with the rollback's Paxos steps on two data centers (B1) and internode TLS between data centers
+(B2), is reviewed. On the in-JVM `prefer_local` reconnection, lab only: "yes" (3aq); it leaves stage 14's in-JVM gate
+item and stays "not validated". On the two rules the review proposed for several data centers, finishing a data center
+that had a rollback before moving on and making no upgrade step while a data center is down: "yes" (3ar); the audit's
+section 8 marks them as decided. The round's scope was answered only with "run them now" (3as): we take B1 and B2 as its
+core and add the canary at `QUORUM` and `EACH_QUORUM` and two packet captures, cheap in the same run; M2 and M3 across
+data centers, the placement check on replication factors 1 and 2, the seeds test, `rack` across data centers and the
+golden bytes of `FWD_TO` (encrypted across data centers under `dc` and `all`) wait for a later round. Which DSE nodes T2
+restarts with `internode_encryption: dc` was not answered: the round records the facts for it. `RUNBOOK.md` is
+unchanged.
+
+## 2026-10-09 — Decision 3at; the two-DC round with TLS and the rollback's Paxos steps on DSE 6.8.65; Q51
+
+**Decision 3at.** On which DSE nodes T2 restarts with `internode_encryption: dc` (A49 follow-up 4), the owner: "let's
+restart the fewer number of nodes possible, because in theory it is less disruptive". T2 checks every DSE node's view of
+the rolled-back node and restarts, behind the restart gate, only those that show it `DN` (with `dc`, typically the DSE
+nodes of the other data centers); the rule is the observation, not the theory. Written into the audit's section 8.6 (the
+multi-DC revision); `RUNBOOK.md` unchanged.
+
+**Lab** (`dse-to-cc5-lab`, branch `two-dc-tls-paxos`, `0deb724` on the lab's master): `rollback-node.yml` runs runbook
+§4 steps 5 and 6 as written, right after step 4 (`dsepreflight --paxos-rollback` with the snapshot and the serial
+consistency of each keyspace, then the `SERIAL` and `LOCAL_SERIAL` reads through a DSE node of the node's data center),
+and T2 (only the DSE nodes that show the node `DN`, with several data centers; the runbook's T2 with one); a new
+`paxos-rounds.yml` makes open Paxos rounds as lab M5 did (a value accepted by a quorum that includes the node to roll
+back, a proposal of that node alone, a proposal of its pre-upgrade snapshot) in a keyspace written at `LOCAL_SERIAL` and
+one written at `SERIAL`, and checks them per data center after the rollback; canary instances at `QUORUM` and
+`EACH_QUORUM`; packet captures cut to their first bytes and a script that tells which peer dialed with which handshake;
+the TLS check lists each DSE node's connections. Reviewed in four rounds, every finding fixed.
+
+**Run on our DSE 6.8.65 lab** (build `e4e44db9b3`, the same code as Q49's `48749214c4`; two data centers of three 2048
+MB VMs; the captures are not in the repository). With `internode_encryption: dc`: preflight `READY` on six nodes
+(`INTERNODE_TLS` a warning: DSE 6.8 has no legacy port), the TLS evidence as expected per pair; `dse-node-5` and `-6`
+upgraded; the forwarding check 25/25 with `dc2` partly upgraded, and the capture inside `dc2` shows DSE's forwarder
+`dse-node-4` sending forwarded writes (`FWD_FRM`) to both upgraded nodes (886 and 889 packets), which A49 could not
+show; the open rounds made; the rollback of `dse-node-5` with steps 5 and 6 in the runbook's order for the first time:
+`READS_LISTED`, 59 partitions (22 `SERIAL`, 37 `LOCAL_SERIAL`, the snapshot's open round included), every read through
+`dse-node-4` in one run; afterwards 47 of 47 checks: the value a quorum accepted kept at `LOCAL_SERIAL` and `SERIAL`,
+the proposal of the node alone gone, the snapshot's proposal not back, through every coordinator of each data center.
+The capture on the rolled-back node shows the upgraded `dse-node-6` dialing it once with the 4.0 handshake, then at
+version 11: the one handshake ERROR the node logged is that dial (decision 3al, now attributed per peer). T2's facts:
+after the rollback the `dc1` DSE nodes reach the node on `ssl_storage_port` (TLS), `dse-node-4` on `storage_port`; no
+node saw it `DN` (DSE 6.8 always listens on `ssl_storage_port`). Two more rollbacks of the same node ran steps 5 and 6
+with two and three snapshots (86 and 90 partitions, 47/47 each), the third with the lab's T2 (no node `DN`, nothing
+restarted). With `all`: the same path (the TLS evidence with every pair encrypted), 62 partitions, 47/47, no handshake
+ERROR on the rolled-back node. Canaries, `dc`: `LOCAL_QUORUM` 84398 writes and reads and 20996 conditional updates,
+`EACH_QUORUM` 46885 and 11661, no failure; `QUORUM` 46871 and 11665 with one write timeout (below); `all`: 39657/9813,
+22309/5526 and 22474/5568, no failure. Only the nodes switched or restarted on purpose were unavailable; no OOM kill. No
+product bug.
+
+The run used the lab branch as it was during its rework, not `0deb724` throughout: the `dc` run's T2 report had an
+earlier wording; the `all` run's first rollback stopped at step 6 on a bug of the new replica check (it compared an
+untrimmed `other nodes not UN: ` and refused although every node was `UN`), fixed, and the rollback was run again with
+`-e lab_rollback_discard_commitlog=true`, which went on from step 5 (the stop path and the rerun work as written). After
+the runs `0deb724` changed only that check, wording, and the T2 code (its gate's bound, its failure handling), whose
+restart path ran standalone; T2 has not restarted a node inside a real rollback (no DSE 6.8 node saw the rolled-back
+node `DN`): Q51 section 4 is its first real run.
+
+**What the run found in the lab and the runbook.** (1) Early in DSE's start `nodetool disablebinary` failed with "No
+configured daemon" while `statusbinary` answered: the lab's T1 now retries it (the second rollback stopped there and was
+finished by hand). (2) The one failed request: testing the lab's T2 restart, a `QUORUM` write through DSE `dse-node-4`
+timed out (3 of 4 responses) 20 s after the restarted DSE node 2 showed `UN` everywhere, while its DSE start was still
+going on (client port not yet open), every node involved but one on DSE. The runbook's restart gate (decision 3an) does
+not wait for the client port: the lab's gate now does; **a question for the owner: add "its client port open (DSE
+startup complete)" to the runbook's gate.** (3) Also for the owner: whether decision 3at's narrowing applies to T2 in
+one data center too (the lab and the runbook keep the runbook's T2 there).
+
+**Q51** (`collect/round2/Q51-two-dc-tls-paxos-6926.md`, READY): the same on DSE 6.9.26 with DSE's legacy port on, plus
+section 4, T2 with `dc` without the legacy port (the theory of decision 3at: the `dc1` DSE nodes see the node `DN`,
+`dse-node-4` does not), then `all` if the collector's time allows. No new build (no code change since Q49's).
