@@ -641,6 +641,21 @@ restart the fewer number of nodes possible, because in theory it is less disrupt
 checks on DSE 6.9.26. The text below is still written as variant (a), with the *[(b)]* marks;
 applying it means taking every *[(b)]* change with Q51's result.
 
+*Q51's result (A51, reviewed 2026-10-09, `collect/REVIEW-ROUND3.md` A51):* B1 met (on two data centers of DSE 6.9.26,
+steps 5 and 6 on the designed open rounds once, at the first rollback, then 47/47 checks; the second rollback on the
+canaries' 90 open rounds; the later checks re-read the values); B2 met for `internode_encryption: dc` (`dc2`'s upgrade
+with DSE's legacy port on, a rollback with it, one without it with T2; `dc2` then finished with the port off, not the
+required setting). Not run: `all` across data centers on DSE 6.9 (section 6; only our DSE 6.8.65 run did it), `rack`
+across data centers, the last node of a data center upgraded with the legacy port on under TLS, and the second data
+center's upgrade and the flag drop with internode TLS. So the *[(b)]* changes below read "with or without internode TLS,
+as validated" as: without internode TLS, or with `internode_encryption: dc`; with `all` or `rack` between data centers
+and through the second data center's upgrade and the flag drop, "not validated" (8.8). Applying the revision so is the
+owner's open question (A51 follow-up 1: the coordinator recommended "yes", not answered yet). T2 with several data
+centers: 8.6 is updated with A51's finding. At the check, about 30 s after DSE's start, every node showed the
+rolled-back node `DN`, the DSE node of its own data center and the upgraded node included; one restart was made, and the
+others showed it `UN` at their turn; whether the restart was needed is not settled. Validated in addition: a DSE node
+forwarding writes to upgraded nodes of its data center (A51's capture inside `dc2`), out of 8.8.
+
 Section 5 listed what the revision changes; this section writes it out, so that it can be applied to `RUNBOOK.md` in one
 step once the owner decides (`collect/REVIEW-ROUND3.md`, A49 §7 and follow-up 1). It rests on A49 (DSE 6.9.26, two data
 centers of three nodes, without TLS), our 6.8.65 development run of 2026-10-08, decisions 3ai (`system_auth`,
@@ -685,11 +700,14 @@ round shows. The text below is (a); the marks *[(b)]* say what changes for (b). 
   nodes in a data center or six in all"; "a rack with more than one node" → "the rack rule (racks of two nodes ran in
   A49, with three replicas per data center, so every node held every key)"; "internode TLS with more than two upgraded
   nodes, through the flag drop and between data centers" → "internode TLS with more than two upgraded nodes and through
-  the flag drop" (between data centers it is out of scope, Scope) *[(b): as the round shows]*; "compression between data
-  centers;" removed (A49, 6.8.65 run); "the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only, no lab
-  round has run a build with it yet)" → "the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only; A49
-  ran a build with it, without internode TLS, where it does not act)"; "DSE's own rule for `internode_compression: dc`
-  (Q43.03)" kept (no DSE-to-DSE capture with `dc` yet; A49 ran `dc` across data centers without capturing the framing).
+  the flag drop" (between data centers it is out of scope, Scope) *[(b), with A51: "internode TLS with more than two
+  upgraded nodes in a data center, `all` and `rack` between data centers on DSE 6.9, the last node of a data center
+  upgraded with DSE's legacy port on, and the second data center's upgrade and the flag drop with internode TLS"; `dc`
+  between data centers validated]*; "compression between data centers;" removed (A49, 6.8.65 run); "the preflight's
+  blocking `INTERNODE_TLS` (decision 3am: unit tests only, no lab round has run a build with it yet)" → "the preflight's
+  blocking `INTERNODE_TLS` (decision 3am: unit tests only; A49 ran a build with it, without internode TLS, where it does
+  not act)"; "DSE's own rule for `internode_compression: dc` (Q43.03)" kept (no DSE-to-DSE capture with `dc` yet; A49
+  ran `dc` across data centers without capturing the framing).
 
 **8.2 "The procedure in brief".** In the last sentence of "What it is": "covers one data center and DSE core only" →
 "covers one or more data centers (several only on DSE 6.9 and without internode TLS *[(b): as validated]*) and DSE core
@@ -811,18 +829,27 @@ shows]*."
   node's data center, the other data center on DSE): two such lines."
 * Steps 5, 6 and the end of the restore (l. 1088, 1129, 1139, 1176): the marks stay for B1, shortened to *(several data
   centers: not validated)* *[(b): removed, with the round's result]*.
-* T2 (decision 3at, *[(b)]*: with Q51's result): replace "Otherwise restart every other DSE node" with "Otherwise, with
-  one data center, restart every other DSE node", and after that sentence (it ends "including any that shows this node
-  `UN` again by its turn") add the case of several data centers: "With several data centers, restart only the DSE nodes
-  that showed this node `DN` at the check, one at a time, each behind the restart gate; the list is fixed at the check,
-  and each node's view is read again just before its turn: a node that shows this node `UN` by then is not restarted
-  (decision 3at). With `internode_encryption: dc` these are typically the DSE nodes of the other data centers, which
-  reach this node over TLS; the DSE nodes of its own data center talk to it in plain on `storage_port` and are expected
-  to show it `UN`. Write down each DSE node's view, by data center, and report a DSE node of this node's data center
-  that shows it `DN` (restart it too)." The rule is what each node shows, never the theory: a node is restarted because
-  its view shows `DN`, whatever its data center.
+* T2 (decision 3at, *[(b)]*: with Q51's result, A51 §3): replace "Otherwise restart every other DSE node" with
+  "Otherwise, with one data center, restart every other DSE node", and after that sentence (it ends "including any that
+  shows this node `UN` again by its turn") add the case of several data centers: "With several data centers, write down
+  at the check every node's view of this node, by data center, upgraded nodes included. Then take each DSE node that
+  showed it `DN` at the check, in turn, one of another data center first when there is one *(our proposal, A51 follow-up
+  4)*: read its view again just before its turn, and restart it, behind the restart gate, only if it still shows this
+  node `DN` (decision 3at). Any DSE node can be on the list, of any data center: with `internode_encryption: dc`, A51
+  (DSE 6.9.26) found every node showing this node `DN` at the check, the DSE node of this node's own data center and the
+  upgraded node included. After the first restart, of a DSE node of the other data center, the other DSE nodes showed it
+  `UN` at their turn: one restart in all. Never restart an upgraded node in T2. An upgraded node that showed this node
+  `DN` must show it `UN` by T3, within the 10 minutes; otherwise stop and report (in A51 it recovered without a
+  restart)." (In A51 the first node restarted was first by the inventory's order, not by a choice.) The rule is what
+  each node shows, never the theory, and the re-check at each turn, not the data center, keeps the restarts to the
+  fewest. Whether the first restart is what freed the other nodes, or they would have shown `UN` anyway because the
+  check, about 30 s after DSE's start, fell inside its gossip-settle window, is not settled (A51 §3; the logs are asked
+  for, A51 follow-up 5). The "not validated" list (8.8) gets "T2 with several data centers beyond one run (A51)". If the
+  owner answers that 3at's narrowing applies to one data center too (A51 follow-up 3), the same text replaces the
+  one-data-center T2.
 * "With internode TLS on DSE 6.9" and the restart after the last rollback (decision 3ao): unchanged; several data
-  centers with internode TLS are out of scope (Scope) *[(b): as the round shows]*.
+  centers with internode TLS are out of scope (Scope) *[(b), with A51: in scope with `dc`; the restart after the last
+  rollback with several data centers did not run (8.8)]*.
 
 **8.7 Section 5 and the appendices.**
 * F1: "P1 passes and there is one schema version" → "P1 passes on every node of every data center and there is one
@@ -839,21 +866,30 @@ shows]*."
   data-center-aware policy with the local data center set, `LOCAL_QUORUM` and `LOCAL_SERIAL` in a data center being
   upgraded (not `LOCAL_ONE`: a read served by an upgraded node can miss the writes it missed while it switched, which
   the DSE nodes hold as hints until their own upgrade, section 3b "Expected load"). Writes at `EACH_QUORUM` and `ALL`
-  through every node ran in A49; reads at `QUORUM` or `EACH_QUORUM`, and anything at `QUORUM`, are not validated. An
+  through every node ran in A49; reads at `QUORUM` or `EACH_QUORUM`, and anything at `QUORUM`, are not validated
+  *[(b), with A51: "single-row writes and reads at `QUORUM` and `EACH_QUORUM` and conditional updates at `SERIAL` ran
+  in A51; reads beyond single rows and paging at those levels are not validated"]*. An
   upgraded node appears in DSE's `system.peers` with `dse_version` 6.8.1 (section 3b step 6b)."
 
-**8.8 "Not validated", for several data centers** (the header's list and §0, each item also marked where it applies):
-the rollback's Paxos step on several data centers (section 4 steps 5 and 6: `--serial-consistency` per keyspace, the
-`LOCAL_SERIAL` reads through a node of the same data center; B1) *[(b): removed]*; reads and paging at `QUORUM` and
-`EACH_QUORUM`, writes at `QUORUM`, LWTs at `SERIAL`, logged batches and materialized views across data centers in a lab
-(the in-JVM tests of stage 14 cover them with HCD 1.2 for DSE; DSE's own deletions of old view entries in the other data
-centers are unverified); a DSE node forwarding a write to an upgraded node of its data center (A49's checks did not
-record which forwarder took each write); the rack rule (replica placement with a rack of more than one node); a DSE node
-started while every seed of the cluster runs HCD 2.0; `prefer_local` reconnection to a private address;
-`Ec2MultiRegionSnitch` across regions (the header's "EC2 snitches" item stays); a data center outage during the mixed
-phase (no upgrade step while it lasts); the hints held per DSE node and the time per node at scale (more than six
-nodes); several data centers on DSE 6.8. (Not part of the cell: several data centers with internode TLS are out of scope
-in (a), Scope.)
+**8.8 "Not validated", for several data centers** (the header's list and §0, each item also marked where it applies;
+*[(b)]* with A51: remove the Paxos step and the DSE forwarder item below; add internode TLS `all` across data centers on
+DSE 6.9 (two data centers: our DSE 6.8.65 run only), `rack` across data centers, the second data center's upgrade and
+the flag drop with internode TLS, the restart of every DSE node after the last rollback (decision 3ao) with several data
+centers, T2 with several data centers beyond one run, the cause of its recovery not settled, nor whether its check falls
+inside DSE's start, the last node of a data center upgraded with DSE's legacy port on under TLS, placement on keyspaces
+of replication factor 1 and 2, and the schema-pull counts per DSE node and reason (both from A49 §7); in the item on
+`QUORUM` and `EACH_QUORUM`, "reads and paging" becomes "reads beyond single rows and paging", and "writes at `QUORUM`"
+and "LWTs at `SERIAL`" are removed, since A51's canaries ran them): the rollback's Paxos step on several data centers
+(section 4 steps 5 and 6: `--serial-consistency` per keyspace, the `LOCAL_SERIAL` reads through a node of the same data
+center; B1) *[(b): removed]*; reads and paging at `QUORUM` and `EACH_QUORUM`, writes at `QUORUM`, LWTs at `SERIAL`,
+logged batches and materialized views across data centers in a lab (the in-JVM tests of stage 14 cover them with HCD 1.2
+for DSE; DSE's own deletions of old view entries in the other data centers are unverified); a DSE node forwarding a
+write to an upgraded node of its data center (A49's checks did not record which forwarder took each write); the rack
+rule (replica placement with a rack of more than one node); a DSE node started while every seed of the cluster runs HCD
+2.0; `prefer_local` reconnection to a private address; `Ec2MultiRegionSnitch` across regions (the header's "EC2
+snitches" item stays); a data center outage during the mixed phase (no upgrade step while it lasts); the hints held per
+DSE node and the time per node at scale (more than six nodes); several data centers on DSE 6.8. (Not part of the cell:
+several data centers with internode TLS are out of scope in (a), Scope.)
 
 **8.9 The passages marked *(several data centers: not validated, stage 14)*, one by one** (lines of `RUNBOOK.md` at
 `0e9032703fd`): l. 230 (§0, the marking rule): replaced by the last sentence of 8.3, the mark shortened to *(several

@@ -1,0 +1,479 @@
+
+PLAY [Roll dse-node-5.lab back to DSE] *****************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-5.lab]
+
+TASK [Read the latest rollback point] ******************************************
+ok: [dse-node-5.lab]
+
+TASK [Set the rollback directory] **********************************************
+ok: [dse-node-5.lab]
+
+TASK [Read the CC5 service state (waits while it is starting or stopping)] *****
+ok: [dse-node-5.lab]
+
+TASK [Read the DSE service state] **********************************************
+ok: [dse-node-5.lab]
+
+TASK [Read the drop-in that keeps DSE from starting on an upgraded node] *******
+ok: [dse-node-5.lab]
+
+TASK [Assert lab_rollback_t2 comes with lab_rollback_client_port_closed] *******
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert DSE has not been started since the upgrade] ***********************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the storage compatibility mode of HCD 2.0] **************************
+ok: [dse-node-5.lab]
+
+TASK [Assert HCD 2.0 writes commit log version 7] ******************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert the CC5 service is settled and DSE does not run] ******************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Take client traffic off the node] ****************************************
+changed: [dse-node-5.lab]
+
+TASK [Wait for the hint buffers to be flushed] *********************************
+Pausing for 15 seconds
+ok: [dse-node-5.lab]
+
+TASK [Wait until no hint is pending and no HCD 2.0 hints file is left] *********
+ok: [dse-node-5.lab]
+
+TASK [Assert the hints were delivered (lab_rollback_discard_hints=true gives up the rest)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": [
+        "Hinted handoff is running",
+        "This node does not have any pending hints",
+        "== HCD 2.0 hints files left=0",
+        "== for nodes that are down=",
+        "== for host ids not in the ring=",
+        "== only undeliverable files left=no"
+    ]
+}
+
+TASK [List the commit log segments of a stopped HCD 2.0] ***********************
+skipping: [dse-node-5.lab]
+
+TASK [Refuse to delete the commit log of a stopped HCD 2.0 (lab_rollback_discard_commitlog=true)] ***
+skipping: [dse-node-5.lab]
+
+TASK [List the HCD 2.0 hints files of a stopped HCD 2.0] ***********************
+skipping: [dse-node-5.lab]
+
+TASK [Refuse to delete the hints files of a stopped HCD 2.0 (lab_rollback_discard_hints=true)] ***
+skipping: [dse-node-5.lab]
+
+TASK [Drain and stop CC5 (role cc5)] *******************************************
+included: cc5 for dse-node-5.lab
+
+TASK [cc5 : Check whether CC5 is running on dse-node-5.lab] ********************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Read the native transport status of dse-node-5.lab] ****************
+ok: [dse-node-5.lab]
+
+TASK [cc5 : Take client traffic off dse-node-5.lab] ****************************
+skipping: [dse-node-5.lab]
+
+TASK [cc5 : Wait for the clients to move away from dse-node-5.lab] *************
+skipping: [dse-node-5.lab]
+
+TASK [cc5 : Drain dse-node-5.lab] **********************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Stop CC5 on dse-node-5.lab] ****************************************
+changed: [dse-node-5.lab]
+
+TASK [cc5 : Wait for the CQL port to close on dse-node-5.lab] ******************
+ok: [dse-node-5.lab]
+
+TASK [Assert the drain succeeded] **********************************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [List the HCD 2.0 hints files left after the stop] ************************
+ok: [dse-node-5.lab]
+
+TASK [Refuse to delete the hints files written after the drain check (lab_rollback_discard_hints=true)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Disable the CC5 service] *************************************************
+changed: [dse-node-5.lab]
+
+TASK [Assert the in-order path (no hold file, the restore not done)] ***********
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read whether the restore already ran] ************************************
+ok: [dse-node-5.lab]
+
+TASK [Assert the restore did not run] ******************************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Fix the directory of this run's captures] ********************************
+ok: [dse-node-5.lab]
+
+TASK [Read the product of every node (the coordinators of step 6)] *************
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab] => (item=dse-node-5.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [Fix the coordinators of step 6] ******************************************
+ok: [dse-node-5.lab]
+
+TASK [Assert the coordinators given are nodes of the dse group, other than this node] ***
+ok: [dse-node-5.lab] => (item=dse-node-4.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "via": "dse-node-4.lab",
+        "what": "lab_rollback_paxos_serial_via"
+    },
+    "msg": "All assertions passed"
+}
+ok: [dse-node-5.lab] => (item=dse-node-4.lab) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "via": "dse-node-4.lab",
+        "what": "lab_rollback_paxos_local_serial_via"
+    },
+    "msg": "All assertions passed"
+}
+
+TASK [Run dsepreflight --paxos-rollback (step 5)] ******************************
+ok: [dse-node-5.lab]
+
+TASK [Create the capture directory] ********************************************
+changed: [dse-node-5.lab -> localhost]
+
+TASK [Save the report] *********************************************************
+changed: [dse-node-5.lab -> localhost]
+
+TASK [Fetch the JSON and the files of reads] ***********************************
+changed: [dse-node-5.lab] => (item=/tmp/paxos-dse-node-5.lab.json)
+changed: [dse-node-5.lab] => (item=/tmp/paxos-reads.cql)
+changed: [dse-node-5.lab] => (item=/tmp/paxos-reads-local-serial.cql)
+
+TASK [Step 5: report] **********************************************************
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "exit=0",
+        "system.paxos directories read:",
+        "  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d (2 sstables, 506 rows)",
+        "  snapshot pre-cc5-20261009T194015Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z (2 sstables, 337 rows)",
+        "system.paxos sstables read, each on its own (843 rows):",
+        "  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-5-bti (bti bb, 301 rows, 1 open)",
+        "  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-6-bti (bti bb, 205 rows, 62 open)",
+        "  snapshot pre-cc5-20261009T194015Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z/bb-1-bti (bti bb, 301 rows, 1 open)",
+        "  snapshot pre-cc5-20261009T194015Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T194015Z/bb-2-bti (bti bb, 36 rows, 0 open)",
+        "Result: READS_LISTED (62 partitions with an open round; reads listed: 29 at SERIAL, 33 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)",
+        "  lab.canary",
+        "    READ at LOCAL_SERIAL: keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3",
+        "    id = 2001500001: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal da120b21-c41c-11f1-bcd5-28f1db754a38 after commit da1147d1-c41c-11f1-fa9b-cd01364a9cc1",
+        "    id = 2001500002: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e2a6d9f1-c41c-11f1-b2b6-d9c4e7ffafea after commit e2a5a170-c41c-11f1-ca7a-6478ffa835de",
+        "    id = 2001500003: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e0e0bff1-c41c-11f1-1661-ce860efe7ac8 after commit e0df8770-c41c-11f1-e92f-c897ed52fbac",
+        "    id = 2001500004: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal eaa498e1-c41c-11f1-c224-4a16db2a1708 after commit eaa3ae81-c41c-11f1-db24-fdf405a9ccba",
+        "    id = 2001500008: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e566e451-c41c-11f1-2494-1314275b4151 after commit e565abd1-c41c-11f1-356c-8dbe029c3364",
+        "    id = 2001500010: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal 6a3c2151-c41c-11f1-4f4f-98bc353a336b after commit 6a3b0fe1-c41c-11f1-d364-0e7cf53e7760",
+        "    id = 2001500012: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal ec64bf71-c41c-11f1-c6f2-d8cc82290c80 after commit ec6386f1-c41c-11f1-8854-debdefaf3f11",
+        "    id = 2001500015: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e1f58b51-c41c-11f1-4c7b-41e11b37dfc0 after commit e1f4a0f1-c41c-11f1-3384-a362b6c3ac9b",
+        "    id = 2001500017: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e45e26e1-c41c-11f1-1020-d8a93326c5dc after commit e45ca040-c41c-11f1-3e91-e03fa20bf195",
+        "    id = 2001500018: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal e02f7151-c41c-11f1-4f3a-6bdd2b8a43c0 after commit e02e5fe1-c41c-11f1-225a-0d827a5e2ca0",
+        "    id = 2001500020: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal df16d561-c41c-11f1-59a8-ef8884932765 after commit df15eb01-c41c-11f1-c66c-ae232acdc54f",
+        "    id = 2001500021: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal b377b051-c41c-11f1-61f4-86ee962f1f79 after commit b376c5f1-c41c-11f1-452e-77fe9706c3e5",
+        "    id = 2001500023: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal 93e36e01-c41c-11f1-73fe-25a2c214f8f5 after commit 93e25c90-c41c-11f1-a341-1fcc0a678974",
+        "    id = 2001500026: READ at LOCAL_SERIAL",
+        "      open in data directory, bb-6-bti, written by HCD 2.0 (version 12): empty proposal dd2a95c1-c41c-11f1-afe2-341ecd59b1a5 after commit dd29ab61-c41c-11f1-0575-f7c2fb2526f0",
+        "    id = 2001500028: READ at LOCAL_SERIAL",
+        "step 6 coordinators: SERIAL dse-node-4.lab (dc2), LOCAL_SERIAL dse-node-4.lab (dc2); DSE: dse-node-1.lab dse-node-2.lab dse-node-3.lab dse-node-4.lab"
+    ]
+}
+
+TASK [Assert step 5 exited 0 (exit 1: decide from the report, then run again; exit 2: fix the usage)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the files of reads] *************************************************
+ok: [dse-node-5.lab] => (item=/tmp/paxos-reads.cql)
+ok: [dse-node-5.lab] => (item=/tmp/paxos-reads-local-serial.cql)
+
+TASK [Fix the reads of step 6] *************************************************
+ok: [dse-node-5.lab]
+
+TASK [Assert a coordinator for each file of reads] *****************************
+ok: [dse-node-5.lab] => (item=/tmp/paxos-reads.cql) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "file": "/tmp/paxos-reads.cql",
+        "reads": 29,
+        "text": "-- SERIAL reads completing the open Paxos rounds of dse-node-5.lab before its rollback to DSE (upgrade runbook, section 4, step 6).\n-- Written by dsepreflight 5.0.7.0-SNAPSHOT at 2026-10-09T20:06:52.365Z.\n-- Run it through another node (a DSE node while one exists), as a role with SELECT on these tables, with every other replica\n-- of these partitions up: cqlsh <node> -f <this file>. Run it again until no statement fails\n-- (Unavailable, a timeout, CasWriteUnknownResult): the reads can be repeated. Do not start DSE before every read has succeeded.\nCONSISTENCY SERIAL;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500000 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500001 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500003 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500004 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500006 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500012 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500022 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500026 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500031 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500032 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500036 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500044 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2010500048 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500001 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500003 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500009 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500013 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500022 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500023 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500024 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500027 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500028 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500031 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500033 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500036 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500040 LIMIT 1;\nSELECT id FROM paxos_serial.canary WHERE id = 2020500042 LIMIT 1;\nSELECT id FROM paxos_serial.px WHERE id = 10 LIMIT 1;\nSELECT id FROM paxos_serial.px WHERE id = 20 LIMIT 1;\n",
+        "via": "dse-node-4.lab"
+    },
+    "msg": "All assertions passed"
+}
+ok: [dse-node-5.lab] => (item=/tmp/paxos-reads-local-serial.cql) => {
+    "ansible_loop_var": "item",
+    "changed": false,
+    "item": {
+        "file": "/tmp/paxos-reads-local-serial.cql",
+        "reads": 33,
+        "text": "-- LOCAL_SERIAL reads completing the open Paxos rounds of dse-node-5.lab before its rollback to DSE (upgrade runbook, section 4, step 6).\n-- Written by dsepreflight 5.0.7.0-SNAPSHOT at 2026-10-09T20:06:52.365Z.\n-- Run it through a node of data center dc2 (this node's) other than this node, never through a node of another\n-- data center, as a role with SELECT on these tables, with every replica of that data center up: cqlsh <node of dc2> -f <this file>. Run it again until no statement fails\n-- (Unavailable, a timeout, CasWriteUnknownResult): the reads can be repeated. Do not start DSE before every read has succeeded.\nCONSISTENCY LOCAL_SERIAL;\nSELECT id FROM lab.canary WHERE id = 2001500001 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500002 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500003 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500004 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500008 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500010 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500012 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500015 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500017 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500018 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500020 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500021 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500023 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500026 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500028 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500029 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500030 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500031 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500032 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500034 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500036 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500037 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500039 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500040 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500042 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500045 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500046 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500047 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500048 LIMIT 1;\nSELECT id FROM lab.canary WHERE id = 2001500049 LIMIT 1;\nSELECT id FROM paxos_local.px WHERE id = 10 LIMIT 1;\nSELECT id FROM paxos_local.px WHERE id = 20 LIMIT 1;\nSELECT id FROM paxos_local.px WHERE id = 30 LIMIT 1;\n",
+        "via": "dse-node-4.lab"
+    },
+    "msg": "All assertions passed"
+}
+
+TASK [Step 6: every other node UN in each coordinator's view (every other replica up)] ***
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+
+TASK [Assert every other replica is up] ****************************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Copy the files of reads to the tools box] ********************************
+changed: [dse-node-5.lab -> tools-node-1.lab(192.168.57.101)] => (item=/tmp/paxos-reads.cql)
+changed: [dse-node-5.lab -> tools-node-1.lab(192.168.57.101)] => (item=/tmp/paxos-reads-local-serial.cql)
+
+TASK [Step 6: run each file of reads through its coordinator, again while a read failed] ***
+changed: [dse-node-5.lab -> tools-node-1.lab(192.168.57.101)] => (item=/tmp/paxos-reads.cql via dse-node-4.lab)
+changed: [dse-node-5.lab -> tools-node-1.lab(192.168.57.101)] => (item=/tmp/paxos-reads-local-serial.cql via dse-node-4.lab)
+
+TASK [Fetch the cqlsh outputs] *************************************************
+changed: [dse-node-5.lab -> tools-node-1.lab(192.168.57.101)] => (item=/tmp/paxos-reads.cql)
+changed: [dse-node-5.lab -> tools-node-1.lab(192.168.57.101)] => (item=/tmp/paxos-reads-local-serial.cql)
+
+TASK [Step 6: report] **********************************************************
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "via dse-node-4.lab (192.168.57.14): 29 reads, 29 results, 0 error line(s)",
+        "via dse-node-4.lab (192.168.57.14): 33 reads, 33 results, 0 error line(s)",
+        "runs: \\1",
+        "runs: \\1"
+    ]
+}
+
+TASK [Assert every read of step 6 succeeded (DSE is not started before)] *******
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [List the commit log segments left behind] ********************************
+ok: [dse-node-5.lab]
+
+TASK [Delete the commit log segments (drained; DSE cannot read CC5's version)] ***
+changed: [dse-node-5.lab] => (item=CommitLog-7-1791574903552.log)
+
+TASK [Delete the other files CC5 left] *****************************************
+changed: [dse-node-5.lab]
+
+TASK [Report the files removed] ************************************************
+ok: [dse-node-5.lab] => {
+    "msg": "removed 3: commitlog/CommitLog-680-1791572882665.log.replayed metadata/nodes/.imported-by-cc5-769c0fca-0f4b-429e-ba1c-cb608c0fe0f8 metadata/dse-peers-seen"
+}
+
+TASK [Restore the nodes/ identity files if the importer moved them aside] ******
+ok: [dse-node-5.lab]
+
+TASK [Restore the system and system_schema keyspaces from the pre-upgrade snapshot] ***
+changed: [dse-node-5.lab]
+
+TASK [Report the restore] ******************************************************
+ok: [dse-node-5.lab] => {
+    "msg": "restored 30 table directories from pre-cc5-20261009T194015Z; the files they held are in /var/lib/cassandra/cc5-written-quarantine/20261009T194015Z"
+}
+
+TASK [Find the arguments of dsepreflight --paxos-rollback after the restore] ***
+skipping: [dse-node-5.lab]
+
+TASK [Report the dsepreflight --paxos-rollback command for this hold] **********
+skipping: [dse-node-5.lab]
+
+TASK [Wait for the hold file (lab_rollback_hold_file)] *************************
+skipping: [dse-node-5.lab]
+
+TASK [Delete the hold file] ****************************************************
+skipping: [dse-node-5.lab]
+
+TASK [Restore the DSE configuration] *******************************************
+ok: [dse-node-5.lab] => (item=cassandra.yaml)
+ok: [dse-node-5.lab] => (item=dse.yaml)
+ok: [dse-node-5.lab] => (item=cassandra-rackdc.properties)
+
+TASK [Allow DSE to start again (remove the drop-in written by the upgrade)] ****
+changed: [dse-node-5.lab]
+
+TASK [Enable the DSE service] **************************************************
+changed: [dse-node-5.lab]
+
+TASK [Start DSE and wait for it to rejoin] *************************************
+skipping: [dse-node-5.lab]
+
+TASK [T0: read the start_native_transport line of the restored cassandra.yaml] ***
+ok: [dse-node-5.lab]
+
+TASK [T0: set start_native_transport to false] *********************************
+changed: [dse-node-5.lab]
+
+TASK [Start DSE] ***************************************************************
+changed: [dse-node-5.lab]
+
+TASK [T1: wait until nodetool answers on this node] ****************************
+FAILED - RETRYING: [dse-node-5.lab]: T1: wait until nodetool answers on this node (90 retries left).
+ok: [dse-node-5.lab]
+
+TASK [T1: nodetool disablebinary] **********************************************
+FAILED - RETRYING: [dse-node-5.lab]: T1: nodetool disablebinary (60 retries left).
+changed: [dse-node-5.lab]
+
+TASK [T1: nodetool statusbinary] ***********************************************
+ok: [dse-node-5.lab]
+
+TASK [T1: the internode ports this node listens on] ****************************
+ok: [dse-node-5.lab]
+
+TASK [T1: the internode encryption of the restored cassandra.yaml] *************
+ok: [dse-node-5.lab]
+
+TASK [T1: report] **************************************************************
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "T0 start_native_transport was true, set to false",
+        "T1 statusbinary not running",
+        "listening on ssl_storage_port 7001: the case of runbook section 4 does not apply",
+        "LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*",
+        "LISTEN 0      500    192.168.57.15:7001 0.0.0.0:*"
+    ]
+}
+
+TASK [T1 and T2: whether the runbook's case applies, one data center or several] ***
+ok: [dse-node-5.lab]
+
+TASK [T2: skipped (the case of runbook section 4 does not apply, T1)] **********
+skipping: [dse-node-5.lab]
+
+TASK [T2: wait until this node shows itself UN] ********************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: assert this node shows itself UN] ************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: every other node's view of this node (one check)] ********************
+skipping: [dse-node-5.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-5.lab]
+
+TASK [T2: the DSE nodes to restart] ********************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: report (data center, node, product and its view of this node; then the nodes to restart)] ***
+skipping: [dse-node-5.lab]
+
+TASK [T2: restart them one at a time, each behind the restart gate] ************
+skipping: [dse-node-5.lab]
+
+TASK [T3: wait until every node sees every node UN] ****************************
+FAILED - RETRYING: [dse-node-5.lab -> dse-node-1.lab]: T3: wait until every node sees every node UN (60 retries left).
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab] => (item=dse-node-5.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [T3: assert every node sees every node UN (otherwise T2: restart the DSE nodes that show dse-node-5.lab DN)] ***
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "every node sees every node UN: ['dse-node-1.lab', 'dse-node-2.lab', 'dse-node-3.lab', 'dse-node-4.lab', 'dse-node-5.lab', 'dse-node-6.lab']; polls until this node's view showed every node UN (10 s apart, in turn), by data center: ['dc1 dse-node-1.lab 2', 'dc1 dse-node-2.lab 1', 'dc1 dse-node-3.lab 1', 'dc2 dse-node-4.lab 1', 'dc2 dse-node-5.lab 1', 'dc2 dse-node-6.lab 1']"
+}
+
+TASK [T3: nodetool enablebinary] ***********************************************
+changed: [dse-node-5.lab]
+
+TASK [T3: nodetool statusbinary] ***********************************************
+ok: [dse-node-5.lab]
+
+TASK [T3: put the start_native_transport line back as it was] ******************
+changed: [dse-node-5.lab]
+
+TASK [Wait for the client port and UN] *****************************************
+included: dse for dse-node-5.lab
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-5.lab]
+
+TASK [dse : Wait for dse-node-5.lab to report Up/Normal] ***********************
+ok: [dse-node-5.lab]
+
+TASK [dse : Assert dse-node-5.lab joined the ring] *****************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-5.lab]
+
+PLAY RECAP *********************************************************************
+dse-node-5.lab             : ok=79   changed=20   unreachable=0    failed=0    skipped=18   rescued=0    ignored=0   
+
