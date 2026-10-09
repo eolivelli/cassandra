@@ -1411,3 +1411,21 @@ stage 12b, PR #34 grown by one commit (`d9a4d081af`, six review rounds, every fi
 the build requirement, appendices A.11 and B) says the preflight blocks and keeps the check by hand as a cross-check,
 since the tool reads DSE's file and not what the running DSE uses. The lab's `m1-logs` still counts the rollback's
 handshake ERRORs (a lab follow-up).
+
+## 2026-10-09 — Q49: read-only captures added, the rollback's handshake ERROR expected
+
+The owner asked that Q49, still READY and not started, take the cheap read-only captures until then listed under "Not in
+Q49" and left for the next two-DC round. Section 1 step 7 (every node on DSE): every column of DSE's `system.peers` and
+`system.local` through each node's cqlsh, a listing of DSE's metadata directory and a copy of `nodes/local` and
+`nodes/peers` (the two-DC fixture of the next code round), and node 4's `gossipinfo`. Section 2 step 6 (`dc2` on HCD
+2.0, `dc1` on DSE): the same rows on node 4 (`system.peers_v2`, `system.peers`, `system.local`) and node 1, their nodes
+files, node 4's `gossipinfo` as DSE saw it just before its switch (the copy `upgrade-node.yml` saves in the rollback
+point) and after it through HCD 2.0, node 1's view of node 4, no `SEVERITY` expected anywhere, and `nodetool
+getendpoints` for three keys of `lab.wide` and `nodetool ring` through node 1 and node 4. All are report and continue
+and safe to rerun; a mismatch between the versions is flagged at the top of the answer's section 2. The data set's
+replication factor 3 in data centers of three nodes puts every key on every node, so the placement check on dedicated
+keyspaces of replication factor 1 and 2 stays for the next round. Section 3's `m1-logs` rule now follows decision 3al: a
+failure only of `Assert no DSE node logged a handshake error` on the rolled-back node, with one or two `Unexpected error
+while negotiating internode protocol handshake` lines (at most one per upgraded peer, nodes 4 and 6), is expected;
+anything else stops the run. The lab follow-up (`m1-logs` accepting these lines on a node rolled back to DSE) is still
+open.

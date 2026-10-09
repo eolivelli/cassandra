@@ -1144,6 +1144,16 @@ node), and DSE's nodes files with two data centers as the fixture of the next co
 as expected, one per upgraded peer on the rolled-back node (decision 3al; runbook §4 lists them; Q49 still asks to
 report them, written before the decision); the lab's heap reserve (decision 3ag) and the reading of `system_auth` on
 `NetworkTopologyStrategy` (decision 3ai) confirmed by the owner ("ok").
+*Update (2026-10-09, owner):* Q49 now takes the cheap read-only captures: every column of DSE's `system.peers` and
+`system.local` and DSE's nodes files before the upgrade (those files, with two data centers, are the fixture of the next
+code round), the same on an upgraded `dc2` node and a DSE `dc1` node in the mixed phase, node 4's `gossipinfo` before
+and after its switch (no `SEVERITY` expected), and `nodetool getendpoints` and `nodetool ring` through both versions (a
+mismatch is flagged, the run goes on). This supersedes, in the Q49 paragraph above, the next round's placement through
+both versions, `system.peers` rows on both sides, `SEVERITY` and nodes files; the placement check on dedicated
+keyspaces of replication factor 1 and 2 stays for the next round (the data set puts every key on every node, so
+`getendpoints` shows only the same nodes and data centers). The rollback's handshake ERROR lines are expected in Q49
+too (decision 3al: at most one per upgraded peer, on the rolled-back node only; "Q49 still asks to report them" above
+no longer holds).
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
