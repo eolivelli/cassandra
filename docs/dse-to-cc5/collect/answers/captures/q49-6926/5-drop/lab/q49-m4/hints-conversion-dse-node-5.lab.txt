@@ -1,0 +1,5 @@
+DSE hints files before the switch: []
+== hints directory
+total 0
+== DSE hints files left=0
+== DSE statistics companions left (no hint in them)=0
