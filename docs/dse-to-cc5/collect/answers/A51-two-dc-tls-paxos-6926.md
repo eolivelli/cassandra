@@ -156,3 +156,29 @@ TLS check: `failed=0`; six lines (report and continue):
 
 Step 6: six OOM lines `node N: kernel OOM kills 0`.
 
+
+---
+
+### Section 5 — dc2 finished; the end of this cluster (D=dc-5-finish)
+
+Step 1: `MEMORY OK` (available 9856 MB, minimum 2048).
+
+Step 2 (dse-node-5 and dse-node-4 upgraded — dc2 all on HCD 2.0): `failed=0`; `"Upgraded 2 node(s): ['dse-node-5.lab', 'dse-node-4.lab']"`; two `RESULT: GREEN`.
+
+Step 3 (forwarding, TLS end, Paxos): all three `failed=0`; `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`; TLS check: three DSE lines (`dse-nodes 1, 2, 3`, `enable_legacy_ssl_storage_port false, listening on [7000]`) and three cc5 lines (`dse-nodes 4, 5, 6`, `INFO line present (expected)`); Paxos `RESULT: 47 passed, 0 failure(s), 0 known issue(s)`.
+
+TLS end lines:
+- `"dse-node-1.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7001 192.168.57.16:7001; captures/q51-dc-tls-end/tls-dse-node-1.lab.txt"`
+- `"dse-node-2.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.15:7001 192.168.57.16:7001; captures/q51-dc-tls-end/tls-dse-node-2.lab.txt"`
+- `"dse-node-3.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.15:7001 192.168.57.16:7001; captures/q51-dc-tls-end/tls-dse-node-3.lab.txt"`
+- `"dse-node-4.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q51-dc-tls-end/tls-dse-node-4.lab.txt"`
+- `"dse-node-5.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q51-dc-tls-end/tls-dse-node-5.lab.txt"`
+- `"dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q51-dc-tls-end/tls-dse-node-6.lab.txt"`
+
+Step 4 (canaries stopped, totals, OOM): all three `failed=0`; final canary lines, `write_failures=0, read_failures=0, wrong_reads=0`, `cas_failures=0, cas_wrong=0`, RED only with `coordinator … was unavailable` reasons (every node switched or restarted on purpose in sections 2 to 5):
+- `local-quorum: totals: writes=79737, reads=79737, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=14, cas_writes=19836, serial_reads=19935, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 2 time(s); coordinator dse-node-2.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 1 time(s); coordinator dse-node-4.lab was unavailable 3 time(s); coordinator dse-node-5.lab was unavailable 6 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
+- `quorum: totals: writes=42482, reads=42482, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=14, cas_writes=10572, serial_reads=10621, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 2 time(s); coordinator dse-node-2.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 1 time(s); coordinator dse-node-4.lab was unavailable 3 time(s); coordinator dse-node-5.lab was unavailable 6 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
+- `each-quorum: totals: writes=42412, reads=42412, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=14, cas_writes=10552, serial_reads=10602, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 2 time(s); coordinator dse-node-2.lab was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 1 time(s); coordinator dse-node-4.lab was unavailable 3 time(s); coordinator dse-node-5.lab was unavailable 6 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
+
+Six OOM lines `node N: kernel OOM kills 0`.
+
