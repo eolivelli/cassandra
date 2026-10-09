@@ -3074,3 +3074,420 @@ Collector, lab and our questionnaires:
 6. **LOW (our questionnaires)** — a check after a DSE restart polls every node's view, not the restarted node's only;
    refusal searches include `Cannot write message <verb> … to legacy node`; a section that ends with a repair keeps the
    DSE logs of its window.
+
+## A49 — two data centers on DSE 6.9.26, end to end (received and reviewed 2026-10-09)
+
+**Verdict: Q49 is answered in full (sections 0 to 5) and the captures confirm every result the answer reports. Stage
+14's upgrade path without TLS works end to end on two data centers of DSE 6.9.26: preflight aggregate `READY` by data
+center and rack, `dc2` then `dc1` one node at a time with the seed last, the forwarding check 25/25 twice (writes
+coordinated by DSE into a data center an upgraded node forwards into: the stage 14 fix), a `dc2` rollback with T0, T1
+and T3 while `dc1` ran DSE, the flag drop with F3 per data center and F4. In 72 minutes the canary made 56353 writes and
+as many reads and 13989 conditional updates at `LOCAL_SERIAL`, with no failure and no wrong read; its only RED reason is
+the planned unavailability of each node switched. No OOM kill on the 2048 MB VMs. The read-only captures show no
+mismatch between the versions: tokens, host ids, data centers and racks agree in every view, before and in the mixed
+phase. `dse_version` `6.8.1` for the upgraded nodes is the value this build gossips on purpose. No `SEVERITY` anywhere.
+The run repeats our 6.8.65 development run (same build line, same results). Stage 14's gate is not met yet: TLS between
+data centers, the rollback's `LOCAL_SERIAL` path, M2 and M3 across data centers, the canary at `QUORUM` and
+`EACH_QUORUM`, the captures for the golden bytes, the rest of the in-JVM tests and the owner's review of the runbook are
+open (§7).** Build `48749214c4` (sha256 `e04ab52a…`, `0-build/05-sha256.txt`; the head of `dse-to-cc5-integration` at
+Q49's start; its code is that of our 6.8.65 run's `bb5e2c6c93` plus stage 12b's blocking `INTERNODE_TLS`, `3056e75f9b`,
+a preflight change that does not act without internode TLS), lab `264ac25`, DSE 6.9.26 `0c77b67`. Answer commits, all
+2026-10-09 (CEST): `72839192c7` ("A49: section 0-build", 11:43), `92fda588d2` ("1-fresh", 12:15), `7dd75c0772` ("2-dc2",
+12:42), `bf4ad533de` ("3-rollback", 12:57), `0d16bffcd5` ("4-dc1", 13:12), `3460c43cea` ("5-drop", 13:29) and
+`0e9032703f` ("A49: final", 13:30, the Completeness row only). The `ci` helper names each commit after the section's
+directory, so the subjects read "section 0-build" where Q49 says "section 0": as written. Reviewed against the committed
+captures (`collect/answers/captures/q49-6926/`). Rules: **met, with the deviation of A48 and A50**: the answer gives a
+date per section (none for sections 3 to 5) and the times the commands write, not each step's UTC time and "as
+expected". No password in the committed files (the hits for `password` are task names, `PasswordAuthenticator`,
+Vagrant's `Graphics Password: Not defined` and cqlsh's credentials notice). Nothing outside the answer and its captures
+is committed; the lab's pointer stays at `8009c3b`. The final check (`AGENTS.md`) finds braces only in pasted outputs
+(replication maps, `SUMMARY` lines, table rows); no DSE code in the collector's sentences. Two statements of the answer
+differ from its captures (Errata).
+
+### §1. Sections 0 and 1: the build, the cluster, the preflight
+
+* **Section 0.** Commit `48749214c4…` with `s14: 1`; JDK `17.0.19`; `BUILD SUCCESSFUL`, `Total time: 2 minutes 38
+  seconds` (the `artifacts` target after `realclean`; the javadoc step's `100 errors`, `100 warnings` are the tree's
+  usual javadoc noise, as in Q44's build, and do not fail it); both tarballs listed, `dsepreflight` in the lab's copy,
+  host `MEMORY OK` (19535 MB available). As expected.
+* **Step 1.1.** `SUCCESS — DSE 6.9.26 deployed.`, every recap `failed=0`, `unreachable=0`, inventory written for
+  `topology two-dc` (`01-e2e.txt` l. 343). As expected.
+* **Step 1.2.** `node 1 sees UN: 6`, `node 4 sees UN: 6` (both `status` files identical): `dc1` .11 and .12 in `rack1`,
+  .13 in `rack2`; `dc2` .14 and .15 in `rack1`, .16 in `rack2`; eight tokens each, `Owns` 100% (replication factor 3 in
+  data centers of three). Six `kernel OOM kills 0`. Host 6487 MiB available with the VMs up (and 4987 to 6406 MiB of the
+  host's swap in use throughout the run, `*/host-free.txt`); each VM 1963 MB, 427 to 514 MB available with DSE running
+  (`02-vm-free.txt`). As expected: DSE 6.9.26 runs on these VMs.
+* **Step 1.3.** `system_auth`, `system_distributed`, `system_traces`, `dse_security`, `dse_leases` and `dse_perf` on
+  `NetworkTopologyStrategy` with `dc1: 3, dc2: 3`; the eight others `LocalStrategy` or `EverywhereStrategy`. As
+  expected (decision 3ai's precondition, set by the lab's roles at the cluster's creation). `lab` is not listed: the
+  data set creates it at step 4 (`NetworkTopologyStrategy`, three replicas in each data center, from the lab's
+  `dataset.cql.j2`).
+* **Step 1.4.** Three recaps `failed=0`; NodeSync `not running` on all six; 24 counts, each table's three equal
+  (`types_all` 300, `wide` and `wide_by_v` 5000, `ttl_tomb` 147, the four others 100), through `.11` and `.14` at
+  `LOCAL_QUORUM` and at `ALL`. As expected.
+* **Step 1.5.** Six lines, nodes 1 to 3 `dc1`, 4 to 6 `dc2`, each run 2.5 to 3.9 s. As expected.
+* **Step 1.6.** Six `exit=0; READY (0 blocking, …)` lines with the right data centers and racks; `aggregate.txt`:
+  `Reports read: 6, in 2 data centers`, both data centers listed with their nodes and racks, `Result: READY`, `exit=0`;
+  `TOPOLOGY_MISMATCH` 0; no OOM kill after the tool. Warnings: `AUTH_CONFIG_CHANGE` and `PROXY_GRANT` on all six,
+  `SSTABLE_WITHOUT_TOC` on nodes 2 (`system_auth.roles`, `system_distributed.nodesync_status`) and 3
+  (`system_auth.roles`), all expected; no `INTERNODE_TLS` (encryption `none`). Notes: `VIEWS_HANDLED`, `AUTH_REPLICA`,
+  `SSTABLES_ONLY`, `LIVE_COMMAND_UNKNOWN`. As expected: the aggregate by data center of stage 14's commit 7 on real
+  reports.
+* **Step 1.7.** `(5 rows) (1 rows)` on all six; nodes files `728 2381` bytes on all six; `6 endpoints, 0 SEVERITY`. As
+  expected; the content in §3.
+
+### §2. Section 2: the canary, `dc2` upgraded, the forwarding check
+
+* **Steps 2.1–2.2.** `MEMORY OK` (6554 MB); canary start `failed=0`, six coordinators on `4.0.0.6926` with their data
+  centers, `consistency LOCAL_QUORUM`, `data centers dc1, dc2`, `serial consistency LOCAL_SERIAL`, `RESULT: GREEN`; the
+  plan `already on HCD 2.0: []; … data center order dc2, dc1`. As expected.
+* **Step 2.3.** `Upgraded 3 node(s): ['dse-node-5.lab', 'dse-node-6.lab', 'dse-node-4.lab']`, four `RESULT: GREEN`
+  (preflight gate and one per node). Gate to gate 4 min 7 s to 4 min 47 s per node (10:17:46, 10:21:53, 10:26:40,
+  10:31:17 UTC); the canary saw each coordinator away 2 min 16 s to 2 min 32 s (`canary-events.jsonl`). As expected.
+* **Step 2.4, the forwarding check.** `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`: through each of the six
+  coordinators 100 writes at `EACH_QUORUM`, 100 at `ALL` and 20 counter increments at `ALL`, `errors: {}`, no write
+  slower than 1 s; the rows of each read back at `ALL` through the other data center; clean-up done. With `dc2` all on
+  HCD 2.0, every write of a DSE coordinator into `dc2` went through an upgraded forwarder and needed the
+  acknowledgements of its targets under DSE's own ids: the case of audit item 1, which timed out before the fix. **The
+  fix works on DSE 6.9.26.** The canary over the check: 267 writes, no failure.
+* **Step 2.5.** `compatstatus` on node 4: `DSE_6`, `6 (3 speaking the pre-4.0 dialect)`, the three `dc1` nodes at `11
+  (pre-4.0 dialect)`, itself and its `dc2` peers at `110`, `SAI version pinned : ca, derived from DSE 6.9`, `DSE access
+  controls ignored : 0 (found by a LOCAL_QUORUM read)` (the stage 9 check read `system_auth` in its own data center:
+  decision 3ai's reading), `schema pull (answered with no schema) 10`. Node 1's `status`: six `UN` in two data centers.
+  Canary since the start: 16688 writes and reads, 4072 conditional updates, no failure, no wrong read; RED only for
+  `dse-node-4/5/6` unavailable once each (their switches), with the expected `WARNING: mark q49-rollback saved over a
+  red report`. Six `OOM kills 0`. As expected.
+* **Step 2.6.** All read-only captures taken, every count as expected; no `PLACEMENT MISMATCH` (§3).
+
+### §3. The read-only captures
+
+**`system.peers` and `system.local`, before the upgrade** (`1-fresh/07-peers-n1..6.txt`). Every node lists the five
+others; for each of the 30 (observer, peer) pairs, every column the peer's own `system.local` also has (`data_center`,
+`rack`, `host_id`, `tokens`, `release_version` `4.0.0.6926`, `dse_version` `6.9.26`, `schema_version` `2d69734f…`,
+`server_id`, `rpc_address`, `native_transport_address`, the ports, `graph`, `workload`, `workloads`) is identical to the
+peer's own value (checked with a script: 0 differences). `preferred_ip` is `null` everywhere (no `prefer_local`
+reconnection: the lab gives each node one address). `native_transport_port_ssl` is `9042`, as `native_transport_port`
+(no separate TLS client port). DSE's `system.peers` has 20 columns, its `system.local` 29.
+
+**In the mixed phase** (`2-dc2/06-peers-n4-cc5.txt`, `06-peers-n1-dse.txt`; `dc2` on HCD 2.0, `dc1` on DSE):
+* *HCD 2.0 (node 4) about everyone.* `system.peers_v2` (12 columns) and `system.peers` (9 columns) list the five others
+  with the `data_center`, `rack`, `host_id` and `tokens` of section 1 (all 20 values equal); the DSE nodes with
+  `release_version` `4.0.0.6926` and schema `2d69734f…`, nodes 5 and 6 with `5.0.7.0-SNAPSHOT` and `d326fb3b…` (HCD
+  2.0's schema in `DSE_6`: no schema exchange with DSE, by design); `native_address` and `native_port` 9042 for all,
+  `preferred_ip` `null`, `preferred_port` `-1` (this tree's `NodesPersistence` writes -1 when there is no preferred
+  address, for HCD and DSE peers alike: not a compatibility effect). Node 4's own `system.local` keeps DSE's `host_id`,
+  tokens, data center and rack (equal to section 1), `release_version` `5.0.7.0-SNAPSHOT`, `native_protocol_version`
+  `5`, `cql_version` `3.4.7`, a new `gossip_generation` (1791541789, 10:29:49 UTC, its HCD 2.0 start).
+* *DSE (node 1) about the upgraded nodes.* Its rows of nodes 4 to 6 keep their `data_center`, `rack`, `host_id` and
+  `tokens`, and take from gossip `release_version` `5.0.7.0-SNAPSHOT`, `schema_version` `d326fb3b…`, `dse_version`
+  **`6.8.1`**, `graph` `False`, `workload` `Cassandra`; `rpc_address` and `native_transport_address` stay the node's
+  address. `6.8.1` is what this build gossips to DSE nodes on purpose
+  (`cassandra.internode_compatibility_mode.dse_version`, default `6.8.1`, so that DSE sends it the range reads of index
+  queries ungrouped; runbook §3b step 6b says DSE's `system.peers` shows it): confirmed on DSE 6.9.26 with two data
+  centers. Not a surprise, but a driver that reads `dse_version` sees 6.8.1 for an upgraded node (runbook appendix C).
+  `server_id`, `jmx_port`, `storage_port_ssl` and `native_transport_port_ssl` keep the values of the node's DSE days:
+  node 4's state as node 1 holds it (`06-gossipinfo-n1-about-n4.txt`) has none of them (no `server_id` in its
+  `DSE_GOSSIP_STATE`, no `STORAGE_PORT_SSL`, `JMX_PORT` or `NATIVE_TRANSPORT_PORT_SSL`), so DSE keeps what it stored
+  (inferred: DSE's code not read). Harmless here (same values); a driver that used `storage_port_ssl` or `jmx_port`
+  of a peer would read DSE-era values.
+* So audit item 12's "DSE fills its own `system.peers` rows of upgraded nodes from gossip (A43 Q43.09.4, plausible, not
+  checked)" is **confirmed** for the gossiped columns, and the data center and rack of every node agree on both sides,
+  which is what the drivers' data-center-aware load balancing reads.
+
+**The nodes files: the two-DC fixture of the next code round.** Where: `collect/answers/captures/q49-6926/`,
+`1-fresh/07-nodes-local-n1..6.msgpack` and `1-fresh/07-nodes-peers-n1..6.msgpack` (every node on DSE, 728 and 2381 bytes
+each; the directory listings `07-nodes-ls-n*.txt`), and `2-dc2/06-nodes-{local,peers}-n{1,4}.msgpack` (mixed phase: node
+1 on DSE, 728 and 2396 bytes; node 4 after its switch, 728 and 2391 bytes). Plain MessagePack, one map (`local`) or one
+array of maps (`peers`), decoded here with a stock MessagePack reader: `nodes/local` has the 29 columns of
+`system.local` (addresses as 4-byte values, host id and schema version as two 64-bit integers, tokens as 8-byte values);
+every entry of `nodes/peers` has the 20 columns of `system.peers`. Checked against the cqlsh rows: in all eight pairs of
+files, every node's own data center, rack, host id, tokens, `release_version` and `dse_version`, and every peer's data
+center, rack, host id and tokens, are those of `system.local` and `system.peers` (0 differences). Node 4's files after
+the switch are DSE's: `nodes/local` byte-identical to section 1 (rewritten at 10:28, DSE's drain), `nodes/peers` written
+by DSE at 10:25 with nodes 5 and 6 already at `5.0.7.0-SNAPSHOT`, `6.8.1` and `d326fb3b…` (node 6's switch); beside them
+HCD 2.0's `.imported-by-cc5-<host id>` marker and, in `metadata/`, `dse-peers-seen` and `dse-upgrade-in-progress`. So
+the stage 3 import ran on a DSE `nodes/peers` that already held upgraded peers, and node 4 started with the right data
+centers and racks (compatstatus, status). For the code round: copy the six section 1 pairs (and node 4's mixed pair: DSE
+peers of both releases) into `test/data/dse-compat`, documented in a section of its `README.md` as the other fixtures
+(DSE 6.9.26, A49, two data centers of three nodes, racks of two and one), and test the import of a node of each data
+center (audit §4, the item "the data center and rack imported from DSE's nodes files with two data centers").
+
+**`gossipinfo`** (`1-fresh/07-gossipinfo-n4-dse.txt`; `2-dc2/06-gossipinfo-*.txt`). Six endpoints and no `SEVERITY` in
+all four files: before any upgrade (node 4 on DSE), node 4 as DSE just before its switch (nodes 5 and 6 upgraded), node
+4 on HCD 2.0, node 1 on DSE. **Audit item 13 confirmed: DSE gossips no `SEVERITY`.** `DSE_GOSSIP_STATE`: on DSE nodes,
+`dse_version` `6.9.26` with `server_id`, `health` and the SAI index status; on upgraded nodes, as DSE sees them,
+`{"cluster_name":"dse-lab","dse_version":"6.8.1","graph":false,"workload":"Cassandra","workloads":"Cassandra",
+"active":"true","partitioner_name":…}`. `NET_VERSION`: DSE nodes gossip `1536` (DSE's relative version 6 in the top
+byte), seen so by DSE and by HCD 2.0; upgraded nodes gossip `12` (`DseCompat.NET_VERSION_PUBLISHED`, `VERSION_40`), seen
+so by DSE (node 1, and node 4 before its switch about nodes 5 and 6) and by HCD 2.0, while `compatstatus` gives their
+messaging version among themselves as `110`. Node 1's block about node 4 (`06-gossipinfo-n1-about-n4.txt`): `STATUS`
+`NORMAL`, `SCHEMA` `d326fb3b…`, `DC dc2`, `RACK rack1`, `RELEASE_VERSION 5.0.7.0-SNAPSHOT`, `INTERNAL_IP`,
+`NATIVE_TRANSPORT_ADDRESS`, `DSE_GOSSIP_STATE` (above), `NET_VERSION 12`, `HOST_ID`, `NATIVE_TRANSPORT_READY`,
+`NATIVE_TRANSPORT_PORT 9042`, `STORAGE_PORT 7000`, `TOKENS`: the DSE-ordinal states stage 8 translates, nothing of HCD
+2.0's own (`STATUS_WITH_PORT`, `SSTABLE_VERSIONS`, `INDEX_STATUS` are not sent to DSE). Two things an operator reading
+`gossipinfo` on an upgraded node meets: DSE's own states appear under the names their ordinals have in HCD 2.0
+(`X_11_PADDING` for `DSE_GOSSIP_STATE`, `X2` to `X7` for DSE's client, storage and JMX ports and its schema
+compatibility version; the runbook names `X_11_PADDING` only for the flag drop, §5); node 4 shows the DSE nodes without
+`INTERNAL_IP` and `RPC_ADDRESS` but with the `INTERNAL_ADDRESS_AND_PORT` and `NATIVE_ADDRESS_AND_PORT` stage 8 builds
+from them; and it shows its upgraded peers 5 and 6 without `STATUS`, `INTERNAL_IP` and `RPC_ADDRESS` (only
+`STATUS_WITH_PORT` and the address-and-port states: the upstream filter of pre-4.0 states,
+`EndpointState.filterMajorVersion3LegacyApplicationStates`) but with `X2` and `X4` (the ports they gossip for DSE
+peers), while it shows its own legacy states. Both cosmetic, both expected.
+
+**`getendpoints` and `ring`.** The six lines list `192.168.57.11` to `.16` for keys 0, 3 and 7 of `lab.wide`, through
+node 1 (DSE) and node 4 (HCD 2.0), each raw output in the same order through both (`distinct replica lists: 1`): every
+key on every node, as replication factor 3 in data centers of three nodes forces. `ring pairs: 48 48, differences: 0`,
+and the 48 tokens of the ring are the 48 of the six `system.local` rows, each with its owner (checked). HCD 2.0 prints
+`Owns` `?` (the upstream note: non-system keyspaces differ in replication), DSE 100.00%. So both versions agree on the
+token ring and the nodes, in both data centers; the rack rule (a rack of two and a rack of one, with replication factor
+2) never ran, as Q49 said: the placement check on keyspaces of replication factor 1 and 2 stays for the next round.
+
+**Surprises: none.** Nothing differs between the versions where Q49 asked to look. The points that need a sentence
+somewhere (runbook proposal, audit §8): DSE keeps DSE-era values of the columns an upgraded node no longer gossips;
+`gossipinfo` on an upgraded node shows DSE's states under HCD 2.0's ordinal names.
+
+### §4. Section 3: the rollback of `dse-node-5`
+
+* **Steps 3.1–3.2.** 10:48:06 → 10:50:21 UTC, `failed=0`; `T0 start_native_transport was true, set to false`, `T1
+  statusbinary not running`, `internode_encryption none: the case of runbook section 4 does not apply`, one `LISTEN`
+  line on `192.168.57.15:7000`, `every node sees every node UN` with the six nodes (T3 polled twice before). Before the
+  restore the lab drained node 5's hints (`HCD 2.0 hints files left=0`) and restored 30 table directories from
+  `pre-cc5-20261009T101828Z`. The Paxos steps 5 and 6 were skipped (not in Q49). The canary saw node 5 away 2 min 2 s
+  (10:48:13 → 10:50:15). One lab blemish: `[WARNING]: … 'lab_rollback_hold_file' is undefined` in the name of a skipped
+  task (`rollback-node.yml:470`): cosmetic (follow-up 8). As expected. Node 5 is a non-seed DSE node starting while its
+  data center's seed (node 4) ran HCD 2.0 and `dc1`'s seed (node 1) ran DSE: it rejoined (part of the seeds item, §7).
+* **Step 3.3.** Verify `failed=0`. Canary since `q49-rollback`: 11243 writes and reads, 2811 conditional updates, no
+  failure, no wrong read; RED only for node 5 once, with the expected mark warning. `m1-logs`: `failed=1` on node 5
+  only, `unreachable=0` everywhere, the only failed task `Assert no DSE node logged a handshake error`; node 5's report
+  `handshake_errors=2` with one ERROR message, `InboundHandshakeHandler.java:124 - Unexpected error while negotiating
+  internode protocol handshake` (2), both at 10:49:17 (.408 and .438), after the rollback's start, and the only two in
+  node 5's whole log (`03b-handshake-errors.txt`); no ERROR on the five other nodes. Nodes 4 and 6 each identified
+  node 5 as DSE once (10:49:17.382 and .407). **As expected under decision 3al**: two lines, two upgraded peers. Which
+  peer each line belongs to is not shown: the three lines `grep -A3` keeps after each ERROR are its stack trace
+  (`IndexOutOfBoundsException: readerIndex(13) + length(16)`, resp. `length(14)`, `exceeds writerIndex(19)`), not a
+  peer; Q49 said they name it (Errata, ours). Two distinct messages arrived (different lengths), and two upgraded peers
+  dialed: one per peer is the likely reading, not shown. Same count as our 6.8.65 run (`handshake_errors=2` on the
+  rolled-back node, none elsewhere).
+* **Steps 3.4–3.5.** `Upgraded 1 node(s): ['dse-node-5.lab']`, `RESULT: GREEN` (the gate file rewritten, 10:56:27); node
+  5 held no DSE hints file at the re-upgrade (it ran DSE about four minutes, 10:49 to 10:53, every peer up); six `OOM
+  kills 0`. As expected.
+
+### §5. Sections 4 and 5: `dc1`, the flag drop, the end
+
+* **Steps 4.1–4.2.** `MEMORY OK` (6116 MB); `Upgraded 1 node(s): ['dse-node-2.lab']`, `RESULT: GREEN`. As expected.
+* **Step 4.3, the forwarding check again.** Coordinators 1 and 3 on DSE, 2 on HCD 2.0 (`dc1` partly upgraded), `dc2` all
+  upgraded: `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`. As expected: DSE coordinators into an upgraded data
+  center, and upgraded coordinators into a mixed one, all acknowledged. Whether a DSE node forwarded any write to node 2
+  (DSE's own forwarder towards an upgraded target, a lab item of code round 1) is likely, not shown: the check does not
+  record the forwarder.
+* **Step 4.4.** `Upgraded 2 node(s): ['dse-node-3.lab', 'dse-node-1.lab']`, two `RESULT: GREEN` (11:06:20, 11:10:52).
+  As expected.
+* **Step 4.5.** Canary since `q49-reupgrade`: 15390 writes and reads, 3847 conditional updates, no failure, no wrong
+  read; RED for nodes 1, 2, 3 and 5 once each (node 5: its re-upgrade). Six `OOM kills 0`. As expected.
+* **Step 5.1.** `drop-compat.yml` `failed=0`; restarts in `NONE`, one at a time, nodes 1 to 6 (11:12:56 to 11:25:02;
+  46 to 51 s away each), the SAI pin removed from each; eight `RESULT: GREEN` (data-center preflight, six nodes, final);
+  then F3, `dc1` then `dc2`: on each node `10 repair command(s) (one per keyspace)` in 3.9 to 5.8 s and
+  `system_distributed` in 2.5 to 4.3 s, each with `Repair completed successfully` (the last at 11:27:22); F4: the
+  index had 0 rows, the 12 (resource, role) pairs of `role_permissions` are in it through all six nodes, `RESULT: 6
+  passed`. As expected. At node 1's first start in `NONE` (11:13:41–42) the canary saw three HCD 2.0 schema versions
+  within a second (`b1e331b2…` on node 2, `81af3925…` on node 4, `19d194a3…` on node 5), then one, `b1e331b2…`, on all
+  six at the end: the additions to the replicated system keyspaces that `DSE_6` defers to the first start in `NONE`
+  (`StorageService.setUpSystemKeyspace`), spreading. Expected; our 6.8.65 run saw one change at the same point.
+* **Step 5.2.** Verify `failed=0`, schema `b1e331b2…` on all six. Canary-stop `failed=0`; since the start: **56353
+  writes and reads, 13989 conditional updates (14089 serial reads), no failure, no wrong read**; `dc1` 28524 and 7079,
+  `dc2` 27829 and 6910 (balanced: our 6.8.65 run's uneven conditional updates, 8900 against 4270, are gone with the
+  canary fix); RED reasons only `coordinator … was unavailable`: twice for nodes 1, 2, 3, 4 and 6 (upgrade, flag drop),
+  four times for node 5 (upgrade, rollback, re-upgrade, flag drop), 14 in all, the sum of the windows (3 + 1 + 4 + 6).
+  Six `OOM kills 0`. As expected.
+
+### §6. What the run measured beyond its checks
+
+* **Hints DSE held for upgraded nodes** (the audit's item 10 and test 7; `hints-before-*.yml`,
+  `hints-conversion-*.txt`). Each DSE node held one file per upgraded node from that node's switch until its own
+  upgrade, converted and delivered at its first HCD 2.0 start, none dropped: node 6 one file (for 5, 232 hints, 22309
+  bytes), node 4 two (457 hints), node 2 three (620), node 3 four (832), node 1 five (1032); 187 to 235 hints and 18 to
+  22 KB per file, the writes of the canary and the forwarding check while the node was away. With one data center at a
+  time this is the worst case of decision 3aj, and it is small at this load (the runbook quotes about 60 KB per DSE node
+  for each switch under the 6.8.65 lab's canary; the loads differ). `dc1`'s files for node 5's first switch (10:19) were
+  gone by their upgrades, while their files for nodes 4 and 6 stayed: consistent with DSE delivering what it held for
+  node 5 once node 5 ran DSE again at the rollback (runbook §4: "Expect DSE to deliver the hints it held for the node"),
+  inferred, the hints directories were not listed in between. The sizes of the hints directories and the time per node
+  of the audit's test 7 are not captured as such; the time per node is in §2 (4 to 5 minutes, gate to gate, under the
+  lab's automation).
+* **Schema pulls** (audit item 14; from the `compatstatus` in each gate's log report). Each upgraded node's count,
+  stable from the gate after its start to the end of the mixed phase: node 5 15 (five DSE peers at its start), node 6 12
+  (four), node 4 10 (three), node 5 after the re-upgrade 9 (three), node 2 6 (two), node 3 3 (one), node 1 none: **about
+  three per DSE node of either data center at each upgraded node's start (node 4, `dc2`'s seed: 10 with three), none
+  afterwards**. That fits A44 (6 with two DSE peers) and our 6.8.65 run (node 4: 10); no data-center filter, as audit
+  item 14 says. Counts per DSE node and reason (the audit's test 11) are not taken.
+* **Time.** The mixed phase took 53 minutes for six nodes and a rollback (10:17:46 to 11:10:52), the flag drop about 13
+  minutes (11:12:43 to 11:26:13), F3 one minute: small numbers, as decision 3ak expects.
+
+**Our 6.8.65 development run** (2026-10-08, build `bb5e2c6c93`, lab `two-dc`, then `264ac25`; scratch captures
+`r14/`, `r14b/`, summarised in `HISTORY.md`): the same steps without the read-only captures. The same results where
+both looked: forwarding check 25/25 at both points, `handshake_errors=2` on the rolled-back node and none elsewhere,
+the same hints files per node (5, 3, 4, 2, 0, 1), `schema pull (answered with no schema) 10` on node 4, 53088 writes
+and reads and 13170 conditional updates with no failure and no wrong read; and a second, shorter run (`r14b`, 10659
+writes, no failure) with the lab's refusal of a plan that starts `dc1` while `dc2` is partly upgraded.
+
+### §7. The stage 14 gate
+
+The gate (decision 3ak, `plan/stages.md` stage 14, "Gate" and its update of 2026-10-08), item by item, with A49 and our
+6.8.65 run:
+
+| Gate item | Status | Evidence, or what is left |
+|---|---|---|
+| The whole upgrade, one data center at a time, seeds last | **met** | A49 sections 2 and 4; 6.8.65 run |
+| The flag drop with its repair (F3 per data center), F4 | **met** | A49 section 5; 6.8.65 run |
+| Zero failed canary requests, no wrong read, only the node switched unavailable | **met at `LOCAL_QUORUM`/`LOCAL_SERIAL`** | 56353 and 13989 (A49), 53088 and 13170 (6.8.65); the canary at `QUORUM` and `EACH_QUORUM` is open |
+| A rollback | **met without the `LOCAL_SERIAL` path** | T0, T1, T3 as a rehearsal (no TLS); `dsepreflight --paxos-rollback` and the reads of §4 steps 5–6 on two data centers: open |
+| M1 across data centers (handshake, gossip) | **met without TLS** | §2–§3: dialect 11 both ways, gossip and `system.peers` consistent, `internode_compression: dc`; with TLS, and the packet capture of the cross-DC handshake: open |
+| M2 per data center and across | **partly** | the forwarding check (writes at `EACH_QUORUM` and `ALL` through all six coordinators, reads at `ALL` through the other data center), counts at `LOCAL_QUORUM` per data center and at `ALL`; reads and paging at `QUORUM` and `EACH_QUORUM`: open |
+| M3 per data center and across | **partly** | conditional updates at `LOCAL_SERIAL` (canary), counters at `ALL`, hints converted and delivered; `SERIAL` across data centers, logged batches, views (DSE's old-entry deletions in the other data center): open |
+| `internode_compression: dc` across data centers | **ran, without TLS** | traffic across data centers in both directions with no failure; the framing itself is not captured |
+| Internode TLS `dc`, then `rack`, with DSE's legacy port; once without it (T0–T3) | **open** | the next two-DC round |
+| Captures of the cross-DC handshake and of DSE's `FWD_TO`/`FWD_FRM` (golden bytes) | **open** | the next two-DC round |
+| In-JVM two-DC tests green (without audit items 8 and 9) | **partly** | code round 1 green; open: the stage 9 check with `system_auth` on `SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks, the import of two-DC nodes files (A49's fixture, §3); `prefer_local` reconnection, moved to the lab by code round 1 (not possible in-JVM: no gossip, one address per node) without an owner decision: it needs one (follow-up 3) |
+| The multi-DC runbook sections reviewed by the owner | **open** | proposal: audit §8 |
+
+**Judgement: the gate is not met.** What A49 and the 6.8.65 run establish is decision 3ak's core, "the story works end
+to end at small scale with two data centers", for clusters without internode TLS: twice, on DSE 6.9.26 and 6.8.65, with
+the stage 14 fix shown working where it matters. What is left is TLS between data centers, the rollback's `LOCAL_SERIAL`
+path, M2 and M3 across data centers, the canary at `QUORUM` and `EACH_QUORUM`, the captures, three in-JVM items (and the
+in-JVM `prefer_local` item, for an owner decision, follow-up 3) and the owner's review.
+
+**The items Q49 left out ("Not in Q49"), and the runbook's one-data-center limitation.** Our recommendation, for the
+owner (follow-up 1 below):
+
+*Blocking* (the runbook should not claim several data centers before they run):
+* **B1. The rollback's `LOCAL_SERIAL` path** (§4 steps 5 and 6 on two data centers: `--serial-consistency` per
+  keyspace, `LOCAL_SERIAL` reads through a node of the rolled-back node's data center). Every rollback runs these steps;
+  their data-center rules have run in unit tests only (`PaxosRollbackTest`); a read at the wrong level can replay an
+  old proposal over a newer committed value, silently. Cheap: one more rollback in the next round, with LWTs written at
+  `LOCAL_SERIAL` and `SERIAL`.
+* **B2. Internode TLS between data centers** (`dc`, then `rack`; DSE's legacy port on; a rollback; through the flag
+  drop): blocking for clusters with internode TLS only. Audit item 9 is high risk, the runbook's TLS rules are
+  required steps (DSE's legacy port, decisions 3ab, 3ad, 3ao), and with `dc` the DSE nodes that encrypt towards a
+  rolled-back node are those of the other data centers: never run. Without B2, the revision can lift the limitation only
+  for clusters without internode TLS, keeping several data centers with internode TLS out of scope. (Which DSE nodes
+  T2 restarts across data centers with `dc` is a question for the owner, follow-up 4; decision 3ao's restart of every
+  DSE node after the last rollback stays.)
+
+*Not blocking* (listed as "not validated" in the revision, each where it applies):
+* M2 and M3 across data centers in the lab at `QUORUM`, `EACH_QUORUM` (reads, paging) and `SERIAL`, logged batches and
+  views across data centers: the in-JVM tests of code round 1 cover the paths with HCD 1.2 for DSE; A49 covered writes
+  at `EACH_QUORUM` and `ALL` through every coordinator and `LOCAL_SERIAL`; DSE's own old-entry view deletions across
+  data centers stay unverified;
+* the canary at `QUORUM` and `EACH_QUORUM` (A49's forwarding check wrote at `EACH_QUORUM` and `ALL` through every
+  coordinator);
+* placement on keyspaces of replication factor 1 and 2 with racks of two and one (the ring is identical through both
+  versions, §3; "a rack with more than one node" stays not validated, as today);
+* seeds: A49's rollback started a non-seed DSE node whose data center's seed ran HCD 2.0 (it rejoined through `dc1`'s
+  DSE seed); a DSE node started while every seed of the cluster runs HCD 2.0 stays not validated, as today (with seeds
+  last in each data center and one data center at a time, it can happen only after the last data center's seed, with
+  no DSE node left but a rolled-back one);
+* the held hints per node at scale (A49: 18 to 22 KB per switch per DSE node at the lab's load, §6) and the time per
+  node at scale (decision 3ak: cloud VMs later);
+* the schema-pull counts per DSE node and reason (A49: about three per DSE node at each upgraded node's start, §6);
+* `prefer_local` reconnection, `Ec2MultiRegionSnitch` across regions, a data center outage during the mixed phase,
+  several data centers on DSE 6.8 (decision 3k), the golden bytes of `FWD_TO`/`FWD_FRM` (a test artefact, not a runbook
+  step).
+
+### §8. The multi-DC runbook revision (proposed, not applied)
+
+Written out in `plan/stage14-multidc-audit.md` §8, ready to apply in one step once the owner decides. In brief: the
+header's Scope becomes one or more data centers on DSE 6.9 (several on DSE 6.8 not validated), with the topology run and
+the TLS clause of follow-up 1; Validated gains A49 and the 6.8.65 run; §0's first bullet loses "one data center" and
+gains the rules below; §1 gains the forwarding fix in the build requirement, a precondition for several data centers
+(decision 3ai: `system_auth`, `system_distributed`, `system_traces` and DSE's replicated keyspaces on
+`NetworkTopologyStrategy` with replicas in every data center, by `ALTER KEYSPACE` before item 0, with the NodeSync flags
+of their tables off first and a repair of each altered keyspace on every node right after) and the aggregate by data
+center with no `TOPOLOGY_MISMATCH`; §3 gains the order across data centers (decision 3aj: one data center at a time, one
+node at a time, seeds last in each, never a node of another data center while one is partly upgraded; our proposals, for
+the owner: a data center with a rolled-back node finished first, and no step while a data center is down), the gates on
+every node of every data center with counts at `ALL` and at `LOCAL_QUORUM` through each data center, and the expected
+load from A49 (hints and schema pulls); §4 keeps the multi-DC Paxos marks until B1 runs; §5 runs F1 and F2 over every
+data center (the schema version changes at the first start in `NONE`: several versions for a few seconds, then one) and
+F3 data center by data center; appendix C makes the data-center-aware load balancing, `LOCAL_QUORUM` and `LOCAL_SERIAL`
+the rule. The "not validated" list is §7's, item by item.
+
+### Verdicts
+
+| Item | Verdict | Notes |
+|---|---|---|
+| Section 0 | **AS EXPECTED** | `48749214c4`, sha256 `e04ab52a…`, JDK 17.0.19. |
+| Section 1 steps 1–2 | **AS EXPECTED** | Six `UN` in two data centers, racks of two and one; no OOM kill on 2048 MB VMs. |
+| Section 1 steps 3–6 | **AS EXPECTED** | Six keyspaces on `NetworkTopologyStrategy` 3+3; counts equal through three paths; aggregate `READY` by data center, no `TOPOLOGY_MISMATCH`. |
+| Section 1 step 7 | **AS EXPECTED, NO MISMATCH** | 30 peer views equal to the peers' own rows; nodes files equal to the rows; no `SEVERITY`. §3. |
+| Section 2 steps 1–3 | **AS EXPECTED** | Four GREEN gates; 4 to 5 min per node. |
+| Section 2 step 4 (forwarding) | **AS EXPECTED: THE FIX WORKS** | 25/25 with `dc2` all upgraded. |
+| Section 2 step 5 | **AS EXPECTED** | 16688 writes and reads, 0 failures; RED for the three switches only. |
+| Section 2 step 6 | **AS EXPECTED, NO MISMATCH** | `dse_version` 6.8.1 by design; DSE-era values kept in non-gossiped columns; ring and replicas identical. §3. |
+| Section 3 (rollback) | **AS EXPECTED (decision 3al)** | T0, T1, T3; 2 handshake ERRORs for 2 upgraded peers (per-peer attribution not shown); 0 failures. §4. |
+| Section 4 | **AS EXPECTED** | Forwarding 25/25 with `dc1` mixed; 15390 writes and reads, 0 failures. |
+| Section 5 | **AS EXPECTED** | Eight GREEN gates, F3 per data center, F4 6/6; final canary 56353/13989, 0 failures, 0 wrong reads. |
+| Stage 14 gate | **NOT MET** | Blockers B1 and B2 and the open gate items of §7. |
+
+### Contradictions resolved and new
+
+None new. Two lab checks of the audit closed: item 13, DSE gossips no `SEVERITY` (DSE 6.9.26, two data centers); item
+12, DSE fills its `system.peers` rows of upgraded nodes from gossip, and every node's data center and rack agree in
+both products' tables (A43 Q43.09.4, "plausible, not checked", now seen).
+
+### Errata
+
+The answer:
+* Step 2.1: "Preflight result: `RESULT: GREEN`": the line is the canary start's own report (`01-canary-start.txt`);
+  the canary's preflight gate (`canary-preflight.txt`) comes with step 2.3.
+* Step 3.3, "corresponding to upgraded nodes `dse-node-4` and `dse-node-6` initially dialing with 4.0 handshake": the
+  captures do not attribute the ERRORs to peers (the lines after each are its stack trace), and node 4's `Identified …
+  (DSE-flagged first handshake message)` records node 5's own handshake to node 4, not a dial by node 4. The count, two
+  for two upgraded peers, is what decision 3al checks.
+
+Not errors, not said: the canary's three transient HCD 2.0 schema versions at the first start in `NONE` (§5); the lab's
+template warning in `02-rollback.txt` (§4).
+
+Our documents (2026-10-09):
+* Q49 section 3 step 3 said "in `03b-handshake-errors.txt` (the last line), where the lines after an ERROR name the
+  peer"; `grep -A3` keeps the exception's stack trace, so the check "no two ERRORs name the same peer" could not be made
+  (a capture with the DEBUG log or the connection lines around each ERROR would be needed).
+* Q49's "Not in Q49" listed the schema-pull counts and the held hints per node; the standard captures give both per
+  node (§6): partly answered, not as the audit's tests 7 and 11 ask.
+
+### Follow-ups, by severity
+
+Owner decisions (proposed):
+1. **Owner decision (the one-data-center limitation)** — lift it (a) now, for clusters without internode TLS, with the
+   rollback's `LOCAL_SERIAL` path marked not validated (B1 accepted as a gap), or (b) after the next two-DC round has
+   run B1 and B2, applying audit §8 in one step. Our recommendation: (b); the next round can carry both at little cost,
+   and the runbook stays "not for production" either way (decision 3q).
+2. **Owner decision (the next two-DC round)** — its scope: B1 and B2 (blocking), then, as the gate asks, M2 and M3
+   across data centers, the canary at `QUORUM` and `EACH_QUORUM`, placement on keyspaces of replication factor 1 and 2,
+   the captures of the cross-DC handshake and of `FWD_TO`/`FWD_FRM`, and the seeds test. Our recommendation: all of it,
+   in two sections per TLS setting as Q49 did, on the same VMs (no OOM kill in A49).
+3. **Owner decision (in-JVM `prefer_local`)** — stage 14's in-JVM test list has the `prefer_local` reconnection; code
+   round 1 found it not possible in-JVM (no gossip, one address per node, no real connections to HCD 1.2) and moved it
+   to the lab, but the gate excludes only audit items 8 and 9 (decision 3ah). Lab only (as for 8 and 9), or kept in the
+   in-JVM gate? Our recommendation: lab only, listed "not validated" until a lab with two addresses per node runs it.
+4. **Question for the owner (TLS restarts with `dc`)** — with `internode_encryption: dc`, only the DSE nodes of the
+   other data centers encrypt towards a rolled-back node; whether T2 should restart only those is open until B2 runs.
+   Decision 3ao's restart of every DSE node after the last rollback is not narrowed by it (audit §8.3).
+
+Code (next code round, stage 14):
+5. **MEDIUM (code)** — the in-JVM test of the import of two-DC nodes files, from A49's fixture (§3; into
+   `test/data/dse-compat`, documented in its `README.md`), with the other two open in-JVM items (the stage 9 check on
+   `SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks).
+
+Runbook:
+6. **MEDIUM (runbook)** — audit §8, after follow-up 1. Not applied.
+7. **LOW (runbook)** — in the revision: an upgraded node's `gossipinfo` names DSE's states `X_11_PADDING` and `X2` to
+   `X7` during the mixed phase too; DSE's `system.peers` keeps DSE-era `server_id`, `jmx_port`, `storage_port_ssl` and
+   `native_transport_port_ssl` for upgraded nodes; the schema version changes at the first start in `NONE` (several
+   versions for a few seconds, then one).
+
+Lab and our questionnaires:
+8. **LOW (lab)** — `rollback-node.yml:470` uses `lab_rollback_hold_file` in a task name, which warns when the variable
+   is undefined; the rest of A50's lab follow-up 5 stands.
+9. **LOW (our questionnaires)** — a per-peer check of the rollback's handshake ERRORs needs each ERROR with the
+   connection lines around it (or the DEBUG log), not `grep -A3`; the hints directories listed on every DSE node at each
+   gate if the held hints are to be measured as the audit's test 7 says.
