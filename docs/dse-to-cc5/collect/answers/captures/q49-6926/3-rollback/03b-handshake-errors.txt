@@ -1,0 +1,13 @@
+ERROR [CoreThread-0] 2026-10-09 10:49:17,408  InboundHandshakeHandler.java:124 - Unexpected error while negotiating internode protocol handshake
+java.lang.IndexOutOfBoundsException: readerIndex(13) + length(16) exceeds writerIndex(19): PooledUnsafeDirectByteBuf(ridx: 13, widx: 19, cap: 16384)
+	at io.netty.buffer.AbstractByteBuf.checkReadableBytes0(AbstractByteBuf.java:1442)
+	at io.netty.buffer.AbstractByteBuf.checkReadableBytes(AbstractByteBuf.java:1428)
+--
+ERROR [CoreThread-0] 2026-10-09 10:49:17,438  InboundHandshakeHandler.java:124 - Unexpected error while negotiating internode protocol handshake
+java.lang.IndexOutOfBoundsException: readerIndex(13) + length(14) exceeds writerIndex(19): PooledUnsafeDirectByteBuf(ridx: 13, widx: 19, cap: 16384)
+	at io.netty.buffer.AbstractByteBuf.checkReadableBytes0(AbstractByteBuf.java:1442)
+	at io.netty.buffer.AbstractByteBuf.checkReadableBytes(AbstractByteBuf.java:1428)
+== node 4
+INFO  [Messaging-EventLoop-3-1] 2026-10-09T10:49:17,382 DsePeers.java:135 - Identified /192.168.57.15:7000 as a DSE 6 node (DSE-flagged first handshake message): gossip with it uses DSE's application-state ordinals
+== node 6
+INFO  [Messaging-EventLoop-3-1] 2026-10-09T10:49:17,407 DsePeers.java:135 - Identified /192.168.57.15:7000 as a DSE 6 node (handshake reply with the DSE messaging version 1536): gossip with it uses DSE's application-state ordinals
