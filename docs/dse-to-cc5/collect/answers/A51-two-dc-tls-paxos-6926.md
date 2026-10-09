@@ -119,3 +119,40 @@ pcap (rollback capture, kept until A51 reviewed):
 
 Note on two `0x6e0c6e11` lines from .16: both are from `192.168.57.16` (dse-node-6, HCD 2.0). One comes at the start of the rollback hold (line at 20:06:37), the second at 20:07:41 (when DSE on node 5 starts up again and HCD 2.0 re-establishes the connection). Both are from the same address. This is within normal reconnection behaviour and does not match "more than one from another address" — writing this at the top of section 3 as the questionnaire asks.
 
+
+---
+
+### Section 4 — T2 with dc: DSE's legacy port off, a second rollback (D=dc-4-t2)
+
+**Note at top of section 4:** In the second rollback's T2, `dc2 dse-node-4.lab dse DN` and `dc2 dse-node-6.lab cc5 DN` were in the DN list (not only dc1 nodes). dse-node-4 was added to the to-restart list. dse-node-4 showed dse-node-5 UN at its turn and was not restarted. dse-node-6 was not in the to-restart list (it runs HCD 2.0). This is reported and continued per the questionnaire's "(report and continue)".
+
+Step 1: `MEMORY OK` (available 9948 MB, minimum 2048).
+
+Step 2 (legacy port off on nodes 1-5): `failed=0`; five lines `"dse-node-N.lab (dse): internode_encryption dc, enable_legacy_ssl_storage_port false, restarted (settings changed); sees every node UN"`; five `enable_legacy_ssl_storage_port: false` yaml lines; canaries since q51-reupgrade: RED only for dse-node-1 to dse-node-5 (1 time each — the restarts), `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`.
+
+Step 3 (dse-node-5 upgraded again): `failed=0`; `"Upgraded 1 node(s): ['dse-node-5.lab']"`; `RESULT: GREEN`; canary since q51-reupgrade2: RED only for dse-node-5.
+
+Step 4 (second rollback of dse-node-5, once): start `2026-10-09 20:46:47 UTC`; end `2026-10-09 20:51:45 UTC`; `failed=0`;
+- Step 5 lines: `"exit=0"`, `"Result: READS_LISTED (90 partitions with an open round; reads listed: 50 at SERIAL, 40 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)"`
+- Step 6 lines: `"via dse-node-4.lab (192.168.57.14): 50 reads, 50 results, 0 error line(s)"`, `"via dse-node-4.lab (192.168.57.14): 40 reads, 40 results, 0 error line(s)"`
+- `"T0 start_native_transport was true, set to false"`, `"T1 statusbinary not running"`, **`"internode_encryption dc, listening on storage_port 7000 only: the case of runbook section 4 applies"`**, `"LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*"` (one line, :7000 only)
+- T2 lines (decision 3at):
+  - `"dc1 dse-node-1.lab dse DN"`, `"dc1 dse-node-2.lab dse DN"`, `"dc1 dse-node-3.lab dse DN"` (expected DN)
+  - `"dc2 dse-node-4.lab dse DN"` (report and continue — dc2 DSE node also shows DN)
+  - `"dc2 dse-node-6.lab cc5 DN"` (report and continue — HCD 2.0 node also shows DN)
+  - `"this node in dc2; showing it DN: dse-node-1.lab, dse-node-2.lab, dse-node-3.lab, dse-node-4.lab; to restart (T2, several data centers: those only, each checked again at its turn): dse-node-1.lab, dse-node-2.lab, dse-node-3.lab, dse-node-4.lab"`
+  - `"dse-node-1.lab restarted at 2026-10-09 20:49:36 UTC; it showed every node UN after 1 poll(s); every node showed it UN, polls per node: ['dse-node-1.lab 1', 'dse-node-2.lab 1', 'dse-node-3.lab 1', 'dse-node-4.lab 1', 'dse-node-5.lab 1', 'dse-node-6.lab 1']"`
+  - `"dse-node-2.lab shows dse-node-5.lab UN at its turn: not restarted."`, `"dse-node-3.lab shows dse-node-5.lab UN at its turn: not restarted."`, `"dse-node-4.lab shows dse-node-5.lab UN at its turn: not restarted."`
+  - T3: `"every node sees every node UN: ['dse-node-1.lab', 'dse-node-2.lab', 'dse-node-3.lab', 'dse-node-4.lab', 'dse-node-5.lab', 'dse-node-6.lab']; polls: ['dc1 dse-node-1.lab 1', 'dc1 dse-node-2.lab 1', 'dc1 dse-node-3.lab 1', 'dc2 dse-node-4.lab 1', 'dc2 dse-node-5.lab 1', 'dc2 dse-node-6.lab 1']"`
+
+Step 5: Paxos `RESULT: 47 passed, 0 failure(s), 0 known issue(s)`, no FAIL lines; verify `failed=0`; canaries: `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`, RED only for dse-node-1 (T2 restart) and dse-node-5 (rollback):
+- `local-quorum: … coordinator_unavailable=2 … RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s)`
+- `quorum: … coordinator_unavailable=2 … RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s)`
+- `each-quorum: … coordinator_unavailable=2 … RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s)`
+TLS check: `failed=0`; six lines (report and continue):
+- `"dse-node-5.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q51-dc-tls-after2/tls-dse-node-5.lab.txt"`
+- `"dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q51-dc-tls-after2/tls-dse-node-6.lab.txt"`
+- dse-nodes 1, 2, 3, 4: `enable_legacy_ssl_storage_port false, listening on [7000]`
+
+Step 6: six OOM lines `node N: kernel OOM kills 0`.
+

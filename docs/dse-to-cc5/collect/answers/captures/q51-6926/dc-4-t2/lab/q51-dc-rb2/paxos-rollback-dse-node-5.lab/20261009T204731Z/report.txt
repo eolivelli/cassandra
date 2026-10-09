@@ -1,0 +1,258 @@
+rm -f /tmp/paxos-reads.cql /tmp/paxos-reads-local-serial.cql /tmp/paxos-dse-node-5.lab.json; JAVA_HOME=/usr/lib/jvm/jre-17-openjdk MAX_HEAP_SIZE=256M /opt/cc5/tools/bin/dsepreflight --paxos-rollback --snapshot pre-cc5-20261009T204030Z --cql /tmp/paxos-reads.cql --json /tmp/paxos-dse-node-5.lab.json  --serial-consistency lab=LOCAL_SERIAL --serial-consistency paxos_local=LOCAL_SERIAL --serial-consistency paxos_serial=SERIAL
+DSE 6 rollback: open Paxos rounds of this node (dsepreflight 5.0.7.0-SNAPSHOT)
+Precondition, not verified by the tool: HCD 2.0 stopped after a successful drain (nodetool drain exited 0, DRAINED in system.log), DSE not started.
+Host: dse-node-5.lab; data center: dc2 (/var/lib/cassandra/metadata/nodes/local); several data centers in the nodes files
+Data directories: /var/lib/cassandra/data
+Snapshot: pre-cc5-20261009T204030Z; schema read from: data directories, snapshot pre-cc5-20261009T204030Z
+system.paxos directories read:
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d (2 sstables, 505 rows)
+  snapshot pre-cc5-20261009T204030Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T204030Z (2 sstables, 328 rows)
+system.paxos sstables read, each on its own (833 rows):
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-14-bti (bti bb, 305 rows, 41 open)
+  data directory: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/bb-15-bti (bti bb, 200 rows, 54 open)
+  snapshot pre-cc5-20261009T204030Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T204030Z/bb-10-bti (bti bb, 305 rows, 44 open)
+  snapshot pre-cc5-20261009T204030Z: /var/lib/cassandra/data/system/paxos-b7b7f0c2fd0a34108c053ef614bb7c2d/snapshots/pre-cc5-20261009T204030Z/bb-11-bti (bti bb, 23 rows, 3 open)
+
+Result: READS_LISTED (90 partitions with an open round; reads listed: 50 at SERIAL, 40 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)
+
+Partitions with an open round, by table (what to do, then the open rows):
+  lab.canary
+    READ at LOCAL_SERIAL: keyspace lab: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency lab=LOCAL_SERIAL: replication factor in data center dc2 3
+    id = 2001500000: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bc4aa751-c421-11f1-7539-6a3fcc20c60f after commit bc48f9a0-c421-11f1-745c-37075459a146
+    id = 2001500002: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9c23cc81-c422-11f1-229f-313c5f17e5d8 after commit 9c22bb10-c422-11f1-99b4-86922494de72
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a02acb41-c421-11f1-ca99-df5d584058bb after commit a02944a0-c421-11f1-c674-737a1c8c6213
+    id = 2001500003: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal aab3f001-c421-11f1-3de7-fd169a68481b after commit aab26960-c421-11f1-58cb-925cefd88a94
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9ee75951-c422-11f1-8c5c-b581af29617a after commit 9ee647e1-c422-11f1-36c9-da4c5e9f332b
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal aab3f001-c421-11f1-3de7-fd169a68481b after commit aab26960-c421-11f1-58cb-925cefd88a94
+    id = 2001500004: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal a5726ae1-c421-11f1-214c-c392fff02715 after commit a570e440-c421-11f1-662a-e3013265d4bb
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 99a956a1-c422-11f1-bf39-245f5726fed3 after commit 99a7f711-c422-11f1-fd75-569131951777
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a5726ae1-c421-11f1-214c-c392fff02715 after commit a570e440-c421-11f1-662a-e3013265d4bb
+    id = 2001500005: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 96e30ab1-c422-11f1-be9f-6ad510868635 after commit 96e1f940-c422-11f1-fb8f-b54cf6907944
+    id = 2001500006: READ at LOCAL_SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 7618d5e1-c421-11f1-c9c8-486a59b01dcc after commit 76179d61-c421-11f1-417a-3dab959f9d63
+    id = 2001500007: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal a4bde7f1-c421-11f1-fd87-d61b02aacabe after commit a4bcfd91-c421-11f1-74a0-541bcb121077
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a4bde7f1-c421-11f1-fd87-d61b02aacabe after commit a4bcfd91-c421-11f1-74a0-541bcb121077
+    id = 2001500009: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8534d3c1-c422-11f1-d526-dc86a58de268 after commit 8533c251-c422-11f1-9b32-ef653f8574a8
+    id = 2001500010: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bf16bfa1-c421-11f1-1b35-643aff5fd024 after commit bf15ae31-c421-11f1-d993-e35b87e1b55f
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8e4dc6b1-c422-11f1-db82-a85dfc0e9383 after commit 8e4cb540-c422-11f1-75cf-18d996f9fa89
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a7363af1-c421-11f1-70e3-737caa49e2b8 after commit a7332db0-c421-11f1-6025-41bfd34fafa4
+    id = 2001500011: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 87fa3551-c422-11f1-0906-71a3d7cb2bc3 after commit 87f923e0-c422-11f1-a3c7-1290b84c7fda
+    id = 2001500012: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 91298be1-c421-11f1-4961-812a3adb8dd9 after commit 9128a180-c421-11f1-0406-b798bf3c8da4
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 7ef40711-c422-11f1-8d09-609e44871653 after commit 7ef343c1-c422-11f1-60ef-a0e881dc7ac4
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 91298be1-c421-11f1-4961-812a3adb8dd9 after commit 9128a180-c421-11f1-0406-b798bf3c8da4
+    id = 2001500013: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8fb545f1-c422-11f1-0435-56b449b7b944 after commit 8fb40d7b-c422-11f1-f363-b553363d7c1b
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a3add781-c421-11f1-c5b8-14e27ccb467d after commit a3ac77f0-c421-11f1-f232-8146fc6d7e06
+    id = 2001500014: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 9cb812b1-c421-11f1-bceb-85b78bc756e3 after commit 9cb72850-c421-11f1-1619-1f4a4a08adb2
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 89343bf1-c422-11f1-6ca3-bc1829ba9d8f after commit 89332a81-c422-11f1-8444-9e91e02a4111
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 9cb812b1-c421-11f1-bceb-85b78bc756e3 after commit 9cb72850-c421-11f1-1619-1f4a4a08adb2
+    id = 2001500015: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal ba7dfda1-c421-11f1-6951-7ffc7df63e99 after commit ba7c9e10-c421-11f1-6533-8488d68c4996
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 82f03af1-c422-11f1-9e1e-610652206d71 after commit 82ef2981-c422-11f1-9545-594be2457907
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 989a2601-c421-11f1-e10c-afeac8c4d994 after commit 98991491-c421-11f1-7dcd-afca81937c37
+    id = 2001500016: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 97907e31-c421-11f1-00ba-60cb3fd87777 after commit 978ea970-c421-11f1-0a83-935001f43e4d
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 7102ff31-c422-11f1-5a32-ae934b893685 after commit 71019fa0-c422-11f1-a927-c3085526170d
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 97907e31-c421-11f1-00ba-60cb3fd87777 after commit 978ea970-c421-11f1-0a83-935001f43e4d
+    id = 2001500018: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 8aa351c1-c421-11f1-d8e5-daac5c22b6d6 after commit 8aa1f230-c421-11f1-324f-0a7a95023c25
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 8aa351c1-c421-11f1-d8e5-daac5c22b6d6 after commit 8aa1f230-c421-11f1-324f-0a7a95023c25
+    id = 2001500020: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b80ab3b1-c421-11f1-c16e-b5d265ef583b after commit b8095421-c421-11f1-5838-fa25b70a68ad
+    id = 2001500021: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 952f5cb1-c421-11f1-529c-19ed3f05bbac after commit 952dfd20-c421-11f1-ab86-1480e6fae704
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 952f5cb1-c421-11f1-529c-19ed3f05bbac after commit 952dfd20-c421-11f1-ab86-1480e6fae704
+    id = 2001500022: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 5e7e3e61-c422-11f1-b5e3-0494bd3fdfbf after commit 5e7d05e1-c422-11f1-64b1-a4cee829ee16
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal ad7f6c11-c421-11f1-759c-5387d2652408 after commit ad7d9751-c421-11f1-d95b-ad501e77ea03
+    id = 2001500023: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal af3bc211-c421-11f1-d5a7-194f98724b9e after commit af3a8991-c421-11f1-ebb1-d2f5e357da97
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal af3bc211-c421-11f1-d5a7-194f98724b9e after commit af3a8991-c421-11f1-ebb1-d2f5e357da97
+    id = 2001500024: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 97e90901-c422-11f1-a954-af1729c1c3f3 after commit 97e81ea1-c422-11f1-a45e-1c2d15b008b3
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 3240abe1-c421-11f1-7b8d-e30baff77d49 after commit 323f4c50-c421-11f1-330f-cd464aaf53bb
+    id = 2001500026: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 989c5371-c422-11f1-375f-ced66f276316 after commit 989af3e0-c422-11f1-ed07-09aa1b4cddaf
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal ae312fe1-c421-11f1-5c83-6e6235d1ea9a after commit ae2ff760-c421-11f1-3481-394bd4b09106
+    id = 2001500027: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9b6d9be1-c422-11f1-5092-3b0065fdb311 after commit 9b6c6361-c422-11f1-1712-52ffda65978d
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal abbcad71-c421-11f1-3df5-d0f79e36ef7b after commit abbbc311-c421-11f1-bfd1-d1738a74bd60
+    id = 2001500029: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal c17dd491-c421-11f1-790b-5581d3d68c36 after commit c17c9c10-c421-11f1-ef68-d8d8aa7fbeec
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal ac6ebf61-c421-11f1-7088-a2fd3844ea7d after commit ac6d5fd0-c421-11f1-4400-1cea19034f9a
+    id = 2001500030: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 91a492d1-c422-11f1-1c40-50d7ffcae0c1 after commit 91a30c30-c422-11f1-30db-b2a7151b7aba
+    id = 2001500031: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8d6b07d1-c422-11f1-ee2f-9e1177433895 after commit 8d695a21-c422-11f1-399f-bc71cae5c3d7
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 8dea8d81-c421-11f1-f5c3-ce3be1802d7b after commit 8de695e0-c421-11f1-b3a5-1454bffcf292
+    id = 2001500032: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 94502041-c421-11f1-d85b-1ae619986bab after commit 944ee7c0-c421-11f1-ead2-d4908a17e6b6
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 94502041-c421-11f1-d85b-1ae619986bab after commit 944ee7c0-c421-11f1-ead2-d4908a17e6b6
+    id = 2001500033: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b10621d1-c421-11f1-9d5a-2dd0b2e08d19 after commit b104c241-c421-11f1-c881-15c4dc3f3f45
+      open in snapshot pre-cc5-20261009T204030Z, bb-11-bti, written by DSE (version 1536): empty proposal b10621d1-c421-11f1-9d5a-2dd0b2e08d19 after commit b104c241-c421-11f1-c881-15c4dc3f3f45
+    id = 2001500034: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal c0cd9761-c421-11f1-b01a-efd022bbb7e7 after commit c0cc85f1-c421-11f1-24b5-bb9c86d25b89
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 7aa2ae51-c422-11f1-4583-60f052aed963 after commit 7aa175d1-c422-11f1-2ac0-6cfcab8f5f92
+    id = 2001500035: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b541cfb1-c421-11f1-a5b5-2a4120bff395 after commit b5404910-c421-11f1-3758-80d4fa59b364
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 7bd64c51-c422-11f1-6e07-56161a5b1060 after commit 7bd513d1-c422-11f1-533a-cb82aab01cd0
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a2fb9e81-c421-11f1-65d7-c6924e546d81 after commit a2fa17e1-c421-11f1-5a20-22b84895c139
+    id = 2001500036: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal be05ebe1-c421-11f1-fd8d-8cb06d22eb4a after commit be04b360-c421-11f1-32c7-8011a53b1c6e
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9dddffa1-c422-11f1-b0a4-adfb8a14bb23 after commit 9ddd1540-c422-11f1-2801-6a36ddbcb2e1
+    id = 2001500038: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bd55aeb1-c421-11f1-c07b-9e0a2de55a5a after commit bd547631-c421-11f1-7738-da0d29913054
+    id = 2001500039: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b9cd9961-c421-11f1-4a57-04c94b5f41ab after commit b9cc12c1-c421-11f1-48bf-835369909dd6
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal aff09321-c421-11f1-42e8-6a4ba78ab407 after commit afef0c80-c421-11f1-c3ed-f3e8d19799f4
+      open in snapshot pre-cc5-20261009T204030Z, bb-11-bti, written by DSE (version 1536): empty proposal b1b80cb1-c421-11f1-b69b-983b9d2c7665 after commit b1b5e9d0-c421-11f1-d84b-1506471c88e6
+    id = 2001500040: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8b7922e1-c422-11f1-4b9a-ed255cb612fb after commit 8b77c351-c422-11f1-50ec-2881f9c60a1e
+    id = 2001500041: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b6519201-c421-11f1-b52c-45fd11faf63c after commit b650ceb1-c421-11f1-8db6-5dc79bfe09c3
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 6e13a771-c422-11f1-cc8c-f8231517f278 after commit 6e1220d1-c422-11f1-2fc7-bdec77448be2
+    id = 2001500042: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9523ce81-c422-11f1-000a-637f92081bcb after commit 9522bd10-c422-11f1-7c8b-83750083c08e
+    id = 2001500043: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 79c5e2e1-c422-11f1-fa62-4c715bf2bfc4 after commit 79c4aa61-c422-11f1-5938-848bf26af695
+    id = 2001500044: READ at LOCAL_SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bfc61271-c421-11f1-0228-7ebfeb19c5f2 after commit bfc464c0-c421-11f1-57bd-338d06bbe972
+    id = 2001500045: READ at LOCAL_SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 6cb03c51-c421-11f1-12aa-08215ef3e1c6 after commit 6caf51f1-c421-11f1-a215-874ad4fd0467
+    id = 2001500049: READ at LOCAL_SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9d2c62e1-c422-11f1-3f09-d9748b8c3516 after commit 9d2b0351-c422-11f1-5bf4-7c9a44b9f1bb
+  paxos_serial.canary
+    READ at SERIAL: keyspace paxos_serial: NetworkTopologyStrategy {dc1=3, dc2=3}; --serial-consistency paxos_serial=SERIAL: total replication factor 6
+    id = 2010500000: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 9c5b73c2-c421-11f1-8b4e-f0e9eb9675bc after commit 9c59ed20-c421-11f1-e6b0-21d930430466
+    id = 2010500003: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal acc6ca72-c421-11f1-779b-d336d8eb2216 after commit acc543d0-c421-11f1-147d-bef4685dfa7c
+    id = 2010500009: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b8f69a52-c421-11f1-26b1-4a53224257f9 after commit b8f53ac0-c421-11f1-8b88-a73eaaff6318
+    id = 2010500010: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 9da97792-c421-11f1-4194-4a386512f068 after commit 9da81800-c421-11f1-1ac6-2c072d475e46
+    id = 2010500012: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 9173db52-c421-11f1-d426-79d6ea24787b after commit 91720690-c421-11f1-49ff-fa6988590622
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 9173db52-c421-11f1-d426-79d6ea24787b after commit 91720690-c421-11f1-49ff-fa6988590622
+    id = 2010500014: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 988a03f2-c422-11f1-e73c-1daee22040a8 after commit 9888cb70-c422-11f1-278f-ba82276e3e36
+    id = 2010500016: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal c1370792-c421-11f1-af80-183f81cb045f after commit c13580f0-c421-11f1-db76-f1201fbe42c7
+    id = 2010500018: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bbefdd22-c421-11f1-2f96-ea9ed49df469 after commit bbee2f72-c421-11f1-d61b-3a257f8b97c4
+    id = 2010500021: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 99d91932-c422-11f1-4de0-8d4d84641d4f after commit 99d807c0-c422-11f1-8e20-46bb26e53183
+    id = 2010500022: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 90592712-c422-11f1-f8b3-bb76151b45be after commit 905815a0-c422-11f1-c132-b628549871e6
+    id = 2010500023: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9cd28312-c422-11f1-7ad3-e670b6e6af15 after commit 9cd14a92-c422-11f1-b135-b4a89c173d55
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a33c7812-c421-11f1-3ad7-53667b8986b5 after commit a33b1882-c421-11f1-902c-14ea612f489b
+    id = 2010500025: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b50514d2-c421-11f1-5fe9-12375c0fa66f after commit b5038e30-c421-11f1-6e83-12cd38411076
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8d0a714c-c422-11f1-bfe6-f30ac758fb78 after commit 8d0938c2-c422-11f1-8de0-e9f5e62ec779
+    id = 2010500026: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 2feb54c2-c422-11f1-4ef4-1abc89cda1f9 after commit 2fe8bcb0-c422-11f1-01d3-438473bf02ba
+    id = 2010500033: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9e212322-c422-11f1-3d3e-cfe1e2874ef3 after commit 9e1f2750-c422-11f1-1b09-9a8dfeba86cd
+    id = 2010500034: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 95ed11f2-c422-11f1-f831-3f0b0689225f after commit 95eb6440-c422-11f1-eccf-7845bdca0014
+    id = 2010500035: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 7d9e8932-c422-11f1-af99-f4f3a37a277f after commit 7d9d29a2-c422-11f1-63bb-e96218795032
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a0461b72-c421-11f1-f261-d754c042406c after commit a0446dc0-c421-11f1-923a-72597e7bf510
+    id = 2010500037: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal be992b32-c421-11f1-72e1-602177464c3f after commit be972f60-c421-11f1-72d1-433ce09a1d7f
+    id = 2010500039: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal af68c582-c421-11f1-6ed9-b271a52295a8 after commit af67db20-c421-11f1-d2c8-028c9e15f966
+    id = 2010500040: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b7a53b22-c421-11f1-dc83-779dd19e6acd after commit b7a450c0-c421-11f1-fa42-f1d534145c94
+    id = 2010500044: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a73158f2-c421-11f1-e62f-8b95d4c434f0 after commit a7302070-c421-11f1-c2c0-c65e420ef460
+    id = 2010500046: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 949f3532-c422-11f1-583a-b46f8bfaa2da after commit 949d8782-c422-11f1-8c65-bc905f3af02e
+    id = 2010500048: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bfe903c2-c421-11f1-ae22-4c49bf43bec4 after commit bfe7a430-c421-11f1-594e-8301e2ebafbf
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal ae1829a2-c421-11f1-c7ed-ad4738e79674 after commit ae162dd0-c421-11f1-a902-47b55322cdc0
+    id = 2010500049: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bd42c2f2-c421-11f1-ad38-a38c006f9934 after commit bd40ee30-c421-11f1-5e1f-c477c14a4eaf
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9f7170e2-c422-11f1-e241-4ac7e24b96a2 after commit 9f6fc330-c422-11f1-c92b-981b558335a5
+    id = 2020500000: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8c0de8d2-c422-11f1-0d7a-0ea29358f7d2 after commit 8c0c623a-c422-11f1-e175-ec62b0da82df
+    id = 2020500002: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 5b344382-c422-11f1-703a-1eac7a127389 after commit 5b32e3fc-c422-11f1-eb49-c71d05fc06ac
+    id = 2020500007: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal bd88a592-c421-11f1-7282-feea29e02cc5 after commit bd876d10-c421-11f1-25d7-e842de0c7bd6
+    id = 2020500008: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 8febb4b2-c421-11f1-aadf-ba28f36d528b after commit 8fe6d2b0-c421-11f1-14e5-08966ef20477
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 98488e22-c422-11f1-3b94-ed20fc186bbb after commit 98470780-c422-11f1-d306-6c2a0a24204a
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 8febb4b2-c421-11f1-aadf-ba28f36d528b after commit 8fe6d2b0-c421-11f1-14e5-08966ef20477
+    id = 2020500011: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9f374e12-c422-11f1-8f09-47b140182c2a after commit 9f35ee80-c422-11f1-db8d-dd3c5c94c72c
+    id = 2020500012: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8f5cc5b2-c422-11f1-f2f9-927dbdda4354 after commit 8f5b662a-c422-11f1-54f6-f843cd817a27
+    id = 2020500013: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 96fb4da2-c422-11f1-7d3e-21387333de17 after commit 96fa1520-c422-11f1-c666-98454c8c5173
+    id = 2020500015: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal a0c86ad2-c421-11f1-c91f-d4d22c557f8b after commit a0c70b42-c421-11f1-408a-9be42a0380d8
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a0c86ad2-c421-11f1-c91f-d4d22c557f8b after commit a0c70b42-c421-11f1-408a-9be42a0380d8
+    id = 2020500016: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 945e82b2-c422-11f1-dafb-7c5e88a9d237 after commit 945cfc10-c422-11f1-f256-c84b011dc796
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 8a775fc2-c421-11f1-cc47-79fec5280c15 after commit 8a7563f0-c421-11f1-4920-d478f731cee9
+    id = 2020500017: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal a08c2fb2-c422-11f1-a25d-3850deb467ec after commit a08ad020-c422-11f1-35b3-8d4772acca06
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal abade062-c421-11f1-101d-0653c98f6e24 after commit abac59c0-c421-11f1-04f7-af08b4694069
+    id = 2020500018: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal a36f47e2-c421-11f1-6017-0c0681a8542d after commit a36d7320-c421-11f1-2f25-9bd188b64345
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 76170bb2-c422-11f1-c39b-59bdeeab8b6c after commit 7615851a-c422-11f1-ac44-5fe811d60cbc
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a36f47e2-c421-11f1-6017-0c0681a8542d after commit a36d7320-c421-11f1-2f25-9bd188b64345
+    id = 2020500020: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal a61847d2-c421-11f1-002e-5c0a05cc37b3 after commit a6170f50-c421-11f1-51d9-79bb95bd124c
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a61847d2-c421-11f1-002e-5c0a05cc37b3 after commit a6170f50-c421-11f1-51d9-79bb95bd124c
+    id = 2020500022: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8abab4e2-c422-11f1-d1de-d208fb520d5b after commit 8ab9073c-c422-11f1-c546-824ae9d5c6f0
+    id = 2020500023: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal ae4af972-c421-11f1-779b-8412e70384fd after commit ae49c0f0-c421-11f1-528d-e2dd42506563
+    id = 2020500025: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 9c84f4c2-c421-11f1-d13a-4e7e7140523c after commit 9c83bc40-c421-11f1-d88b-cce617d2aba3
+    id = 2020500026: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8e0d1432-c422-11f1-bd0e-dd0e4794a3f1 after commit 8e0bb4a0-c422-11f1-cdad-10bca0111fe0
+    id = 2020500027: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b98e9492-c421-11f1-c476-94b8f2a35849 after commit b98d3502-c421-11f1-76a4-337b320e0c23
+    id = 2020500030: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-11-bti, written by DSE (version 1536): empty proposal b14833e2-c421-11f1-1af5-50dc9922d631 after commit b146d452-c421-11f1-25e1-2658edc28d61
+    id = 2020500034: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal 9dd4f462-c421-11f1-cb92-349c23a1c645 after commit 9dd3e2f0-c421-11f1-f1d9-1ca93fbf8ddc
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal 9dd4f462-c421-11f1-cb92-349c23a1c645 after commit 9dd3e2f0-c421-11f1-f1d9-1ca93fbf8ddc
+    id = 2020500035: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 95ab7512-c422-11f1-f4ba-c73f05027c14 after commit 95aa1580-c422-11f1-9b63-abfbcb343fd2
+    id = 2020500037: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 871f65c6-c422-11f1-eda6-c12e4232c622 after commit 871e2d30-c422-11f1-006c-adc4c49e259b
+    id = 2020500038: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal beddfc62-c421-11f1-53bb-e900f7561fbd after commit bedc9cd0-c421-11f1-3d4d-895d763c16ca
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 8fb3bf52-c422-11f1-8612-b6b70fc11a23 after commit 8fb19c7a-c422-11f1-ce9a-8d9ccfd2150b
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal a90889f2-c421-11f1-8c6f-9179cfbc2bfc after commit a9064002-c421-11f1-d879-46fb143927a1
+    id = 2020500040: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 930eaa22-c422-11f1-bd5c-723a3d5f40f0 after commit 930d2382-c422-11f1-ca66-803ec4c8658c
+    id = 2020500041: READ at SERIAL
+      open in data directory, bb-14-bti, written by DSE (version 1536): empty proposal b548ad82-c421-11f1-0541-12979c5292c3 after commit b5479c10-c421-11f1-fa24-2d0092eccf53
+    id = 2020500042: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 803f4bc2-c422-11f1-9c76-d9a1a449b1a9 after commit 803cdac0-c422-11f1-9b75-6cfaaffefea9
+    id = 2020500048: READ at SERIAL
+      open in data directory, bb-15-bti, written by HCD 2.0 (version 12): empty proposal 9de72762-c422-11f1-31e0-dbdaa25892a7 after commit 9de579b0-c422-11f1-5f3c-a6722c11047c
+    id = 2020500049: READ at SERIAL
+      open in snapshot pre-cc5-20261009T204030Z, bb-10-bti, written by DSE (version 1536): empty proposal acfad2c2-c421-11f1-5ab0-2ec1168014b1 after commit acf8fe00-c421-11f1-0540-ae3b051dd5fe
+
+cqlsh input written to /tmp/paxos-reads.cql (SERIAL, through any other node) and /tmp/paxos-reads-local-serial.cql (LOCAL_SERIAL, through another node of data center dc2): run them as their headers say, before DSE starts.
+
+exit=0
