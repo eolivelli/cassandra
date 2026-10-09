@@ -1565,3 +1565,27 @@ one data center too (the lab and the runbook keep the runbook's T2 there).
 **Q51** (`collect/round2/Q51-two-dc-tls-paxos-6926.md`, READY): the same on DSE 6.9.26 with DSE's legacy port on, plus
 section 4, T2 with `dc` without the legacy port (the theory of decision 3at: the `dc1` DSE nodes see the node `DN`,
 `dse-node-4` does not), then `all` if the collector's time allows. No new build (no code change since Q49's).
+
+## 2026-10-09 — A51 reviewed: two data centers with internode TLS and the rollback's Paxos steps on DSE 6.9.26
+
+The collector ran Q51 with `internode_encryption: dc` (sections 0 to 5); `all` (section 6) was not run, for lack of
+time, as Q51 allows. Both blockers of stage 14 are met for `dc`. B1: the first rollback ran the runbook's Paxos steps on
+two data centers over the designed open rounds (`READS_LISTED`, 62 partitions, every read through a DSE node of the
+rolled-back node's data center), and 47 of 47 checks passed after it; the second rollback ran them on the canaries' 90
+open rounds, and the later checks re-read the values. B2: TLS between the data centers through `dc2`'s upgrade with
+DSE's legacy port on, a rollback with it and one without it; `dc2` was then finished with the port off, not the
+required setting. The canaries at `LOCAL_QUORUM`, `QUORUM` and `EACH_QUORUM` made 79737, 42482 and 42412 writes and
+reads with no failure and no wrong read. A capture shows DSE's own forwarder sending writes to upgraded nodes, and the
+one handshake ERROR of a rollback is, by elimination, the upgraded peer's first dial. T2 with `dc`: at its check, about
+30 s after DSE's start, every node showed the rolled-back node `DN`, the DSE node of its own data center and the
+upgraded node included, which does not match decision 3at's expectation; whether the theory is wrong or the check fell
+inside DSE's gossip-settle window is open. One restart, of a `dc1` DSE node, was made, and the others showed the node
+`UN` at their turn, so 3at's re-check at each turn kept the restarts to one of four; whether that restart was needed is
+not settled (no logs in that section; a short Q52 can collect them from the cluster, which Q51 left up, unless it was
+destroyed since). The review (`collect/REVIEW-ROUND3.md`, A51) finds decision 3ap's condition met for `dc`. Lifting the
+one-data-center limitation now waits for the owner: whether the revision may go with `all` across data centers on DSE
+6.9, `rack`, and the second data center's upgrade and the flag drop under TLS listed "not validated". The other two
+questions (the client port in the restart gate, 3at's narrowing in one data center) are also open; the coordinator
+recommended "yes" on all three. A fourth, new with the review, is our proposal that T2's first restart with several data
+centers be a DSE node of another data center. The stage 14 audit's section 8 is updated with the T2 finding and the
+list; `RUNBOOK.md` is unchanged.

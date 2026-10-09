@@ -1223,6 +1223,35 @@ handshakes; the values per data center after it; then T2 with `dc` (decision 3at
 rollback of `dse-node-5`, and only the DSE nodes that show it `DN` restarted; `dc2` finished; then, if the collector's
 time allows, the same with `all` (without T2 and the captures). Our development run on DSE 6.8.65 (2026-10-09,
 `HISTORY.md`) ran the same steps except the legacy port, which DSE 6.8 does not have.
+*Status (A51, 2026-10-09):* the collector's round Q51 on DSE 6.9.26 (build `48749214c4`, lab `0deb724`), reviewed
+in `collect/REVIEW-ROUND3.md`, A51. The `dc` cluster ran sections 0 to 5; section 6 (`all`) was not run (less than 3
+hours left, as Q51 allows). **B1 met:** the first rollback of `dse-node-5` ran runbook §4 steps 5 and 6 as written on
+the designed open rounds (`READS_LISTED`, 62 partitions; every `SERIAL` and `LOCAL_SERIAL` read through `dse-node-4`,
+DSE in `dc2`), and 47 of 47 checks passed after it; the designed cases ran once. The second rollback ran the steps on
+the canaries' 90 open rounds, and the later checks re-read the values. **B2 met for `dc`:** TLS between the data
+centers through `dc2`'s upgrade with DSE's legacy port on, a rollback with it and one without it (T0 to T3, T2
+included); `dc2` was then finished with the port still off, not the required setting. The forwarding check passed 25/25
+twice, and a capture shows DSE's own forwarder sending forwarded writes to upgraded nodes of its data center. The
+rolled-back node's one handshake ERROR is, by elimination, the upgraded `dse-node-6`'s 4.0 dial (decision 3al). The
+canaries made 79737, 42482 and 42412 writes and reads at `LOCAL_QUORUM`, `QUORUM` and `EACH_QUORUM`, with 19836, 10572
+and 10552 conditional updates, with no failure and no wrong read. **T2 with `dc` (decision 3at):** at the check, about
+30 s after DSE's start, every node showed the rolled-back node `DN`, the DSE node of its own data center and the
+upgraded node included, which does not match 3at's expectation. Whether the theory is wrong or the check fell inside
+DSE's gossip-settle window is open. One restart (`dse-node-1`, first by the inventory's order) was made; the three
+other DSE nodes showed the node `UN` at their turn and were not restarted, and the upgraded node recovered without a
+restart. 3at's rule (each node re-checked at its turn) kept the restarts to one of four; whether that one was needed is
+not settled (no log capture in that section; follow-up Q52, from the `dc` cluster if it is still up). **Gate:**
+decision 3ap's condition (B1 and B2 run and reviewed) is met for `dc`. Lifting the one-data-center limitation (audit
+section 8, variant (b), updated with A51's T2 finding and the not-validated list) waits for the owner. The gate as a
+whole stays not met: M2 and M3 beyond the canaries, `rack`, the golden bytes of `FWD_TO`, three in-JVM items and the
+owner's review. Not validated, for the revision: `all` across data centers on DSE 6.9 (our 6.8.65 run only), `rack`
+across data centers, the last node of a data center upgraded with the legacy port on under TLS, the second data center's
+upgrade and the flag drop with internode TLS, decision 3ao's restart with several data centers, and the rest of A51
+§5's list. The three questions above (the revision with `rack` and the flag drop under TLS not validated, now with
+`all` on DSE 6.9 too; the client port in the restart gate; 3at's narrowing in one data center) are still open. The
+coordinator recommended "yes" on each; the owner has not answered. One more question from A51, our proposal: T2's
+first restart, with several data centers, a DSE node of another data center (audit section 8.6). `RUNBOOK.md`
+unchanged.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
