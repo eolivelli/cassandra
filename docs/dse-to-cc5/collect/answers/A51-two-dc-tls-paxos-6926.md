@@ -83,3 +83,39 @@ Step 7 (canaries since start, mark q51-open): three lines, `write_failures=0, re
 - `quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=8193, reads=8193, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2, cas_writes=1998, serial_reads=2048, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
 - `each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=8237, reads=8237, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=2, cas_writes=2009, serial_reads=2059, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)`
 
+
+---
+
+### Section 3 — Open Paxos rounds; the rollback of dse-node-5 with steps 5 and 6 (B1) and internode TLS (B2) (D=dc-3-rollback)
+
+Step 1: `MEMORY OK` (available 9990 MB, minimum 2048).
+
+Step 2 (open rounds): `failed=0`; `paxos-open-c`: `PASS  C: 2000 committed through dse-node-6.lab(hcd) while dse-node-4.lab is down (True)`, `PASS  C: LOCAL_SERIAL read through dse-node-6.lab(hcd) ((2000, 'new'))`, `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`; `paxos-open-qm`: `RESULT: 8 passed, 0 failure(s), 0 known issue(s)`; for `paxos_local Q` nodes `['dse-node-5.lab', 'dse-node-4.lab']` have proposals newer than commit_at (v1536 on DSE nodes, v12 on HCD 2.0); `paxos_serial Q` nodes `['dse-node-5.lab', 'dse-node-4.lab', 'dse-node-1.lab', 'dse-node-2.lab']`; both `M` nodes `['dse-node-5.lab']`; canaries since q51-open: RED only for dse-node-4 (stopped by this step), `write_failures=0, read_failures=0, wrong_reads=0`, `cas_failures=0, cas_wrong=0`.
+
+Step 3 (rollback of dse-node-5, once): start `2026-10-09 20:06:03 UTC`; end `2026-10-09 20:08:41 UTC`; `failed=0` (both capture recaps too);
+- Step 5 lines: `"exit=0"`, `"Result: READS_LISTED (62 partitions with an open round; reads listed: 29 at SERIAL, 33 at LOCAL_SERIAL; 0 need no read, 0 cannot be protected, 0 need their serial consistency, 0 to check, 0 to handle by hand)"`
+- Step 6 lines: `"via dse-node-4.lab (192.168.57.14): 29 reads, 29 results, 0 error line(s)"`, `"via dse-node-4.lab (192.168.57.14): 33 reads, 33 results, 0 error line(s)"`
+- `"T0 start_native_transport was true, set to false"`, `"T1 statusbinary not running"`, `"listening on ssl_storage_port 7001: the case of runbook section 4 does not apply"`, `"LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*"`, `"LISTEN 0      500    192.168.57.15:7001 0.0.0.0:*"`
+- T2 polls (report and continue): `"every node sees every node UN: ['dse-node-1.lab', 'dse-node-2.lab', 'dse-node-3.lab', 'dse-node-4.lab', 'dse-node-5.lab', 'dse-node-6.lab']; polls until this node's view showed every node UN (10 s apart, in turn), by data center: ['dc1 dse-node-1.lab 2', 'dc1 dse-node-2.lab 1', 'dc1 dse-node-3.lab 1', 'dc2 dse-node-4.lab 1', 'dc2 dse-node-5.lab 1', 'dc2 dse-node-6.lab 1']"`
+
+Step 4 (Paxos check after rollback): `failed=0`; `RESULT: 47 passed, 0 failure(s), 0 known issue(s)`; no FAIL lines. Values: `paxos_local` id 10 `(555, 'X')`, id 20 `(666, 'Y')`, id 30 `(2000, 'new')` (incrementing with canary); `paxos_serial` id 10 `(555, 'X')`, id 20 `(666, 'Y')`.
+
+Step 5 (verify, canaries, m1-logs, TLS, handshakes):
+- verify `failed=0`
+- canaries since q51-rollback: three lines, RED only for dse-node-5; `write_failures=0, read_failures=0, wrong_reads=0`, `cas_failures=0, cas_wrong=0`
+  - `local-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=8885, reads=8885, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1, cas_writes=2221, serial_reads=2221, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s)`
+  - `quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=4747, reads=4747, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1, cas_writes=1187, serial_reads=1187, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s)`
+  - `each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=4742, reads=4742, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1, cas_writes=1186, serial_reads=1186, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s)`
+- m1-logs: `failed=1` on dse-node-5.lab only; the only failed task `Assert no DSE node logged a handshake error`; node 5's file shows `handshake_errors=1` and one ERROR `InboundHandshakeHandler… Unexpected error while negotiating internode protocol handshake` — as expected with one upgraded peer (dse-node-6)
+- TLS check after rollback: `failed=0`; dse-node-6.lab (cc5) as in section 2 step 5; five DSE lines, dse-node-5.lab (dse 6.9.26) included, with their `connected to` lists (report and continue, T2 facts):
+  - `"dse-node-5.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.12:7001 192.168.57.13:7000 192.168.57.13:7001 192.168.57.14:7000 192.168.57.16:7000; captures/q51-dc-tls-after/tls-dse-node-5.lab.txt"`
+  - `"dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q51-dc-tls-after/tls-dse-node-6.lab.txt"`
+  - dse-node-1, -2, -3, -4 (dse 6.9.26) lines: internode_encryption dc, enable_legacy_ssl_storage_port true (report and continue)
+- Handshakes from rollback capture (since rollback start 20:06:03): from .16 (HCD 2.0) one `0x6e0c6e11` line (version 110, range 12..110) then lines with `0x00000b`; from .11, .12, .13 (dc1) `TLS handshake` lines; from .14 (DSE to DSE) other words (report and continue); count: `connections: 42; TLS handshake 25, magic, word 0x00000b00 5, magic, word 0x00000b11 2, magic, word 0x00000b12 1, magic, word 0x00000b13 1, magic, word 0x00000c00 3, magic, word 0x0600ff00 3, magic, word 0x6e0c6e11 2` — note: two `0x6e0c6e11` lines from .16 (one at the rollback hold, one when DSE restarts); both from 192.168.57.16 only
+- six OOM lines `node N: kernel OOM kills 0`
+
+pcap (rollback capture, kept until A51 reviewed):
+- `q51-dc-rb-dse-node-5.lab.pcap`: 4175966 bytes, sha256 `1d313d1415835a57437e3d2698e67d1a649f89432aa52a45cf84c7bf190ec111`
+
+Note on two `0x6e0c6e11` lines from .16: both are from `192.168.57.16` (dse-node-6, HCD 2.0). One comes at the start of the rollback hold (line at 20:06:37), the second at 20:07:41 (when DSE on node 5 starts up again and HCD 2.0 re-establishes the connection). Both are from the same address. This is within normal reconnection behaviour and does not match "more than one from another address" — writing this at the top of section 3 as the questionnaire asks.
+
