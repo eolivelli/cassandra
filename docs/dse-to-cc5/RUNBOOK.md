@@ -2,14 +2,14 @@
 
 | | |
 |---|---|
-| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed); then a dated note in appendix A.11 on the aggregate of stage 14's build; then the results of the collector's lab round A48 (a rollback with internode TLS on DSE 6.9.26 with DSE's legacy TLS port, and one without it while another node stayed upgraded); then decisions 3ad to 3af (DSE's legacy TLS port required with internode TLS on DSE 6.9, T2's two-minute wait accepted, the DSE restarts after the last rollback only when refusals appear); then decisions 3al and 3am (DSE's handshake ERROR lines at a rollback expected; the preflight blocks internode TLS on DSE 6.9.7+ without DSE's legacy TLS port, in builds with stage 12b's code round of 2026-10-08); revised 2026-10-09 with the results of the collector's lab round A50 (after the last rollback with DSE's legacy TLS port: the signs that call for the DSE restarts corrected, pending the upgrade owner, and the repair step made precise; a rollback without it: after one DSE restart the other DSE node recovered by itself, so T2 waits after the first restart, pending the upgrade owner) |
-| Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab rounds A44 and A48 and decisions 3ab to 3af, 3al and 3am, and on 2026-10-09 with A50; three points of section 4 are pending the upgrade owner (T2's wait after the first restart; the signs added after A50 that call for the DSE restarts after the last rollback with DSE's legacy TLS port; and whether to do those restarts in every case, or on a connection to a DSE peer's `ssl_storage_port`, instead). **Not for production** (decision 3q). |
+| Version | 1.0, the first version (stage 12 of `plan/stages.md`), 2026-10-06; revised 2026-10-07 (internode TLS, EC2 names, the hint window, the seeds symptom, the schema-pull counts; then the hint window by DSE release; then the required DSE release and KMIP; then no lab run on DSE 6.8.66); revised 2026-10-08 after the approval (internode TLS validated in one data center, DSE's legacy TLS port on DSE 6.9 and the rollback with internode TLS, decision 3ab; the flag drop, F3 and the user-table NodeSync procedure validated on DSE 6.9.26, with the NodeSync facts of section 1 item 6; the schema-pull counts); then decision 3ac (the NodeSync flag off on DSE's own tables too, regular repairs after the upgrade, the client port steps of a rollback with internode TLS confirmed); then a dated note in appendix A.11 on the aggregate of stage 14's build; then the results of the collector's lab round A48 (a rollback with internode TLS on DSE 6.9.26 with DSE's legacy TLS port, and one without it while another node stayed upgraded); then decisions 3ad to 3af (DSE's legacy TLS port required with internode TLS on DSE 6.9, T2's two-minute wait accepted, the DSE restarts after the last rollback only when refusals appear); then decisions 3al and 3am (DSE's handshake ERROR lines at a rollback expected; the preflight blocks internode TLS on DSE 6.9.7+ without DSE's legacy TLS port, in builds with stage 12b's code round of 2026-10-08); revised 2026-10-09 with the results of the collector's lab round A50 (after the last rollback with DSE's legacy TLS port: the signs that call for the DSE restarts corrected, and the repair step made precise; a rollback without it: after one DSE restart the other DSE node recovered by itself, so T2 waited after the first restart); then decisions 3an and 3ao, the same day (the waits and the signs replaced: T2 a rolling restart of the other DSE nodes behind a health gate with a 10-minute stop-and-report timeout, without decision 3ae's fixed wait; after the last rollback with internode TLS on DSE 6.9, every DSE node restarted the same way in every case before any repair or other operation, replacing decision 3af) |
+| Status | First version, approved by the upgrade owner on 2026-10-08, then revised the same day with the results of the collector's lab rounds A44 and A48 and decisions 3ab to 3af, 3al and 3am, and on 2026-10-09 with A50 and decisions 3an and 3ao; one question is open with the upgrade owner: whether the restart of every DSE node after the last rollback also applies on DSE 6.9 without internode TLS (section 4; until then, report any failed repair or refusal line there). **Not for production** (decision 3q). |
 | From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (as of this version DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
 | To | HCD 2.0 (the `main-5.0` code line) with the DSE 6 compatibility mode, `internode_compatibility_mode: DSE_6` |
 | Build required | An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of 2026-10-07 (the revisions of 2026-10-08 add no build requirement; a build with stage 12b's code round of 2026-10-08 also blocks a missing DSE legacy TLS port in the preflight, decision 3am), run on JDK 17 (section 1, "Build requirement") |
 | Scope | One data center. Racks as tested: three racks of one node each. Clusters without encrypted (TDE) tables, and without a KMIP key provider. |
 | Validated | DSE 6.8.65 (our lab, three nodes in three racks, earlier builds of this work): milestones M1–M5, the full rolling upgrade and the flag drop (M4, 2026-10-03), a rollback with `dsepreflight --paxos-rollback` (M5b, 2026-10-04). DSE 6.9.26 (the collector's lab, three nodes in three racks): M1 with an earlier build (A34, A35); with a build that meets the build requirement of section 1: M2 and M3 (A41, A42), M5 and M4 with the flag drop, F3 without its `system_distributed` repair, and F4 (A42, 2026-10-06), replica placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2 (decision 3s). The stage 11 gate on 6.9.26 is met with four documented exceptions, none a fault of HCD 2.0 (`collect/REVIEW-ROUND3.md`, A42). Then, on 6.9.26 with that build (A44, 2026-10-07/08): the NodeSync procedure of section 1 item 6 (the flag off on every user table and every table of DSE's keyspaces, kept across a DSE restart, then the full repair, which covered them all; the statements typed out, not generated); the flag drop with the client traffic taken off before each drain (no refused and no failed request) and F3 with its `system_distributed` repair; **internode TLS in one data center**, one node upgraded per cluster: `internode_encryption: all` with the configuration of section 3b step 3, and again with DSE's `enable_legacy_ssl_storage_port` and HCD 2.0's `legacy_ssl_storage_port_enabled` changed on the running nodes (DSE's `false` with HCD 2.0's `true`, then both `true`), `rack` (three racks of one node: every pair encrypted) and `dc` (one data center: nothing encrypted), each with every node `UN` and no failed request; and a rollback with `rack`, in which the other DSE nodes saw the rolled-back node `DN` until each of them was restarted (it was the only upgraded node; section 4, "With internode TLS on DSE 6.9"; decision 3ab). Then, on 6.9.26 with the same build and `rack` (A48, 2026-10-08, one run each): DSE's `enable_legacy_ssl_storage_port: true` set on every DSE node with a rolling restart before the upgrade, with HCD 2.0's `legacy_ssl_storage_port_enabled: false` (section 1, "Internode TLS on DSE 6.9"), through the mixed phase and a rollback: every node saw the rolled-back node `UN` at the first check, 22 s after the end of the lab's rollback (which ends once the node shows itself `UN` and the schema agrees), with no failed request; and, without that setting, two upgraded nodes, then the rollback of one of them while the other stayed upgraded, with T1 and T3 of section 4 run by hand: the upgraded node and the other DSE node both saw the rolled-back node `UN` at the first check, 30 s after the end of the lab's rollback, with no restart (T2 had no node to restart) and no failed request. Then, on 6.9.26 with the same build and `rack` (A50, 2026-10-08, one run each): after the rollback of the only upgraded node with DSE's legacy TLS port, the repair on DSE, NodeSync turned on for one table and role changes through each DSE node: DSE refused NodeSync and repairs failed between one DSE node and the rolled-back node, and the restart of every DSE node (section 4) ended both; and, without that port, A44's rollback again, with T1 and T3: the other DSE nodes saw the rolled-back node `DN` until one of them was restarted, and the other then recovered by itself about two minutes later. DSE 6.8.65 (our lab, 2026-10-07, with the TLS code of the build requirement, one node upgraded): internode TLS with `all` and both settings of `legacy_ssl_storage_port_enabled`, the upgraded node connected to the DSE nodes' `ssl_storage_port` and they to its own. |
-| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS with more than two upgraded nodes, through the flag drop and between data centers (the TLS runs upgraded one or two nodes of one data center), `rack` and `dc` on DSE 6.8, a rollback with internode TLS on DSE 6.8, or with `all`, or with DSE's legacy TLS port and more than one upgraded node (the TLS rollbacks ran with `rack`, and with that port with one upgraded node), step T0 of section 4, the repair on DSE and NodeSync after the last rollback with DSE's legacy TLS port beyond one run, and the cause of the repair failures seen there (section 4); the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only, no lab round has run a build with it yet); EC2 snitches (neither lab runs on EC2; section 1 item 0); compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; an abandoned upgrade (section 0); the generator of section 1 item 6 (its statements ran in the lab, typed out); the NodeSync procedure, the flag drop with client traffic taken off before each drain and F3 with `system_distributed` on DSE 6.8; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03); DSE 6.8.66, the required 6.8 release (the labs ran 6.8.65 and 6.9.26; no lab run on 6.8.66 is planned: the owner decided that 6.8.65 is enough for the first version). Each is marked where it applies. |
+| Not validated | Several data centers; more than three nodes; a rack with more than one node; internode TLS with more than two upgraded nodes, through the flag drop and between data centers (the TLS runs upgraded one or two nodes of one data center), `rack` and `dc` on DSE 6.8, a rollback with internode TLS on DSE 6.8, or with `all`, or with DSE's legacy TLS port and more than one upgraded node (the TLS rollbacks ran with `rack`, and with that port with one upgraded node), step T0 of section 4, T2 with the restart gate as written (A44 restarted every other DSE node with each node's own view as the gate, A50 the first one only), the restart of every DSE node after the last rollback as a routine step (A50 ran it once, as the remedy after refusals, with DSE's legacy TLS port and each node's own view as the gate; never after T2), the repair on DSE and NodeSync after the last rollback with DSE's legacy TLS port beyond one run, and the cause of the repair failures seen there; the repair on DSE and NodeSync after the last rollback on DSE 6.9 without internode TLS (section 4); the preflight's blocking `INTERNODE_TLS` (decision 3am: unit tests only, no lab round has run a build with it yet); EC2 snitches (neither lab runs on EC2; section 1 item 0); compression between data centers; TDE; the rollback path of section 4 step 5 before the restore (only the path after it ran); a rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state; an abandoned upgrade (section 0); the generator of section 1 item 6 (its statements ran in the lab, typed out); the NodeSync procedure, the flag drop with client traffic taken off before each drain and F3 with `system_distributed` on DSE 6.8; DSE 6.8 with a build that meets the build requirement of section 1 (6.8.65 ran earlier builds of this work); how long DSE keeps endpoint grouping on after the first upgraded node appears (section 3b step 6b); DSE's own rule for `internode_compression: dc` (Q43.03); DSE 6.8.66, the required 6.8 release (the labs ran 6.8.65 and 6.9.26; no lab run on 6.8.66 is planned: the owner decided that 6.8.65 is enough for the first version). Each is marked where it applies. |
 
 ## The procedure in brief
 
@@ -47,9 +47,10 @@ only, the latest DSE 6.8 or 6.9 patch release only, and only clusters without en
    HCD 2.0 on the same data with the settings carried from DSE (the preflight's "Settings to carry", internode TLS and
    EC2 names included), check it, and pass the gate of step 7 before the next node. If something goes wrong, stop
    and report to the upgrade owner; a node can be rolled back to DSE (section 4; with internode TLS on DSE 6.9, if
-   DSE's legacy TLS port was not turned on as section 1 requires, the rollback may also have to restart one of the other
-   DSE nodes, then, after a wait, those that still show it `DN`; after the last rollback, even with that port, a failed
-   repair or a NodeSync refusal on DSE calls for a restart of every DSE node: section 4).
+   DSE's legacy TLS port was not turned on as section 1 requires, the rollback may also have to restart the other DSE
+   nodes, one at a time, each once the previous one is `UN` in every view (stop and report if that takes more than 10
+   minutes); and after the last rollback, the one that leaves no node on HCD 2.0, with internode TLS on DSE 6.9, every
+   DSE node is restarted that way, with or without that port, before any repair or other operation: section 4).
 4. **Drop the flag** (section 5) once every node runs HCD 2.0 and the checks of F1 pass: one more rolling restart with
    `internode_compatibility_mode: NONE` (F2), then a full repair (F3) and the rebuild of the reverse index of the
    permissions (F4). Nothing replaces NodeSync on HCD 2.0: from then on, schedule regular repairs (section 5).
@@ -289,19 +290,21 @@ other drivers (Java driver 3.x, the DSE drivers) were not checked (appendix C). 
     earlier build warns only, and its text still says to change nothing on DSE and that internode TLS is not validated,
     which this section and section 1 overrule). After the flag drop the upgraded nodes talk on `storage_port` only.
   * **A rollback with TLS on DSE 6.9** without DSE's legacy TLS port (the setting section 1 requires was not applied,
-    for example on a cluster where internode encryption was turned on later without it, or where the step was
-    skipped): the restored DSE node listens on `storage_port` only, while the other DSE nodes dialed it on
-    `ssl_storage_port`, the port it listened on while it ran HCD 2.0. They can go on dialing that port and see it `DN`
-    until one of them is restarted (the other then recovered by itself about two minutes later, A50); every request it
-    coordinates fails meanwhile. This happened in A44 and again in A50 (DSE 6.9.26 with `rack`), where it was the only
-    upgraded node. In A48, with another node still upgraded, the other DSE node saw it `UN` 30 s after the end of the
-    lab's rollback (which ends once the node shows itself `UN` and the schema agrees), without a restart (one run; why
-    the two runs differ is inferred: section 6). Section 4 ("With internode TLS on DSE 6.9") takes its clients off,
-    restarts one DSE node that shows it `DN`, then, after a wait, those that still do; section 6 describes the symptom.
-    With DSE's legacy TLS port, every node saw the rolled-back node `UN` 22 s after the end of the lab's rollback (A48;
-    7 s in A50, where DSE then refused NodeSync and repairs failed between one DSE node and the rolled-back node until
-    every DSE node was restarted: section 4, the end of "With internode TLS on DSE 6.9"). DSE 6.8 always listens with
-    TLS on `ssl_storage_port`, so a rolled-back DSE 6.8 node is expected to be reachable (not run in a lab).
+    for example on a cluster where internode encryption was turned on later without it, or where the step was skipped):
+    the restored DSE node listens on `storage_port` only, while the other DSE nodes dialed it on `ssl_storage_port`, the
+    port it listened on while it ran HCD 2.0. They can go on dialing that port and see it `DN` until one of them is
+    restarted (the other then recovered by itself about two minutes later, A50); every request it coordinates fails
+    meanwhile. This happened in A44 and again in A50 (DSE 6.9.26 with `rack`), where it was the only upgraded node. In
+    A48, with another node still upgraded, the other DSE node saw it `UN` 30 s after the end of the lab's rollback
+    (which ends once the node shows itself `UN` and the schema agrees), without a restart (one run; why the two runs
+    differ is inferred: section 6). Section 4 ("With internode TLS on DSE 6.9") takes its clients off and restarts the
+    other DSE nodes one at a time if one of them shows it `DN`, each once the previous one is `UN` in every view;
+    section 6 describes the symptom. With DSE's legacy TLS port, every node saw the rolled-back node `UN` 22 s after the
+    end of the lab's rollback (A48; 7 s in A50, where DSE then refused NodeSync and repairs failed between one DSE node
+    and the rolled-back node until every DSE node was restarted). So after the last rollback (no node left on HCD 2.0),
+    with internode TLS on DSE 6.9, section 4 restarts every DSE node, with or without that port, before any repair or
+    other operation (decision 3ao; the end of "With internode TLS on DSE 6.9"). DSE 6.8 always listens with TLS on
+    `ssl_storage_port`, so a rolled-back DSE 6.8 node is expected to be reachable (not run in a lab).
 
   Compression between data centers is not validated either, nor internode TLS between data centers: stage 14
   validates both.
@@ -334,8 +337,9 @@ other drivers (Java driver 3.x, the DSE drivers) were not checked (appendix C). 
   a DSE 6 node during the upgrade does not reach this node`, and P9 (section 3a), which compares DSE's schema version
   with the one recorded before the first node (section 1 item 0). The only protection is the rule of section 1 item 5.
   If it happens: upgrade no further node (the next upgrade would spread DSE's new schema to the upgraded nodes;
-  expected, not tested) and report it to the upgrade owner. Rolling back every upgraded node (section 4), then a
-  repair on DSE, is the known way back to one schema; it has not been tested after a schema change on DSE, and it must
+  expected, not tested) and report it to the upgrade owner. Rolling back every upgraded node (section 4; with internode
+  TLS on DSE 6.9, the restart of every DSE node after the last rollback comes before the repair), then a repair on DSE,
+  is the known way back to one schema; it has not been tested after a schema change on DSE, and it must
   finish within the smallest `gc_grace_seconds` of the tables that take deletes, counted from the start of the repair
   before the first node (section 1 item 6; repair is refused during the mixed phase). Run that repair on DSE with the
   NodeSync flags still off (section 1 item 6 says when to put them back): DSE's repair skips every table whose flag is
@@ -410,15 +414,15 @@ nodes can see it `DN` until one of them is restarted, and every client request i
 4, "With internode TLS on DSE 6.9"; A44 and A50, on DSE 6.9.26 with `rack`). With it, the rolled-back node also listens
 on `ssl_storage_port`, and the other DSE nodes reconnect to it there: in the lab every node saw it `UN` 22 s after the
 end of the lab's rollback (which ends once the node shows itself `UN` and the schema agrees), with no failed request
-(A48, DSE 6.9.26 with `rack`, one run; 7 s in A50, where section 4's checks after the last rollback then found
-refusals). *Nothing else changes:* HCD 2.0's configuration stays as section 3b step 3 says
-(`legacy_ssl_storage_port_enabled: false`); the DSE nodes still dial the upgraded nodes on their `ssl_storage_port`, and
-the upgraded nodes still dial DSE 6.9.26 on its `storage_port`. The lab ran the mixed phase with DSE's setting `true` on
-every DSE node and one upgraded node, with HCD 2.0's `legacy_ssl_storage_port_enabled: true` (A44, c3) and with HCD
-2.0's `false` (A48, A50), with no failed request. Without the setting, the upgrade itself works (A44, c1; A48, with two
-upgraded nodes), but a rollback then needs the steps of section 4, which can cost DSE restarts and failed requests: that
-is why the setting is required (decision 3ad). DSE 6.8 has no such setting and needs none: it always listens with TLS on
-`ssl_storage_port`.
+(A48, DSE 6.9.26 with `rack`, one run; 7 s in A50, where the checks after the last rollback then found refusals until
+every DSE node was restarted, which section 4 therefore does after the last rollback in every case, decision 3ao).
+*Nothing else changes:* HCD 2.0's configuration stays as section 3b step 3 says (`legacy_ssl_storage_port_enabled:
+false`); the DSE nodes still dial the upgraded nodes on their `ssl_storage_port`, and the upgraded nodes still dial DSE
+6.9.26 on its `storage_port`. The lab ran the mixed phase with DSE's setting `true` on every DSE node and one upgraded
+node, with HCD 2.0's `legacy_ssl_storage_port_enabled: true` (A44, c3) and with HCD 2.0's `false` (A48, A50), with no
+failed request. Without the setting, the upgrade itself works (A44, c1; A48, with two upgraded nodes), but a rollback
+then needs the steps of section 4, which can cost DSE restarts and failed requests: that is why the setting is required
+(decision 3ad). DSE 6.8 has no such setting and needs none: it always listens with TLS on `ssl_storage_port`.
 
 **Order of work.** The items below are numbered as the preflight tool cites them, not in the order they are done. Do
 them in this order:
@@ -615,10 +619,11 @@ Then section 3 for the first node.
      `gc_grace_seconds` that a replica missed may already have come back. A NodeSync user validation repairs what it
      finds whatever the table's flag, but runs only while the NodeSync service runs (A44 Q6.2): it is not part of this
      procedure;
-   - every `ALTER` is a schema change. If the upgrade is abandoned, in this order, once every node runs DSE again:
-     run the repair on DSE (section 0) with the flags still off, and check it as below; to start again from item 0,
-     leave the flags off; only when the upgrade is abandoned for good, set on each altered table exactly the map saved
-     in `nodesync-before.txt`, through one DSE node (the maps differ: on a fresh 6.9.26 cluster most tables had
+   - every `ALTER` is a schema change. If the upgrade is abandoned, in this order, once every node runs DSE again (with
+     internode TLS on DSE 6.9, after the restart of every DSE node that section 4 requires after the last rollback): run
+     the repair on DSE (section 0) with the flags still off, and check it as below; to start again from item 0, leave
+     the flags off; only when the upgrade is abandoned for good, set on each altered table exactly the map saved in
+     `nodesync-before.txt`, through one DSE node (the maps differ: on a fresh 6.9.26 cluster most tables had
      `{'enabled': 'true', 'incremental': 'true'}`, the `dse_insights` tables `{'deadline_target_sec': '1200', 'enabled':
      'true'}`), and turn NodeSync back on on every node (the reverse of item 3). Not tested.
    Then, right before the first node, run on every node in turn `nodetool repair -full -pr`, then `nodetool repair -full
@@ -1002,20 +1007,20 @@ matching values were written to different replicas by separate partial updates, 
 **Time limit.** A node rolled back stays down from its drain (step 4) until DSE starts on it. Keep that time under the
 hint window of the other nodes (`max_hint_window: 3h` on HCD 2.0 and `max_hint_window_in_ms: 10800000` on DSE by
 default): past it they stop storing hints for the node, and it misses the writes of the rest of its downtime until a
-repair. Reads at `QUORUM` are not affected; reads at `ONE` through that node can miss those writes. A DSE node (with
-the required releases, which have the persistent window: section 3b, "Expected load") counts the window from the
-oldest hint it holds for the node rolled back, and for a node that ran HCD 2.0 that hint usually dates from its
-upgrade: if the node ran HCD 2.0 for more than about three hours, the DSE nodes stopped hinting it before this
-rollback, and the writes they coordinate during its downtime wait for a repair as well. So the 3 h margin holds for
-the upgraded nodes' hints only. During the
-mixed phase that repair is refused: it comes with F3 (section 5), or, if the upgrade is abandoned and every node runs
-DSE again, with the repair on DSE of section 0 (which skips any table whose NodeSync flag is on: section 1 item 6
-turns them off). If no node runs HCD 2.0 any more after this rollback, repair on DSE as soon as P1 holds on every node
-after DSE starts (the full repair of section 1 item 6, `nodetool repair -full -pr` and `nodetool repair -full -pr
-system_distributed` on every node in turn, with the flags still off). Every command must exit 0: `nodetool repair` stops
-at the first keyspace whose repair fails, so a failed command leaves the keyspaces after it unrepaired from that node;
-deal with the cause, then run the whole command again on that node (with internode TLS on DSE 6.9, the end of this
-section says what to do first). Prepare steps 0 to 6 (the tool, the files, a DSE coordinator for step 6) before step 1:
+repair. Reads at `QUORUM` are not affected; reads at `ONE` through that node can miss those writes. A DSE node (with the
+required releases, which have the persistent window: section 3b, "Expected load") counts the window from the oldest hint
+it holds for the node rolled back, and for a node that ran HCD 2.0 that hint usually dates from its upgrade: if the node
+ran HCD 2.0 for more than about three hours, the DSE nodes stopped hinting it before this rollback, and the writes they
+coordinate during its downtime wait for a repair as well. So the 3 h margin holds for the upgraded nodes' hints only.
+During the mixed phase that repair is refused: it comes with F3 (section 5), or, if the upgrade is abandoned and every
+node runs DSE again, with the repair on DSE of section 0 (which skips any table whose NodeSync flag is on: section 1
+item 6 turns them off). If no node runs HCD 2.0 any more after this rollback (the last rollback), repair on DSE as soon
+as P1 holds on every node after DSE starts (with internode TLS on DSE 6.9, only after the restart of every DSE node at
+the end of this section): the full repair of section 1 item 6, `nodetool repair -full -pr` and `nodetool repair -full
+-pr system_distributed` on every node in turn, with the flags still off. Every command must exit 0: `nodetool repair`
+stops at the first keyspace whose repair fails, so a failed command leaves the keyspaces after it unrepaired from that
+node; deal with the cause, then, with P1 on every node, run the whole command again on that node (the end of this
+section says when to report it). Prepare steps 0 to 6 (the tool, the files, a DSE coordinator for step 6) before step 1:
 they take minutes.
 
 **First drain this node's hints.** The rollback deletes HCD 2.0's hints files, which DSE cannot read; they include
@@ -1151,7 +1156,8 @@ the commit log directory: DSE cannot have run since the upgrade); restore DSE's 
 `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
 DSE. **With internode TLS on DSE 6.9 and without DSE's legacy TLS port** (the setting section 1 requires was not
 applied): before starting DSE, step T0 at the end of this section; as soon as DSE has started, T1 to T3; then the rest
-of the restore below.
+of the restore below. **After the last rollback with internode TLS on DSE 6.9**, with or without that port: every DSE
+node is restarted before any repair or other operation (the end of this section).
 
 **What to expect in the logs at DSE's start** (decision 3al). The rolled-back node logs one ERROR `Unexpected error
 while negotiating internode protocol handshake` (DSE's `InboundHandshakeHandler`) per upgraded node, after DSE starts
@@ -1181,21 +1187,43 @@ two checks 10 minutes apart, report to the upgrade owner. The node can be upgrad
 snapshot).
 
 **With internode TLS on DSE 6.9** (decision 3ab; the client port kept closed by T0 and T1, confirmed by the upgrade
-owner, decision 3ac). Section 1 requires DSE's legacy TLS port on every DSE node (decision 3ad), and with it none of
-this applies; these steps are the recovery when it was not applied, for example on a cluster where internode
-encryption was turned on later without it, or where an operator skipped the step. They apply when this node's
-restored DSE `cassandra.yaml` has an `internode_encryption` other than `none`, the cluster runs DSE 6.9 (6.9.26, the
-required release), and that file does not set `enable_legacy_ssl_storage_port: true` under `server_encryption_options`
-(section 1, "Internode TLS on DSE 6.9"; the file has it when section 1 set it before this node's upgrade). Then this
-node listens on `storage_port` only, while the other DSE nodes dialed it on its `ssl_storage_port` while it ran HCD 2.0
-and can go on dialing that port: they then see this node `DN` until one of them is restarted, and every client request
-this node coordinates fails (A44, DSE 6.9.26 with `rack`, this node the only upgraded one: for about 90 minutes, until
-the restarts; A50, the same case again: still `DN` at the check 7 min 52 s after this node showed itself `UN`; the first
-DSE node's restart command came at 8 min 24 s and it showed this node `UN` at 9 min 29 s, and the other DSE node about
-two minutes after that, without a restart). In A48, with another node still upgraded, the other DSE node saw this node
-`UN` 30 s after the end of the lab's rollback (which ends once this node shows itself `UN` and the schema agrees),
-without a restart. Section 6 has the symptom and the conditions of each run; T2 restarts one DSE node that shows this
-node `DN`, then, after a wait, only those that still do.
+owner, decision 3ac). Section 1 requires DSE's legacy TLS port on every DSE node (decision 3ad), and with it T0 to T3 do
+not apply (the restart of every DSE node after the last rollback, at the end, does); T0 to T3 are the recovery when it
+was not applied, for example on a cluster where internode encryption was turned on later without it, or where an
+operator skipped the step. They apply when this node's restored DSE `cassandra.yaml` has an `internode_encryption` other
+than `none`, the cluster runs DSE 6.9 (6.9.26, the required release), and that file does not set
+`enable_legacy_ssl_storage_port: true` under `server_encryption_options` (section 1, "Internode TLS on DSE 6.9"; the
+file has it when section 1 set it before this node's upgrade). Then this node listens on `storage_port` only, while the
+other DSE nodes dialed it on its `ssl_storage_port` while it ran HCD 2.0 and can go on dialing that port: they then see
+this node `DN` until one of them is restarted, and every client request this node coordinates fails (A44, DSE 6.9.26
+with `rack`, this node the only upgraded one: for about 90 minutes, until the restarts; A50, the same case again: still
+`DN` at the check 7 min 52 s after this node showed itself `UN`; the first DSE node's restart command came at 8 min 24 s
+and it showed this node `UN` at 9 min 29 s, and the other DSE node about two minutes after that, without a restart). In
+A48, with another node still upgraded, the other DSE node saw this node `UN` 30 s after the end of the lab's rollback
+(which ends once this node shows itself `UN` and the schema agrees), without a restart. Section 6 has the symptom and
+the conditions of each run; T2 restarts the other DSE nodes one at a time, each behind the restart gate below, if a DSE
+node shows this node `DN`.
+
+*The restart gate* (decision 3an), for every DSE restart of T2 and of the restart after the last rollback (below):
+restart DSE on one node as "Stopping a node" says (`nodetool disablebinary`, wait 15 s, `nodetool drain`, `systemctl
+restart dse`); then run `nodetool status` on every node, DSE and upgraded, the restarted one included, every 10 s, until
+the restarted node shows every node `UN` (the rolled-back nodes included) **and** every other node shows the restarted
+node `UN`. Only then restart the next node. If the gate is not met within 10 minutes of `systemctl restart dse`, stop:
+restart no other node and report to the upgrade owner. The 10 minutes are a safety bound, not a tuning value, chosen far
+above what the labs measured (63 to 77 s from the lab's restart command, which includes the drain, until a restarted DSE
+node showed every node `UN`, A44 and A50; in A50 the other DSE node held the restarted one up about 15 s after that), so
+that a healthy cluster never reaches it. The gate needs every node's view, not only the restarted node's own: in A50 a
+repair started about 10 s after a restarted node showed every node `UN` failed at once with `Endpoint not alive: <that
+node>`, most likely because the node running it did not show the restarted node `UN` yet (inferred). What waiting at the
+gate costs: nothing on the rolled-back node during T2, which takes no clients (T1); but until the gate is met, a DSE
+node that does not show the restarted node `UN` yet and still shows the rolled-back node `DN` sees two replicas down,
+and the requests it coordinates for the ranges both nodes hold fail at `QUORUM` with replication factor 3 (A50: 927
+writes and 928 reads in 52 s, every one `Unavailable` with one alive replica, ending when the gate's second condition
+was met; A44: 446). So do T2's restarts in a quiet period if you can, never while any node other than the rolled-back
+one is down, and do not wait the whole 10 minutes before reporting if such failures go on well past the lab's times
+(they show as `Unavailable` errors, `Cannot achieve consistency level QUORUM`, at the applications or in their drivers'
+logs). In the restart after the last rollback, when every node shows every node `UN` before each restart, a restart
+costs what any restart under "Stopping a node" costs.
 - T0. Before starting DSE: if the restored `cassandra.yaml` has a `start_native_transport:` line, set it to `false`,
   so that DSE starts with its client port closed (T3 restores it). If it has no such line, do not add one (its effect on
   DSE 6.9.26 was not checked; T1 checks the client port either way): T1 then closes the port right after the start.
@@ -1204,69 +1232,93 @@ node `DN`, then, after a wait, only those that still do.
   stays a replica. Without T0's change, DSE opens its client port when its start completes, so a few requests may
   reach this node before T1; they fail (`Unavailable`). Check that the case applies: `ss -tln` on this node lists
   `storage_port` but not `ssl_storage_port`. If it lists `ssl_storage_port` too, the case does not apply: skip T2, do
-  T3, then section 6 if a DSE node still shows this node `DN` 5 minutes after DSE started.
-- T2. Two minutes after `nodetool status` on this node shows itself `UN`, run `nodetool status` on each other DSE node.
-  *Why wait* (accepted by the upgrade owner, decision 3ae): in A48 the other DSE node recovered by itself; it showed
-  this node `UN` at the first check, at most about 75 s after this node's DSE start (its gossip generation) and 30 s
-  after the end of the lab's rollback (which ends once the node shows itself `UN` and the schema agrees), and was later
-  seen dialing this node's `storage_port` (7000) instead of its `ssl_storage_port` (7001); by then it had learned this
-  node's DSE version (from gossip or from a connection: inferred). Checking earlier would restart a DSE node that was
-  about to recover on its own, and a restart costs availability; two minutes cover that bound, with margin. In A50, the
-  rollback of the only upgraded node, neither DSE node recovered by itself (both still showed this node `DN` 7 min 52 s
-  after it showed itself `UN`), as in A44: there the wait only defers the first restart. If one or more show this node
-  `DN`, restart DSE on one of them as "Stopping a node" says (`nodetool disablebinary`, wait 15 s, `nodetool drain`,
-  `systemctl restart dse`), then run `nodetool status` on it every 10 s until it shows this node and every other node
-  `UN` (in the lab, 64 to 77 s after the restart command); if it does not within 5 minutes, stop and report to the
-  upgrade owner. Then wait three minutes, and run `nodetool status` on the other DSE nodes again; restart, one at a time
-  in the same way, only those that still show this node `DN` (the three-minute wait is pending the upgrade owner's
-  decision). *Why wait again:* in A50 the other DSE node recovered without a restart 1 min 58 s after the restarted one
-  showed every node `UN`. The restarted node reached this node and most likely passed its state on to the other DSE node
-  (inferred from the logs' timing); about two minutes later this node and the other DSE node each logged the WARN
-  `Resetting connection pool to <address>, too many failed echo attempts: 11`, this node connected to it again, and it
-  showed this node `UN` (one run). While a DSE node restarts, a DSE node that still shows this node `DN` sees two
-  replicas down for the ranges this node and the restarting one both hold: requests it coordinates there fail at
-  `QUORUM` with replication factor 3 (A44: 446 failed requests at the first restart; A50: 927 writes and 928 reads,
-  every one `Unavailable` with one alive replica, all in the 52 s from the restarting node's drain until the other DSE
-  node showed the restarted one `UN` again, none during the wait after it). Do the restarts in a quiet period if you
-  can, and never while any node other than this one is down. Upgraded nodes need no restart: they dial DSE 6.9.26 on its
-  `storage_port` (section 0) and show this node `UN` (A48: at the first check, 30 s after the end of the lab's rollback;
-  one run); if one does not within 5 minutes, report to the upgrade owner.
+  T3, then section 6 if a DSE node still shows this node `DN` 10 minutes after DSE started.
+- T2. Once `nodetool status` on this node shows itself `UN`, run `nodetool status` on each other node, once (a check,
+  not a wait). If every node shows this node `UN`, no DSE node is restarted here: go to T3. Otherwise restart every
+  other DSE node, one at a time, each behind the restart gate above: restart one, wait for its gate, then the next,
+  until every other DSE node has restarted once, including any that shows this node `UN` again by its turn. There is no
+  fixed wait before or between the restarts (decision 3an, which replaced the two-minute wait of decision 3ae): the gate
+  is the only condition. *What that costs, and why:* a DSE node that reaches this node most likely passes its state on
+  to the other DSE nodes, which may then recover by themselves (in A48, with another node still upgraded, the other DSE
+  node did so within about 75 s of this node's DSE start, which an immediate check can come before; in A50, the other
+  DSE node 3 min 3 s after the first restart command, once both it and this node had logged the WARN `Resetting
+  connection pool to <address>, too many failed echo attempts: 11` and this node had connected to it again; inferred
+  from the logs' timing). No fixed time tells when such a recovery is over. After the last rollback every DSE node is
+  restarted anyway (below), T2's restarts included, so nothing is lost there. In a rollback that is not the last, T2 can
+  restart a DSE node that would have recovered by itself, and each of its restarts can fail requests on another DSE node
+  that still shows this node `DN` (the gate above): accepted, for one rule without a timing judgement. In A44 and A50,
+  the rollback of the only upgraded node, neither DSE node recovered by itself (A50: both still showed this node `DN`
+  7 min 52 s after it showed itself `UN`; A44: for about 90 minutes, until the restarts). Upgraded nodes need no
+  restart: they dial DSE 6.9.26 on its `storage_port` (section 0) and show this node `UN` (A48: at the first check, 30 s
+  after the end of the lab's rollback; one run); if one does not within 10 minutes of this node showing itself `UN`,
+  stop and report to the upgrade owner.
 - T3. Run `nodetool status` on every node, DSE and upgraded, this node included: every node `UN` in every node's view
   (P1). Then, on this node, `nodetool enablebinary`, and `nodetool statusbinary` must print `running`; if T0 changed
   `start_native_transport`, restore its previous value in the file (it takes effect at the next start). Go on with the
-  checks of the restore above (P1, P2 and P4, table counts, serial reads, the hints).
+  checks of the restore above (P1, P2 and P4, table counts, serial reads, the hints); after the last rollback, then the
+  restart of every DSE node (below).
 
-In the lab T2's restarts ran in A44 (both DSE nodes, the second 8 s after the first showed every node `UN`); T1 (by
-hand, right after the lab's rollback ended, when DSE had been taking clients for 9 s; without T0) and T3 ran in A48,
-where T2 found no DSE node to restart, and in A50 (T1 about 8 s after DSE took clients), where T2's first restart ran
-and the other DSE node recovered during the wait after it; T0 was not run. With DSE's legacy TLS port on every DSE node
-none of this applies (A48: every node saw this node `UN` 22 s after the end of the lab's rollback), nor on DSE 6.8
-(expected, not run in a lab): if a DSE node still shows this node `DN` 5 minutes after DSE started, see section 6. After
-the last rollback with DSE's legacy TLS port (no node on HCD 2.0 any more), the DSE nodes and the rolled-back nodes may
-hold each other at a messaging version below that of DSE 6.9.7: in A48 they mostly connected to each other on
-`ssl_storage_port`, the port DSE uses for such a peer (section 0). At such a version DSE refuses some of its own
-messages (DSE's source as the collector read it, A48). A50 (DSE 6.9.26 with `rack`, the rollback of the only upgraded
-node, one run) saw it: one DSE node's connections to the rolled-back node were all on `ssl_storage_port` (`ss -tn`), the
-pair mostly on it, while the other DSE node's were mostly on `storage_port`. Between the first pair DSE refused NodeSync
-once it was turned on (85 lines `Cannot write message READS.NODESYNC … to legacy node`, below WARN, on that DSE node;
-two segments with the rolled-back node in `missing_nodes` in `system_distributed.nodesync_status`), and the repairs that
-either node of the pair coordinated failed on one keyspace each with `Did not get replies from all endpoints.` (exit
-code 2, 10 s after that keyspace's repair started), while the third node's repairs passed. Role changes were not
-refused. The texts DSE's source suggested, `Some nodes involved in repair are on an incompatible major version` and
-`Group <x> does not support messaging version <x>`, did not appear. Restarting every DSE node ended it: afterwards every
-connection used `storage_port`, NodeSync validated every segment, and the repairs passed, except one started too early
-(below), which was not repeated. So, after that rollback, if a repair on DSE fails (any exit code other than 0, with
-`Did not get replies from all endpoints.` or another reason), or a DSE node logs `Cannot write message <verb> … to
-legacy node` or `Group <x> does not support messaging version <x>` (for example once NodeSync is turned back on after an
-abandoned upgrade): restart every DSE node, the rolled-back nodes included, one at a time ("Stopping a node"); before
-each next restart, and before repeating what failed, wait until `nodetool status` on every node shows every node `UN`
-(P1; in A50 a repair started about 10 s after the restarted node showed itself `UN` failed at once with `Endpoint not
-alive: <that node>`: the node running it most likely did not show it `UN` yet, inferred); then run each failed repair
-command again, whole, on its node (see "Time limit" above), and report it to the upgrade owner. Do that restart only on
-such signs, not in every case (decided by the upgrade owner, decision 3af, on the two texts from DSE's source; the other
-signs above, any failed repair and `Cannot write message <verb> … to legacy node`, are added after A50 ahead of the
-owner's answer: pending). Since the signs appeared in A50's one run, whether to restart in every case, or whenever a DSE
-node has a connection to another DSE node's `ssl_storage_port`, is pending the upgrade owner too.
+In the lab T2's restarts ran in A44 (both DSE nodes, the second 8 s after the first showed every node `UN` in its own
+view); T1 (by hand, right after the lab's rollback ended, when DSE had been taking clients for 9 s; without T0) and T3
+ran in A48, where T2 found no DSE node to restart, and in A50 (T1 about 8 s after DSE took clients), where only T2's
+first restart ran (the other DSE node was then watched, and recovered without a restart). T0 was not run, nor T2 with
+the restart gate as written. With DSE's legacy TLS port on every DSE node none of T0 to T3 applies (A48: every node saw
+this node `UN` 22 s after the end of the lab's rollback), nor on DSE 6.8 (expected, not run in a lab): if a DSE node
+still shows this node `DN` 10 minutes after DSE started, see section 6.
+
+**After the last rollback, with internode TLS on DSE 6.9: restart every DSE node** (decision 3ao, in every case; it
+replaced decision 3af, which restarted them only on signs of refusal). *The last rollback* is the one after which no
+node runs HCD 2.0 any more: every node runs DSE again (the upgrade abandoned, or stopped to start again from section 1
+item 0). A rollback while another node still runs HCD 2.0 is not the last: T0 to T3 where they apply, and no restart of
+every DSE node; if the remaining upgraded nodes are rolled back later, this restart follows the rollback that leaves no
+node on HCD 2.0. If nodes are upgraded again and then all rolled back again, that rollback is a last rollback too, and
+this restart is done again. It applies when the cluster runs DSE 6.9 with an `internode_encryption` other than `none`,
+with DSE's legacy TLS port (as section 1 requires) or without it.
+Once the checks of the restore above pass on the last rolled-back node (after T3 where T0 to T3 apply; the hints check
+of the restore may go on meanwhile: a DSE node keeps its hints files across a restart and sends them after it, expected
+from the lineage, not checked on DSE), and **before any repair, before NodeSync is turned back on, and before any other
+operation** (a schema, role or topology change, a new start from section 1 item 0): restart every DSE node, the
+rolled-back nodes included, one at a time, each behind the restart gate above, the last rolled-back node last (in A50,
+where it was the only one, it was restarted last; whether the order matters is not known). Every DSE node must restart
+once after the last rolled-back node started DSE; a DSE node that T2 restarted in this rollback has done so and is not
+restarted again, so when T2 restarted every other DSE node, only the last rolled-back node itself is left. Then run the
+repair on DSE ("Time limit" above): every command must exit 0, and a failed one is run again, whole, on its node, once
+every node shows every node `UN` (P1).
+*Why:* after the last rollback with DSE's legacy TLS port, the DSE nodes and the rolled-back nodes may hold each other
+at a messaging version below that of DSE 6.9.7: in A48 they mostly connected to each other on `ssl_storage_port`, the
+port DSE uses for such a peer (section 0), and at such a version DSE refuses some of its own messages (DSE's source as
+the collector read it, A48). A50 (DSE 6.9.26 with `rack`, the rollback of the only upgraded node, one run) saw it: one
+DSE node's connections to the rolled-back node were all on `ssl_storage_port` (`ss -tn`), the pair mostly on it, while
+the other DSE node's were mostly on `storage_port`. Between the first pair DSE refused NodeSync once it was turned on
+(85 lines `Cannot write message READS.NODESYNC … to legacy node`, below WARN, on that DSE node; two segments with the
+rolled-back node in `missing_nodes` in `system_distributed.nodesync_status`), and the repairs that either node of the
+pair coordinated failed on one keyspace each with `Did not get replies from all endpoints.` (exit code 2, 10 s after
+that keyspace's repair started), while the third node's repairs passed. Role changes were not refused. The texts DSE's
+source suggested, `Some nodes involved in repair are on an incompatible major version` and `Group <x> does not support
+messaging version <x>`, did not appear, so no reliable sign shows the state before something fails. Restarting every
+DSE node ended it: afterwards every connection used `storage_port`, NodeSync validated every segment, and the repairs
+passed, except one started too early (the restart gate above), which was not repeated. Without DSE's legacy TLS port the
+state was not looked for (no lab ran a repair or NodeSync after such a rollback); the same restart covers it. The scope
+is internode TLS on DSE 6.9, the case the owner decided: the refusals depend on the version DSE stores for a peer, and
+the port is only their visible sign with TLS, but no lab ran the repair on DSE or NodeSync after the last rollback on
+DSE 6.9 without internode TLS (not validated), nor was it looked for on DSE 6.8.
+*If it comes back, or without internode TLS:* if a repair on DSE still fails (any exit code other than 0, with `Did not
+get replies from all endpoints.` or another reason) after it was run again whole with P1 on every node, or a DSE node
+logs `Cannot write message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` after the last
+rollback, stop and report it to the upgrade owner (not seen in the labs after these restarts). These lines are logged
+below WARN (A50), and the same lines from before the restarts, or from the mixed phase (section 3b step 6b), do not
+count: on every DSE node, after the repair, and again once NodeSync has validated since it was turned back on (rows of
+`system_distributed.nodesync_status` with a `last_successful_validation` later than that time), count them since the
+later of the node's last DSE start (its last `Starting up server gossip` line) and the time DSE started on the last
+rolled-back node (write that time down, as that node's `system.log` shows it, and use the same value on every DSE node,
+whose logs are assumed to use the same time zone: a DSE node that did not restart after the last rollback, as without
+internode TLS, would otherwise count lines of the mixed phase) with the command below, which must print `0`; any other
+output (a count, `t not set`, `no line at or after t: check t`) is a stop: fix `t` or report (`t` is that time as
+`YYYY-MM-DD HH:MM:SS`, in the time zone of the logs; the path of a package install; if the log rotated since, put the
+rotated files before `system.log`, oldest first, uncompressed):
+```
+awk -v t='<YYYY-MM-DD HH:MM:SS>' 'BEGIN {if (t !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) {print "t not set"; bad = 1; exit 2}} !s && match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) && substr($0, RSTART, RLENGTH) >= t {s = 1; n = 0} /Starting up server gossip/ {n = 0} /Cannot write message .* to legacy node|does not support messaging version/ {n++} END {if (bad) exit 2; if (!s) {print "no line at or after t: check t"; exit 1} print n + 0; exit (n > 0)}' /var/log/cassandra/system.log
+```
 
 ## 5. After the last node: the flag drop
 
@@ -1342,7 +1394,7 @@ node has a connection to another DSE node's `ssl_storage_port`, is pending the u
 | `hints not acknowledged by DSE 6 node` | section 3, "Hints to DSE nodes" |
 | `unable to convert the hints file` | section 3b step 4; appendix A, "Hints" |
 | A DSE coordinator fails SAI queries (`Cannot write message … to legacy node`) | section 3b step 6b |
-| After the last rollback (no node on HCD 2.0), a repair on DSE fails, or a DSE node logs `Cannot write message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` | section 4, the end of "With internode TLS on DSE 6.9" |
+| After the last rollback (no node on HCD 2.0), a repair on DSE fails, or a DSE node logs `Cannot write message <verb> … to legacy node` or `Group <x> does not support messaging version <x>` | section 4, the end of "With internode TLS on DSE 6.9": with internode TLS on DSE 6.9, every DSE node is restarted before any repair, and if it happens after those restarts, report it; without internode TLS on DSE 6.9, report it |
 | `WriteTimeout` (write type `CAS`) to a serial read | section 0 |
 | `schema push (ignored)` in `compatstatus`, DSE schema version changed | section 0 |
 
@@ -1424,12 +1476,14 @@ once both sides had reset their connections after 11 failed echo attempts (WARN 
 too many failed echo attempts: 11`) and the rolled-back node had connected to it again. It needs an encrypted pair: the
 rollbacks without internode TLS did not show it (A42).
 
-*Remedy:* section 4, "With internode TLS on DSE 6.9": `nodetool disablebinary` on the rolled-back node; after T2's wait,
-restart one DSE node that shows it `DN`; three minutes after it shows every node `UN`, restart one at a time each DSE
-node that still shows the rolled-back node `DN` (that wait pending the upgrade owner), until every node shows it `UN`;
-then `nodetool enablebinary` on it. *Prevention:* DSE's legacy TLS port on every DSE node before the first upgrade,
-which section 1 requires ("Internode TLS on DSE 6.9", decision 3ad). If this happens with that setting, or on DSE 6.8,
-report it to the upgrade owner.
+*Remedy:* section 4, "With internode TLS on DSE 6.9": `nodetool disablebinary` on the rolled-back node (T1); then, if a
+DSE node shows it `DN`, restart every other DSE node, one at a time, each behind the restart gate (the restarted node
+shows every node `UN` and every node shows it `UN`, polled every 10 s; stop and report if that takes more than 10
+minutes); then, with every node `UN` in every view, `nodetool enablebinary` on it (T3). After the last rollback, the
+rolled-back node itself is then restarted the same way before any repair (section 4, the end of "With internode TLS on
+DSE 6.9"). *Prevention:* DSE's legacy TLS port on every DSE node before the first upgrade, which section 1 requires
+("Internode TLS on DSE 6.9", decision 3ad). If this happens with that setting, or on DSE 6.8, report it to the upgrade
+owner.
 
 ## Appendix A. Error and refusal texts
 
