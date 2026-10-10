@@ -12,7 +12,9 @@ questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
-`plan/stages.md`; its collection (Q43) runs in parallel.
+`plan/stages.md`. *Since 2026-10-10 (runbook 1.1, decision 3au):* one or more data centers, validated on two data
+centers of DSE 6.9.26 without internode TLS and with `internode_encryption: dc`; still not for production, and scale
+is deferred (decision 3ak).
 
 ## Scope in one sentence
 
@@ -44,7 +46,7 @@ collector.
 | Path | What it is | Audience |
 |---|---|---|
 | `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, scheme permissions, DSE-only permissions) and the fail-fast rule. | everyone |
-| `RUNBOOK.md` | The operator runbook, first version (one data center, not for production): security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
+| `RUNBOOK.md` | The operator runbook, version 1.1 (one or more data centers, not for production): security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
 | `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |

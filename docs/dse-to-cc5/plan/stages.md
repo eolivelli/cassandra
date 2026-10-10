@@ -1252,6 +1252,20 @@ upgrade and the flag drop with internode TLS, decision 3ao's restart with severa
 coordinator recommended "yes" on each; the owner has not answered. One more question from A51, our proposal: T2's
 first restart, with several data centers, a DSE node of another data center (audit section 8.6). `RUNBOOK.md`
 unchanged.
+*Update (2026-10-10, decisions 3au to 3ay; the runbook revision applied):* the owner answered "yes" to the four
+questions and to Q52. `RUNBOOK.md` 1.1 covers one or more data centers: the audit's section 8 (variant (b), with A51's
+results) applied in one step, with the header's "Not validated" list item by item (3au); the restart gate waits for the
+restarted DSE node's client port (3av); T2 restarts only the DSE nodes that still show the rolled-back node `DN` at
+their turn, in every topology (3aw), with several data centers a DSE node of another data center first (3ax); Q52, the
+logs of A51's T2, is a separate short round (3ay). Of the gate, still open: M2 and M3 across data centers beyond the
+canaries (reads beyond single rows and paging at `QUORUM` and `EACH_QUORUM`, logged batches, views), internode TLS
+`rack` (and `all` on DSE 6.9) across data centers, the second data center's upgrade and the flag drop under internode
+TLS, the golden bytes of DSE's `FWD_TO` (a round without TLS, decision 3as), three in-JVM items (the stage 9 check on
+`SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks, the import of A49's two-DC nodes
+files), and the owner's review of the multi-DC sections of runbook 1.1. Not validated in 1.1 besides those: placement on
+replication factors 1 and 2, the seeds test, the held hints per node at scale, `Ec2MultiRegionSnitch`, `prefer_local`
+(lab only, not yet run), scale (decision 3ak), T2 beyond A51's one run and in one data center, decision 3ao's restart
+with several data centers, and section 1 item 7 on a cluster with data (the runbook's header has the full list).
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1776,6 +1790,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    instead of the earlier 5 minutes. The lab questionnaires keep exact timings, for measurement. `RUNBOOK.md`: §4 (the
    restart gate, defined once and used by T2 and by decision 3ao's restart; T2 rewritten; the lab paragraph), "The
    procedure in brief", §0, §6, the header.
+   *Update (2026-10-10, decisions 3av and 3aw):* the gate also waits for the restarted DSE node's client port (3av);
+   T2 restarts only the DSE nodes that still show the rolled-back node `DN` at their turn, in one data center too (3aw).
 3ao. (2026-10-09) **After the last rollback, a health-gated rolling restart of every DSE node, always** (owner,
    answering the A50 review's follow-up 3, which asked whether, after the last rollback with DSE's legacy TLS port,
    every DSE node is restarted (a) only on a sign of refusal, (b) in every case, or (c) when a DSE node has an
@@ -1812,6 +1828,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    verbatim: "wait for TLS checks, let's run them now". Option (b): `RUNBOOK.md` keeps its limitation (unchanged); the
    multi-DC revision written out in the stage 14 audit's section 8 is applied in its variant (b), in one step, once the
    round (Q51) is answered and reviewed, with what it shows.
+   *Update (2026-10-10, decision 3au):* the limitation is lifted: `RUNBOOK.md` 1.1 covers one or more data centers,
+   with the items A51 did not run listed as not validated.
 3aq. (2026-10-09) **`prefer_local` reconnection: lab only** (owner, answering the A49 review's follow-up 3, "Lab only
    (as for 8 and 9), or kept in the in-JVM gate?", with our recommendation "lab only, listed 'not validated' until a lab
    with two addresses per node runs it"), verbatim: "yes". Stage 14's gate item "the in-JVM two-DC tests green" no
@@ -1877,6 +1895,49 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    complete; the lab run of 2026-10-09 saw a write time out through a DSE coordinator whose forwarder showed `UN` while
    its start went on: a question for the owner, whether the runbook's gate should wait for it too). `RUNBOOK.md`:
    unchanged until the multi-DC revision (audit section 8.6 has the text).
+   *Update (2026-10-10, decisions 3aw and 3ax):* extended to every topology (3aw), with a DSE node of another data
+   center restarted first when one shows the node `DN` (3ax); `RUNBOOK.md` 1.1 §4 T2 has the rule.
+3au. (2026-10-10) **The multi-DC revision applied now, with the items not run listed "not validated"** (owner,
+   answering the A51 review's follow-up 1, "Apply the multi-DC revision now, listing `all` across DCs on 6.9, `rack`,
+   and the second DC's upgrade and flag drop under TLS as not validated?"), verbatim: "yes". The stage 14 audit's
+   section 8, variant (b) with A51's results, is applied to `RUNBOOK.md` in one step: version 1.1, one or more data
+   centers, validated on DSE 6.9.26 without internode TLS (A49) and with `internode_encryption: dc` (A51), with our DSE
+   6.8.65 runs as development runs (decision 3k); internode TLS `all` across data centers on DSE 6.9, `rack` across data
+   centers, the second data center's upgrade and the flag drop under internode TLS, and the rest of A51 §5's list are in
+   the header's "Not validated" list, each marked where it applies. The runbook stays "Not for production" (decision
+   3q); stage 14's gate item "the multi-DC runbook sections reviewed by the owner" stays open (the owner reviews 1.1).
+   Supersedes the limitation kept by decision 3ap.
+3av. (2026-10-10) **The restart gate also waits for the restarted DSE node's client port** (owner, answering the A51
+   review's follow-up 2, "Should the restart gate also wait for the client port?"), verbatim: "yes". Decision 3an's
+   gate gains a third condition: the restarted DSE node's native transport is up (`nodetool statusbinary` on it prints
+   `running`, or its `native_transport_port` is listening), so that DSE's start is complete. Reason: the one `QUORUM`
+   write timeout of our 6.8.65 run of 2026-10-09, through a DSE coordinator 20 s after a restarted DSE node showed `UN`
+   everywhere while its start was still going on (`HISTORY.md` 2026-10-09). The lab's gate already had it (A51's T2
+   restart passed it at the first poll). The 10-minute stop-and-report bound covers the whole gate. `RUNBOOK.md` 1.1:
+   §4 "The restart gate", "The procedure in brief", section 6.
+3aw. (2026-10-10) **Decision 3at's narrowing of T2 applies in one data center too** (owner, answering the A51 review's
+   follow-up 3, "Does 3at's narrowing apply in one DC too?"), verbatim: "yes". In every topology, T2 restarts only the
+   DSE nodes that showed the rolled-back node `DN` at its check and still show it `DN` when their turn comes (each
+   re-checked just before its turn); a DSE node that shows it `UN` by then is not restarted. Supersedes decision 3an's
+   "every other DSE node, also one that recovers by its turn" for one data center (3at had already narrowed it for
+   several). Decision 3ao (every DSE node restarted after the last rollback) is unchanged. Not run yet in one data
+   center (the runbook lists it as not validated). `RUNBOOK.md` 1.1: §4 T2, section 0, section 6.
+3ax. (2026-10-10) **T2's first restart, with several data centers, is a DSE node of another data center** (owner,
+   answering the A51 review's follow-up 4, "T2's first restart is a DSE node of another DC?"), verbatim: "yes". With
+   several data centers, T2's first restart is a DSE node outside the rolled-back node's data center that showed it `DN`
+   at the check (our reading: if none did, a DSE node of its own data center that did); then the others are re-checked
+   at their turn, as the lab did in A51, where one restart sufficed. An upgraded (HCD 2.0) node is never restarted in
+   T2; one that showed the node `DN` must show it `UN` by T3, within 10 minutes, or the operator stops and reports. Our
+   reading, with it: the 10 minutes count from the gate of T2's last restart, or from the check when T2 restarted none;
+   3at's "and reported" for a DSE node of the rolled-back node's own data center that shows it `DN` is dropped, since
+   A51 showed that at the check; T2 writes down every node's view instead, for the upgrade owner. `RUNBOOK.md` 1.1: §4
+   T2.
+3ay. (2026-10-10) **A short Q52 for A51's logs** (owner, answering the A51 review's follow-up 5, "A short Q52 … the
+   logs"), verbatim: "yes". A short collector round, Q52, on the `dc` cluster Q51 left up: each node's `system.log`
+   (DSE and HCD 2.0) for the window of A51's second rollback and the first rollback's handshake ERROR, and `nodetool
+   gossipinfo` on every node, to tell whether T2's one restart was needed and why `dse-node-4` and `dse-node-6` showed
+   the node `DN`. Written separately and already sent (`collect/round2/Q52-logs-6926.md`, `HISTORY.md` 2026-10-10);
+   not part of the runbook revision.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

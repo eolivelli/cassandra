@@ -491,6 +491,7 @@ round: it is not data-center work, and this round's scope was the stage 14 audit
 ## 5. For the multi-DC runbook revision
 
 Not applied in this round (but for the dated note in appendix A.11); the revision comes after the two-DC lab.
+*Applied 2026-10-10 as `RUNBOOK.md` 1.1 (decision 3au; section 8 says how).*
 *2026-10-09 (A49): written out in section 8, ready to apply in one step; not applied, pending the owner (A49 follow-up
 1).* *Decided the same day (decision 3ap): applied after the next two-DC round (Q51) is reviewed, in its variant (b);
 section 8's rules for a rollback and for a data center that is down are decided (3ar).*
@@ -627,7 +628,23 @@ Tests (each with captures, as Q44), per data center and across data centers:
    agrees on the design we will have access to cloud VMs, but we have to demonstrate that this story works well end to
    end at small scale". Items 17 and 19 wait for cloud VMs; the gate is the two-DC run end to end.
 
-## 8. The multi-DC runbook revision, as proposed after A49 (2026-10-09; not applied)
+## 8. The multi-DC runbook revision, as proposed after A49 (2026-10-09; applied 2026-10-10 as `RUNBOOK.md` 1.1)
+
+*Applied (2026-10-10, decision 3au: "yes" to applying it now with the items not run listed "not validated"):*
+`RUNBOOK.md` version 1.1 takes this section in its variant (b), with A51's results, in one step, and the owner's
+answers of the same day: the restart gate waits for the restarted DSE node's client port (3av); T2 restarts only the
+DSE nodes that still show the rolled-back node `DN` at their turn, in every topology (3aw, so 8.6's text replaced the
+one-data-center T2 too), with several data centers a DSE node of another data center first (3ax, so 8.6's *(our
+proposal, A51 follow-up 4)* is now a decision). Where 1.1 differs from the text below: the build requirement moved to
+the whole work as of 2026-10-10 (its last code change dates from 2026-10-08: the forwarding fix and stage 12b's block
+both included) instead of "as of 2026-10-07 and, with several data centers, stage 14's first code round"; T0 is out of
+the not-validated list (A49 and A51 ran it), and so are the path of §4 step 5 before the restore (A51 and our 6.8.65
+run of 2026-10-09) and a rollback with DSE's legacy TLS port and more than one upgraded node (A51); the list gains
+section 1 item 7 on a cluster that already holds roles and data (the labs altered the keyspaces before any data), T2 in
+one data center with 3aw's rule (not run), and scale in tens to hundreds of nodes (3ak). Section 1 item 7's repair is
+`nodetool repair -full <keyspace>` on every node, as 8.4 proposed, with `system_auth` first (new in 1.1); its
+replication factor is at least three per data center, a higher one kept (8.4 said three). Lines cited below are those of
+`RUNBOOK.md` before 1.1.
 
 *Owner decisions of 2026-10-09 (`plan/stages.md`, 3ap to 3at):* variant **(b)**: the revision waits for the next
 two-DC round, Q51 (B1, the rollback's Paxos steps, and B2, internode TLS between data centers), and is applied in one
