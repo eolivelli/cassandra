@@ -3851,3 +3851,155 @@ Lab and our questionnaires:
 Runbook:
 8. **MEDIUM (runbook)** — audit §8, updated with this review (8.6 T2, 8.8 the list), after follow-up 1. Not applied.
    *Done 2026-10-10: `RUNBOOK.md` 1.1, with the answers to follow-ups 1 to 4 (decisions 3au to 3ax).*
+
+## A52 — the logs of Q51's two rollback windows, DSE 6.9.26 (received and reviewed 2026-10-10)
+
+**Verdict: Q52 is answered in full (sections 0 and 1, read only, the cluster as Q51 left it). The logs settle most of
+what the A51 review (§3) left open. (1) Nodes 2, 3, 4 and 6 recovered by themselves: they marked the rolled-back node
+`UP` from 20:48:55.1 to 20:48:56.9 UTC, 1.6 to 3.3 s after it announced `NORMAL` (20:48:53.5), before any restart. Their
+`DN` at T2's check was DSE's start: from its gossip start (20:48:27.1) the peers held it down on its dead state until
+its `NORMAL` reached them (node 6's `state jump to NORMAL` at 20:48:55.08, its `UP` at 20:48:55.09). The check ran
+before 20:48:55.1, so at most 1.6 s after the `NORMAL`; whether before or just after it is not known. (2) `dse-node-1`
+was still stuck at its turn: its connections to node 5 stayed on node 5's `ssl_storage_port` (7001), where DSE 6.9 does
+not listen without the legacy port, and it marked node 5 `UP` only after its own restart (20:49:57.0). Whether it would
+have recovered later without the restart is not shown: node 5 counted failed echo replies from it every 11 s (the sixth
+at 20:49:32.3), and in A50 the eleventh failed echo and a connection reset freed a DSE node without a restart. (3) Why
+node 1 and not nodes 2 and 3, inferred from the logs' timing. Node 1 was the first node node 5 dialed (20:48:26.2,
+before its gossip start; node 1 is the first of its seeds). That connection moved node 1's gossip connection to node 5
+to `storage_port` (20:48:28.2). Then node 5's dead state reached node 1 (20:48:29.0): it convicted node 5, closed its
+connections and created a new pool on `ssl_storage_port` (20:48:30.0). At its gossip settle (20:48:52.4) node 5 opened
+its message connections to the nodes it held alive, nodes 2, 3, 4 and 6, but not to node 1, which it held down; so node
+1 got no later connection from node 5 and stayed on 7001. Node 2 convicted node 5 first (20:48:28.1), created its new
+pool on 7001 (20:48:30.1), then received node 5's connection (20:48:30.9) and moved to `storage_port` (20:48:31.7).
+Node 3 convicted it at 20:48:28.8 and created its new pool directly on `storage_port` (20:48:31.5), after node 5's
+connection (20:48:30.9). (4) In the first rollback, with DSE's legacy port on, nodes 1 and 3 went through exactly node
+1's race (moved to `storage_port`, convicted, back to 7001) and node 2 created its pool on 7001 too. It did no harm,
+because DSE listened on 7001 then. That is a direct demonstration of decision 3ad. (5) The rolled-back node's own log
+marked every peer `UP` by 20:48:31.8 except node 1 (no `is now UP` until 20:50:19.2, after node 1's restart). In A50's
+logs the rolled-back node likewise marked neither DSE peer `UP` before the first restart. So its own `nodetool status`
+most likely showed the stuck nodes `DN` (inferred from its log; its `nodetool status` was not captured in A50 or A51).
+(6) The handshake ERROR of each rollback came from node 6, the only upgraded peer, 0.3 to 0.4 s after DSE started its
+messaging service and before its gossip (20:07:41.3 and 20:48:26.2, `Peer /192.168.57.16 … wants to use a protocol
+version (110)`): one, from the only upgraded peer, as decision 3al expects.** DSE's code was not read for the causes in
+(3) and (4) (follow-up 3). Answer commit `eaabdc343bb` ("A52: logs of Q51's rollback windows", 2026-10-10 14:37 CEST).
+Rules: met (each step reported "as expected" with the data; no password in the committed files; no code in the
+collector's sentences). The captures: twelve log files from 20:00 to 20:55 UTC, `errors.txt` empty, `0-nodes.txt`,
+`window.txt`, six `ls` and six `gossipinfo` files; the `gossipinfo` files were taken after Q51 section 5 (node 5 back
+on HCD 2.0) and are not used here.
+
+### §1. The second rollback (Q51 section 4), node by node
+
+Node 5 (`.15`), DSE 6.9.26, after the HCD 2.0 drain (shutdown announced at 20:47:22.8, client port closed at
+20:46:55.0):
+
+| UTC (2026-10-09) | Node 5 (`system.log`, `debug.log`) |
+|---|---|
+| 20:48:06.8 | DSE starts |
+| 20:48:25.9 | `Starting Messaging Service on /192.168.57.15:7000 …, encryption: enabled` (7000 only: the legacy port off) |
+| 20:48:26.2 | first outbound dial: `Creating SSL handler for 192.168.57.11:7000` (node 1) |
+| 20:48:26.2 | node 6's 4.0 dial: `wants to use a protocol version (110)`, then the handshake ERROR |
+| 20:48:27.1 | `Starting up server gossip`; until it joins, it announces a dead state (`hibernate` in A44's `gossipinfo`; the state's name is not in these logs) |
+| 20:48:28.2 to 20:48:31.8 | marks `UP` node 6 (28.2), node 4 (30.9), node 3 (31.6), node 2 (31.8); for node 1 only the gossip line `has restarted, now UP` (28.3), no `is now UP` |
+| 20:48:38.4 to 20:49:32.3 | `Failed to receive echo reply from /192.168.57.11`, every 11 s (six times) |
+| 20:48:52.3 | `Pending echos did not reach 0 after 1 tries, forcing. 1 outstanding echos`, `Gossip settled` |
+| 20:48:52.4 | `Sending messages to` nodes 6, 2, 4 and 3 (message connections opened), not node 1 |
+| 20:48:53.5 | `Node /192.168.57.15 state jump to NORMAL` |
+| 20:49:57.2 | node 1 `DOWN` (its T2 restart: shutdown 20:49:36.0, start 20:49:41.0) |
+| 20:50:19.2 | node 1 `is now UP` |
+
+The other nodes' view of node 5:
+
+| Node | Dead state received, marked `DOWN` | Outbound connections to node 5 | Marked `UP` |
+|---|---|---|---|
+| node 1 (`dc1`, DSE, TLS, seed) | 20:48:29.0 | its gossip connection moved to 7000 at 20:48:28.2 after node 5's connection (20:48:26.3), aborted at 20:48:30.8; new pool on 7001 at 20:48:30.0, then 82 failed attempts on 7001 (20:48:30.0 to 20:49:34.6) until its restart | 20:49:57.0, after its own restart (new pool on 7000) |
+| node 2 (`dc1`, DSE, TLS) | 20:48:28.1 | new pool on 7001 at 20:48:30.1; node 5's connection 20:48:30.9; moved to 7000 at 20:48:31.7 | 20:48:55.2 |
+| node 3 (`dc1`, DSE, TLS) | 20:48:28.8 | an attempt on the old 7001 pool (20:48:29.4); node 5's connection 20:48:30.9; new pool on 7000 at 20:48:31.5 | 20:48:56.9 |
+| node 4 (`dc2`, DSE, plain) | 20:48:29.0 | 7000 (plain: `storage_port` always) | 20:48:56.0 |
+| node 6 (`dc2`, HCD 2.0) | 20:48:28.1 | 7000 (HCD 2.0 dials DSE 6.9.26 on `storage_port`) | 20:48:55.1 |
+
+T2's check (A51 §3) showed node 5 `DN` on all five. It ran after T1 and, since it saw nodes 2, 3, 4 and 6 `DN`, before
+20:48:55.1. A51 §3 estimated it at about 30 s after DSE's first internode dial, which it put at about 20:48:26; that
+first dial was at 20:48:26.2, and the check came at least about 1 s earlier than that estimate.
+
+### §2. The first rollback (Q51 section 3, the legacy port on), for comparison
+
+Node 5 started its messaging service on 7001 and 7000 (20:07:40.9), got node 6's 4.0 dial (ERROR 20:07:41.3), started
+gossip (20:07:42.3), settled (20:08:02.5) and announced `NORMAL` (20:08:03.6). Node 1: node 5's connection moved its
+gossip connection to 7000 (20:07:41.9), then it convicted node 5 (20:07:43.0) and created a new pool on 7001
+(20:07:43.0). Node 3: the same at 20:07:43.9, 20:07:44.0 and 20:07:44.0. Node 2 convicted it (20:07:43.2) and created
+its pool on 7001 (20:07:43.2). Here DSE listened on 7001, so those connections worked. At its gossip settle node 5
+opened message connections to nodes 1, 2 and 3 (20:08:02.7), and node 1's and node 2's message connections moved to
+7000 (20:08:02.8 to 20:08:03.4); node 3's stayed on 7001 until 20:29:55, at its drain for section 4's setup. Every node
+marked node 5 `UP` from 20:08:05.0 to 20:08:05.6, 1.5 to 2 s after its `NORMAL`. Node 4 kept 7000 throughout. Every
+`changing connectionId … with a different port` line in these logs comes with a connection attempt; a working
+connection on 7001 was never moved (inferred: the port is chosen again only when a connection is made).
+
+### §3. What it means
+
+* **One mechanism fits A44, A50 and A51 (inferred).** A DSE node that convicts the restarted node on its dead state
+  creates a new outbound pool on `ssl_storage_port`; a connection from the restarted node, received after that, moves it
+  to `storage_port` (node 2 in section 4), or the new pool is created directly on `storage_port` once that connection
+  has arrived (node 3). With the legacy port off, a DSE node whose pool stays on `ssl_storage_port` is stuck until a
+  restart or, as in A50, an echo reset. In A51 that was the one DSE node that node 5 connected to before that node
+  convicted it; node 5, holding it down, then opened no message connection to it. In A44 and A50 (the only upgraded node
+  rolled back, one data center) it was both DSE nodes, with no healthy node to pass the state on. The runbook's "Cause"
+  in section 6 holds; A52 adds the new pool and the connection that can undo it.
+* **Decision 3ad is confirmed by a direct comparison**: one race in both rollbacks (nodes 1 and 3 in the first, node
+  1 in the second), harmless with the legacy port on and stuck without it.
+* **T2's check should not come before the rolled-back node's own `NORMAL`.** Until then every node shows it `DN`,
+  whatever the port, so a check there gives no information. The event is in the node's own `system.log` (`Node /<its
+  address> state jump to NORMAL`, from this start). After it, the healthy nodes showed it `UN` within 3.3 s in both
+  rollbacks; a check made right at the line still sees them `DN`.
+* **The rolled-back node's own view most likely tells the stuck nodes apart (inferred from its log, two runs: A50 and
+  A51).** After its `NORMAL` it had marked `UP` every node except the stuck ones: in A51 node 1, whose echo replies
+  failed; in A50 both DSE nodes, from which nothing reached it (`No pending echos; proceeding. Echos failed 0, Echos
+  succeeded 0`, no gossip from them for nine minutes). Its `nodetool status` was not captured in either run.
+* **Order (3ax).** With such a list the order among its nodes changes nothing in A51 (one node). The stuck node was the
+  first one the rolled-back node dialed, the first of its seeds; that it was of the other data center, as 3ax wants
+  first, is a coincidence of the lab's seed list. No change proposed.
+* **The ERROR (3al).** One, from the only upgraded peer, 0.3 to 0.4 s after DSE starts its messaging service, before its
+  gossip: that peer's 4.0 dial. Each ERROR's time is now captured: the per-ERROR half of A49 follow-up 9 closes on DSE
+  6.9.26; its hints listing at each gate stays open.
+
+### Contradictions resolved and new
+
+* Resolved: A51 §3's open question. The others' `DN` at the check was DSE's start; node 1 was stuck on 7001 (§1, §3).
+* New: A51 §3 inferred that node 2 showed node 5 `UN` "within about 70 s of node 1's restart command (inferred from the
+  canary's up event at 20:50:34)". Node 2 marked node 5 `UP` at 20:48:55.2, before that restart.
+* New: A50 §2 and `RUNBOOK.md` §6 say the dead state lasts until the gossip settles. It lasts until its `NORMAL`
+  (1.0 to 1.2 s after the settle line), and the peers mark it `UP` 1.5 to 3.3 s after that.
+
+### Errata (the answer)
+
+* Section 1 step 4: the second `DOWN` (20:48:28 to 20:48:29) is not "DSE stopped after `--paxos-rollback`". DSE
+  started once (20:48:06.8; the Paxos rollback step runs offline before it). The `DOWN` is the peers receiving its dead
+  state after its gossip start. The `UP` at 20:48:55 to 20:48:57 is its `NORMAL` (20:48:53.5), not "DSE restarted".
+* Section 1 step 4: the first `DOWN` (20:47:22) is HCD 2.0's drain announcing its shutdown, not "client port closed"
+  (that was at 20:46:55.0).
+* Section 1 step 4: node 1's `UP` at 20:49:56 to 20:49:57 came after its restart (stop 20:49:36.0, start 20:49:41.0),
+  not "as it was being restarted".
+
+### Follow-ups, by severity
+
+1. **Owner decision (T2's check and list)**, runbook §4 T2 and section 6, "Remedy". It amends the candidate list of 3at
+   and 3aw; the order of 3ax stays among the candidates; the re-check at each turn and the restart gate stay.
+   * (a) The check runs 10 s after this node's `system.log` shows `Node /<its address> state jump to NORMAL` from this
+     start, not as soon as it shows itself `UN`. If no such line comes within 10 minutes of DSE's start, stop and report
+     to the upgrade owner.
+   * (b) The candidates are the DSE nodes that this node's own `nodetool status` shows `DN` at the check and that show
+     this node `DN` themselves. A DSE node that shows this node `DN` while this node shows it `UN` is written down and
+     re-checked at the end of T2. If it still shows this node `DN` then, it is taken as a candidate (re-checked,
+     restarted behind the gate). An upgraded node keeps 3ax's rule: it must show `UN` by T3, within 10 minutes.
+   Our recommendation: yes to both. (a) replaces a check that can fall inside DSE's start with an event and a margin;
+   (b) follows what A50's and A51's logs show (inferred, two runs). T2 with this rule has not run.
+2. **MEDIUM (runbook)** — section 4's "What the labs saw" and section 6's "Cause" and "With several data centers" are
+   updated with §1 to §3 (A51's open question settled, the dead state until `NORMAL`, the ERROR's time), with follow-up
+   1. `plan/stages.md` (stage 14's status) is updated with the owner's answer.
+3. **LOW (facts, the collector, source only)** — a short Q53 on DSE 6.9.26's source, no lab: which port a new outbound
+   pool uses for a peer (why `ssl_storage_port` after a conviction); what makes `changing connectionId … with a
+   different port for secure communication` happen (the peer's connection?), and whether a working connection is ever
+   moved (§2); why node 5 opened no message connection to node 1 at its settle; and whether the echo to a peer is
+   retried and the pool reset after 11 failures, as in A50. It would turn §3's "inferred" into fact. Not needed for
+   follow-up 1.
+4. **LOW (lab)** — after follow-up 1, `rollback-node.yml`'s T2 waits for the `NORMAL` line and takes its list from the
+   rolled-back node's view, capturing that view; A51 follow-up 7 (times, `m1-logs` after every rollback) stays.
