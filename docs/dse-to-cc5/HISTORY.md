@@ -1615,3 +1615,15 @@ upgrade and the flag drop under TLS, M2 and M3 beyond the canaries, placement on
 test, the held hints at scale, `Ec2MultiRegionSnitch`, `prefer_local`, scale, among others). The runbook stays "Not for
 production"; stage 14's gate stays open (the list in `plan/stages.md`, stage 14), the owner's review of the multi-DC
 sections included.
+
+## 2026-10-10 — A52 reviewed: the logs of Q51's rollback windows
+
+A52 (DSE 6.9.26, read only) brought the six nodes' logs of Q51's two rollbacks; they settle most of A51's open question
+(`collect/REVIEW-ROUND3.md`, A52). Nodes 2, 3, 4 and 6 recovered by themselves, 1.6 to 3.3 s after the rolled-back node
+announced `NORMAL`: their `DN` at T2's check was DSE's start. `dse-node-1` was still stuck at its turn, its connections
+on the rolled-back node's `ssl_storage_port`, after a race between that node's first connection to it and its conviction
+of the node's dead state (inferred from the timing); whether it would have recovered later by itself is not shown. With
+the legacy port on, the same race in the first rollback did no harm (decision 3ad). The rolled-back node's own log
+marked every peer `UP` except the stuck one (and in A50 neither stuck DSE node). The handshake ERROR came from the only
+upgraded peer's 4.0 dial at DSE's messaging start (3al). Proposed to the owner: T2's check 10 s after the node's
+`NORMAL`, and its list from the rolled-back node's own view (follow-up 1).
