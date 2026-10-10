@@ -3393,7 +3393,9 @@ owner (follow-up 1 below):
   several data centers on DSE 6.8 (decision 3k), the golden bytes of `FWD_TO`/`FWD_FRM` (a test artefact, not a runbook
   step).
 
-### §8. The multi-DC runbook revision (proposed, not applied)
+### §8. The multi-DC runbook revision (proposed; applied 2026-10-10 as `RUNBOOK.md` 1.1)
+
+*Applied 2026-10-10 as `RUNBOOK.md` 1.1, in variant (b) after A51 (decisions 3ap and 3au; audit §8 says how).*
 
 Written out in `plan/stage14-multidc-audit.md` §8, ready to apply in one step once the owner decides. In brief: the
 header's Scope becomes one or more data centers on DSE 6.9 (several on DSE 6.8 not validated), with the topology run and
@@ -3479,7 +3481,8 @@ Code (next code round, stage 14):
    `SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks).
 
 Runbook:
-6. **MEDIUM (runbook)** — audit §8, after follow-up 1. Not applied.
+6. **MEDIUM (runbook)** — audit §8, after follow-up 1. Not applied. *Done 2026-10-10: `RUNBOOK.md` 1.1 (decision
+   3au).*
 7. **LOW (runbook)** — in the revision: an upgraded node's `gossipinfo` names DSE's states `X_11_PADDING` and `X2` to
    `X7` during the mixed phase too; DSE's `system.peers` keeps DSE-era `server_id`, `jmx_port`, `storage_port_ssl` and
    `native_transport_port_ssl` for upgraded nodes; the schema version changes at the first start in `NONE` (several
@@ -3723,7 +3726,7 @@ The gate (stage 14, "Gate" and its update of 2026-10-08), with A51 added to A49 
 | Internode TLS `dc`, then `rack`, with DSE's legacy port; once without it (T0–T3) | **`dc` met; `rack` open** | `dc`: §1 to §3 (B2), T2 on several data centers once (§3), `dc2` finished with the legacy port off (§4); `rack` across data centers: not run; the last node of a data center with the legacy port on, the second data center's upgrade and the flag drop: not run |
 | Captures of the cross-DC handshake and of DSE's `FWD_TO`/`FWD_FRM` (golden bytes) | **partly** | the handshakes and the `FWD_FRM` counts inside `dc2` (plain); the bytes of `FWD_TO` need a run without TLS (decision 3as) |
 | In-JVM two-DC tests green (without audit items 8 and 9, `prefer_local` lab only, 3aq) | **partly** | unchanged since A49: the stage 9 check on `SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks, the import of A49's two-DC nodes files |
-| The multi-DC runbook sections reviewed by the owner | **open** | audit §8 (updated with this review), not applied |
+| The multi-DC runbook sections reviewed by the owner | **open** | audit §8 (updated with this review), not applied; *applied 2026-10-10 as `RUNBOOK.md` 1.1 (decision 3au), the owner's review of it open* |
 
 **Judgement.** Decision 3ap waited for "TLS checks": B1 and B2, run and reviewed. **B1 is met. B2 is met for `dc`**, as
 far as Q51 took it: `dc2`'s upgrade with DSE's legacy port on, a rollback with it, one without it with T2, and `dc2`
@@ -3750,7 +3753,8 @@ and the time per node at scale; the schema-pull counts per DSE node and reason; 
 to an upgraded node of its data center (§1).
 
 **The owner's three open questions** (recorded as questions in `plan/stages.md`, stage 14's update of 2026-10-09 and
-decision 3at; not decided there). The coordinator recommended "yes" on all three (the recommendation is recorded in
+decision 3at; not decided there). *Answered 2026-10-10, "yes" to each: decisions 3au, 3av and 3aw; follow-ups 4 and 5
+below, decisions 3ax and 3ay.* The coordinator recommended "yes" on all three (the recommendation is recorded in
 the stage 14 status note of this review); the owner has not answered yet (we recommend "yes" too, follow-ups 1 to 3):
 1. may the multi-DC revision (3ap) be applied with `rack` and the flag drop under internode TLS listed "not validated"
    (and now `all` across data centers on DSE 6.9 too)?
@@ -3812,6 +3816,7 @@ Our documents (2026-10-09):
 
 Owner decisions (open; 1 to 3 are the questions recorded in `plan/stages.md`; the coordinator recommended "yes"
 (recorded in the stage 14 status note of this review) and the owner has not answered; 4 is new with this review):
+*Answered 2026-10-10: "yes" to 1 to 5 (decisions 3au to 3ay in `plan/stages.md`).*
 1. **Owner decision (the multi-DC revision)** — apply audit §8 in variant (b) now, with the not-validated list of §5
    (`all` across data centers on DSE 6.9, `rack`, the second data center's upgrade and the flag drop under internode
    TLS among it), or wait for a round that runs them. Our recommendation: apply now; the runbook stays "not for
@@ -3845,3 +3850,4 @@ Lab and our questionnaires:
 
 Runbook:
 8. **MEDIUM (runbook)** — audit §8, updated with this review (8.6 T2, 8.8 the list), after follow-up 1. Not applied.
+   *Done 2026-10-10: `RUNBOOK.md` 1.1, with the answers to follow-ups 1 to 4 (decisions 3au to 3ax).*

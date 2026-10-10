@@ -1595,3 +1595,23 @@ list; `RUNBOOK.md` is unchanged.
 Q52 (`collect/round2/Q52-logs-6926.md`, read only) saves the six nodes' `system.log` and `debug.log` of 2026-10-09
 20:00 to 20:55 UTC and their `gossipinfo`, if Q51's cluster is still up, for A51's T2 finding and the time of node 5's
 handshake ERROR.
+
+## 2026-10-10 — Runbook 1.1: one or more data centers (decisions 3au to 3ay)
+
+The owner answered "yes" to the five questions of the A51 review (`plan/stages.md`, decisions 3au to 3ay): apply the
+multi-DC revision now, with the items not run listed as not validated; the restart gate also waits for the restarted DSE
+node's client port; T2 restarts only the DSE nodes that still show the rolled-back node `DN` at their turn, in one data
+center too; with several data centers, T2's first restart is a DSE node of another data center; and a short Q52 for
+A51's logs (a separate round). `RUNBOOK.md` 1.1 applies the stage 14 audit's section 8 in one step: the header and §0
+for one or more data centers (validated on DSE 6.9.26 without internode TLS, A49, and with `internode_encryption: dc`,
+A51; our DSE 6.8.65 runs as development runs), the build requirement as of 2026-10-10 (the forwarding fix included); §1
+item 7, the replicated system keyspaces on `NetworkTopologyStrategy` in every data center and repaired before the
+preflight, and the aggregate by data center; §3 one data center at a time, the seeds last in each, a data center with a
+rollback finished first, no step while a data center is down, the gates over every data center, the expected hints and
+schema pulls; §4 the Paxos steps on several data centers, T2 and the restart gate as decided; §5 F2 and F3 one data
+center after the other; appendix C the data-center-aware policy with `LOCAL_QUORUM` and `LOCAL_SERIAL`; and the "Not
+validated" list item by item (`all` across data centers on DSE 6.9, `rack` across data centers, the second data center's
+upgrade and the flag drop under TLS, M2 and M3 beyond the canaries, placement on replication factors 1 and 2, the seeds
+test, the held hints at scale, `Ec2MultiRegionSnitch`, `prefer_local`, scale, among others). The runbook stays "Not for
+production"; stage 14's gate stays open (the list in `plan/stages.md`, stage 14), the owner's review of the multi-DC
+sections included.
