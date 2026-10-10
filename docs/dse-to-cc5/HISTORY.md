@@ -1589,3 +1589,9 @@ questions (the client port in the restart gate, 3at's narrowing in one data cent
 recommended "yes" on all three. A fourth, new with the review, is our proposal that T2's first restart with several data
 centers be a DSE node of another data center. The stage 14 audit's section 8 is updated with the T2 finding and the
 list; `RUNBOOK.md` is unchanged.
+
+## 2026-10-10 — Q52: the logs of Q51's rollback windows
+
+Q52 (`collect/round2/Q52-logs-6926.md`, read only) saves the six nodes' `system.log` and `debug.log` of 2026-10-09
+20:00 to 20:55 UTC and their `gossipinfo`, if Q51's cluster is still up, for A51's T2 finding and the time of node 5's
+handshake ERROR.
