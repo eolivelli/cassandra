@@ -101,3 +101,36 @@ Stop and report: memory is under the 16384 needed to start the VMs. The seven VM
    * `oom`: six lines `node N: kernel OOM kills 0`. As expected.
 
 Section 0 (second run) is as expected. State: `dse-node-1..3` on DSE 6.9.26 (legacy port off), `dse-node-4..6` on HCD 2.0, canaries running.
+
+---
+
+### 1. The rollback of `dse-node-5` with T2 as in runbook 1.2 (DSE's legacy port off)
+
+**STOP at step 2 (the rollback, run once). Differs from the expected result.** No rollback was run a second time.
+
+1. Step 1, 16:05 UTC: `mem 1-rollback 2048` printed `MEMORY OK` (available 4694). As expected.
+2. Step 2: the rollback started at 2026-10-12 16:06:42 UTC and ended at 16:07:25 UTC (43 seconds, not about 15 minutes). The recap line was `recap: 1 host line(s), FAILED or UNREACHABLE: dse-node-5.lab`; the play recap for `dse-node-5.lab` reads `ok=28 changed=4 unreachable=0 failed=1 skipped=22`. Expected `failed=0`.
+
+What the output (`1-rollback/02-rollback.txt`) shows, in order:
+
+* The first checks passed (`All assertions passed` several times). The hints check printed `This node does not have any pending hints` and `HCD 2.0 hints files left=0`.
+* The play took client traffic off `dse-node-5`, waited 15 seconds for hints, then drained and stopped HCD 2.0 on it (`Drain and stop CC5`): the drain and the stop are `changed`, and the wait for the CQL port to close is `ok`.
+* The next task that ran was named `Step 6: every other node UN in each coordinator's view (every other replica up)`. It failed with the message `Task failed: 'item' is undefined`, at `rollback-node.yml` line 633 of the lab at `d28713e`. The task sets its delegate host from a loop item, and the playbook's own text shows it also has a retry loop with an `until` condition (30 retries, delay 10). The error is a templating error of the playbook, not a cluster error: it was raised at once, without any retry.
+* The play ended there. The rollback never reached `T0`, `T1`, `T2` or `T3`: `t2 02-rollback.txt` printed nothing, there is no `T2 (3bc)` line, no `t2.txt`, no log lines, and no capture directory `q54-dc-rb1` exists in the lab's captures.
+
+**State after the stop (read-only checks, 16:07 UTC).**
+
+* `oom 1-rollback`: six lines `node N: kernel OOM kills 0`.
+* `dse-node-5`: HCD 2.0 stopped (`cc5` inactive) and DSE not started (`dse` inactive); no listener on 7000, 7001 or 9042. It was not switched to DSE. From `dse-node-1`, `nodetool status` shows `dse-node-5` (192.168.57.15) as `DN` and the other five nodes `UN`.
+* The canaries are still running, with `dse-node-5` stopped.
+* Nothing was restarted, rolled back or recovered. No request failure was seen (no kernel log was needed).
+
+Sections 2 to 4 were not run. The unanswered questions of Q54 (T2's list, the echo reset, the `T2 (3bc)` line and its `t2.txt`) are UNANSWERED: they depend on a rollback that stopped before T0. The lab at `d28713e` needs a fix to the Step 6 task of `rollback-node.yml` (or a different Ansible version) before this section can run; I did not change the lab.
+
+Files: `captures/q54-6926/1-rollback/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `03-status-after-stop-n1.txt`, `03-node5-state.txt`, `oom.txt`, `host-free.txt`).
+
+**Confidence.** HIGH for what was seen. The cause is the playbook's templating error as printed; I did not test why it fails.
+
+### 2. to 4.
+
+Not run (stopped in section 1, step 2).
