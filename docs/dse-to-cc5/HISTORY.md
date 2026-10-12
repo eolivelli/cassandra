@@ -1635,3 +1635,13 @@ large clusters: no timed wait, no check of every node's view (`plan/stages.md`, 
 follows separately. Q53 (`collect/round2/Q53-dse-messaging-ports.md`, A52 follow-up 3): five source questions, no lab,
 on which port a DSE 6.9.26 node dials after a peer restarts, what changes it, and whether the echo reset frees a node
 stuck on the peer's `ssl_storage_port`.
+
+## 2026-10-12 — Runbook 1.2: the rollback's T2 and restart gate for large clusters (decisions 3az to 3bb)
+
+`RUNBOOK.md` 1.2, section 4 ("With internode TLS on DSE 6.9"), section 0, the procedure in brief and section 6. T2 no
+longer reads every node's view: once the rolled-back node's `system.log` shows its own `NORMAL` line (the runbook says
+why: until then every node shows it `DN`, A52), `nodetool status` on that node gives the list of DSE nodes to consider;
+each is re-checked on its own view at its turn and restarted only if it still shows the node `DN` (3ba). The restart
+gate reads two views, the restarted node's and the rolled-back node's, with the client port (3av), and the clients'
+errors are watched for the rest of the cluster (3bb, owner: "do it"). The lab's procedures stay stricter (3az). Not run
+in a lab as written.
