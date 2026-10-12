@@ -4003,3 +4003,104 @@ connection on 7001 was never moved (inferred: the port is chosen again only when
    follow-up 1.
 4. **LOW (lab)** — after follow-up 1, `rollback-node.yml`'s T2 waits for the `NORMAL` line and takes its list from the
    rolled-back node's view, capturing that view; A51 follow-up 7 (times, `m1-logs` after every rollback) stays.
+
+## A53 — DSE 6.9.26: which port a node dials after a peer restarts (received and reviewed 2026-10-12)
+
+**Verdict: Q53 is answered in full (5 of 5, no UNANSWERED, source only). Three answers are contradicted by the lab's
+logs and one goes beyond what was read (Errata). What it establishes, from DSE's source as the collector read it: (1)
+with internode encryption required towards a peer (`dc`: another data center; `rack`: another rack or data center;
+`all`: every peer), DSE dials the peer's `ssl_storage_port` when the messaging version it has stored for that address is
+below `DSE_697` (the value `12`, `OSS_40`, is below; `dse(6)`, `DSE_697` itself, is not), and `storage_port` otherwise,
+also when it has none (`MessagingService.java:1220-1225`). (2) The stored version is written by every completed
+handshake, inbound or outbound, and cleared only when the peer is removed from the cluster. (3) The port is chosen again
+at every connection attempt, never on a working connection (`changing connectionId …`,
+`OutboundMessagingConnection.java:456`). (4) `Sending messages to <x>` at a start goes only to the ring members gossip
+holds live; a peer whose echo reply failed is not live. (5) The node that sends echoes to a peer resets its own pool to
+that peer after more than `echo_attempts_before_reset` (default 10) failed echo replies (`Gossiper.java:1284-1289`; the
+WARN prints `11`), and again after each further run of failures.** Answer commits `ea3ac8220e7` ("A53: Q53.1",
+2026-10-12 10:21 CEST, holding all five answers) to `6b335e1cd6d` ("A53: final"); the commits for Q53.2 to the end are
+empty, within 57 s, against Q53's "commit and push after every question" (harmless, noted). Rules: met otherwise (file
+and line for every answer; no DSE code in the collector's sentences; log texts with `<x>`); the final check of Q53 (the
+pattern search) finds nothing.
+
+### §1. What it explains, with A50's and A52's logs
+
+* **Why the stuck node dialed 7001, and what moves it.** By (1) to (3), a DSE node moves its connections to a
+  rolled-back node from `ssl_storage_port` to `storage_port` only when a new handshake stores `dse(6)` for it and its
+  next connection attempt follows: in practice, when the rolled-back node opens a new connection to it. A52 §1 fits:
+  node 2 moved at its next attempt after node 5's connection (20:48:31.7), node 3 created its new pool directly on
+  `storage_port` after it (20:48:31.5), and node 1, to which node 5 opened no new connection, stayed on 7001.
+* **The rolled-back node's echo reset most likely frees a stuck node (inferred from (5) and the logs' timing).** The
+  rolled-back node sends echoes to a peer it has heard of through gossip (A53 Q53.5: "the node that has received gossip
+  about the peer"); each echo to a stuck peer fails, its reply having to come back over the stuck connection. After 11
+  failures the rolled-back node destroys its own pool to that peer and dials it again. A50's logs, after the first
+  restart: node 3 (the rolled-back node) first heard of node 2 at 20:46:46.6 (`has restarted, now UP`, most likely
+  through node 1, inferred), logged the reset 122 s later (20:48:48.7, about 11 times 11 s), dialed node 2 on
+  `storage_port` (20:48:49.7), node 2 connected back (20:48:50.08) and node 3 marked it `UP` (20:48:50.09). Node 2's own
+  reset towards node 3 (20:48:45.1) did not free it by itself, as (2) predicts (after it, node 2 dialed node 3's 7001
+  ten more times, 20:48:45.4 to 20:48:49.2, until node 3's connection at 20:48:49.7): the stuck side's reset makes a new
+  pool with the same stored version. So the reset to look for is the rolled-back node's. In A52 node 5 first had node
+  1's state at 20:48:28.3 and had six failed echo replies to it by 20:49:32.3, 11 s apart; the eleventh would have come
+  at about 20:50:27, about 94 s after node 5's `NORMAL` line. Node 1's restart command came 51 s before that, and node 1
+  marked node 5 `UP` at 20:49:57.0, about 30 s earlier than the reset path would have (inferred: the reset did not run).
+* **It needs the rolled-back node to hear of the stuck node (inferred).** In A50, before the first restart, no node
+  could pass the stuck nodes' state to the rolled-back node (both other nodes stuck, no upgraded node left): its gossip
+  settle printed `Echos failed 0, Echos succeeded 0`, and it logged no reset in the nine minutes before the first
+  restart, where eleven failures take about two minutes; the nodes stayed `DN` (A44: about 90 minutes, no echo logged;
+  the same reading, inferred). On a cluster where at least one other node reaches both, the rolled-back node hears of
+  every stuck node and its reset comes about eleven echo intervals after that (about two minutes at the 11 s seen in the
+  lab).
+* **It needs the rolled-back node to store `dse(6)` for the stuck node.** After the reset it dials the port of its own
+  stored version. In A52's first rollback (the legacy port on) node 5, freshly started on DSE, dialed node 3 on 7001
+  `because peer version is 12` (20:08:02.678): a handshake after node 5's start had stored `12` for node 3, most likely
+  node 3's own connection on 7001 at the old version, which DSE accepts there only with the legacy port on (inferred).
+  With the legacy port off that connection cannot be made, so the rolled-back node keeps the `dse(6)` of its own first
+  handshake (A52: node 5 dialed node 1 on 7000 at its start), and its reset dials `storage_port` (inferred; A50's reset
+  did).
+* **Still open.** Why node 1's connection, moved to `storage_port` at 20:48:28.2 by node 5's handshake (`because peer
+  version is dse(6)`), was on `ssl_storage_port` in its new pool at 20:48:30.0: by (2) the stored version should have
+  stayed `dse(6)`. Something stored a version below `DSE_697`, or the pool's creation reads another input. The pool was
+  closed at 20:48:29.03, right after `Clearing interval times … due to generation change` and the `due to dead state`
+  line, although A53 says marking a node down does not touch the pool (Errata).
+
+### Errata (the answer)
+
+* Q53.4 row 1 says "It does not touch the outbound pool; the pool is kept" and "Neither path calls
+  `destroyConnectionPool`". The logs contradict the conclusion: at the generation change with a dead state, node 1
+  closed its connections to node 5 (20:48:29.03) and logged `Creating messaging pool to /192.168.57.15` a second later;
+  nodes 1 to 3 did the same in the first rollback (A52 §2). What the two named methods call is not contradicted; another
+  path, most likely a listener of the generation change, closes the pool.
+* Q53.4 row 2: "the existing pool remains in `channelManagers` and keeps retrying" is contradicted by the same
+  `Creating messaging pool` line (20:48:30.027).
+* Q53.5 row 1: the time between two echo attempts is given as the gossip interval (1 s); the logs show 11 s between two
+  failed echo replies to the same peer (A52: six from 20:48:38.4 to 20:49:32.3; A50: 122 s from node 3's first news of
+  node 2 to its reset, about 11 times 11 s). The interval is not answered by the source read.
+* Q53.5 end paragraph and row 4: "after 10 consecutive failed echo replies", "another 10 failures": the WARN prints
+  `11` (more than the threshold of 10).
+* Q53.3 last row (beyond what was read): the explanation of `12` mixes the nodes ("the rolled-back node connected while
+  the restarting node (node 5) had not yet completed the DSE handshake"; node 5 is the rolled-back node). Read with (2):
+  the `12` held by nodes 1 to 3 is most likely the version stored while node 5 ran HCD 2.0, never cleared; the `12` node
+  5 held for node 3 in the first rollback was stored after its start (§1). Both inferred.
+* The header's Collector row says `collector` (the template's field is the collector's name).
+
+### Follow-ups, by severity
+
+1. **Owner decision (MEDIUM, runbook)** — T2's restart becomes the fallback. It replaces, in `RUNBOOK.md` 1.2 §4 T2, "a
+   node still `DN` at its turn is restarted … for one rule without a timing judgement". Of the DSE nodes the rolled-back
+   node shows `DN` after its `NORMAL` line: one it sends echoes to (its `debug.log` has `Failed to receive echo reply
+   from /<that node>`, a DEBUG line) is a restart candidate only if the rolled-back node still shows it `DN` after the
+   rolled-back node's WARN `Resetting connection pool to /<that node>, too many failed echo attempts: <x>`, or if
+   neither comes within 10 minutes of the `NORMAL` line (a safety bound); one it sends no echo to is a candidate at
+   once; without a `debug.log`, every one waits for the reset within that bound. The resets run in parallel for every
+   stuck node, so the wait does not add up per node. The candidates then follow 3ax's order, each re-checked on its own
+   view at its turn (3aw) and restarted behind the gate (3bb). It reads the rolled-back node's logs and view, plus each
+   candidate's view at its turn: no timed step (3az), no reading of every view (3ba). Our recommendation: yes. Not run
+   in a lab as such (follow-up 4). *Answered 2026-10-12, "Yes" (decision 3bc).*
+2. **MEDIUM (runbook)** — the texts that call Q53 pending are updated with §1: `RUNBOOK.md` §4 T2's "What the labs saw",
+   section 6 ("With several data centers"), the header's not-validated row, and stage 14's update in `plan/stages.md`.
+3. **LOW (facts, the collector, source only)** — which listener closes the pool towards a peer at its generation change
+   with a dead state (A52, 20:48:29.0); what stored a version below `DSE_697` for node 5 on node 1 between 20:48:28.2
+   and 20:48:30.0, and for node 3 on node 5 after node 5's start in the first rollback (20:08:02.678); what sets the
+   11 s between two echo attempts.
+4. **LOW (lab)** — a rollback round where T2 waits for the rolled-back node's reset instead of restarting (Q51's `dc`
+   setup, the legacy port off), with each node's `system.log` and `debug.log`.
