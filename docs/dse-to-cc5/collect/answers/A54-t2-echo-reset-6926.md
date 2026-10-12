@@ -1,0 +1,52 @@
+# Answers to Q54 — T2 as in runbook 1.2 on two data centers with TLS `dc`: the echo reset (DSE 6.9.26)
+
+| | |
+|---|---|
+| Questionnaire | `Q54-t2-echo-reset-6926.md` |
+| DSE version inspected | `6.9.26` (tag `6.9.26`, commit `0c77b67`) |
+| Secondary version (if any) | HCD 2.0 at `48749214c4f` (Q49's build) |
+| Comparison baseline | n/a (lab run) |
+| Collector | collector |
+| Date | 2026-10-12 |
+| Completeness | 0 of 5 sections run (section 0 stopped at step 1: all lab VMs are shut off); sections 1 to 4 not run |
+
+---
+
+### 0. The cluster, the build, the canaries
+
+**Setup.** The first block of the setup ran as written; its last line was `d28713e`. The second block was loaded in the shell; it printed `lab d28713e`, the path of `AGENTS.md` and the path of the capture directory.
+
+**Step 1 — the VMs and what each node runs. STOP: differs from the expected result.** Time 2026-10-12 11:54:59 UTC.
+
+Expected: `7`, `7`, then `node 1: dse` to `node 6: cc5`. Seen:
+
+* first count (all `dselab_` domains): `7`;
+* second count (running `dselab_` domains): `0`;
+* the six node lines were all empty (`node N: ` with no product), because ssh to every node failed.
+
+`virsh -c qemu:///system list --all` (read-only, saved as `01-virsh-list-all.txt`) shows `dselab_dse-node-1` to `dselab_dse-node-6` and `dselab_tools-node-1`, every one `shut off`.
+
+Nothing was started, stopped, rebuilt or destroyed. Steps 2 to 5 and sections 1 to 4 were not run.
+
+**oom.** `oom 0-start` printed six lines `node N: kernel OOM kills ? (ssh failed)`: the nodes are not reachable, so the guests' counters could not be read.
+
+**Host facts (read-only, saved in the section's capture directory).** The journal queries used `--utc`, so their times are UTC.
+
+* Host `free -m` at 11:56 UTC: Mem total 31510, used 28047, free 571, available 3462; swap total 8191, used 6009.
+* Host boot time printed by `uptime -s`: 2026-10-12 09:12:30, host local time (the `systemd-oomd` start in the UTC journal is 07:12:53, so local time is UTC plus 2 hours).
+* Host kernel log since 2026-10-12 00:00 UTC, filtered for `oom`, `killed process`, `out of memory`: no `Killed process` line; two NVIDIA driver lines (`NVRM … Out of memory [NV_ERR_NO_MEMORY]`) at 10:13:23 and 10:43:52 UTC.
+* `systemd-oomd` log: at 10:26:36 UTC it killed the cgroup scope of the IntelliJ IDEA application (`app-gnome-jetbrains-idea-…-22938.scope`) "due to memory pressure for /user.slice/user-1000.slice/user@1000.service/app.slice being 83.50% > 80.00% for > 20s with reclaim activity". No lab process is named.
+
+Nothing in these logs names a lab VM. The cause of the six domains being shut off is not established: UNANSWERED. The files searched: host kernel journal, `systemd-oomd` journal, `virsh list --all`. No lab-side log could be read, because the guests are off.
+
+**State at the stop.** `dse-node-1..6` and `tools-node-1` shut off. Not touched.
+
+Files: `captures/q54-6926/0-start/01-nodes.txt`, `01-virsh-list-all.txt`, `oom.txt`, `host-free.txt`, `host-boot.txt`, `host-kernel-oom.txt`, `host-systemd-oomd.txt`.
+
+**Confidence.** HIGH for what was seen (`virsh` output); the cause is unknown.
+
+---
+
+### 1. to 4.
+
+Not run (stopped in section 0, step 1).
