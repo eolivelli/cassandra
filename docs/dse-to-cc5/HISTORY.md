@@ -1627,3 +1627,11 @@ the legacy port on, the same race in the first rollback did no harm (decision 3a
 marked every peer `UP` except the stuck one (and in A50 neither stuck DSE node). The handshake ERROR came from the only
 upgraded peer's 4.0 dial at DSE's messaging start (3al). Proposed to the owner: T2's check 10 s after the node's
 `NORMAL`, and its list from the rolled-back node's own view (follow-up 1).
+
+## 2026-10-12 — Decisions 3az and 3ba (T2 after A52); Q53: DSE's port choice, from the source
+
+The owner answered the A52 review's follow-up 1 "yes" for the lab, with the runbook to be phrased for operators of
+large clusters: no timed wait, no check of every node's view (`plan/stages.md`, 3az and 3ba). The runbook's T2 wording
+follows separately. Q53 (`collect/round2/Q53-dse-messaging-ports.md`, A52 follow-up 3): five source questions, no lab,
+on which port a DSE 6.9.26 node dials after a peer restarts, what changes it, and whether the echo reset frees a node
+stuck on the peer's `ssl_storage_port`.
