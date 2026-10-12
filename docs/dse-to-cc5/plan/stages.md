@@ -1938,6 +1938,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    gossipinfo` on every node, to tell whether T2's one restart was needed and why `dse-node-4` and `dse-node-6` showed
    the node `DN`. Written separately and already sent (`collect/round2/Q52-logs-6926.md`, `HISTORY.md` 2026-10-10);
    not part of the runbook revision.
+3az. (2026-10-12) **T2's check after the rolled-back node's `NORMAL`** (owner, answering the A52 review's follow-up 1
+   (a)), verbatim: "in real life with a cluster of 100 nodes it is not materailly possible to "wait 10 s" and then do
+   stuff or to do the check you suggest. let's only mention this in the runbook. … it is generally fine to update the
+   interenal procedures we use for our lab to reduce the noise (for Bob), so my anser to both is "YES", but we have to
+   phrase it correctly for humans executing the runbooks, especially on large clusters." Lab: the T2 check of
+   `rollback-node.yml` waits for the rolled-back node's `state jump to NORMAL` line plus 10 s. Runbook: no timed step;
+   it says that every node shows the rolled-back node `DN` until it has joined (its own `NORMAL`, A52), so a view taken
+   before that tells nothing.
+3ba. (2026-10-12) **T2's list from the rolled-back node's own view** (owner, answering the A52 review's follow-up 1
+   (b), same answer as 3az, and: "again, for a large cluster, it is very hard to tell the administartor to check all
+   the nodes and restart some of them, we have to find a good way of documenting this behavior."). Lab: T2's candidates
+   are the DSE nodes the rolled-back node shows `DN`, each re-checked at its turn (3aw, 3ax unchanged). Runbook: the
+   procedure is written for an operator of a large cluster, who looks at few nodes (the rolled-back node, and each node
+   about to be restarted), not at every node's view; the wording is in `RUNBOOK.md` §4 T2.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
