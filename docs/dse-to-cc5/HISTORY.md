@@ -1663,3 +1663,14 @@ The owner answered the A53 review's follow-up 1 "yes": in runbook 1.2's T2, a DS
 sending echoes to is restarted only if it is still `DN` after the rolled-back node has reset its connections to it (the
 WARN after 11 failed echoes, which most likely frees it, A53); a DSE node it sends no echo to is restarted at once, as
 before (`plan/stages.md`, 3bc). Not run in a lab as written.
+
+## 2026-10-12 — The lab's T2 as runbook 1.2 writes it; Q54
+
+The lab's `rollback-node.yml` (lab `d28713e`, after two review rounds) runs T2 as runbook 1.2 writes it by default
+(`lab_rollback_t2_mode=echo_reset`; `every_view` keeps the earlier T2): the check 10 s after the rolled-back node's own
+`NORMAL` line, the list from its own view, the wait for its echo resets, candidates of another data center first,
+re-checked at their turn, behind the lab's gate (which still reads every view); T3's two cases of runbook 1.2; one
+summary line per rollback with its outcome; each rollback's window of every node's `system.log` and `debug.log`, with
+decision 3al's handshake ERROR counts (A51 follow-up 7, A53 follow-up 4). Not run on a cluster yet. Q54
+(`collect/round2/Q54-t2-echo-reset-6926.md`) runs it on Q51's cluster: a rollback of `dse-node-5` with DSE's legacy port
+off, then the port on and a rollback where T2 must not apply.
