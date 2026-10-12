@@ -75,3 +75,9 @@ The seven VMs are still shut off. Sections 0 (second run) to 4 were not run.
 * 15:50 UTC: `mem 0-start 16384` printed `MEMORY LOW: stop` (available 14965). A second run 20 seconds later printed `MEMORY LOW: stop` again (available 14861). By resident size the host runs about 10.1 GB in Chrome processes, 4.4 GB in IntelliJ IDEA, 0.8 GB in Slack and 0.7 GB in Java. These are not lab processes and were not touched.
 
 Stop and report: memory is under the 16384 needed to start the VMs. The seven VMs are still shut off. Sections 0 (second run) to 4 were not run.
+
+**Third attempt, 2026-10-12 15:54 UTC.**
+
+* `mem 0-start 16384` printed `MEMORY OK` (available 18067).
+* The start of the seven VMs failed for every domain with `network 'test-env0' is not active`. `virsh domiflist` shows that each of the seven domains has two interfaces, on the networks `test-env0` and `vagrant-libvirt`. `vagrant-libvirt` is active (since the owner's `net-start`); `test-env0` is inactive, autostart off, persistent. No VM is running.
+* Stop and report. The collector did not start the network. Sections 0 (second run) to 4 were not run.
