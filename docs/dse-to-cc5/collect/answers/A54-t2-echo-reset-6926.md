@@ -39,6 +39,15 @@ Nothing was started, stopped, rebuilt or destroyed. Steps 2 to 5 and sections 1 
 
 Nothing in these logs names a lab VM. The cause of the six domains being shut off is not established: UNANSWERED. The files searched: host kernel journal, `systemd-oomd` journal, `virsh list --all`. No lab-side log could be read, because the guests are off.
 
+**Why the VMs went off (added at the restart; the capture directory of the first run was renamed `0-start-stop1`, the evidence is `0-start-stop1/cause.txt`).**
+
+* The host was rebooted: `last -x` shows a boot on Mon Oct 12 09:12 (host local time) after a shutdown from Sat Oct 10 15:49 to 09:12, and `uptime -s` prints 2026-10-12 09:12:30. This is the same boot as the one noted above.
+* All seven `dselab_` domains are persistent with `Autostart: disable`, so a host reboot leaves them shut off.
+* `virsh domstate --reason` prints `shut off (unknown)` for all seven: libvirt records no reason.
+* The libvirt per-domain logs (`/var/log/libvirt/qemu/`) cannot be read by the lab user and `sudo` asks for a password, so the shutdown lines of the domains are UNANSWERED (files searched: `last -x`, `uptime -s`, `virsh domstate --reason`, `virsh dominfo`, the unreadable `/var/log/libvirt/qemu/`).
+* The cause that fits what is readable is the host reboot with autostart disabled. It is not proven by a domain log. The earlier `systemd-oomd` and kernel lines name no lab process.
+
+
 **State at the stop.** `dse-node-1..6` and `tools-node-1` shut off. Not touched.
 
 Files: `captures/q54-6926/0-start/01-nodes.txt`, `01-virsh-list-all.txt`, `oom.txt`, `host-free.txt`, `host-boot.txt`, `host-kernel-oom.txt`, `host-systemd-oomd.txt`.
@@ -50,3 +59,11 @@ Files: `captures/q54-6926/0-start/01-nodes.txt`, `01-virsh-list-all.txt`, `oom.t
 ### 1. to 4.
 
 Not run (stopped in section 0, step 1).
+
+---
+
+### Second run (after the VMs were started again)
+
+**Stop at the memory check, 2026-10-12 13:17 UTC. Nothing was started.** The cause step ran first (above). Then `mem 0-start 16384` printed `Mem:` total 31510, used 28830, free 373, available 2679, and `MEMORY LOW: stop` (saved as `0-start/host-free.txt`). The largest process on the host is one Java process with a resident size of about 17.5 GB (started with the `-ea` and `-XX:+UseThreadPriorities` flags); the next ones are Chrome and Slack renderers of 0.4 to 1.1 GB each. I did not stop or change any of them.
+
+The seven VMs are still shut off. Sections 0 (second run) to 4 were not run.
