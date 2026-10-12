@@ -1,0 +1,289 @@
+# Q54 — T2 as in runbook 1.2 on two data centers with TLS `dc`: the echo reset (DSE 6.9.26)
+
+**Status: READY (2026-10-12). Run it after A53 (committed), on the cluster Q51 left up (Q52 found it running).** Q54 is
+a checklist: run the steps in order, copying each command block whole. **If anything differs from the expected result,
+stop and report; do not recover or improvise.** The only exceptions are the results marked **(report and continue)**:
+write down what you saw and go on. It does not destroy the cluster. About 2 hours 30 minutes.
+
+**What it is for.** Runbook 1.2 changed the rollback's T2 (decisions 3az, 3ba, 3bc): its list comes from the rolled-back
+node's own view once it has logged its `NORMAL` line, and a stuck DSE node is restarted only if the rolled-back node's
+echo reset does not free it (the WARN `Resetting connection pool to /<node>, too many failed echo attempts: <n>`). It
+has not run. The lab's `rollback-node.yml` at `d28713e` runs it (`lab_rollback_t2_mode=echo_reset`, the default) and
+prints one summary line `T2 (3bc) on …`. Section 1 runs it once on `dse-node-5` with DSE's legacy port off (the case of
+runbook section 4); section 2 turns the legacy port back on, the setting section 1 of the runbook requires, and section
+3 rolls `dse-node-5` back once more, where T2 must not apply. Every rollback now leaves each node's `system.log` and
+`debug.log` of its window in its capture directory.
+
+**The cluster as Q51 left it.** `dse-node-1..3` (`dc1`, 192.168.57.11 to .13) on DSE 6.9.26 with DSE's legacy port off;
+`dse-node-4..6` (`dc2`, .14 to .16) on HCD 2.0; `internode_encryption: dc`; the canaries stopped. Seeds `dse-node-1` and
+`dse-node-4`.
+
+**Build and lab.** No new build: Q49's tarball (section 0 checks it). Lab commit `d28713e` (the lab's master). The
+submodule pointer of the branch stays where it is: the setup checks `d28713e` out by hand. **Never run `git submodule
+update` after the setup's first block.** Every `pull` below runs with `-c submodule.recurse=false`. `git status` shows
+`docs/dse-to-cc5/lab` as modified: never add or commit it.
+
+**Answer** in `collect/answers/A54-t2-echo-reset-6926.md`, header from `collect/ANSWER-TEMPLATE.md` (questionnaire
+`Q54-t2-echo-reset-6926.md`; DSE version `6.9.26` with its tag and DSE commit; secondary version: HCD 2.0 at
+`48749214c4f`, Q49's build; comparison baseline n/a (lab run); Completeness: the sections answered), then one section
+per section of Q54. For every step: its number, the UTC time (`date -u`) and "as expected" or what differed. Every
+command writes its output into the capture directory; a summary in the answer never replaces the file. No passwords in
+committed files. Facts only, no DSE code. Command lines may be longer than the text: copy them whole.
+
+### Host memory (`AGENTS.md`, "The lab host")
+Run no other heavy workload on the host. `mem <dir> 2048` saves `free -m`, prints it and prints `MEMORY OK` or
+`MEMORY LOW: stop`. On `MEMORY LOW: stop`: close other workloads, run the same `mem` line once more; still low: stop and
+report.
+
+### Setup
+Once, from the repository root. Expected last line: `d28713e`. Otherwise stop and report.
+```
+git fetch && git checkout dse-to-cc5 && git -c submodule.recurse=false pull && git submodule update --init docs/dse-to-cc5/lab && git -C docs/dse-to-cc5/lab fetch -q origin && git -C docs/dse-to-cc5/lab checkout -q d28713e15192793fa5b859704f8f41c74c13b135 && git -C docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7
+```
+
+In every terminal you use, from the repository root, type `bash` and Enter first, then paste this block:
+```
+T=dc; cd docs/dse-to-cc5/lab/ansible
+export DSE_VERSION=6.9.26 LAB_TOPOLOGY=two-dc LAB_MEM=2048 TOOLS_MEM=1024 LAB_OFFHEAP_RESERVE_MB=1280 LAB_INTERNODE_COMPRESSION=dc LAB_CANARY_CONSISTENCY=LOCAL_QUORUM LAB_CANARY_LWT_KEYS=50 ANSIBLE_TIMEOUT=60 LAB_INTERNODE_ENCRYPTION=$T LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=false
+unset LAB_NODES LAB_CPUS LAB_BOX LAB_SUBNET LAB_PREFIX LAB_LIBVIRT_URI LAB_CANARY_TABLE CC5_NODES CC5_TARBALL CC5_VERSION REF_ENABLED TOOLS_ENABLED TOOLS_NODES TOOLS_CPUS LAB_CANARY_LOCAL_DC LAB_CC5_LEGACY_SSL_STORAGE_PORT_ENABLED
+I="-i inventories/vagrant/hosts.yml"; R=$(cd ../../../.. && pwd); C=$R/docs/dse-to-cc5/collect/answers/captures/q54-6926; K=$R/docs/dse-to-cc5/lab/test-env/keys/id_ed25519; G=q54-dc
+on() { local node=$1; shift; ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i $K vagrant@192.168.57.1$node "$@"; }
+nt() { local node=$1 prod=$2; shift 2; timeout 120 ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i $K vagrant@192.168.57.1$node "sudo /opt/$prod/bin/nodetool $*"; }
+pr() { grep -E '^[A-Za-z0-9.-]+ +: ok=' "$1" | awk '{h++} /(failed|unreachable)=[1-9]/ {b = b " " $1} END {print "recap: " h " host line(s), " (b ? "FAILED or UNREACHABLE:" b : "failed=0, unreachable=0")}'; }
+pb() { for f in $C/$1*.txt; do [ -e "$f" ] || continue; if ! grep -q 'PLAY RECAP' "$f"; then echo "interrupted: $f"; elif grep -Eq '(failed|unreachable)=[1-9]' "$f"; then echo "failed: $f"; else echo "finished: $f"; fi; done; }
+mem() { mkdir -p $C/$1; free -m > $C/$1/host-free.txt; cat $C/$1/host-free.txt; awk -v min=$2 '/^Mem:/ {a=$7} END {print ((a >= min) ? "MEMORY OK" : "MEMORY LOW: stop")}' $C/$1/host-free.txt; }
+oom() { mkdir -p $C/$1; for n in 1 2 3 4 5 6; do c=$(on $n 'grep "^oom_kill " /proc/vmstat | cut -d" " -f2'); echo "node $n: kernel OOM kills ${c:-? (ssh failed)}"; [ "${c:-0}" = 0 ] || on $n 'sudo dmesg -T | grep -i "killed process"'; done | tee $C/$1/oom.txt; }
+lab() { [ "$(git -C $R/docs/dse-to-cc5/lab log -1 --format=%h --abbrev=7)" = d28713e ] && echo "lab d28713e" || echo "LAB NOT AT d28713e: stop"; }
+t2() { grep -oE '"(T0 |T1 |internode_encryption [a-z]+, listening|listening on|LISTEN|T2 |T2'"'"'|T2:|T3[ :(]|P1 passed|event [0-9T:.Z-]+ |T[23] re-check at|dse-node-[0-9]\.lab('"'"'s view| restarted at|: )|view of |list \(DN|freed by reset|UN without|no-echo|candidates|logs of the rollback window)([^"\\]|\\.)*"' "$1"; }
+cr() { for i in "" quorum each-quorum; do m=$(mktemp); f=$C/$D/canary${i:+-$i}-$(date -u +%H%M%S).txt; ansible-playbook $I playbooks/canary-report.yml -e capture_tag=$G ${i:+-e canary_instance=$i} "$@" > $f 2>&1; r=$(find ../captures/$G -maxdepth 1 -name "canary${i:+-$i}-report-2*.txt" -newer $m | sort | tail -1); rm -f $m; echo "${i:-local-quorum}: $(pr $f | cut -d' ' -f2-) ${r:+$(grep -hE '^ *(totals|RESULT)' $r | paste -sd' ' -)}${r:-NO NEW REPORT}"; done; }
+ci() { local d=$1 t m="A54: section $1"; shift; [ $d = final ] && m="A54: final"; for t in "$@"; do [ -d ../captures/$t ] || { echo "no captures for $t (skipped)"; continue; }; mkdir -p $C/$d/lab/$t && cp -r ../captures/$t/. $C/$d/lab/$t/ || { echo "CAPTURES NOT COPIED: $t: stop"; return 1; }; done; find $C -name '*.log' -exec sh -c 'mv "$1" "${1%.log}.txt"' _ {} \; ; [ "$(du -sm $C | cut -f1)" -lt 300 ] && [ -z "$(find $C -size +50M)" ] || { echo "TOO LARGE: stop, do not commit"; du -sm $C; find $C -size +50M; return 1; }; git -C ../.. add collect/answers/A54-t2-echo-reset-6926.md collect/answers/captures/q54-6926 && git -C ../.. commit -q -m "$m" && { git -C ../.. push -q || { git -C ../.. -c submodule.recurse=false pull -q --rebase --autostash && git -C ../.. push -q; }; } && echo "PUSHED: $m"; lab; }
+mkdir -p $C; touch $C/../../A54-t2-echo-reset-6926.md; lab; ls -d $R/AGENTS.md $C
+```
+Expected: `lab d28713e`, then the paths of `AGENTS.md` and of the capture directory. Helpers: `pr <file>` prints `recap:
+<n> host line(s), failed=0, unreachable=0` (below, "`failed=0`" means this line) or `… FAILED or UNREACHABLE: <hosts>`;
+`pb <prefix>` prints `finished:`, `failed:` or `interrupted:` for each output file of a step whose name starts with that
+prefix; `mem` checks the host's free memory; `nt <node> <dse|cc5> <args>` runs `nodetool` on a node; `on <node>
+<command>` runs a command on a node; **`oom` expected every time: exactly six lines `node N: kernel OOM kills 0`;
+anything else: stop and report**. `t2 <file>` prints a rollback's T0 to T3 lines (the T2 summary line `T2 (3bc) on …` or
+`T2 on …`, its `event …` and `re-check at …` lines, the T3 lines and the log lines with decision 3al's handshake ERROR
+counts included). `cr <options>` reports the three canaries as in Q51 (expected unless a step says otherwise: in each
+line `write_failures=0, read_failures=0, wrong_reads=0` and `cas_failures=0, cas_wrong=0`; `RESULT: GREEN`, or `RESULT:
+RED:` with only `coordinator dse-node-N.lab was unavailable N time(s)` for the nodes the step names; `NO NEW REPORT`,
+`FAILED` or anything else: stop and report). `ci <section> [<capture tags>]` commits as `A54: section <section>`; if the
+captures take 300 MB or more, or a file is over 50 MB, it prints `TOO LARGE: stop, do not commit` and commits nothing
+(then stop and report with the lines it printed). **Expected: `PUSHED: A54: section <section>`, then `lab d28713e`**
+(outside stop and report, a `no captures for … (skipped)` line: stop and report). Write the section's part of the answer
+before running it. Each section sets `D=<its directory>` in its first block; after a restart, set it again.
+
+**Stop and report** means: run `oom $D`; save the host's kernel log if a request failed (`AGENTS.md`); write the answer
+up to that step; run the section's `ci` line (it skips a capture tag that does not exist yet, printing `no captures for
+<tag> (skipped)`; after `TOO LARGE`, do not run it again); then stop. Never destroy, restart or roll back anything
+because of a stop.
+
+### If your session stops (restart block)
+New terminal, `bash`, repository root, the setup's second block, then:
+```
+git -C ../.. -c submodule.recurse=false pull -q --rebase --autostash; git -C $R/docs/dse-to-cc5/lab checkout -q d28713e15192793fa5b859704f8f41c74c13b135; lab; git -C ../.. status -sb | head -1; git -C ../.. status --short collect/answers; git -C ../.. log -3 --format='%cI %s' -- collect/answers/A54-t2-echo-reset-6926.md collect/answers/captures/q54-6926
+```
+Expected: `lab d28713e`, the branch line without `[ahead N]` (with it: `git -C ../.. push -q` once and the restart line
+again; still ahead: stop and report). The newest `A54: section <section>` line is the last section committed: go on
+with the next section, from its line "If the session stops". **Never run a rollback (`rollback-node.yml`) a second
+time:** if a section stops in its rollback step, stop and report.
+
+---
+
+### 0. The cluster, the build, the canaries
+`D=0-start`. About 10 minutes. *If the session stops in this section:* start it again (step 4 resets the canaries).
+
+1. The VMs and what each node runs. Expected: `7`, `7`, then `node 1: dse`, `node 2: dse`, `node 3: dse`, `node 4:
+   cc5`, `node 5: cc5`, `node 6: cc5`. Anything else: stop and report (do not start anything).
+   ```
+   D=0-start; mkdir -p $C/$D; virsh -c qemu:///system list --all --name | grep -c '^dselab_'; virsh -c qemu:///system list --name | grep -c '^dselab_'; for n in 1 2 3 4 5 6; do echo "node $n: $(on $n 'systemctl is-active --quiet cc5 && echo cc5 || { systemctl is-active --quiet dse && echo dse || echo none; }')"; done | tee $C/$D/01-nodes.txt
+   ```
+2. Memory, then every node's view. Expected: `MEMORY OK`; then six lines `node N: 6 UN`.
+   ```
+   mem $D 2048; for n in 1 2 3 4 5 6; do p=$(cut -d' ' -f3 <<< "$(grep "^node $n:" $C/$D/01-nodes.txt)"); echo "node $n: $(nt $n $p status 2>&1 | tee $C/$D/02-status-n$n.txt | grep -c '^UN ') UN"; done
+   ```
+3. The build. Expected: `no code change since 48749214c4f`, then
+   `e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1` with the tarball's path, then `1`. `CODE CHANGED`,
+   another checksum or `0`: stop and report.
+   ```
+   git -C $R fetch -q https://github.com/eolivelli/cassandra.git dse-to-cc5-integration && git -C $R diff --quiet 48749214c4f FETCH_HEAD -- src test build.xml conf bin tools pylib redhat debian && echo "no code change since 48749214c4f" || echo "CODE CHANGED"
+   sha256sum artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz | tee $C/$D/sha256.txt; tar tzf artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz | grep -c 'tools/bin/dsepreflight$'
+   ```
+4. DSE's legacy port setting on the three DSE nodes (off since Q51), then the three canaries started again (reset).
+   Expected: three lines `enable_legacy_ssl_storage_port: false`; then three `failed=0`, the `grep` lines `consistency
+   LOCAL_QUORUM, table lab.canary, keys 500`, `consistency QUORUM, table paxos_serial.canary, keys 500`, `consistency
+   EACH_QUORUM, table paxos_serial.canary, keys 500`, the `conditional updates` lines and three `RESULT: GREEN`.
+   ```
+   for n in 1 2 3; do on $n "sudo grep -E '^ +enable_legacy_ssl_storage_port' /opt/dse/resources/cassandra/conf/cassandra.yaml"; done | tee $C/$D/04-legacy-lines.txt
+   for i in "" quorum each-quorum; do ansible-playbook $I playbooks/canary-start.yml -e canary_reset=true ${i:+-e canary_instance=$i} -e capture_tag=$G > $C/$D/04-canary${i:+-$i}.txt 2>&1; pr $C/$D/04-canary${i:+-$i}.txt; grep -oE '"(consistency|conditional updates|RESULT)[^"]*"' $C/$D/04-canary${i:+-$i}.txt; done
+   ```
+5. Wait two minutes, then a mark for section 1, then `oom`. Expected: three canary lines with `RESULT: GREEN`; six `oom`
+   lines.
+   ```
+   sleep 120; cr -e canary_mark=q54-rb1; oom $D
+   ```
+
+In the answer: the node lines, the build lines, the canary lines. Then: `ci 0-start`
+
+### 1. The rollback of `dse-node-5` with T2 as in runbook 1.2 (DSE's legacy port off)
+`D=1-rollback`, capture tag `$G-rb1`. About 30 minutes.
+*If the session stops in this section,* in this order (a `failed: …` line: stop and report):
+* `D=1-rollback; pb 1-rollback/03` prints `finished:`: go on from step 3's `cr` line.
+* `$C/1-rollback/01-rollback-start.txt` exists and `pb 1-rollback/02-rollback` does not print `finished:`: stop and
+  report.
+* `D=1-rollback; pb 1-rollback/02-rollback` prints `finished:`: run step 2's `t2` line, then go on from step 3.
+* otherwise: from step 1.
+
+`dse-node-5`'s rollback point (its last upgrade, in Q51 section 5) has DSE's legacy port off, so the restored node
+listens on `storage_port` only and the case of runbook section 4 applies. `dse-node-4` and `dse-node-6` stay on HCD 2.0:
+they reach both `dse-node-5` and the `dc1` nodes, so the rolled-back node is expected to hear of every `dc1` node and to
+send echoes to any it cannot reach. The lab's T2 (`echo_reset`): the check 10 s after `dse-node-5`'s `NORMAL` line; the
+list from `dse-node-5`'s own view; for each DSE node of the list, its echo failures in `dse-node-5`'s `debug.log` and
+the wait for the reset line (at most 10 minutes from the `NORMAL` line); then the restart, behind the lab's gate, of
+each candidate that still shows `dse-node-5` `DN` at its turn. **(report and continue)** whatever T2 decides (a list
+empty, nodes freed by the reset, nodes restarted): Q54 is here to see it. A failed or refused rollback (a gate that did
+not pass, a T2 or T3 message with `stop and report`, `outcome: stopped`) is a stop. A failed request during a restart
+of T2 or T3 is **(report and continue)**, with the host's kernel log saved (as in Q51 section 4).
+
+1. Memory. Expected: `MEMORY OK`.
+   ```
+   D=1-rollback; mem $D 2048
+   ```
+2. **The rollback** (once). About 15 minutes (the reset wait can take up to 10 of them). Expected:
+   * `failed=0`;
+   * `T0 …`, `T1 statusbinary not running`, then `internode_encryption dc, listening on storage_port 7000 only: the case
+     of runbook section 4 applies` and one `LISTEN` line on `192.168.57.15:7000`; with `listening on ssl_storage_port
+     7001` instead, T2 does not run: expect `T2 skipped: …` and a `T2 on …: skipped` summary as in section 3, and
+     **(report and continue)**;
+   * T2's check: `T2 check at …`, `dse-node-5.lab's view: …`, `view of dse-node-5.lab (…): …`, `list (DN in …): …` (or
+     `T2's list is empty: …`); then the `event …` lines, the reset-wait lines (`freed by reset: …`, `no-echo …`,
+     `candidates …`), and the `T2 re-check at …` and `dse-node-N.lab restarted at …` lines, if any;
+   * T3: `P1 passed; polls per node …`. Or `T3 (runbook 1.2, the second case …)` followed by `P1 passed after case b
+     (…)`: **(report and continue)**. Any T3 line with `stop and report`: stop and report;
+   * **one line `T2 (3bc) on dse-node-5…: check …; list: …; freed by reset: …; restarted: …; …; outcome: done; clocks:
+     …`**: paste it whole (`outcome: stopped (…)`: stop and report);
+   * the log lines: `logs of the rollback window …`, then six lines `dse-node-N…: system.log <n> lines, debug.log <n>
+     lines, <product>; 3al: <n> handshake ERROR line(s) since …`: on `dse-node-5` (product `dse`) the count is `2` (one
+     per upgraded node, `dse-node-4` and `dse-node-6`), on the others `0`; a line with `FLAG` or `not reachable` or
+     `failed`: **(report and continue)**.
+   ```
+   date -u '+%F %T' | tee $C/$D/01-rollback-start.txt; ansible-playbook $I playbooks/rollback-node.yml -e target=dse-node-5.lab -e lab_rollback_client_port_closed=true -e lab_rollback_t2=true -e capture_tag=$G-rb1 > $C/$D/02-rollback.txt 2>&1; pr $C/$D/02-rollback.txt; date -u '+%F %T' | tee $C/$D/02a-rollback-end.txt
+   t2 $C/$D/02-rollback.txt
+   ```
+3. After it. Expected: verify `failed=0`; `cr`: RED allowed only for `dse-node-5` and the nodes T2 or T3 (case b)
+   restarted; the TLS check `failed=0` with its lines (**(report and continue)**); then the capture directory of the
+   rollback holds `t2.txt` (the first `find` prints it) and twelve `.log.gz` files (six
+   nodes, `system.log` and `debug.log`); six `oom` lines.
+   ```
+   ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL > $C/$D/03-verify.txt 2>&1; pr $C/$D/03-verify.txt
+   cr -e canary_since=q54-rb1 -e canary_mark=q54-legacy
+   ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=$G-tls1 > $C/$D/03-tls-check.txt 2>&1; pr $C/$D/03-tls-check.txt; grep -o '"dse-node-[0-9].lab ([^"]*"' $C/$D/03-tls-check.txt
+   find ../captures/$G-rb1 -name t2.txt -exec cat {} +; find ../captures/$G-rb1 -name '*.log.gz' | wc -l; oom $D
+   ```
+
+In the answer: the T0/T1 lines, **the `T2 (3bc)` line in full**, the whole content of `t2.txt` (pasted between two lines
+of three backticks: it has the views at the check and every event), the T3 lines, the log lines, the canary lines, the
+TLS lines. Then: `ci 1-rollback $G-rb1 $G-tls1`
+
+### 2. DSE's legacy port on, then `dse-node-5` upgraded again
+`D=2-legacy`, capture tag `$G`. About 35 minutes.
+*If the session stops in this section,* in this order (a `failed: …` line: stop and report):
+* `D=2-legacy; pb 2-legacy/03-reupgrade` prints `finished:`: go on from step 3's `grep` line, then its `cr` line.
+* `pb 2-legacy/03-reupgrade` prints `interrupted:`: stop and report.
+* `D=2-legacy; pb 2-legacy/02-legacy-on` prints `finished:`: go on from step 2's second line, then step 3.
+* otherwise: from step 1 (step 2 changes only the nodes still to change).
+
+Runbook section 1 requires DSE's legacy port on every DSE node on DSE 6.9.7+ with internode TLS (decision 3ad). Here it
+is turned on on the four DSE nodes (`dse-node-1` to `dse-node-3` and `dse-node-5`), one at a time, each restarted; then
+`dse-node-5` is upgraded again, so that its rollback point has the port on.
+
+1. Memory. Expected: `MEMORY OK`.
+   ```
+   D=2-legacy; mem $D 2048
+   ```
+2. The legacy port on. About 15 minutes. Expected: `failed=0`; four lines `dse-node-N.lab (dse): internode_encryption
+   dc, enable_legacy_ssl_storage_port true, …`; then four lines `enable_legacy_ssl_storage_port: true`; then `cr`: RED
+   allowed only for `dse-node-1`, `dse-node-2`, `dse-node-3` and `dse-node-5`.
+   ```
+   LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true ansible-playbook $I playbooks/internode-tls-apply.yml > $C/$D/02-legacy-on.txt 2>&1; pr $C/$D/02-legacy-on.txt; grep -oE '"dse-node-[0-9].lab \(dse\)[^"]*"' $C/$D/02-legacy-on.txt | cut -c1-140
+   for n in 1 2 3 5; do on $n "sudo grep -E '^ +enable_legacy_ssl_storage_port' /opt/dse/resources/cassandra/conf/cassandra.yaml"; done | tee $C/$D/02-legacy-lines.txt
+   cr -e canary_since=q54-legacy -e canary_mark=q54-reupgrade
+   ```
+3. `dse-node-5` upgraded again. Expected: `failed=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN`; then
+   `cr`: RED allowed only for `dse-node-5`; six `oom` lines.
+   ```
+   rm -f ../captures/$G/canary-after-dse-node-5.lab.txt; ansible-playbook $I playbooks/upgrade-cluster.yml -e lab_upgrade_limit=1 -e lab_canary_since=q54-reupgrade -e capture_tag=$G > $C/$D/03-reupgrade.txt 2>&1; pr $C/$D/03-reupgrade.txt
+   grep -o '"Upgraded[^"]*' $C/$D/03-reupgrade.txt; grep -h '^RESULT' ../captures/$G/canary-after-dse-node-5.lab.txt
+   cr -e canary_since=q54-reupgrade -e canary_mark=q54-rb2; oom $D
+   ```
+
+In the answer: the legacy lines, the `Upgraded` line, the canary lines. Then: `ci 2-legacy $G`
+
+### 3. The rollback of `dse-node-5` with DSE's legacy port on (T2 must not apply)
+`D=3-rollback`, capture tag `$G-rb2`. About 25 minutes. Same restart rules as section 1, with `3-rollback` in place of
+`1-rollback`.
+
+1. Memory. Expected: `MEMORY OK`. The legacy port is on since section 2: the `export` keeps the environment in line
+   (after a restart of the session in sections 3 or 4, run this line again).
+   ```
+   D=3-rollback; export LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true; mem $D 2048
+   ```
+2. **The rollback** (once). Expected: `failed=0`; `T0 …`, `T1 statusbinary not running`, then `listening on
+   ssl_storage_port 7001: the case of runbook section 4 does not apply` (the exact text the playbook prints) and two
+   `LISTEN` lines (7000 and 7001); `T2 skipped: …`; `P1 passed; polls per node …` (T3); the summary line `T2 on
+   dse-node-5…: skipped (the case of runbook section 4 does not apply, T1); T3: …; outcome: done`; the log lines as in
+   section 1 step 2 (`dse-node-5`: `2`, the others `0`). With `the case of runbook section 4 applies` instead, or any T2
+   restart: **(report and continue)**; `outcome: stopped (…)`: stop and report.
+   ```
+   date -u '+%F %T' | tee $C/$D/01-rollback-start.txt; ansible-playbook $I playbooks/rollback-node.yml -e target=dse-node-5.lab -e lab_rollback_client_port_closed=true -e lab_rollback_t2=true -e capture_tag=$G-rb2 > $C/$D/02-rollback.txt 2>&1; pr $C/$D/02-rollback.txt; date -u '+%F %T' | tee $C/$D/02a-rollback-end.txt
+   t2 $C/$D/02-rollback.txt
+   ```
+3. After it. Expected: as section 1 step 3 (RED allowed only for `dse-node-5`), except that T2 did not run, so there is
+   no `t2.txt`: the first `find` prints nothing, the second `12`.
+   ```
+   ansible-playbook $I playbooks/verify.yml -e lab_count_consistency=ALL > $C/$D/03-verify.txt 2>&1; pr $C/$D/03-verify.txt
+   cr -e canary_since=q54-rb2 -e canary_mark=q54-finish
+   ansible-playbook $I playbooks/internode-tls-check.yml -e capture_tag=$G-tls2 > $C/$D/03-tls-check.txt 2>&1; pr $C/$D/03-tls-check.txt; grep -o '"dse-node-[0-9].lab ([^"]*"' $C/$D/03-tls-check.txt
+   find ../captures/$G-rb2 -name t2.txt; find ../captures/$G-rb2 -name '*.log.gz' | wc -l; oom $D
+   ```
+
+In the answer: the T0 to T3 lines, the summary line, the log lines, the canary lines, the TLS lines. Then: `ci
+3-rollback $G-rb2 $G-tls2`
+
+### 4. `dse-node-5` upgraded again; the canaries stopped
+`D=4-finish`, capture tag `$G`. About 20 minutes.
+*If the session stops in this section:* `pb 4-finish/02` prints `finished:`: go on from step 3; `interrupted:`: stop
+and report; otherwise from step 1.
+
+1. Memory. Expected: `MEMORY OK`.
+   ```
+   D=4-finish; export LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true; mem $D 2048
+   ```
+2. `dse-node-5` upgraded again (`dc2` all on HCD 2.0 as before Q54; `dc1` now with DSE's legacy port on). Expected:
+   `failed=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN`.
+   ```
+   rm -f ../captures/$G/canary-after-dse-node-5.lab.txt; ansible-playbook $I playbooks/upgrade-cluster.yml -e lab_upgrade_limit=1 -e lab_canary_since=q54-finish -e capture_tag=$G > $C/$D/02-upgrade.txt 2>&1; pr $C/$D/02-upgrade.txt
+   grep -o '"Upgraded[^"]*' $C/$D/02-upgrade.txt; grep -h '^RESULT' ../captures/$G/canary-after-dse-node-5.lab.txt
+   ```
+3. The canaries stopped, their totals since section 0, `oom`. Expected: three `failed=0`; three lines `<canary>: totals:
+   … RESULT: …` with `write_failures=0, read_failures=0, wrong_reads=0` and `cas_failures=0, cas_wrong=0`, RED only with
+   `coordinator … was unavailable` reasons (the nodes switched or restarted on purpose in sections 1 to 4); six `oom`
+   lines.
+   ```
+   for i in "" quorum each-quorum; do ansible-playbook $I playbooks/canary-stop.yml ${i:+-e canary_instance=$i} -e capture_tag=$G > $C/$D/03-canary-stop${i:+-$i}.txt 2>&1; pr $C/$D/03-canary-stop${i:+-$i}.txt; echo "${i:-local-quorum}: $(grep -hE '^ *(totals|RESULT)' ../captures/$G/canary${i:+-$i}-report-final.txt | paste -sd' ' -)"; done; oom $D
+   ```
+
+In the answer: the `Upgraded` line, the final canary lines. Then: `ci 4-finish $G`
+
+### End
+Set the Completeness row of the answer's header, then search the answer file for `{`, `}`, `;` at line ends, `public `,
+`private `, `return `, `import `, `new ` (`AGENTS.md`); a hit in a pasted output is fine; one in your own sentences
+means code: rewrite it. Leave the cluster as it is: `dse-node-1..3` on DSE 6.9.26 with `enable_legacy_ssl_storage_port:
+true`, `dse-node-4..6` on HCD 2.0, the canaries stopped; write this state at the end of the answer. Then (expected:
+`PUSHED: A54: final`, then `lab d28713e`):
+```
+ci final
+```
+
