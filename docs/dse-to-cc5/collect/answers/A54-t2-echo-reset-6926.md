@@ -81,3 +81,23 @@ Stop and report: memory is under the 16384 needed to start the VMs. The seven VM
 * `mem 0-start 16384` printed `MEMORY OK` (available 18067).
 * The start of the seven VMs failed for every domain with `network 'test-env0' is not active`. `virsh domiflist` shows that each of the seven domains has two interfaces, on the networks `test-env0` and `vagrant-libvirt`. `vagrant-libvirt` is active (since the owner's `net-start`); `test-env0` is inactive, autostart off, persistent. No VM is running.
 * Stop and report. The collector did not start the network. Sections 0 (second run) to 4 were not run.
+
+**Start of the VMs (owner-approved), 2026-10-12.**
+
+* 15:50 UTC: the owner ran `virsh net-start vagrant-libvirt`. 15:57 UTC: on the owner's instruction (the collector ran it), `virsh net-start test-env0` printed `Network test-env0 started`. Both networks are `active`, autostart `no`.
+* 15:57 UTC: `mem 0-start 16384` printed `MEMORY OK` (available 17757). The seven VMs started (`Domain 'dselab_…' started` for each).
+* Wait loop: 15:57:42 `nodes with 6 UN: 0`; 15:58:40 `0`; 15:59:27 `nodes with 6 UN: 6`. As expected.
+
+**Section 0 again, from step 1 (2026-10-12, UTC).**
+
+1. 15:59:32. `7`, `7`, `node 1: dse`, `node 2: dse`, `node 3: dse`, `node 4: cc5`, `node 5: cc5`, `node 6: cc5`. As expected.
+2. 15:59:34. `mem 0-start 2048`: available 5529, `MEMORY OK`; six lines `node N: 6 UN`. As expected.
+3. 15:59:48. `no code change since 48749214c4f`; `e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1  artifacts/cc5-5.0.7.0-SNAPSHOT-bin.tar.gz`; `1`. As expected.
+4. 15:59:55 to 16:01:18. Three lines `enable_legacy_ssl_storage_port: false` (nodes 1 to 3). The three canaries started again: `recap: 1 host line(s), failed=0, unreachable=0` three times; `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; the three `conditional updates: 50 keys per lane, one round in 5` lines (serial consistency `LOCAL_SERIAL`, `SERIAL`, `SERIAL`); three `RESULT: GREEN`. As expected.
+5. 16:01 to 16:05. After two minutes, `cr -e canary_mark=q54-rb1`:
+   * local-quorum: `failed=0`; writes=2230, reads=2230, `write_failures=0, read_failures=0, wrong_reads=0`, `coordinator_unavailable=0`, cas_writes=457, serial_reads=557, `cas_failures=0, cas_wrong=0`; `RESULT: GREEN`.
+   * quorum: `failed=0`; writes=1370, reads=1370, `write_failures=0, read_failures=0, wrong_reads=0`, `coordinator_unavailable=0`, cas_writes=292, serial_reads=342, `cas_failures=0, cas_wrong=0`; `RESULT: GREEN`.
+   * each-quorum: `failed=0`; writes=1454, reads=1454, `write_failures=0, read_failures=0, wrong_reads=0`, `coordinator_unavailable=0`, cas_writes=313, serial_reads=363, `cas_failures=0, cas_wrong=0`; `RESULT: GREEN`.
+   * `oom`: six lines `node N: kernel OOM kills 0`. As expected.
+
+Section 0 (second run) is as expected. State: `dse-node-1..3` on DSE 6.9.26 (legacy port off), `dse-node-4..6` on HCD 2.0, canaries running.
