@@ -1645,3 +1645,21 @@ each is re-checked on its own view at its turn and restarted only if it still sh
 gate reads two views, the restarted node's and the rolled-back node's, with the client port (3av), and the clients'
 errors are watched for the rest of the cluster (3bb, owner: "do it"). The lab's procedures stay stricter (3az). Not run
 in a lab as written.
+
+## 2026-10-12 — A53 reviewed: DSE's port choice after a restart, and the echo reset
+
+A53 (DSE 6.9.26 source, no lab) explains A52's stuck node (`collect/REVIEW-ROUND3.md`, A53): with encryption required,
+DSE dials a peer's `ssl_storage_port` when the version it stored for it is below `DSE_697`, the stored version changes
+only with a new handshake and is not cleared when the peer goes down, and the port is chosen again only at a new
+connection attempt. The way out without a restart is most likely the rolled-back node's echo reset (inferred): once it
+hears of the stuck node through another node, it resets its pool after 11 failed echoes and dials it on
+`storage_port`, which moves the stuck node too (A50's logs fit it; A52's restart came about 30 s before it would have
+freed node 1). Proposed to the owner: T2 restarts a DSE node only after that reset, or at once when the rolled-back node
+sends it no echo (follow-up 1).
+
+## 2026-10-12 — Decision 3bc: T2 waits for the rolled-back node's echo reset
+
+The owner answered the A53 review's follow-up 1 "yes": in runbook 1.2's T2, a DSE node that the rolled-back node is
+sending echoes to is restarted only if it is still `DN` after the rolled-back node has reset its connections to it (the
+WARN after 11 failed echoes, which most likely frees it, A53); a DSE node it sends no echo to is restarted at once, as
+before (`plan/stages.md`, 3bc). Not run in a lab as written.

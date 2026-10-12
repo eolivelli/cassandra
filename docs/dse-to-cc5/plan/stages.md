@@ -1266,13 +1266,14 @@ files), and the owner's review of the multi-DC sections of runbook 1.1. Not vali
 replication factors 1 and 2, the seeds test, the held hints per node at scale, `Ec2MultiRegionSnitch`, `prefer_local`
 (lab only, not yet run), scale (decision 3ak), T2 beyond A51's one run and in one data center, decision 3ao's restart
 with several data centers, and section 1 item 7 on a cluster with data (the runbook's header has the full list).
-*Update (2026-10-12, A52 and decisions 3az to 3bb; runbook 1.2):* A52's logs settled A51's T2: the other nodes' `DN`
-at the check was DSE's start (until the rolled-back node's own `NORMAL`), and the one DSE node restarted was stuck on
-its `ssl_storage_port` (inferred race; whether it would have freed itself later is open, Q53 reads DSE's source).
-`RUNBOOK.md` 1.2 writes T2 and the restart gate for an operator of a large cluster: T2's list from the rolled-back
-node's own view after its `NORMAL` line (3ba), the gate of two views with the clients' errors (3bb), no timed wait
-(3az); the lab stays stricter (its T2 change is pending in the lab's playbooks). Of the gate, the owner's review now
-covers the multi-DC sections of runbook 1.1 and 1.2's T2 and gate; T2 as written in 1.2 has not run.
+*Update (2026-10-12, A52 and decisions 3az to 3bb; runbook 1.2):* A52's logs settled A51's T2: the other nodes' `DN` at
+the check was DSE's start (until the rolled-back node's own `NORMAL`), and the one DSE node restarted was stuck on its
+`ssl_storage_port` (inferred race). *A53 (2026-10-12):* DSE's source explains the port choice; the rolled-back node's
+echo reset most likely frees such a node about two minutes after it hears of it (inferred), and T2 now waits for it
+(3bc). `RUNBOOK.md` 1.2 writes T2 and the restart gate for an operator of a large cluster: T2's list from the
+rolled-back node's own view after its `NORMAL` line (3ba), the gate of two views with the clients' errors (3bb), no
+timed wait (3az); the lab stays stricter (its T2 change is pending in the lab's playbooks). Of the gate, the owner's
+review now covers the multi-DC sections of runbook 1.1 and 1.2's T2 and gate; T2 as written in 1.2 has not run.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1968,6 +1969,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    yet showing the restarted node `UN` failed requests and a repair, is no longer waited out on every node; the runbook
    says to start no repair until the gate is met and to look at the coordinators named in any client error.
    `RUNBOOK.md` 1.2: §4, the restart gate.
+3bc. (2026-10-12) **T2 restarts only the DSE nodes the rolled-back node's echo reset does not free** (owner, answering
+   the A53 review's follow-up 1, verbatim: "Yes"). Of the DSE nodes the rolled-back node shows `DN` after its `NORMAL`
+   line: those it sends echoes to (its `debug.log` has `Failed to receive echo reply from /<that node>`) are restart
+   candidates only if still `DN` in its view after its WARN `Resetting connection pool to /<that node>, too many failed
+   echo attempts: <x>` (or after 10 minutes from the `NORMAL` line, a safety bound); those it sends no echo to are
+   candidates at once. Then 3ax's order, the re-check and the gate as before. `RUNBOOK.md` 1.2: §4 T2. Not run in a
+   lab: the lab checks it first (A53 follow-up 4).
+3bd. (2026-10-12) **The two older timed steps stay** (owner, answering "keep the 15 s wait when stopping a node, and the
+   hints check repeated 10 minutes apart, or rephrase both as conditions later?", verbatim: "Keep them"). "Stopping a
+   node"'s 15 s between `nodetool disablebinary` and `nodetool drain`, and section 4's hints check (the `ls` line on
+   each DSE node, two checks 10 minutes apart), stay as written in `RUNBOOK.md`.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
