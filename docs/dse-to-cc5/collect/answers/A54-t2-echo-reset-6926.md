@@ -67,3 +67,11 @@ Not run (stopped in section 0, step 1).
 **Stop at the memory check, 2026-10-12 13:17 UTC. Nothing was started.** The cause step ran first (above). Then `mem 0-start 16384` printed `Mem:` total 31510, used 28830, free 373, available 2679, and `MEMORY LOW: stop` (saved as `0-start/host-free.txt`). The largest process on the host is one Java process with a resident size of about 17.5 GB (started with the `-ea` and `-XX:+UseThreadPriorities` flags); the next ones are Chrome and Slack renderers of 0.4 to 1.1 GB each. I did not stop or change any of them.
 
 The seven VMs are still shut off. Sections 0 (second run) to 4 were not run.
+
+**Second attempt, 2026-10-12 14:10 UTC and after.**
+
+* 14:10 UTC: `mem 0-start 16384` printed `MEMORY OK` (available 18786). The start of the seven VMs failed for every domain with `network 'vagrant-libvirt' is not active`. `virsh net-list --all` showed `vagrant-libvirt` (bridge `virbr2`) inactive, autostart off, persistent. No VM was started; nothing was changed by the collector.
+* 15:50 UTC: the owner ran `virsh -c qemu:///system net-start vagrant-libvirt`; the network is now `active`, autostart still `no`.
+* 15:50 UTC: `mem 0-start 16384` printed `MEMORY LOW: stop` (available 14965). A second run 20 seconds later printed `MEMORY LOW: stop` again (available 14861). By resident size the host runs about 10.1 GB in Chrome processes, 4.4 GB in IntelliJ IDEA, 0.8 GB in Slack and 0.7 GB in Java. These are not lab processes and were not touched.
+
+Stop and report: memory is under the 16384 needed to start the VMs. The seven VMs are still shut off. Sections 0 (second run) to 4 were not run.
