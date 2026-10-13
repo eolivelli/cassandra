@@ -1724,3 +1724,15 @@ T2 recorded `dse-node-3` as "UN without a reset line" because of a race in the l
 nothing was restarted either way), and the window logs were never committed (the root `.gitignore` has `logs/`), so one
 of decision 3al's two expected handshake ERROR lines is not yet attributed. The owner made the lab round on a build with
 3be part of stage 14's gate (decision 3bf). Review in `collect/REVIEW-ROUND3.md`, "A54 — Q54 finished".
+
+## 2026-10-14 — Q55: the late echo answer on purpose, before and after 3be (decision 3bf)
+
+`collect/round2/Q55-echo-loss-3be-6926.md` runs decision 3bf's lab round on the cluster Q54 left. Two new lab playbooks
+(lab `2b9c773`, three review rounds): `echo-loss.yml` pauses one HCD 2.0 node for 30 s, so every node marks it down,
+then delays the connections it opens to the viewer by 20 s for 60 s, so that the answer to the viewer's echo request
+arrives after the request expired, as most likely in A54 section 1a; `cc5-build-update.yml` replaces the HCD 2.0 build
+on the nodes that run it, one at a time, keeping their configuration. Q55 first commits A54's window logs if they are
+not yet, builds `fa15ef2ba82` (with 3be) on the lab host with the VMs up (a one-time exception to `AGENTS.md` by the
+owner, decision 3bg), runs the round on the current build (the view is expected to stay `DN`), clears it with runbook
+section 3b step 6c's restart, installs the new build on `dse-node-4..6` and runs the round twice more (the peer is
+expected to be marked up again without a restart).

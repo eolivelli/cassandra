@@ -4081,7 +4081,8 @@ pattern search) finds nothing.
   the restarting node (node 5) had not yet completed the DSE handshake"; node 5 is the rolled-back node). Read with (2):
   the `12` held by nodes 1 to 3 is most likely the version stored while node 5 ran HCD 2.0, never cleared; the `12` node
   5 held for node 3 in the first rollback was stored after its start (§1). Both inferred.
-* The header's Collector row says `collector` (the template's field is the collector's name).
+* ~~The header's Collector row says `collector` (the template's field is the collector's name).~~ *Withdrawn
+  2026-10-14: the template's field is `<initials or role>`, and `collector` is a role.*
 
 ### Follow-ups, by severity
 
@@ -4171,7 +4172,7 @@ section 1b and the third run of section 1 (lab `080b439`).
 1. The header's Completeness row stayed at "0 of 5 sections run (section 0 stopped at step 1: all lab VMs are shut off)"
    through `7b1cf9c2acf`, after sections 0 and 1a had run; the collector corrected it in `5e4c0c3b0d9` (section 1a's
    recovery) and extended it with section 1's second run.
-2. The Collector row reads `collector` (the same erratum as A53).
+2. ~~The Collector row reads `collector` (the same erratum as A53).~~ *Withdrawn 2026-10-14 (see A53's).*
 3. The heading "### 1. to 4." with "Not run (stopped in section 0, step 1)" is left over from the first stop and
    contradicts the sections that follow; section 1a comes after "### 2. to 4." instead of before section 1.
 
@@ -4226,9 +4227,11 @@ say, no DSE code).
 5. **Section 4.** `dse-node-5` upgraded again; the canaries stopped. Their totals since section 0 hold the same
    `write_failures`, `read_failures` and `cas_failures` as the section 1a step 4 reports, number for number on all
    three canaries (local-quorum 8458, 8459, 2633; quorum 4439, 4438, 1827; each-quorum 4434, 4432, 1820), and
-   `coordinator_unavailable` went from 3 to 13, which is the sum of the unavailable coordinators in the `cr` lines of
-   sections 1b to 4, node by node (`dse-node-5` 7 more, `dse-node-1`, `-2` and `-3` one more each in section 2's
-   restarts; checked against the reports). So sections 1b to 4 added no failure. `wrong_reads=0` and `cas_wrong=0` in
+   `coordinator_unavailable` went from 3 to 13: the `cr` lines of sections 1b to 3 add 9 (`dse-node-5` six times:
+   section 1b steps 4 and 5, section 1 step 3, section 2 twice, section 3; `dse-node-1`, `-2` and `-3` once each in
+   section 2's restarts), and section 4's upgrade window adds `dse-node-5` once
+   (`4-finish/lab/q54-dc/canary-after-dse-node-5.lab.txt`: `coordinator_unavailable=1`, `RESULT: GREEN`; section 4
+   has no `cr` line). So sections 1b to 4 added no failure. `wrong_reads=0` and `cas_wrong=0` in
    every report of Q54.
 6. **End state.** `dse-node-1..3` DSE 6.9.26 with `enable_legacy_ssl_storage_port: true`, `dse-node-4..6` HCD 2.0, each
    node `6 UN`, canaries stopped, no OOM kill; nothing destroyed.
@@ -4259,14 +4262,15 @@ say, no DSE code).
    restarted on purpose in section 2). The totals equal that bound.
 2. Section 1b, step 2: the `\r\n` of the pasted line was written as a real line break, so the line shows split in
    three; the capture `1b-prep/02-normal-script.txt` has it as printed.
-3. Still from the first part: the heading "### 1. to 4." with "Not run (stopped in section 0, step 1)" and the
-   Collector row (`collector`).
+3. Still from the first part: the heading "### 1. to 4." with "Not run (stopped in section 0, step 1)", left over
+   from the first stop, contradicts the sections that follow it.
 
 ### Follow-ups, by severity
 
 1. **MEDIUM (lab, stage 14's gate; decision 3bf)** — the lab round on a build with 3be (the A54 section above,
-   follow-up 1): the next questionnaire.
-2. **LOW (the collector, then us)** — the window logs committed, then decision 3al's second line attributed (§2,
-   finding 2); if an upgraded peer can skip the 4.0 dial, the runbook's "per upgraded node" (section 4, "What to expect
-   in the logs at DSE's start", and the troubleshooting row) becomes "at most one per upgraded node".
+   follow-up 1): `collect/round2/Q55-echo-loss-3be-6926.md`, with lab `2b9c773` (`echo-loss.yml`,
+   `cc5-build-update.yml`).
+2. **LOW (the collector, then us)** — the window logs committed, then decision 3al's second line attributed (§2, finding
+   2); if an upgraded peer can skip the 4.0 dial, the runbook's "per upgraded node" (section 3b step 5, section 4 "What
+   to expect in the logs at DSE's start", and the troubleshooting row) becomes "at most one per upgraded node".
 3. **LOW (questionnaires)** — every later `ci` adds the capture directory with `git add -f`, so that `logs/` is kept.
