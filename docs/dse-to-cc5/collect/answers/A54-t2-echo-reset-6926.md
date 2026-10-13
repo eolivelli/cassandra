@@ -321,6 +321,14 @@ State: `dse-node-5` runs DSE 6.9.26 (legacy port off, `start_native_transport: t
 
 State: `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0, all six `6 UN`, canaries running. Mark `q54-rb1c` set.
 
+### 2. DSE's legacy port on, then `dse-node-5` upgraded again
+
+Times are UTC.
+
+1. Step 1: `mem 2-legacy 2048` printed `MEMORY OK` (available 13592).
+2. Step 2 (`LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true ansible-playbook … internode-tls-apply.yml`): `recap: 6 host line(s), failed=0, unreachable=0`. Four lines (nodes 1, 2, 3, 5): `enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN`. Four lines `enable_legacy_ssl_storage_port: true` from the `grep`. Canaries `cr -e canary_since=q54-legacy -e canary_mark=q54-reupgrade`, all three: `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`, RED only for coordinators `dse-node-1.lab`, `dse-node-2.lab`, `dse-node-3.lab` and `dse-node-5.lab` each unavailable 1 time. As expected.
+3. Step 3 (`upgrade-cluster.yml`, then canaries): `recap: 7 host line(s), failed=0, unreachable=0`. `Upgraded 1 node(s): ['dse-node-5.lab'].`. `RESULT: GREEN` from `canary-after-dse-node-5.lab.txt`. Then `cr -e canary_since=q54-reupgrade -e canary_mark=q54-rb2`: all three canaries `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`, RED only for `dse-node-5.lab` unavailable 1 time. `oom 2-legacy`: six lines `node N: kernel OOM kills 0`. As expected.
+
 ### 2. to 4.
 
 Not run (stopped in section 1, step 2, in both runs).
