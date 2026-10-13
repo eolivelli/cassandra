@@ -201,3 +201,38 @@ All `DSE 6 compatibility` lines of `dse-node-6` are startup lines of 2026-10-12 
 **Reading (an interpretation of these lines, not proved).** `dse-node-6` convicted `192.168.57.14` at 05:40:45,541, and the logs show no `is now UP` after it. The 05:41:18 line shows one `ECHO_RSP` message dropped on `dse-node-6` with a cross-node mean latency of 14530 ms in that 5-second window. This fits a lost or late echo response that left `.14` marked down although its gossip is current. The logs do not name which node's echo it was. The owner decides whether this becomes a finding.
 
 State unchanged: `dse-node-6` still shows `dse-node-4` as `DN`. Waiting for the owner's next step.
+
+#### Recovery (owner, 2026-10-13): node 6 restarted
+
+The owner approved one step: drain and restart HCD 2.0 on `dse-node-6`, no other node touched. Times are UTC.
+
+**Host logs of the stall (AGENTS.md, "The lab host"), window 05:39 to 05:43 UTC.** Saved with both `journalctl` lines (kernel log, then `systemd-oomd`) with `--utc` into `1a-prep/diag/host-0540.txt` (2457 lines, 411 kB). No `insufficient permissions` and no `not seeing messages` line, so `sudo` was not needed. The times in the file are the requested ones (first line 05:39:03, last 05:41:19). What the file holds:
+
+1. 05:41:17: `systemd-oomd` killed the Chrome scope, "due to memory pressure for … app.slice being 81.43% > 80.00% for > 20s with reclaim activity".
+2. 05:41:18 to 05:41:19: the kernel's out-of-memory killer ran several times (`global_oom`, `CONSTRAINT_NONE`; triggered by `CPU 0/KVM`, `CPU 1/KVM`, `wdavdaemon` and `DefaultExecutor`/`GC Thread#12` tasks). It killed seven processes: six `chrome` processes (resident anonymous memory between 8.5 MB and 92.5 MB each) and one `java` process, pid 1604236, in a Docker container scope (resident anonymous memory 11341136 kB, about 10.8 GiB; the container's process table lists a `ryuk` process, which is how Testcontainers starts).
+3. No `qemu-system-x86` process was killed. 48 lines of the file mention `qemu`, all of them rows of the kernel's process table at the time of the kill.
+4. Before the stall the file also holds Docker bridge lines (`docker0`, `veth…`) of 05:39:03, i.e. a container was started on the host at that time. That is a workload other than the lab; `AGENTS.md` asks for none during a lab session. The host's memory at 09:57 UTC was: `Mem:` total 31510, used 23223, available 8286; swap used 7969 of 8191 MB.
+
+This matches the time of `dse-node-6`'s `ECHO_RSP` drop (05:41:18,189) and its conviction of `192.168.57.14` (05:40:45). It does not by itself show why the late reply was dropped; it shows that the host was out of memory and its swap full in that second. The VMs themselves were not killed (`oom` printed 0 on all six nodes).
+
+**Restart.**
+
+1. `nodetool drain` on `dse-node-6` (HCD 2.0): no output, exit status 0.
+2. `systemctl restart cc5` on `dse-node-6`: no output, exit status 0. Time of the restart (`05-node6-restart.txt`): `09:49:24`.
+3. Step 3 of section 1a again, both lines as written. The earlier wait file was renamed `03-wait-stop1.txt` (and `03-statusbinary-stop1.txt` if it existed) so that the first stop stays in the capture. No `Created symlink` line (HCD 2.0 on `dse-node-5` was already enabled). The wait printed one line: `09:49:57 nodes with 6 UN: 6` (the first check, 33 seconds after the restart). The client-port wait printed `running`. As expected.
+4. Step 4 of section 1a as written (`sleep 120; cr -e canary_since=q54-rb1 -e canary_mark=q54-rb1b; oom 1a-prep`), run at about 09:52 to 09:57 UTC. Output, one line per canary:
+
+| canary | recap | totals | RESULT |
+|---|---|---|---|
+| local-quorum | failed=0, unreachable=0 | writes 871657, reads 871656, write_failures 8458, read_failures 8459, wrong_reads 0, coordinator_unavailable 3, cas_writes 216803, serial_reads 217397, cas_failures 2633, cas_wrong 0 | RED: coordinators `dse-node-3.lab`, `dse-node-5.lab`, `dse-node-6.lab` each unavailable 1 time |
+| quorum | failed=0, unreachable=0 | writes 461063, reads 461064, write_failures 4439, read_failures 4438, wrong_reads 0, coordinator_unavailable 3, cas_writes 114363, serial_reads 114549, cas_failures 1827, cas_wrong 0 | RED: coordinators `dse-node-3.lab`, `dse-node-5.lab`, `dse-node-6.lab` each unavailable 1 time |
+| each-quorum | failed=0, unreachable=0 | writes 460856, reads 460858, write_failures 4434, read_failures 4432, wrong_reads 0, coordinator_unavailable 3, cas_writes 114325, serial_reads 114503, cas_failures 1820, cas_wrong 0 | RED: coordinators `dse-node-1.lab`, `dse-node-5.lab`, `dse-node-6.lab` each unavailable 1 time |
+
+   The canary window runs from the mark `q54-rb1` (2026-10-12 16:03 to 16:04 UTC) to 09:54 to 09:56 UTC on 2026-10-13, so it holds the stopped rollback of section 1, the time `dse-node-4` was `DN` on `dse-node-6`, and the stall of 05:41. In the local-quorum report the `write_failures` (8458), most `read_failures` (8458 of 8459) and all `cas_failures` except those on other coordinators are on coordinator `dse-node-6.lab`, in the pairs `dse-node-4.lab`/`dse-node-6.lab` and `dse-node-6.lab` with itself (4229 each); `dse-node-3.lab` shows `read_failures=1` (pair `dse-node-2.lab` to `dse-node-3.lab`) and `coordinator_unavailable=1`. `wrong_reads=0` and `cas_wrong=0` on all three.
+5. `oom 1a-prep`: six lines `node N: kernel OOM kills 0`.
+
+**STOP at step 4 (differs from the expected result).** Allowed were `RESULT: RED:` with only `coordinator dse-node-5.lab` (the questionnaire) and `coordinator dse-node-6.lab` (the owner, for this recovery) unavailable. The local-quorum and quorum canaries also name `dse-node-3.lab`, and the each-quorum canary names `dse-node-1.lab`, each unavailable 1 time. Neither was allowed. The window is long and holds the stall of 05:41, but the report does not give the time of these failures (the canary's event file shows 2000 events and 17859 dropped), so I cannot say that they belong to the stall. They are reported, not explained. `1a-prep/canary-*.txt` and the lab's `q54-dc` captures hold the reports.
+
+Section 1 (second rollback) was **not** started, so the one-time rollback exception is still unused. Nothing else was changed after the restart. The cluster is: `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0, all six nodes `6 UN`, canaries running.
+
+**Confidence.** HIGH for the lines above. The cause of the lost echo is not established; the host's out-of-memory events of 05:41:17 to 05:41:19 are a fact that coincides with it, not a proven cause.
