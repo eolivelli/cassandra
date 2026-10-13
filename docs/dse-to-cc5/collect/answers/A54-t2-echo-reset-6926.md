@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-13 |
-| Completeness | sections 0 and 1a; section 1 stopped in both runs (the second at T2's first wait); sections 2 to 4 not run |
+| Completeness | all sections run: 0, 1a, 1b, 1 (third run complete), 2, 3, 4; section 1 stopped twice before (a lab bug each time); unanswered: why T2 counted `dse-node-3` as "UN without a reset line", why one of two expected handshake ERROR lines was logged on `dse-node-5` in section 1 |
 
 ---
 
@@ -370,9 +370,28 @@ dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled f
 ```
 The first `find` (a `t2.txt`) printed nothing; the second printed `12`. `oom 3-rollback`: six lines `node N: kernel OOM kills 0`. As expected.
 
-### 2. to 4.
+### 4. `dse-node-5` upgraded again; the canaries stopped
 
-Not run (stopped in section 1, step 2, in both runs).
+Times are UTC.
+
+1. Step 1: `mem 4-finish 2048` printed `MEMORY OK` (available 12459).
+2. Step 2: `recap: 7 host line(s), failed=0, unreachable=0`. `Upgraded 1 node(s): ['dse-node-5.lab']. Reports in captures/q54-dc/; last canary mark after-dse-node-5.lab.`. `RESULT: GREEN`. As expected.
+3. Step 3: the three canaries stopped, each `recap: 1 host line(s), failed=0, unreachable=0`. Final lines as printed:
+
+| canary | totals | RESULT |
+|---|---|---|
+| local-quorum | writes 1211251, reads 1211250, write_failures 8458, read_failures 8459, wrong_reads 0, coordinator_unavailable 13, cas_writes 301602, serial_reads 302295, cas_failures 2633, cas_wrong 0 | RED: write_failures 8458; read_failures 8459; cas_failures 2633; coordinators `dse-node-1.lab` 1 time, `dse-node-2.lab` 1, `dse-node-3.lab` 2, `dse-node-5.lab` 8, `dse-node-6.lab` 1 |
+| quorum | writes 641066, reads 641067, write_failures 4439, read_failures 4438, wrong_reads 0, coordinator_unavailable 13, cas_writes 159312, serial_reads 159548, cas_failures 1827, cas_wrong 0 | RED: write_failures 4439; read_failures 4438; cas_failures 1827; coordinators `dse-node-1.lab` 1, `dse-node-2.lab` 1, `dse-node-3.lab` 2, `dse-node-5.lab` 8, `dse-node-6.lab` 1 |
+| each-quorum | writes 640677, reads 640679, write_failures 4434, read_failures 4432, wrong_reads 0, coordinator_unavailable 13, cas_writes 159229, serial_reads 159457, cas_failures 1820, cas_wrong 0 | RED: write_failures 4434; read_failures 4432; cas_failures 1820; coordinators `dse-node-1.lab` 2, `dse-node-2.lab` 1, `dse-node-3.lab` 1, `dse-node-5.lab` 8, `dse-node-6.lab` 1 |
+
+   `oom 4-finish`: six lines `node N: kernel OOM kills 0`.
+
+**Differs from the expected result, and why I report it rather than call it expected.** The questionnaire expects `write_failures=0, read_failures=0` and `cas_failures=0` in these totals, with RED only for `coordinator … was unavailable` reasons. The totals hold non-zero failures: 8458 / 8459 / 2633 for local-quorum, and the other two canaries the same numbers as their reports at the end of section 1a step 4 (4439 / 4438 / 1827 and 4434 / 4432 / 1820). Every one of these numbers is identical to what the canary reports printed at 09:55 to 09:56 UTC on 2026-10-13 in section 1a step 4, so no failure was added by section 1b, section 1's third run, section 2, section 3 or section 4 (their `cr` lines printed `write_failures=0, read_failures=0, cas_failures=0` for their own windows). These failures are the ones of the stale view of `dse-node-6` (`dse-node-4` shown `DN`) and of the host's memory stall of 05:41 that the owner accepted as **(report and continue)** on 2026-10-13 at section 1a step 4. The coordinator counts (`dse-node-3` 2 on two canaries, `dse-node-1` 2 on each-quorum, `dse-node-5` 8) are higher than in section 1a step 4; I infer that the stops and restarts of sections 1 to 4 account for them (`dse-node-5` was stopped or restarted in each of them), and I did not check this against the event files. `wrong_reads=0` and `cas_wrong=0` on all three. I did not break the failures down by time again; the match of the numbers is the evidence.
+
+**End state (read-only checks after the canaries were stopped; files `4-finish/04-end-views.txt`, `04-end-legacy-lines.txt`):** `node 1 (dse): 6 UN`, `node 2 (dse): 6 UN`, `node 3 (dse): 6 UN`, `node 4 (cc5): 6 UN`, `node 5 (cc5): 6 UN`, `node 6 (cc5): 6 UN`. Three lines `enable_legacy_ssl_storage_port: true` on `dse-node-1..3`. `dse-node-5`: `dse` inactive, `cc5` active, `statusbinary` `running`, and the DSE yaml's `start_native_transport: true`. The canaries are stopped. The cluster is as the questionnaire asks: `dse-node-1..3` on DSE 6.9.26 with `enable_legacy_ssl_storage_port: true`, `dse-node-4..6` on HCD 2.0, the canaries stopped.
+
+**Confidence.** HIGH for the lines above.
+
 
 ---
 
