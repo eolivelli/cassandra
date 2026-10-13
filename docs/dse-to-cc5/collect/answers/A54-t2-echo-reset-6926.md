@@ -162,3 +162,42 @@ Nothing was restarted or changed after the stop. Steps 4 of section 1a and secti
 **State at the stop.** `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0 (`dse-node-5` again running HCD 2.0), canaries running. `dse-node-6` shows `dse-node-4` as `DN`; all other views are complete.
 
 **Confidence.** HIGH for what was seen. The cause of node 6's view of node 4 is not established.
+
+#### Diagnostics after the stop (read-only; owner's request of 2026-10-13)
+
+Collected 2026-10-13 about 09:25 to 09:37 UTC. Nothing on the cluster was changed, restarted or waited for. Step 4 of section 1a was not run. The compressed logs `node4-logs.tgz` (881431 bytes) and `node6-logs.tgz` (1164283 bytes) stay in `~/q54-diag` on the host and are not committed; all files committed are under `1a-prep/diag/`.
+
+What each command printed:
+
+1. `nodetool status` on `dse-node-6` (`diag/status-n6.txt`): five `UN` lines (`.11`, `.12`, `.13`, `.15`, `.16`) and one `DN` line, `192.168.57.14` (`dc2`, `rack1`). Same as at the stop.
+2. `nodetool gossipinfo` on `dse-node-4` (`diag/gossipinfo-n4.txt`): 124 lines. On `dse-node-6` (`diag/gossipinfo-n6.txt`): 126 lines.
+3. Log lines of `dse-node-4` naming `192.168.57.16` or the window 05:39 to 05:45 UTC of 2026-10-13, from `system.log`, `debug.log` and their zipped files of 2026-10-12 (`diag/node4-log-lines.txt`): 120 lines in 4 files. Nothing in the window 05:39 to 05:45 UTC of 2026-10-13 is about `192.168.57.16` being down or up. The only 2026-10-13 lines naming `.16` are two inbound-connection lines at 05:41:02 and 05:41:07. The file also holds nine `DseEchoRetries` lines of 2026-10-12 for the DSE nodes `.11`, `.12` and `.13` (for `.11`: "DSE node /192.168.57.11:7000 answered the echo request sent again (attempt 2); marking it up", 15:58:50,690).
+4. Log lines of `dse-node-6` naming `192.168.57.14`, or about `ECHO`, `echo`, `DSE 6 compatibility`, `DseEchoRetries` (`diag/node6-log-lines.txt`): 129 lines in 4 files. Zero `DseEchoRetries` lines.
+5. `oom` (`1a-prep/oom.txt`): six lines `node N: kernel OOM kills 0`. No request failed, so no host kernel log was saved. All files are under 50 MB.
+
+**Lines of `dse-node-6` that name `192.168.57.14` with `is now DOWN`, `is now UP` or `has restarted`** (all times UTC; each also appears once in `system.log` and once in `debug.log` files):
+
+First such line (2026-10-12, from `system.log.2026-10-12.0.zip`):
+```
+INFO  [GossipStage:1] 2026-10-12T15:58:28,923 Gossiper.java:1781 - Node /192.168.57.14:7000 has restarted, now UP
+INFO  [GossipStage:1] 2026-10-12T15:58:28,962 Gossiper.java:1723 - InetAddress /192.168.57.14:7000 is now UP
+```
+Last such line (2026-10-13, from `system.log`; it is the only state change of `.14` after 2026-10-12 15:58):
+```
+INFO  [GossipStage:1] 2026-10-13T05:40:45,541 Gossiper.java:1739 - InetAddress /192.168.57.14:7000 is now DOWN
+```
+So after 05:40:45,541 there is no `is now UP` line for `192.168.57.14` in any of the four files. `debug.log` shows what came with it:
+```
+DEBUG [GossipStage:1] 2026-10-13T05:40:45,541 Gossiper.java:693 - Convicting /192.168.57.14:7000 with status NORMAL - alive true
+INFO  [GossipStage:1] 2026-10-13T05:40:45,542 MessagingService.java:628 - Interrupted outbound connections to /192.168.57.14:7000
+```
+
+**Lines of `dse-node-6` about `echo`, `ECHO` or `DSE 6 compatibility` that name `192.168.57.14`: none.** The only `ECHO` line in the files (it names no node) is in `system.log` and `debug.log`:
+```
+INFO  [ScheduledTasks:1] 2026-10-13T05:41:18,189 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 14530 ms
+```
+All `DSE 6 compatibility` lines of `dse-node-6` are startup lines of 2026-10-12 between 15:57:58 and 15:58:21 (listening on `7001`, SAI version pin, DSE non-core traces, hidden columns of the view `lab.wide_by_v`, and the DSE dialect for `.11`, `.12`, `.13`). None names `192.168.57.14`, and none is from 2026-10-13.
+
+**Reading (an interpretation of these lines, not proved).** `dse-node-6` convicted `192.168.57.14` at 05:40:45,541, and the logs show no `is now UP` after it. The 05:41:18 line shows one `ECHO_RSP` message dropped on `dse-node-6` with a cross-node mean latency of 14530 ms in that 5-second window. This fits a lost or late echo response that left `.14` marked down although its gossip is current. The logs do not name which node's echo it was. The owner decides whether this becomes a finding.
+
+State unchanged: `dse-node-6` still shows `dse-node-4` as `DN`. Waiting for the owner's next step.
