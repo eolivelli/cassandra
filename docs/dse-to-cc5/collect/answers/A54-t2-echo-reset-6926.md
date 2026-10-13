@@ -500,3 +500,14 @@ This matches the time of `dse-node-6`'s `ECHO_RSP` drop (05:41:18,189) and its c
 Section 1 (second rollback) was **not** started, so the one-time rollback exception is still unused. Nothing else was changed after the restart. The cluster is: `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0, all six nodes `6 UN`, canaries running.
 
 **Confidence.** HIGH for the lines above. The cause of the lost echo is not established; the host's out-of-memory events of 05:41:17 to 05:41:19 are a fact that coincides with it, not a proven cause.
+
+---
+
+### End state of the cluster (2026-10-13, after section 4)
+
+* `dse-node-1`, `dse-node-2`, `dse-node-3`: DSE 6.9.26, `enable_legacy_ssl_storage_port: true` (three lines checked), each `6 UN`.
+* `dse-node-4`, `dse-node-5`, `dse-node-6`: HCD 2.0 (`dse-node-5` upgraded again in section 4: `cc5` active, `dse` inactive, `statusbinary` `running`), each `6 UN`.
+* The three canaries are stopped; their final totals are in section 4. `wrong_reads=0` and `cas_wrong=0` in all of them.
+* The lab is at `080b439`. Nothing was destroyed or rebuilt.
+
+Sections run: 0, 1a, 1b, 1 (third run), 2, 3, 4. Stops on the way (each reported in its section): section 0 four times on the lab host; section 1's first and second rollbacks on two lab bugs; section 1a on a stale view of `dse-node-4` on `dse-node-6`. Still UNANSWERED: why the VMs were off after the host's restart (no domain log, which needs `sudo`); why T2 counted `dse-node-3` as "UN without a reset line" although the log has its reset line 2.5 seconds earlier; why one handshake ERROR line, not two, was logged on `dse-node-5` in section 1's third run; the time of the canary failures on `dse-node-1` and `dse-node-3` in section 1a step 4 (put down to the stall from the times only).
