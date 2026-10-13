@@ -27,18 +27,18 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.utils.Clock;
 
 /**
- * The echo requests the gossiper sends to mark a peer up, in DSE 6 compatibility mode, so that one a DSE 6 node leaves
- * unanswered, or refuses, is sent again. Every method but {@link #clear} (test cleanup) and the test accessors is only
- * called in that mode.
+ * The echo requests the gossiper sends to mark a peer up, in DSE 6 compatibility mode, so that one a peer (a DSE 6 node
+ * or a node of this software) leaves unanswered, or answers with a failure, is sent again. Every method but
+ * {@link #clear} (test cleanup) and the test accessors is only called in that mode.
  * <p>
  * The gossiper sends one echo request per endpoint state of a peer it does not consider alive, and marks the peer up
- * when the answer arrives; the callback ignores failures, so while the peer keeps the same state (the same gossip
- * generation) a request that is lost or refused is never sent again and the peer stays down until it restarts. That was
- * seen in the lab (DSE 6.8.65, about one DSE restart in three): no answer to the echo request this node sent when a
+ * when the answer arrives; upstream's callback ignores failures, so while the peer keeps the same state (the same
+ * gossip generation) a request that is lost or refused, or whose answer is lost, is never sent again and the peer stays
+ * down until one of the two nodes restarts (a restart of the peer brings a new generation). That was seen twice in the
+ * lab. First with DSE 6.8.65 (about one DSE restart in three): no answer to the echo request this node sent when a
  * restarted DSE node reached {@code NORMAL}, and the DSE node shown down on this node indefinitely while it gossiped
  * normally. Why the request went unanswered is not established. Two explanations fit: DSE refuses echo requests while
  * it is not yet ready to answer them (A04 Q04.04, Q04.10: {@code isSafeToReplyEchos}), with a failure response
@@ -46,40 +46,46 @@ import org.apache.cassandra.utils.Clock;
  * others; or the request or its answer is lost while DSE sets up its connections to this node (its flagged first
  * handshake message, the socket closed once answered with the dialect, a reconnection at 11 about 120 ms later). Which
  * one holds, and whether DSE sends the failure response, is a lab check (milestone M1): this node logs the retries at
- * debug level with the reason of a refusal.
+ * debug level with the reason of a refusal. Then between two nodes of this software, both in the mode
+ * ({@code collect/answers/A54-t2-echo-reset-6926.md} section 1a, on the documentation branch {@code dse-to-cc5}): one
+ * convicted the other (why is not established), reconnected, and then dropped an {@code ECHO_RSP} as expired (on
+ * arrival or before the gossip stage ran it), 14.5 s after the sender created it (the only {@code ECHO_RSP} the
+ * dropped-messages report of that 5 s interval counts), most likely the peer's answer to the echo request this node
+ * sent it (the reading of A54, not proved: the logs do not name the sender); it sent no other request and kept the peer
+ * down for about four hours, still down when the diagnostics ended, while the peer's gossip state, same generation and
+ * an advancing heartbeat, kept arriving.
  * <p>
  * So the gossiper, which calls {@code markAlive} for such a peer whenever gossip brings its state, sends the request
- * again, provided the peer is identified as a DSE 6 node ({@link DsePeers#isDse}):
+ * again, whatever the peer:
  * <ul>
  *   <li>once the timeout the last request for the same state was sent with (the request timeout of {@code ECHO_REQ}
- *       then) has passed since it was sent: no answer at all;</li>
- *   <li>once the request failed and a gossip interval has passed since it was sent. A request to an identified DSE
- *       node carries the failure-callback flag, as HCD 1.2's echo requests (and DSE's own) do: a pre-4.0 node sends a
- *       failure response only to a request that asks for it. With the flag the callback learns of two kinds of failure:
- *       the peer's failure response (a refusal), and, as {@code TIMEOUT}, a request that expired or that this node
- *       dropped before it was sent (its connection closed with the request still queued, or the request could not be
- *       serialized), which can be well before the timeout. The debug line of the retry tells the two apart. A request
- *       to any other peer is sent as upstream, without the flag, including the first request to a DSE node not
- *       identified yet (a node first heard of), which the first rule covers.</li>
+ *       then) has passed since it was sent: no answer at all, or an answer this node dropped as expired;</li>
+ *   <li>once the request failed and a gossip interval has passed since it was sent. Every request carries the
+ *       failure-callback flag, as HCD 1.2's echo requests (to every peer) and DSE's own do: a pre-4.0 node sends a
+ *       failure response only to a request that asks for it, and a 4.0 or later node (HCD 1.2, this software) sends one
+ *       only when it cannot process the request (it arrived corrupt, its connection closed before the whole request
+ *       arrived, it could not be deserialized, or the echo handler threw, which it does not do: it answers, or ignores
+ *       the request while it shuts down). With the flag the callback learns of two kinds of failure: the peer's failure
+ *       response (from a DSE node, a refusal; from any other peer, a request it could not process), and, as
+ *       {@code TIMEOUT}, a request that expired, whether its answer never came or came after the request expired, or
+ *       that this node dropped before it was sent (its connection closed with the request still queued, or the request
+ *       could not be serialized), which can be well before the timeout. The debug line of the retry tells a failure
+ *       response from a {@code TIMEOUT}, and both from a request whose callback learnt of nothing (yet). A failure only
+ *       records its reason: the gossiper keeps its pending echo request, so that the next {@code markAlive} finds the
+ *       request due.</li>
  * </ul>
- * HCD 1.2 drops its pending echo on any failure, so that its next {@code markAlive} sends a request at once; waiting for
- * a gossip interval since the last request instead bounds the requests to a DSE node that keeps refusing them (while it
- * starts) to one per interval, where {@code markAlive} runs for every gossip message carrying the node's state.
- * The identification is read when the request is due, not when the first one was sent: a DSE node first heard of is
- * identified by the {@code NET_VERSION} of the state the request is sent for, which the storage service reads after the
- * gossiper sent the first request, and a restarted one stays identified. A peer only presumed to be a DSE node from its
- * stored release is not included: the first state it gossips carries its {@code NET_VERSION}, which identifies it or
- * refutes the presumption. Any other peer, and every peer outside the mode, keeps the upstream behaviour: one request per
- * state.
+ * HCD 1.2 drops its pending echo on any failure, so that its next {@code markAlive} sends a request at once; waiting
+ * for a gossip interval since the last request instead bounds the requests to a peer that keeps refusing them (a DSE
+ * node while it starts) to one per interval, where {@code markAlive} runs for every gossip message carrying the peer's
+ * state. Every peer outside the mode keeps the upstream behaviour: one request per state, without the flag.
  * <p>
  * There is no timer: a request is only sent again from {@code markAlive}, which the gossiper never calls for a peer in
  * a dead state (shut down, left, removed) and which stops once the peer is up. The record of a peer is dropped wherever
- * the gossiper drops its pending echo request (the answer, the peer marked down or removed) and when it is evicted, and
- * a peer that is forgotten ({@link DsePeers#forget}, on removal or eviction) is no longer identified, so no request is
- * sent again for a node that left. A DSE node this node cannot reach while its gossip state still arrives through other
- * nodes (a partition between the two only) is not in a dead state: it gets a request every request timeout for as long
- * as that lasts, where upstream sends one; the debug line of the retries is logged for the first attempts and then every
- * {@value #LOG_EVERY}th.
+ * the gossiper drops its pending echo request (the answer, the peer marked down or removed) and when it is evicted, so
+ * no request is sent again for a node that left. A peer this node cannot reach while its gossip state still arrives
+ * through other nodes (a partition between the two only) is not in a dead state: it gets a request every request
+ * timeout, or every gossip interval when the requests fail sooner, for as long as that lasts, where upstream sends one;
+ * the debug line of the retries is logged for the first attempts and then every {@value #LOG_EVERY}th.
  */
 final class DseEchoRetries
 {
@@ -114,8 +120,8 @@ final class DseEchoRetries
 
     /**
      * True when the echo request for {@code state}, which the gossiper has pending for {@code peer} already, is to be sent
-     * again now: the peer is identified as a DSE 6 node, and the last request for that very state was sent at least its
-     * timeout before, or failed and was sent at least a gossip interval before.
+     * again now, whatever the peer: the last request for that very state was sent at least its timeout before, or failed
+     * and was sent at least a gossip interval before.
      */
     boolean isDue(InetAddressAndPort peer, EndpointState state)
     {
@@ -123,8 +129,7 @@ final class DseEchoRetries
         if (last == null || last.state != state)
             return false;
         long elapsed = clock.getAsLong() - last.atNanos;
-        boolean due = elapsed >= last.timeoutNanos || (last.failure != null && elapsed >= GOSSIP_INTERVAL_NANOS);
-        return due && DsePeers.isDse(peer);
+        return elapsed >= last.timeoutNanos || (last.failure != null && elapsed >= GOSSIP_INTERVAL_NANOS);
     }
 
     /**
@@ -142,7 +147,7 @@ final class DseEchoRetries
         Sent last = previous[0];
         int attempt = recorded.attempt;
         if (attempt > 1 && (attempt <= LOGGED_FIRST || attempt % LOG_EVERY == 0))
-            logger.debug("DSE 6 compatibility mode: DSE node {} {} the echo request sent {} ms ago; sending it again (attempt {}), " +
+            logger.debug("DSE 6 compatibility mode: peer {} {} the echo request sent {} ms ago; sending it again (attempt {}), " +
                          "since it stays down until one is answered",
                          peer, outcome(last.failure),
                          TimeUnit.NANOSECONDS.toMillis(now - last.atNanos), attempt);
@@ -155,8 +160,8 @@ final class DseEchoRetries
         if (failure == null)
             return "did not answer";
         if (failure == RequestFailureReason.TIMEOUT)
-            return "did not answer (the request expired or was dropped on this node)";
-        return "refused (" + failure + ')';
+            return "did not answer (the request expired, its answer came after the request expired, or this node dropped the request)";
+        return "answered with a failure (" + failure + ')';
     }
 
     /**
@@ -179,7 +184,7 @@ final class DseEchoRetries
     {
         sent.remove(peer);
         if (attempt > 1)
-            logger.info("DSE 6 compatibility mode: DSE node {} answered the echo request sent again (attempt {}); marking it up",
+            logger.info("DSE 6 compatibility mode: peer {} answered the echo request sent again (attempt {}); marking it up",
                         peer, attempt);
     }
 

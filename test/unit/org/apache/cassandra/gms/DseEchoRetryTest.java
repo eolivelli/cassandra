@@ -63,9 +63,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The gossiper marks a peer up when it answers an echo request, and sends one request per endpoint state of the peer. In
- * DSE 6 compatibility mode, a request an identified DSE 6 node leaves unanswered is sent again once its timeout has
- * passed, and one it refuses once a gossip interval has passed, the next time gossip brings the peer's state
- * ({@link DseEchoRetries}); any other peer, and every peer outside the mode, still gets one request per state.
+ * DSE 6 compatibility mode, a request a peer leaves unanswered is sent again once its timeout has passed, and one that
+ * failed once a gossip interval has passed, the next time gossip brings the peer's state ({@link DseEchoRetries}),
+ * whether the peer is a DSE 6 node or not (an HCD node, A54 section 1a); every peer outside the mode still gets one
+ * request per state.
  * <p>
  * The echo requests are captured and dropped before they reach the network; an answer or a failure response is
  * delivered to the callback the gossiper registered, removed first as the response handler does. The requests are timed
@@ -79,6 +80,11 @@ public class DseEchoRetryTest
     private static final long REQUEST_TIMEOUT_MILLIS = 10_000;
     /** What DSE 6.8 gossips as its NET_VERSION: its relative messaging version shifted by 8 bits (A04). */
     private static final int DSE_6_8_NET_VERSION = DseVersion.DSE_6_8_65.relativeMessagingVersion << 8;
+    /** What the debug line of a retry says of a request answered with a failure response (UNKNOWN). */
+    private static final String FAILED = "answered with a failure (UNKNOWN)";
+    /** What the debug line of a retry says of a request whose callback learnt of a TIMEOUT. */
+    private static final String DROPPED = "did not answer (the request expired, its answer came after the request expired, " +
+                                          "or this node dropped the request)";
 
     private static InetAddressAndPort peer;
 
@@ -291,23 +297,41 @@ public class DseEchoRetryTest
 
     private static String retryLine(String what, long millisAgo, int attempt)
     {
-        return "DSE 6 compatibility mode: DSE node " + peer + ' ' + what + " the echo request sent " + millisAgo +
+        return "DSE 6 compatibility mode: peer " + peer + ' ' + what + " the echo request sent " + millisAgo +
                " ms ago; sending it again (attempt " + attempt + "), since it stays down until one is answered";
+    }
+
+    private static String answeredLine(int attempt)
+    {
+        return "DSE 6 compatibility mode: peer " + peer + " answered the echo request sent again (attempt " + attempt +
+               "); marking it up";
+    }
+
+    /**
+     * The peer gossips the NET_VERSION this software gossips in the mode, 12, as an HCD node does. {@link DsePeers} keeps
+     * no record of a peer that is not a DSE node, so this only clears an identification or a presumption, of which the
+     * tests calling it have none: the HCD tests document the intent, they do not take another code path than a peer of
+     * which nothing is known.
+     */
+    private static void anHcdNodeByItsNetVersion()
+    {
+        DsePeers.fromGossipedNetVersion(peer, MessagingService.VERSION_40);
+        assertThat(DsePeers.isDse(peer)).isFalse();
     }
 
     /**
      * The lab sequence: a DSE node restarts, gossips a dead state under the new generation ("Not marking alive due to dead
      * state"), then NORMAL under the same generation; the echo request sent then gets no answer. It is sent again once the
      * request timeout has passed, not before, and the answer marks the node up, with one info line; no further request
-     * follows, and the next state counts its attempts from 1 again. The requests to the identified DSE node ask for a
-     * failure response.
+     * follows, and the next state counts its attempts from 1 again. Every request asks for a failure response, the first
+     * one too, sent before the node is identified.
      */
     @Test
     public void testUnansweredEchoToDseNodeIsSentAgainAndMarksItUp() throws Exception
     {
         mode(InternodeCompatibilityMode.DSE_6);
         gossipNormal();
-        assertThat(asksForAFailureResponse(echoes.get(0))).as("not identified yet: sent as upstream").isFalse();
+        assertThat(asksForAFailureResponse(echoes.get(0))).as("asks for a failure response before the node is identified").isTrue();
         identifiedByItsNetVersion();
         answer(echoes.get(0));
         assertThat(isUp()).isTrue();
@@ -319,7 +343,7 @@ public class DseEchoRetryTest
 
         gossipNormal();
         assertThat(echoes).as("the echo request on NORMAL").hasSize(2);
-        assertThat(asksForAFailureResponse(echoes.get(1))).as("identified: asks for a failure response").isTrue();
+        assertThat(asksForAFailureResponse(echoes.get(1))).as("asks for a failure response once the node is identified").isTrue();
         assertThat(recordedAttempt()).isEqualTo(1);
         justBeforeTheRequestTimeout();
         gossipNormal();
@@ -336,8 +360,7 @@ public class DseEchoRetryTest
         answer(echoes.get(2));
         assertThat(isUp()).isTrue();
         assertThat(recordedAttempt()).isZero();
-        assertThat(lines(Level.INFO)).containsExactly("DSE 6 compatibility mode: DSE node " + peer +
-                                                      " answered the echo request sent again (attempt 2); marking it up");
+        assertThat(lines(Level.INFO)).containsExactly(answeredLine(2));
 
         afterTheRequestTimeout();
         gossipNormal();
@@ -393,7 +416,7 @@ public class DseEchoRetryTest
         gossipNormal();
         assertThat(echoes).as("sent again after a gossip interval").hasSize(2);
         assertThat(recordedAttempt()).isEqualTo(2);
-        assertThat(lines(Level.DEBUG)).containsExactly(retryLine("refused (UNKNOWN)", Gossiper.intervalInMillis + 1, 2));
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(FAILED, Gossiper.intervalInMillis + 1, 2));
 
         echoes.get(0).callback.callback.onFailure(peer, RequestFailureReason.UNKNOWN);
         afterAGossipInterval();
@@ -431,7 +454,7 @@ public class DseEchoRetryTest
             gossipNormal();
             assertThat(echoes).as("sent again after the failure response as " + responseVerb).hasSize(before + 1);
             assertThat(lines(Level.DEBUG)).last()
-                                          .isEqualTo(retryLine("refused (UNKNOWN)", Gossiper.intervalInMillis + 1, before + 1));
+                                          .isEqualTo(retryLine(FAILED, Gossiper.intervalInMillis + 1, before + 1));
         }
     }
 
@@ -487,10 +510,9 @@ public class DseEchoRetryTest
         }
         assertThat(echoes).hasSize(21);
         assertThat(recordedAttempt()).isEqualTo(21);
-        String refused = "refused (UNKNOWN)";
         long ago = Gossiper.intervalInMillis + 1;
-        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(refused, ago, 2), retryLine(refused, ago, 3),
-                                                       retryLine(refused, ago, 10), retryLine(refused, ago, 20));
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(FAILED, ago, 2), retryLine(FAILED, ago, 3),
+                                                       retryLine(FAILED, ago, 10), retryLine(FAILED, ago, 20));
     }
 
     /**
@@ -516,41 +538,14 @@ public class DseEchoRetryTest
         gossipNormal();
         assertThat(echoes).as("sent again after its expiry").hasSize(3);
 
-        String dropped = "did not answer (the request expired or was dropped on this node)";
         long ago = Gossiper.intervalInMillis + 1;
-        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(dropped, ago, 2), retryLine(dropped, ago, 3));
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(DROPPED, ago, 2), retryLine(DROPPED, ago, 3));
     }
 
     /** The request callbacks report the failure of the last request (asynchronously) as TIMEOUT. */
     private static void awaitTheFailureOfTheLastRequest()
     {
         Util.spinAssertEquals(RequestFailureReason.TIMEOUT, () -> Gossiper.instance.dseEchoRetries.recordedFailure(peer), 5);
-    }
-
-    /**
-     * A request sent without the flag (to a DSE node not identified yet) that this node drops is not reported to its
-     * callback, as upstream: it waits for its timeout.
-     */
-    @Test
-    public void testRequestWithoutTheFlagDroppedOnThisNode() throws Exception
-    {
-        mode(InternodeCompatibilityMode.DSE_6);
-        gossipNormal();
-        identifiedByItsNetVersion();
-        assertThat(asksForAFailureResponse(echoes.get(0))).isFalse();
-        MessagingService.instance().callbacks.onDiscardOnClose(echoes.get(0).message, peer);
-        // the callback is removed, and with invokeOnFailure false nothing is submitted to report the failure
-        assertThat(MessagingService.instance().callbacks.get(echoes.get(0).message.id(), peer)).isNull();
-        afterAGossipInterval();
-        gossipNormal();
-        assertThat(echoes).as("not sent again within its timeout").hasSize(1);
-        assertThat(Gossiper.instance.dseEchoRetries.recordedFailure(peer)).isNull();
-
-        advanceMillis(REQUEST_TIMEOUT_MILLIS);
-        gossipNormal();
-        assertThat(echoes).as("sent again after its timeout").hasSize(2);
-        long ago = REQUEST_TIMEOUT_MILLIS + Gossiper.intervalInMillis + 1;
-        assertThat(lines(Level.DEBUG)).containsExactly(retryLine("did not answer", ago, 2));
     }
 
     /**
@@ -577,7 +572,8 @@ public class DseEchoRetryTest
 
     /**
      * Outside the mode the request is sent once per state, as upstream, without asking for a failure response, also after
-     * a failure response or the request timeout, and for a peer identified as a DSE node while the mode was on; nothing is
+     * the request expired on this node or the request timeout passed, and for a peer identified as a DSE node while the
+     * mode was on (an HCD node takes the same path: the identification is not read outside the mode); nothing is
      * recorded or logged.
      */
     @Test
@@ -588,7 +584,9 @@ public class DseEchoRetryTest
         mode(InternodeCompatibilityMode.NONE);
         gossipNormal();
         assertThat(asksForAFailureResponse(echoes.get(0))).isFalse();
-        refuse(echoes.get(0));
+        // the request callbacks drop the callback of an expired request; without the flag no failure is reported
+        MessagingService.instance().callbacks.onExpired(echoes.get(0).message, peer);
+        assertThat(MessagingService.instance().callbacks.get(echoes.get(0).message.id(), peer)).isNull();
         afterAGossipInterval();
         afterTheRequestTimeout();
         gossipNormal();
@@ -607,42 +605,183 @@ public class DseEchoRetryTest
     }
 
     /**
-     * In the mode, a peer not identified as a DSE node (HCD 1.2, this software) gets one request per state, without the
-     * failure-callback flag.
+     * In the mode, a peer known not to be a DSE node (an HCD node) whose echo request goes unanswered gets it again once
+     * the request timeout has passed, not before, even when its callback learnt of no failure (A54 section 1a: most
+     * likely an answer dropped on arrival here); the answer to the request sent again marks it up, with the info line,
+     * and no further request follows. Its requests ask for a failure response too.
      */
     @Test
-    public void testPeerNotIdentifiedAsDseGetsOneRequestPerState() throws Exception
+    public void testUnansweredEchoToHcdNodeIsSentAgainAndMarksItUp() throws Exception
+    {
+        mode(InternodeCompatibilityMode.DSE_6);
+        anHcdNodeByItsNetVersion();
+        gossipNormal();
+        assertThat(echoes).hasSize(1);
+        assertThat(asksForAFailureResponse(echoes.get(0))).isTrue();
+        justBeforeTheRequestTimeout();
+        gossipNormal();
+        assertThat(echoes).as("not sent again before the request timeout").hasSize(1);
+
+        advanceMillis(2);
+        gossipNormal();
+        assertThat(echoes).as("sent again after the request timeout").hasSize(2);
+        assertThat(asksForAFailureResponse(echoes.get(1))).isTrue();
+        assertThat(recordedAttempt()).isEqualTo(2);
+        assertThat(isUp()).isFalse();
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine("did not answer", REQUEST_TIMEOUT_MILLIS + 1, 2));
+
+        answer(echoes.get(1));
+        assertThat(isUp()).isTrue();
+        assertThat(recordedAttempt()).isZero();
+        assertThat(lines(Level.INFO)).containsExactly(answeredLine(2));
+
+        afterTheRequestTimeout();
+        gossipNormal();
+        assertThat(echoes).as("no request to a node that is up").hasSize(2);
+    }
+
+    /**
+     * In the mode, an echo request to an HCD node that failed gets it again a gossip interval after it was sent, not
+     * before: one that expired or was dropped on this node (TIMEOUT, through the request callbacks), and one the node
+     * refused with a failure response. The failure leaves the pending echo request in place, so gossip within the
+     * interval sends nothing; the answer to the last request marks the node up.
+     */
+    @Test
+    public void testFailedEchoToHcdNodeIsSentAgainAfterAGossipInterval() throws Exception
+    {
+        mode(InternodeCompatibilityMode.DSE_6);
+        anHcdNodeByItsNetVersion();
+        gossipNormal();
+        MessagingService.instance().callbacks.onExpired(echoes.get(0).message, peer);
+        awaitTheFailureOfTheLastRequest();
+        advanceMillis(Gossiper.intervalInMillis - 1);
+        gossipNormal();
+        assertThat(echoes).as("not sent again within a gossip interval of the expiry").hasSize(1);
+
+        advanceMillis(2);
+        gossipNormal();
+        assertThat(echoes).as("sent again after a gossip interval").hasSize(2);
+        assertThat(asksForAFailureResponse(echoes.get(1))).isTrue();
+
+        refuse(echoes.get(1));
+        advanceMillis(Gossiper.intervalInMillis - 1);
+        gossipNormal();
+        assertThat(echoes).as("not sent again within a gossip interval of the refusal").hasSize(2);
+
+        advanceMillis(2);
+        gossipNormal();
+        assertThat(echoes).as("sent again after the refusal").hasSize(3);
+        assertThat(asksForAFailureResponse(echoes.get(2))).isTrue();
+        assertThat(recordedAttempt()).isEqualTo(3);
+        long ago = Gossiper.intervalInMillis + 1;
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(DROPPED, ago, 2), retryLine(FAILED, ago, 3));
+
+        answer(echoes.get(2));
+        assertThat(isUp()).isTrue();
+        assertThat(lines(Level.INFO)).containsExactly(answeredLine(3));
+    }
+
+    /**
+     * A failure response of a 4.0 or later node (HCD 1.2, this software), at messaging version 12 and at the current
+     * version, which two nodes of this software connect at: the echo request carries the failure-callback flag on the
+     * wire; the failure response {@code InboundSink.fail} would build for it, when the node cannot process it, is decoded
+     * as a failure, reaches the callback of the request through the response handler, and makes the request due after a
+     * gossip interval.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testFailureResponseOfA40NodeReachesTheCallback() throws Exception
+    {
+        mode(InternodeCompatibilityMode.DSE_6);
+        anHcdNodeByItsNetVersion();
+        gossipNormal();
+        Sent echo = echoes.get(0);
+        Message<?> failure = null;
+        for (int version : new int[]{ MessagingService.VERSION_40, MessagingService.current_version })
+        {
+            Message<?> received = roundTrip(echo.message, FBUtilities.getBroadcastAddressAndPort(), version);
+            assertThat(received.header.flags() & 1).as("the failure-callback flag at messaging version " + version)
+                                                   .isEqualTo(1);
+            Message<?> response = received.failureResponse(RequestFailureReason.forException(new RuntimeException("refused")));
+            failure = roundTrip(response.withFrom(peer), peer, version);
+            assertThat(failure.verb()).as("version " + version).isEqualTo(Verb.FAILURE_RSP);
+            assertThat(failure.isFailureResponse()).as("version " + version).isTrue();
+        }
+        ((IVerbHandler<Object>) failure.verb().handler()).doVerb((Message<Object>) failure);
+        assertThat(MessagingService.instance().callbacks.get(echo.message.id(), peer)).as("callback used").isNull();
+        assertThat(Gossiper.instance.dseEchoRetries.recordedFailure(peer)).isEqualTo(RequestFailureReason.UNKNOWN);
+
+        advanceMillis(Gossiper.intervalInMillis - 1);
+        gossipNormal();
+        assertThat(echoes).as("not sent again within a gossip interval").hasSize(1);
+        advanceMillis(2);
+        gossipNormal();
+        assertThat(echoes).as("sent again after a gossip interval").hasSize(2);
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(FAILED, Gossiper.intervalInMillis + 1, 2));
+    }
+
+    /** {@code message} serialized at messaging version {@code version} and deserialized as received from {@code from}. */
+    private static Message<?> roundTrip(Message<?> message, InetAddressAndPort from, int version) throws Exception
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Message.serializer.serialize(message, out, version);
+            try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
+            {
+                Message<?> deserialized = Message.serializer.deserialize(in, from, version);
+                assertThat(in.available()).isZero();
+                return deserialized;
+            }
+        }
+    }
+
+    /**
+     * A peer of which nothing is known (no NET_VERSION read yet, a node first heard of) gets the request again too, with
+     * the failure-callback flag, once the request timeout has passed and not before.
+     */
+    @Test
+    public void testUnknownPeerGetsTheRequestAgain() throws Exception
+    {
+        mode(InternodeCompatibilityMode.DSE_6);
+        gossipNormal();
+        assertThat(DsePeers.isDse(peer)).isFalse();
+        assertThat(DsePeers.isPresumed(peer)).isFalse();
+        assertThat(asksForAFailureResponse(echoes.get(0))).isTrue();
+        justBeforeTheRequestTimeout();
+        gossipNormal();
+        assertThat(echoes).as("not sent again before the request timeout").hasSize(1);
+
+        advanceMillis(2);
+        gossipNormal();
+        assertThat(echoes).as("sent again after the request timeout").hasSize(2);
+        assertThat(asksForAFailureResponse(echoes.get(1))).isTrue();
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine("did not answer", REQUEST_TIMEOUT_MILLIS + 1, 2));
+        answer(echoes.get(1));
+        assertThat(isUp()).isTrue();
+    }
+
+    /**
+     * A peer only presumed to be a DSE node from its stored release gets the request again after a failure too, a gossip
+     * interval after it was sent.
+     */
+    @Test
+    public void testPresumedPeerGetsTheRequestAgainAfterAFailure() throws Exception
     {
         mode(InternodeCompatibilityMode.DSE_6);
         DsePeers.presume(peer, "stored release 4.0.0.6865");
-        gossipNormal();
-        assertThat(asksForAFailureResponse(echoes.get(0))).isFalse();
-        refuse(echoes.get(0));
-        afterAGossipInterval();
-        afterTheRequestTimeout();
-        gossipNormal();
-        assertThat(echoes).as("presumed").hasSize(1);
-
-        identifiedByItsNetVersion();
-        DsePeers.fromGossipedNetVersion(peer, 12);
+        assertThat(DsePeers.isPresumed(peer)).isTrue();
         assertThat(DsePeers.isDse(peer)).isFalse();
-        afterTheRequestTimeout();
         gossipNormal();
-        assertThat(echoes).as("identified, then cleared by gossip").hasSize(1);
-        assertThat(isUp()).isFalse();
-    }
+        assertThat(asksForAFailureResponse(echoes.get(0))).isTrue();
+        refuse(echoes.get(0));
+        advanceMillis(Gossiper.intervalInMillis - 1);
+        gossipNormal();
+        assertThat(echoes).as("not sent again within a gossip interval").hasSize(1);
 
-    /** A DSE node identified after the first request (by the state the request was sent for) still gets it again. */
-    @Test
-    public void testIdentifiedAfterTheFirstRequest() throws Exception
-    {
-        mode(InternodeCompatibilityMode.DSE_6);
+        advanceMillis(2);
         gossipNormal();
-        identifiedByItsNetVersion();
-        afterTheRequestTimeout();
-        gossipNormal();
-        assertThat(echoes).hasSize(2);
-        assertThat(asksForAFailureResponse(echoes.get(1))).isTrue();
+        assertThat(echoes).as("sent again after a gossip interval").hasSize(2);
+        assertThat(lines(Level.DEBUG)).containsExactly(retryLine(FAILED, Gossiper.intervalInMillis + 1, 2));
         answer(echoes.get(1));
         assertThat(isUp()).isTrue();
     }
@@ -664,7 +803,10 @@ public class DseEchoRetryTest
         assertThat(isUp()).isFalse();
     }
 
-    /** A removed node is forgotten with its record, so nothing is sent again for a node that left. */
+    /**
+     * A removed node loses its record, which is what keeps a request from being sent again for a node that left (the
+     * identification as a DSE node no longer counts); the node is forgotten by {@link DsePeers} too.
+     */
     @Test
     public void testRemovedNodeDropsTheRecord()
     {
@@ -672,13 +814,16 @@ public class DseEchoRetryTest
         identifiedByItsNetVersion();
         gossipNormal();
         assertThat(recordedAttempt()).isEqualTo(1);
+        EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
 
         Gossiper.instance.removeEndpoint(peer);
         assertThat(recordedAttempt()).isZero();
-        assertThat(DsePeers.isDse(peer)).isFalse();
+        afterTheRequestTimeout();
+        assertThat(Gossiper.instance.dseEchoRetries.isDue(peer, state)).as("not due once removed").isFalse();
+        assertThat(DsePeers.isDse(peer)).as("forgotten by DsePeers").isFalse();
     }
 
-    /** An evicted node is forgotten with its record too. */
+    /** An evicted node loses its record too, and is forgotten by {@link DsePeers}. */
     @Test
     public void testEvictedNodeDropsTheRecord()
     {
@@ -686,10 +831,13 @@ public class DseEchoRetryTest
         identifiedByItsNetVersion();
         gossipNormal();
         assertThat(recordedAttempt()).isEqualTo(1);
+        EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
 
         Gossiper.instance.evictFromMembership(peer);
         assertThat(recordedAttempt()).isZero();
-        assertThat(DsePeers.isDse(peer)).isFalse();
+        afterTheRequestTimeout();
+        assertThat(Gossiper.instance.dseEchoRetries.isDue(peer, state)).as("not due once evicted").isFalse();
+        assertThat(DsePeers.isDse(peer)).as("forgotten by DsePeers").isFalse();
         assertThat(Gossiper.instance.getEndpointStateMap()).doesNotContainKey(peer);
     }
 

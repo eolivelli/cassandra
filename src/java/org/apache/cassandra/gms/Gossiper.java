@@ -174,7 +174,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     /* Inflight echo requests. */
     private final Map<InetAddressAndPort, EndpointState> inflightEcho = new ConcurrentHashMap<>();
 
-    /* DSE 6 compatibility mode: the echo requests of inflightEcho, so that one a DSE node leaves unanswered, or refuses, is sent again. */
+    /* DSE 6 compatibility mode: the echo requests of inflightEcho, so that one a peer leaves unanswered, or answers with a failure, is sent again. */
     @VisibleForTesting
     final DseEchoRetries dseEchoRetries = new DseEchoRetries();
 
@@ -1644,7 +1644,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
 
         EndpointState prevState = inflightEcho.put(addr, localState);
         boolean sendEcho = !localState.equals(prevState);
-        // DSE 6 compatibility mode: the echo request a DSE node left unanswered, or refused, is sent again (DseEchoRetries)
+        // DSE 6 compatibility mode: the echo request a peer left unanswered, or answered with a failure, is sent again (DseEchoRetries)
         boolean dse = DseCompat.enabled();
         if (!sendEcho && dse)
             sendEcho = dseEchoRetries.isDue(addr, localState);
@@ -1671,14 +1671,12 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
     /**
      * DSE 6 compatibility mode: records the echo request {@code echoMessage} about to be sent to {@code addr} for
      * {@code localState} and returns its callback. An answer marks the peer up, as upstream; a failure is recorded, so
-     * that the request can be sent again ({@link DseEchoRetries}). The request asks for a failure response (the
-     * failure-callback flag, as HCD 1.2's echo requests do) only when the peer is identified as a DSE node; to any other
-     * peer it is sent as upstream.
+     * that the request can be sent again ({@link DseEchoRetries}); it leaves the pending echo request in place. The
+     * request asks for a failure response (the failure-callback flag), to every peer, as HCD 1.2's echo requests do.
      */
     private RequestCallback<NoPayload> dseEchoHandler(InetAddressAndPort addr, EndpointState localState, Message<NoPayload> echoMessage)
     {
         int attempt = dseEchoRetries.sending(addr, localState, echoMessage.expiresAtNanos() - echoMessage.createdAtNanos());
-        boolean invokeOnFailure = DsePeers.isDse(addr);
         return new RequestCallback<NoPayload>()
         {
             @Override
@@ -1697,7 +1695,7 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
             @Override
             public boolean invokeOnFailure()
             {
-                return invokeOnFailure;
+                return true;
             }
 
             @Override
