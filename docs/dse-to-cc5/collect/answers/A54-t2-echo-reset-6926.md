@@ -138,7 +138,7 @@ The one-time exception of the owner (2026-10-13) was used: this is the only seco
 1. Step 1, 10:51 UTC: `mem 1-rollback 2048` printed `MEMORY OK` (available 14435). As expected.
 2. Step 2: started 2026-10-13 10:52:23, ended 10:54:37 (2 minutes 14 seconds; expected about 15 minutes). `recap: 1 host line(s), FAILED or UNREACHABLE: dse-node-5.lab`; the play recap reads `ok=67 changed=16 unreachable=0 failed=1 skipped=36 rescued=1 ignored=1`. Expected `failed=0`.
 
-**What the output (`1-rollback/02-rollback.txt`) shows, in order**
+**What the output (`1-rollback-stop2/02-rollback.txt`) shows, in order**
 
 * The lab step 6 that failed in the first run passed. The play drained and stopped HCD 2.0, restored DSE's files, started DSE at `2026-10-13T10:53:14Z` (the time the playbook took from the node's clock).
 * `t2 02-rollback.txt` printed nine lines: the four T0/T1 lines below, then `T2: stop (no NORMAL line)`, the stop message three times and the `T2 (3bc)` line. (An earlier sentence of mine, in a note made before I ran it from the right directory, said it printed nothing; that was wrong.) The T0 and T1 messages were: `T0 start_native_transport was true, set to false`; `T1 statusbinary not running`; `internode_encryption dc, listening on storage_port 7000 only: the case of runbook section 4 applies`; `LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*`. As expected.
@@ -157,7 +157,7 @@ T2 (3bc) on dse-node-5.lab: check not reached (NORMAL line not found within 600 
 stop: T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted. Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. …
 mode echo_reset; DSE started 2026-10-13T10:53:14Z; NORMAL line none; check -
 ```
-  (the full file is in `1-rollback/lab/q54-dc-rb1/…/t2.txt` after the `ci` line).
+  (the full file is in `1-rollback-stop2/lab/q54-dc-rb1/…/t2.txt` after the `ci` line of the second run).
 * The log capture ran after the failure (12 `.log.gz` files in the lab's capture directory). The task `Logs: report (and decision 3al's handshake ERROR lines since DSE's start)` failed with `No first item, sequence was empty` and was ignored (`...ignoring`); it printed no `dse-node-N…: system.log <n> lines` lines.
 
 **Facts that do not fit together (read-only checks, 14:58 to 15:03 UTC; nothing changed)**
@@ -169,16 +169,49 @@ mode echo_reset; DSE started 2026-10-13T10:53:14Z; NORMAL line none; check -
 
 **State after the stop (read-only checks, 14:57 to 15:03 UTC)**
 
-* `oom 1-rollback`: six lines `node N: kernel OOM kills 0`. No request failure was reported, so no host kernel log was saved.
-* `nodetool status` on each node (`1-rollback/04-views-after-stop.txt`): `node 1 (dse): 6 UN`, `node 2 (dse): 6 UN`, `node 3 (dse): 6 UN`, `node 4 (cc5): 6 UN`, `node 5 (dse): 6 UN`, `node 6 (cc5): 6 UN`; no `DN` on any line. `statusbinary` on `dse-node-5`: `not running` (client traffic is off there by the playbook's T0).
+* `oom 1-rollback-stop2`: six lines `node N: kernel OOM kills 0`. No request failure was reported, so no host kernel log was saved.
+* `nodetool status` on each node (`1-rollback-stop2/04-views-after-stop.txt`): `node 1 (dse): 6 UN`, `node 2 (dse): 6 UN`, `node 3 (dse): 6 UN`, `node 4 (cc5): 6 UN`, `node 5 (dse): 6 UN`, `node 6 (cc5): 6 UN`; no `DN` on any line. `statusbinary` on `dse-node-5`: `not running` (client traffic is off there by the playbook's T0).
 * `dse-node-5` runs DSE 6.9.26 with `start_native_transport: false`; the canaries are running; `dse-node-4` and `dse-node-6` are on HCD 2.0.
 * The stale-view rule of the 2026-10-13 version of Q54 did not apply (every node shows `6 UN`).
 
 T3 was not run and the client port of `dse-node-5` was not enabled (the playbook says T3 is done by hand once the owner agrees). Sections 2 to 4 were not run. The unanswered questions of Q54 (T2's list, the echo reset, T3) stay UNANSWERED: T2 did not get past its first wait.
 
-Files: `captures/q54-6926/1-rollback/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `04-status-after-stop-n1.txt` to `-n6.txt`, `04-views-after-stop.txt`, `oom.txt`, `host-free.txt`) and `1-rollback/lab/q54-dc-rb1/` (the lab's capture directory with `t2.txt` and the twelve log files).
+Files: `captures/q54-6926/1-rollback-stop2/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `04-status-after-stop-n1.txt` to `-n6.txt`, `04-views-after-stop.txt`, `oom.txt`, `host-free.txt`) and `1-rollback-stop2/lab/q54-dc-rb1/` (the lab's capture directory with `t2.txt` and the twelve log files). The capture directory of this second run is now `1-rollback-stop2` (renamed at the start of section 1b). `1-rollback-stop2/lab/q54-dc-rb1/` holds `t2.txt` and the twelve log files (copied when this run was committed); the lab's own capture directory of the run, with the same files, is in `1b-prep/lab/q54-dc-rb1-stop2/`.
 
 **Confidence.** HIGH for what was seen. The reason T2 found no `NORMAL` line is not established.
+
+### 1b. T3 by hand, then `dse-node-5` on HCD 2.0 again (second restart of 2026-10-13)
+
+`D=1b-prep`. Times are UTC.
+
+1. 15:39 UTC. Lab at `080b439`; the capture directory `1-rollback` was renamed `1-rollback-stop2`; the lab's capture directory `q54-dc-rb1` was renamed `q54-dc-rb1-stop2`. `mem 1b-prep 2048` printed `MEMORY OK` (available 7698). As expected.
+2. The bug on the node. The script `playbooks/files/t2_logs.py normal` was run on `dse-node-5` with Ansible (`-b`, as root) for the second rollback's start time (2026-10-13T10:53:14Z, epoch 1791888794) and deadline 0. Output of `grep -oE 'normal=…'` from `02-normal-script.txt`: `normal=2026-10-13T10:54:07.545Z
+` (the `
+` is present as written). Count of lines matching `"normal=2026-10-13T10:54:07.545Z"` in the output: `1`. As expected.
+3. T3's P1 check by hand: the wait printed its first and only line `15:40:28 nodes with 6 UN: 6`. As expected.
+4. T3's end by hand:
+   * `nodetool enablebinary` on `dse-node-5`: no output. `statusbinary` after 5 seconds: `running`.
+   * `start_native_transport: true` (`sed -i` on node 5, then `grep`): `start_native_transport: true`.
+   * `sleep 120; cr -e canary_since=q54-rb1b -e canary_mark=q54-rb1c-up`, three lines:
+
+| canary | recap | RESULT |
+|---|---|---|
+| local-quorum | failed=0, unreachable=0 | RED: coordinator dse-node-5.lab was unavailable 1 time(s) |
+| quorum | failed=0, unreachable=0 | RED: coordinator dse-node-5.lab was unavailable 1 time(s) |
+| each-quorum | failed=0, unreachable=0 | RED: coordinator dse-node-5.lab was unavailable 1 time(s) |
+
+   `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0` on all three. As expected (RED only for `dse-node-5`).
+5. `dse-node-5` upgraded again. `failed=0`. `Upgraded 1 node(s): ['dse-node-5.lab']. Reports in captures/q54-dc/; last canary mark after-dse-node-5.lab.`. `RESULT: GREEN`. Then `cr -e canary_since=q54-rb1c-up -e canary_mark=q54-rb1c`:
+
+| canary | recap | RESULT |
+|---|---|---|
+| local-quorum | failed=0, unreachable=0 | RED: coordinator dse-node-5.lab was unavailable 1 time(s) |
+| quorum | failed=0, unreachable=0 | RED: coordinator dse-node-5.lab was unavailable 1 time(s) |
+| each-quorum | failed=0, unreachable=0 | RED: coordinator dse-node-5.lab was unavailable 1 time(s) |
+
+   `wrong_reads=0, cas_wrong=0` everywhere. `oom 1b-prep`: six lines `node N: kernel OOM kills 0`. As expected.
+
+State: `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0, all six `6 UN`, canaries running. Mark `q54-rb1c` set.
 
 ### 2. to 4.
 
