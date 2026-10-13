@@ -7,8 +7,8 @@
 | Secondary version (if any) | HCD 2.0 at `48749214c4f` (Q49's build) |
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
-| Date | 2026-10-12 |
-| Completeness | 0 of 5 sections run (section 0 stopped at step 1: all lab VMs are shut off); sections 1 to 4 not run |
+| Date | 2026-10-13 |
+| Completeness | sections 0 and 1a; section 1 stopped in both runs (the second at T2's first wait); sections 2 to 4 not run |
 
 ---
 
@@ -131,9 +131,58 @@ Files: `captures/q54-6926/1-rollback-stop1/` (the capture directory of this firs
 
 **Confidence.** HIGH for what was seen. The cause is the playbook's templating error as printed; I did not test why it fails.
 
+#### Second run (lab `43f35f0`)
+
+The one-time exception of the owner (2026-10-13) was used: this is the only second run of `rollback-node.yml`. **It stopped, so it is a plain stop and report; no further exception.** Times are UTC.
+
+1. Step 1, 10:51 UTC: `mem 1-rollback 2048` printed `MEMORY OK` (available 14435). As expected.
+2. Step 2: started 2026-10-13 10:52:23, ended 10:54:37 (2 minutes 14 seconds; expected about 15 minutes). `recap: 1 host line(s), FAILED or UNREACHABLE: dse-node-5.lab`; the play recap reads `ok=67 changed=16 unreachable=0 failed=1 skipped=36 rescued=1 ignored=1`. Expected `failed=0`.
+
+**What the output (`1-rollback/02-rollback.txt`) shows, in order**
+
+* The lab step 6 that failed in the first run passed. The play drained and stopped HCD 2.0, restored DSE's files, started DSE at `2026-10-13T10:53:14Z` (the time the playbook took from the node's clock).
+* `t2 02-rollback.txt` printed nine lines: the four T0/T1 lines below, then `T2: stop (no NORMAL line)`, the stop message three times and the `T2 (3bc)` line. (An earlier sentence of mine, in a note made before I ran it from the right directory, said it printed nothing; that was wrong.) The T0 and T1 messages were: `T0 start_native_transport was true, set to false`; `T1 statusbinary not running`; `internode_encryption dc, listening on storage_port 7000 only: the case of runbook section 4 applies`; `LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*`. As expected.
+* T2 ran (task `T2: runbook 1.2 (lab_rollback_t2_mode=echo_reset)`, included from `tasks/t2-echo-reset.yml`). Its first task, the wait for the node's own `NORMAL` line, returned `none`, and the task `T2: stop (no NORMAL line)` failed with this message, which is also the stop message of the whole rollback:
+```
+T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted.
+```
+* The playbook added: "Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. The restore is done; do not run the rollback again. Client traffic stays off here: T3 by hand once the owner agrees …".
+* **The `T2 (3bc)` line, in full:**
+```
+T2 (3bc) on dse-node-5.lab: check not reached (NORMAL line not found within 600 s of the start); list: not reached; freed by reset: not reached; restarted: not reached; no-echo candidates: not reached; candidates after the reset wait: not reached; UN without a reset line: not reached; not restarted (UN at the re-check): not reached; upgraded in the list: not reached; T3: not reached; outcome: stopped (T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner); clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's
+```
+* `t2.txt` (the whole content; it was found in the lab's capture directory, `q54-dc-rb1/rollback-dse-node-5.lab/20261013T105226Z/`), first lines:
+```
+T2 (3bc) on dse-node-5.lab: check not reached (NORMAL line not found within 600 s of the start); …; outcome: stopped (…)
+stop: T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted. Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. …
+mode echo_reset; DSE started 2026-10-13T10:53:14Z; NORMAL line none; check -
+```
+  (the full file is in `1-rollback/lab/q54-dc-rb1/…/t2.txt` after the `ci` line).
+* The log capture ran after the failure (12 `.log.gz` files in the lab's capture directory). The task `Logs: report (and decision 3al's handshake ERROR lines since DSE's start)` failed with `No first item, sequence was empty` and was ignored (`...ignoring`); it printed no `dse-node-N…: system.log <n> lines` lines.
+
+**Facts that do not fit together (read-only checks, 14:58 to 15:03 UTC; nothing changed)**
+
+1. `dse-node-5`'s own `system.log` has the line the T2 step wanted: `INFO  [DSE main thread] 2026-10-13 10:54:07,545  StorageService.java:3320 - Node /192.168.57.15 state jump to NORMAL` (the node's zone is UTC). That is 53 seconds after the start time the playbook took, and 30 seconds before the play ended.
+2. The play ended 10:54:37, after about 83 seconds from the start; the wait for the line is allowed 600 seconds. So the wait returned `none` long before its deadline.
+3. The lab's own script (`playbooks/files/t2_logs.py`, command `normal`), copied by hand to `dse-node-5` and run with the start epoch of the rollback, the node's address and a deadline 5 seconds ahead, printed `normal=none` when run as the `vagrant` user, and `normal=2026-10-13T10:54:07.545Z` with `sudo`. The directory `/var/log/cassandra` has mode `drwxr-x---`, owner `cassandra`; the `vagrant` user gets `Permission denied` on `system.log`. In the playbook, the play has `become: true`, so I expected the same result as with `sudo`; I did not find why it returned `none`. I did not read more of the lab than the lines cited here, and I did not rerun anything.
+4. The cause of the early `none` is therefore **UNANSWERED**. Two readings fit the facts and neither was tested: the script ran without the rights to read the log, or its time test dropped the line. I make no claim between them.
+
+**State after the stop (read-only checks, 14:57 to 15:03 UTC)**
+
+* `oom 1-rollback`: six lines `node N: kernel OOM kills 0`. No request failure was reported, so no host kernel log was saved.
+* `nodetool status` on each node (`1-rollback/04-views-after-stop.txt`): `node 1 (dse): 6 UN`, `node 2 (dse): 6 UN`, `node 3 (dse): 6 UN`, `node 4 (cc5): 6 UN`, `node 5 (dse): 6 UN`, `node 6 (cc5): 6 UN`; no `DN` on any line. `statusbinary` on `dse-node-5`: `not running` (client traffic is off there by the playbook's T0).
+* `dse-node-5` runs DSE 6.9.26 with `start_native_transport: false`; the canaries are running; `dse-node-4` and `dse-node-6` are on HCD 2.0.
+* The stale-view rule of the 2026-10-13 version of Q54 did not apply (every node shows `6 UN`).
+
+T3 was not run and the client port of `dse-node-5` was not enabled (the playbook says T3 is done by hand once the owner agrees). Sections 2 to 4 were not run. The unanswered questions of Q54 (T2's list, the echo reset, T3) stay UNANSWERED: T2 did not get past its first wait.
+
+Files: `captures/q54-6926/1-rollback/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `04-status-after-stop-n1.txt` to `-n6.txt`, `04-views-after-stop.txt`, `oom.txt`, `host-free.txt`) and `1-rollback/lab/q54-dc-rb1/` (the lab's capture directory with `t2.txt` and the twelve log files).
+
+**Confidence.** HIGH for what was seen. The reason T2 found no `NORMAL` line is not established.
+
 ### 2. to 4.
 
-Not run (stopped in section 1, step 2).
+Not run (stopped in section 1, step 2, in both runs).
 
 ---
 
@@ -201,3 +250,44 @@ All `DSE 6 compatibility` lines of `dse-node-6` are startup lines of 2026-10-12 
 **Reading (an interpretation of these lines, not proved).** `dse-node-6` convicted `192.168.57.14` at 05:40:45,541, and the logs show no `is now UP` after it. The 05:41:18 line shows one `ECHO_RSP` message dropped on `dse-node-6` with a cross-node mean latency of 14530 ms in that 5-second window. This fits a lost or late echo response that left `.14` marked down although its gossip is current. The logs do not name which node's echo it was. The owner decides whether this becomes a finding.
 
 State unchanged: `dse-node-6` still shows `dse-node-4` as `DN`. Waiting for the owner's next step.
+
+#### Recovery (owner, 2026-10-13): node 6 restarted
+
+The owner approved one step: drain and restart HCD 2.0 on `dse-node-6`, no other node touched. Times are UTC.
+
+**Host logs of the stall (AGENTS.md, "The lab host"), window 05:39 to 05:43 UTC.** Saved with both `journalctl` lines (kernel log, then `systemd-oomd`) with `--utc` into `1a-prep/diag/host-0540.txt` (2457 lines, 411 kB). No `insufficient permissions` and no `not seeing messages` line, so `sudo` was not needed. The times in the file are the requested ones (first line 05:39:03, last 05:41:19). What the file holds:
+
+1. 05:41:17: `systemd-oomd` killed the Chrome scope, "due to memory pressure for … app.slice being 81.43% > 80.00% for > 20s with reclaim activity".
+2. 05:41:18 to 05:41:19: the kernel's out-of-memory killer ran several times (`global_oom`, `CONSTRAINT_NONE`; triggered by `CPU 0/KVM`, `CPU 1/KVM`, `wdavdaemon` and `DefaultExecutor`/`GC Thread#12` tasks). It killed seven processes: six `chrome` processes (resident anonymous memory between 8.5 MB and 92.5 MB each) and one `java` process, pid 1604236, in a Docker container scope (resident anonymous memory 11341136 kB, about 10.8 GiB; the container's process table lists a `ryuk` process, which is how Testcontainers starts).
+3. No `qemu-system-x86` process was killed. 48 lines of the file mention `qemu`, all of them rows of the kernel's process table at the time of the kill.
+4. Before the stall the file also holds Docker bridge lines (`docker0`, `veth…`) of 05:39:03, i.e. a container was started on the host at that time. That is a workload other than the lab; `AGENTS.md` asks for none during a lab session. The host's memory at 09:57 UTC was: `Mem:` total 31510, used 23223, available 8286; swap used 7969 of 8191 MB.
+
+This matches the time of `dse-node-6`'s `ECHO_RSP` drop (05:41:18,189) and its conviction of `192.168.57.14` (05:40:45). It does not by itself show why the late reply was dropped; it shows that the host was out of memory and its swap full in that second. The VMs themselves were not killed (`oom` printed 0 on all six nodes).
+
+**Restart.**
+
+1. `nodetool drain` on `dse-node-6` (HCD 2.0): no output, exit status 0.
+2. `systemctl restart cc5` on `dse-node-6`: no output, exit status 0. Time of the restart (`05-node6-restart.txt`): `09:49:24`.
+3. Step 3 of section 1a again, both lines as written. The earlier wait file was renamed `03-wait-stop1.txt` (and `03-statusbinary-stop1.txt` if it existed) so that the first stop stays in the capture. No `Created symlink` line (HCD 2.0 on `dse-node-5` was already enabled). The wait printed one line: `09:49:57 nodes with 6 UN: 6` (the first check, 33 seconds after the restart). The client-port wait printed `running`. As expected.
+4. Step 4 of section 1a as written (`sleep 120; cr -e canary_since=q54-rb1 -e canary_mark=q54-rb1b; oom 1a-prep`), run at about 09:52 to 09:57 UTC. Output, one line per canary:
+
+| canary | recap | totals | RESULT |
+|---|---|---|---|
+| local-quorum | failed=0, unreachable=0 | writes 871657, reads 871656, write_failures 8458, read_failures 8459, wrong_reads 0, coordinator_unavailable 3, cas_writes 216803, serial_reads 217397, cas_failures 2633, cas_wrong 0 | RED: coordinators `dse-node-3.lab`, `dse-node-5.lab`, `dse-node-6.lab` each unavailable 1 time |
+| quorum | failed=0, unreachable=0 | writes 461063, reads 461064, write_failures 4439, read_failures 4438, wrong_reads 0, coordinator_unavailable 3, cas_writes 114363, serial_reads 114549, cas_failures 1827, cas_wrong 0 | RED: coordinators `dse-node-3.lab`, `dse-node-5.lab`, `dse-node-6.lab` each unavailable 1 time |
+| each-quorum | failed=0, unreachable=0 | writes 460856, reads 460858, write_failures 4434, read_failures 4432, wrong_reads 0, coordinator_unavailable 3, cas_writes 114325, serial_reads 114503, cas_failures 1820, cas_wrong 0 | RED: coordinators `dse-node-1.lab`, `dse-node-5.lab`, `dse-node-6.lab` each unavailable 1 time |
+
+   The canary window runs from the mark `q54-rb1` (2026-10-12 16:03 to 16:04 UTC) to 09:54 to 09:56 UTC on 2026-10-13, so it holds the stopped rollback of section 1, the time `dse-node-4` was `DN` on `dse-node-6`, and the stall of 05:41. In the local-quorum report the `write_failures` (8458), most `read_failures` (8458 of 8459) and all `cas_failures` except those on other coordinators are on coordinator `dse-node-6.lab`, in the pairs `dse-node-4.lab`/`dse-node-6.lab` and `dse-node-6.lab` with itself (4229 each); `dse-node-3.lab` shows `read_failures=1` (pair `dse-node-2.lab` to `dse-node-3.lab`) and `coordinator_unavailable=1`. `wrong_reads=0` and `cas_wrong=0` on all three.
+5. `oom 1a-prep`: six lines `node N: kernel OOM kills 0`.
+
+**Step 4 differed from the expected result.** Allowed were `RESULT: RED:` with only `coordinator dse-node-5.lab` (the questionnaire) and `coordinator dse-node-6.lab` (the owner, for this recovery) unavailable. The local-quorum and quorum canaries also name `dse-node-3.lab`, and the each-quorum canary names `dse-node-1.lab`, each unavailable 1 time. Neither was allowed. The window is long and holds the stall of 05:41, but the report does not give the time of these failures (the canary's event file shows 2000 events and 17859 dropped), so I cannot say that they belong to the stall. They are reported, not explained. `1a-prep/canary-*.txt` and the lab's `q54-dc` captures hold the reports.
+
+**Accepted by the owner (report and continue)**, 2026-10-13:
+
+* The failures on `dse-node-6` come from its stale view of `dse-node-4` (`DN`) while `dse-node-5` was down.
+* `dse-node-1` and `dse-node-3` (`.11` and `.13`) are the two nodes convicted across the cluster at 05:40:28 to 05:40:29, during the host's out-of-memory stall (`diag/host-0540.txt`). This is inferred from the times, not shown by a log line of the canary.
+* `wrong_reads=0` and `cas_wrong=0` everywhere. The mark `q54-rb1b` was set.
+
+Section 1 (second rollback) was **not** started, so the one-time rollback exception is still unused. Nothing else was changed after the restart. The cluster is: `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0, all six nodes `6 UN`, canaries running.
+
+**Confidence.** HIGH for the lines above. The cause of the lost echo is not established; the host's out-of-memory events of 05:41:17 to 05:41:19 are a fact that coincides with it, not a proven cause.
