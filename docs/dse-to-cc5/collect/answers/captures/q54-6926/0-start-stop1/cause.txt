@@ -1,0 +1,30 @@
+2026-10-12 09:12:30
+reboot   system boot  7.2.8-200.fc44.* Mon Oct 12 09:12   still running
+shutdown system down  7.2.8-200.fc44.* Sat Oct 10 15:49 - 09:12 (1+17:23)
+reboot   system boot  7.2.8-200.fc44.* Wed Oct  7 18:58 - 15:49 (2+20:51)
+shutdown system down  7.2.8-200.fc44.* Wed Oct  7 18:17 - 18:58  (00:40)
+reboot   system boot  7.2.8-200.fc44.* Mon Oct  5 16:59 - 18:17 (2+01:18)
+shutdown system down  7.2.5-200.fc44.* Mon Oct  5 16:58 - 16:59  (00:00)
+dselab_dse-node-1: shut off (unknown)
+sudo: a password is required
+dselab_dse-node-2: shut off (unknown)
+sudo: a password is required
+dselab_dse-node-3: shut off (unknown)
+sudo: a password is required
+dselab_dse-node-4: shut off (unknown)
+sudo: a password is required
+dselab_dse-node-5: shut off (unknown)
+sudo: a password is required
+dselab_dse-node-6: shut off (unknown)
+sudo: a password is required
+dselab_tools-node-1: shut off (unknown)
+sudo: a password is required
+--- autostart / persistent
+dselab_dse-node-1: Persistent:     yes Autostart:      disable Autostart Once: disable
+dselab_dse-node-2: Persistent:     yes Autostart:      disable Autostart Once: disable
+dselab_dse-node-3: Persistent:     yes Autostart:      disable Autostart Once: disable
+dselab_dse-node-4: Persistent:     yes Autostart:      disable Autostart Once: disable
+dselab_dse-node-5: Persistent:     yes Autostart:      disable Autostart Once: disable
+dselab_dse-node-6: Persistent:     yes Autostart:      disable Autostart Once: disable
+dselab_tools-node-1: Persistent:     yes Autostart:      disable Autostart Once: disable
+--- libvirt qemu logs: /var/log/libvirt/qemu not readable by uid 1000, sudo needs a password

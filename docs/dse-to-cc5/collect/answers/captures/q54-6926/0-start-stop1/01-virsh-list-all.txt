@@ -1,0 +1,10 @@
+ Id   Name                  State
+--------------------------------------
+ -    dselab_dse-node-1     shut off
+ -    dselab_dse-node-2     shut off
+ -    dselab_dse-node-3     shut off
+ -    dselab_dse-node-4     shut off
+ -    dselab_dse-node-5     shut off
+ -    dselab_dse-node-6     shut off
+ -    dselab_tools-node-1   shut off
+
