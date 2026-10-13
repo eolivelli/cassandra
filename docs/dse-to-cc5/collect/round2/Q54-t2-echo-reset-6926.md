@@ -10,6 +10,10 @@ git -c submodule.recurse=false pull && git -C docs/dse-to-cc5/lab fetch -q origi
 then a new terminal, `bash`, the setup's second block and the restart block (expected `lab 43f35f0`); then section 1a
 below, section 1 from step 1, and on as written. Do not run the setup's first block again.
 
+**Recovery of 2026-10-13 (A54 section 1a):** section 1a stopped at step 3 (`dse-node-6` kept `dse-node-4` `DN` after
+a stall, A54 "Diagnostics after the stop"); on the owner's instruction `dse-node-6` was drained and restarted, then
+section 1a went on from step 3 (step 4: RED allowed also for `dse-node-6`).
+
 **Original status (2026-10-12): run it after A53 (committed), on the cluster Q51 left up (Q52 found it running).**
 
 Q54 is a checklist: run the steps in order, copying each command block whole. **If anything differs from the expected
@@ -91,19 +95,43 @@ up to that step; run the section's `ci` line (it skips a capture tag that does n
 <tag> (skipped)`; after `TOO LARGE`, do not run it again); then stop. Never destroy, restart or roll back anything
 because of a stop.
 
+**A stale view between two HCD 2.0 nodes (owner, 2026-10-13; A54 section 1a).** HCD 2.0 sends an echo request again only
+to a DSE node: after a stall, one late echo reply between two HCD 2.0 nodes leaves one of them showing the other `DN`
+for good, until one of them restarts. Before a stop, instead of it, at these steps only: section 0 step 2; section 1a
+step 3, once its wait has run out; the `verify.yml` line of step 3 of sections 1 and 3 (`failed=1`). A failed gate
+inside any other playbook is a plain stop. Run this block (it saves every view):
+```
+for n in 1 2 3 4 5 6; do p=$(on $n 'systemctl is-active --quiet cc5 && echo cc5 || echo dse'); nt $n $p status > $C/$D/stale-n$n.txt 2>&1; echo "node $n ($p): $(grep -c '^UN ' $C/$D/stale-n$n.txt) UN; DN: $(grep '^DN ' $C/$D/stale-n$n.txt | awk '{print $2}' | paste -sd' ' -)"; done | tee $C/$D/stale-views.txt
+```
+The rule applies only if: exactly one line has one `DN` address; that line's node (the viewer) is `(cc5)` with `5 UN`;
+every other line reads `6 UN; DN: ` with nothing after it; and the line of the `DN` node (`192.168.57.1N` is node `N`)
+is `(cc5)`. Anything else: stop and report. Then, writing the viewer's number in place of `VIEWER`, drain it and, if the
+drain succeeded, restart it and wait (about 20 minutes, at most about 50):
+```
+n=VIEWER; nt $n cc5 drain; r=$?; echo "drain exit $r"; [ $r = 0 ] && { on $n 'sudo systemctl restart cc5'; date -u +%T | tee $C/$D/stale-restart-n$n.txt; for i in $(seq 20); do [ "$(nt $n cc5 status 2>/dev/null | grep -c '^UN ')" = 6 ] && break; sleep 30; done; echo "node $n: $(nt $n cc5 status 2>/dev/null | grep -c '^UN ') UN" | tee -a $C/$D/stale-restart-n$n.txt; }
+```
+Expected: `drain exit 0`, the time, `node N: 6 UN`. Otherwise: stop and report. Then run the step again from its start
+(in step 3 of sections 1 and 3, only its `verify.yml` line), and **(report and continue)** with the two blocks' lines.
+From then on, `coordinator dse-node-<viewer>.lab was unavailable N time(s)` is allowed in every `cr` line and every
+canary `RESULT` line of Q54 (the `canary-after-dse-node-5.lab.txt` lines of section 2 step 3 and section 4 step 2
+included) and in section 4's totals; a failed request during the restart is **(report and continue)**, with the host's
+kernel log saved (`AGENTS.md`). Once in all of Q54; a second time: stop and report. (The restart of `dse-node-6` in the
+recovery of section 1a, in the status above, does not count.)
+
 ### If your session stops (restart block)
 New terminal, `bash`, repository root, the setup's second block, then:
 ```
 git -C ../.. -c submodule.recurse=false pull -q --rebase --autostash; git -C $R/docs/dse-to-cc5/lab fetch -q origin; git -C $R/docs/dse-to-cc5/lab checkout -q 43f35f089adc7d75e4d0d1a5e2cd514b18d10c2a; lab; git -C ../.. status -sb | head -1; git -C ../.. status --short collect/answers; git -C ../.. log -3 --format='%cI %s' -- collect/answers/A54-t2-echo-reset-6926.md collect/answers/captures/q54-6926
 ```
 Expected: `lab 43f35f0`, the branch line without `[ahead N]` (with it: `git -C ../.. push -q` once and the restart line
-again; still ahead: stop and report). The newest `A54: section <section>` line is the last section committed: go on
-with the next section, from its line "If the session stops" (restart of 2026-10-13: after `A54: section 1-rollback`,
-while no `A54: section 1a-prep` line is there, go on with section 1a). **Never run a rollback (`rollback-node.yml`) a
-second time:** if a section stops in its rollback step, stop and report. The one exception, by the owner on
-2026-10-13: section 1's rollback runs once more after section 1a (its first run stopped, on a lab bug, after the drain
-and stop of HCD 2.0, before anything was deleted or restored and before DSE was started). If that second run stops
-too, it is a plain stop and report, with no further exception.
+again; still ahead: stop and report). The newest `A54: section <section>` line is the last section committed: go on with
+the next section, from its line "If the session stops" (restart of 2026-10-13: after `A54: section 1-rollback`, while no
+`A54: section 1a-prep` line is there, go on with section 1a; after `A54: section 1a-diag`, with section 1a from step 3
+(`D=1a-prep` first) if A54 records the recovery restart of `dse-node-6`, otherwise stop and report). **Never run a
+rollback (`rollback-node.yml`) a second time:** if a section stops in its rollback step, stop and report. The one
+exception, by the owner on 2026-10-13: section 1's rollback runs once more after section 1a (its first run stopped, on a
+lab bug, after the drain and stop of HCD 2.0, before anything was deleted or restored and before DSE was started). If
+that second run stops too, it is a plain stop and report, with no further exception.
 
 ---
 
@@ -171,6 +199,7 @@ section 4, "Time limit"). *If the session stops in this section:* start it again
 4. Two minutes, then the canaries since section 0's mark (the stopped rollback's window included) and a new mark for
    section 1, then `oom`. Expected: in each line `write_failures=0, read_failures=0, wrong_reads=0` and `cas_failures=0,
    cas_wrong=0`; `RESULT: GREEN`, or `RESULT: RED:` with only `coordinator dse-node-5.lab was unavailable N time(s)`
+   (and `dse-node-6`, restarted in the recovery)
    **(report and continue)**; six `oom` lines.
    ```
    sleep 120; cr -e canary_since=q54-rb1 -e canary_mark=q54-rb1b; oom $D
@@ -324,7 +353,8 @@ and report; otherwise from step 1.
 3. The canaries stopped, their totals since section 0, `oom`. Expected: three `failed=0`; three lines `<canary>: totals:
    … RESULT: …` with `write_failures=0, read_failures=0, wrong_reads=0` and `cas_failures=0, cas_wrong=0`, RED only with
    `coordinator … was unavailable` reasons (the nodes switched or restarted on purpose in sections 1 to 4, and
-   `dse-node-5`'s stop of section 1's first run, until section 1a); six `oom`
+   `dse-node-5`'s stop of section 1's first run, until section 1a; `dse-node-6`, restarted in the recovery of section 1a;
+   a viewer restarted under the stale-view rule); six `oom`
    lines.
    ```
    for i in "" quorum each-quorum; do ansible-playbook $I playbooks/canary-stop.yml ${i:+-e canary_instance=$i} -e capture_tag=$G > $C/$D/03-canary-stop${i:+-$i}.txt 2>&1; pr $C/$D/03-canary-stop${i:+-$i}.txt; echo "${i:-local-quorum}: $(grep -hE '^ *(totals|RESULT)' ../captures/$G/canary${i:+-$i}-report-final.txt | paste -sd' ' -)"; done; oom $D

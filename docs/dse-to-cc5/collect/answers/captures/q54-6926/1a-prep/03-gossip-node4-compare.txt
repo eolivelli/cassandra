@@ -1,0 +1,8 @@
+== gossipinfo of 192.168.57.14 on node 4
+  generation:1791820707
+  heartbeat:55815
+  STATUS_WITH_PORT:23:NORMAL,-1769495806398308712
+== gossipinfo of 192.168.57.14 on node 6
+  generation:1791820707
+  heartbeat:55818
+  STATUS_WITH_PORT:23:NORMAL,-1769495806398308712

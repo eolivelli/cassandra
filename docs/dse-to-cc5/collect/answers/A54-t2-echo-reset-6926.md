@@ -127,10 +127,77 @@ What the output (`1-rollback/02-rollback.txt`) shows, in order:
 
 Sections 2 to 4 were not run. The unanswered questions of Q54 (T2's list, the echo reset, the `T2 (3bc)` line and its `t2.txt`) are UNANSWERED: they depend on a rollback that stopped before T0. The lab at `d28713e` needs a fix to the Step 6 task of `rollback-node.yml` (or a different Ansible version) before this section can run; I did not change the lab.
 
-Files: `captures/q54-6926/1-rollback/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `03-status-after-stop-n1.txt`, `03-node5-state.txt`, `oom.txt`, `host-free.txt`).
+Files: `captures/q54-6926/1-rollback-stop1/` (the capture directory of this first run was renamed from `1-rollback` at the restart of 2026-10-13) (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `03-status-after-stop-n1.txt`, `03-node5-state.txt`, `oom.txt`, `host-free.txt`).
 
 **Confidence.** HIGH for what was seen. The cause is the playbook's templating error as printed; I did not test why it fails.
 
 ### 2. to 4.
 
 Not run (stopped in section 1, step 2).
+
+---
+
+### 1a. `dse-node-5` back on HCD 2.0 before section 1 runs again (restart of 2026-10-13)
+
+**Restart.** 2026-10-13 06:30 UTC. The one-line block of the status printed `43f35f0` as its last line. The second block and the restart block printed `lab 43f35f0`; the branch was not ahead of the remote; the newest section line was `A54: section 1-rollback`, so the session went on with section 1a. (The helper file of the session was changed from `d28713e` to `43f35f0` for the `lab` check.)
+
+**STOP at step 3 (the wait for `6 UN`). Differs from the expected result.**
+
+1. 06:30:59 UTC. Lab at `43f35f0`; the capture directory `1-rollback` was renamed `1-rollback-stop1`; `mem 1a-prep 2048` printed `MEMORY OK` (available 14655). As expected.
+2. 06:31 UTC. `cc5 inactive disabled`, `dse inactive`. As expected.
+3. HCD 2.0 started on `dse-node-5` at about 06:31 UTC (`systemctl enable --now cc5` once; it printed the `Created symlink` line). The wait for `6 UN` printed, every 40 to 50 seconds from 06:31:36: `nodes with 6 UN: 2`, then `5` from 06:32:29 on, and it stayed at `5` until the last check at 06:58:43 (about 27 minutes after the start; the questionnaire allows about 20 minutes). Expected: `nodes with 6 UN: 6`. The wait lines are in `1a-prep/03-wait.txt`.
+
+What was seen at 06:59 UTC (read-only checks, files `1a-prep/03-*`):
+
+* `dse-node-1` to `dse-node-5` each show `6 UN`. `dse-node-6` shows `5 UN` and lists `192.168.57.14` (`dse-node-4`) as `DN`.
+* `dse-node-5`: `cc5` active, `statusbinary` prints `running`.
+* `dse-node-4`: `cc5` active, `statusbinary` prints `running`, and its own view is `6 UN`.
+* `dse-node-6`'s gossip about `dse-node-4` is current: generation and `NORMAL` status are the same as on `dse-node-4`, and the heartbeat is 55818 on node 6 against 55815 on node 4. The failure detector on node 6 prints phi 0.42 for `192.168.57.14`. So node 6 receives node 4's gossip but keeps it marked down.
+* `dse-node-6` has four established TCP connections with `dse-node-4` (two outbound to its port 7000, two inbound to its port 7000) and listens on 7000 and 7001. Ping works both ways.
+* `dse-node-6`'s journal has, for the last 60 minutes, no line about `192.168.57.14` with `is now UP`, `is now DOWN`, `Convicting`, `echo`, `Resetting` or `Failed` (`03-node6-journal-node4.txt` is empty); its only `is now UP` line seen earlier is for `192.168.57.15` at 06:31:30.
+* `oom 1a-prep`: six lines `node N: kernel OOM kills 0`. No request was reported failed, so no host kernel log was saved.
+
+Nothing was restarted or changed after the stop. Steps 4 of section 1a and sections 1 to 4 were not run. Section 1's second rollback was not run, so the one-time exception is still unused. The unanswered questions of Q54 stay UNANSWERED.
+
+**State at the stop.** `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0 (`dse-node-5` again running HCD 2.0), canaries running. `dse-node-6` shows `dse-node-4` as `DN`; all other views are complete.
+
+**Confidence.** HIGH for what was seen. The cause of node 6's view of node 4 is not established.
+
+#### Diagnostics after the stop (read-only; owner's request of 2026-10-13)
+
+Collected 2026-10-13 about 09:25 to 09:37 UTC. Nothing on the cluster was changed, restarted or waited for. Step 4 of section 1a was not run. The compressed logs `node4-logs.tgz` (881431 bytes) and `node6-logs.tgz` (1164283 bytes) stay in `~/q54-diag` on the host and are not committed; all files committed are under `1a-prep/diag/`.
+
+What each command printed:
+
+1. `nodetool status` on `dse-node-6` (`diag/status-n6.txt`): five `UN` lines (`.11`, `.12`, `.13`, `.15`, `.16`) and one `DN` line, `192.168.57.14` (`dc2`, `rack1`). Same as at the stop.
+2. `nodetool gossipinfo` on `dse-node-4` (`diag/gossipinfo-n4.txt`): 124 lines. On `dse-node-6` (`diag/gossipinfo-n6.txt`): 126 lines.
+3. Log lines of `dse-node-4` naming `192.168.57.16` or the window 05:39 to 05:45 UTC of 2026-10-13, from `system.log`, `debug.log` and their zipped files of 2026-10-12 (`diag/node4-log-lines.txt`): 120 lines in 4 files. Nothing in the window 05:39 to 05:45 UTC of 2026-10-13 is about `192.168.57.16` being down or up. The only 2026-10-13 lines naming `.16` are two inbound-connection lines at 05:41:02 and 05:41:07. The file also holds nine `DseEchoRetries` lines of 2026-10-12 for the DSE nodes `.11`, `.12` and `.13` (for `.11`: "DSE node /192.168.57.11:7000 answered the echo request sent again (attempt 2); marking it up", 15:58:50,690).
+4. Log lines of `dse-node-6` naming `192.168.57.14`, or about `ECHO`, `echo`, `DSE 6 compatibility`, `DseEchoRetries` (`diag/node6-log-lines.txt`): 129 lines in 4 files. Zero `DseEchoRetries` lines.
+5. `oom` (`1a-prep/oom.txt`): six lines `node N: kernel OOM kills 0`. No request failed, so no host kernel log was saved. All files are under 50 MB.
+
+**Lines of `dse-node-6` that name `192.168.57.14` with `is now DOWN`, `is now UP` or `has restarted`** (all times UTC; each also appears once in `system.log` and once in `debug.log` files):
+
+First such line (2026-10-12, from `system.log.2026-10-12.0.zip`):
+```
+INFO  [GossipStage:1] 2026-10-12T15:58:28,923 Gossiper.java:1781 - Node /192.168.57.14:7000 has restarted, now UP
+INFO  [GossipStage:1] 2026-10-12T15:58:28,962 Gossiper.java:1723 - InetAddress /192.168.57.14:7000 is now UP
+```
+Last such line (2026-10-13, from `system.log`; it is the only state change of `.14` after 2026-10-12 15:58):
+```
+INFO  [GossipStage:1] 2026-10-13T05:40:45,541 Gossiper.java:1739 - InetAddress /192.168.57.14:7000 is now DOWN
+```
+So after 05:40:45,541 there is no `is now UP` line for `192.168.57.14` in any of the four files. `debug.log` shows what came with it:
+```
+DEBUG [GossipStage:1] 2026-10-13T05:40:45,541 Gossiper.java:693 - Convicting /192.168.57.14:7000 with status NORMAL - alive true
+INFO  [GossipStage:1] 2026-10-13T05:40:45,542 MessagingService.java:628 - Interrupted outbound connections to /192.168.57.14:7000
+```
+
+**Lines of `dse-node-6` about `echo`, `ECHO` or `DSE 6 compatibility` that name `192.168.57.14`: none.** The only `ECHO` line in the files (it names no node) is in `system.log` and `debug.log`:
+```
+INFO  [ScheduledTasks:1] 2026-10-13T05:41:18,189 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 14530 ms
+```
+All `DSE 6 compatibility` lines of `dse-node-6` are startup lines of 2026-10-12 between 15:57:58 and 15:58:21 (listening on `7001`, SAI version pin, DSE non-core traces, hidden columns of the view `lab.wide_by_v`, and the DSE dialect for `.11`, `.12`, `.13`). None names `192.168.57.14`, and none is from 2026-10-13.
+
+**Reading (an interpretation of these lines, not proved).** `dse-node-6` convicted `192.168.57.14` at 05:40:45,541, and the logs show no `is now UP` after it. The 05:41:18 line shows one `ECHO_RSP` message dropped on `dse-node-6` with a cross-node mean latency of 14530 ms in that 5-second window. This fits a lost or late echo response that left `.14` marked down although its gossip is current. The logs do not name which node's echo it was. The owner decides whether this becomes a finding.
+
+State unchanged: `dse-node-6` still shows `dse-node-4` as `DN`. Waiting for the owner's next step.
