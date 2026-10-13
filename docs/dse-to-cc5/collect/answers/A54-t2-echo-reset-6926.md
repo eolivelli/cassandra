@@ -7,8 +7,8 @@
 | Secondary version (if any) | HCD 2.0 at `48749214c4f` (Q49's build) |
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
-| Date | 2026-10-12 |
-| Completeness | 0 of 5 sections run (section 0 stopped at step 1: all lab VMs are shut off); sections 1 to 4 not run |
+| Date | 2026-10-13 |
+| Completeness | sections 0 and 1a |
 
 ---
 
@@ -231,7 +231,13 @@ This matches the time of `dse-node-6`'s `ECHO_RSP` drop (05:41:18,189) and its c
    The canary window runs from the mark `q54-rb1` (2026-10-12 16:03 to 16:04 UTC) to 09:54 to 09:56 UTC on 2026-10-13, so it holds the stopped rollback of section 1, the time `dse-node-4` was `DN` on `dse-node-6`, and the stall of 05:41. In the local-quorum report the `write_failures` (8458), most `read_failures` (8458 of 8459) and all `cas_failures` except those on other coordinators are on coordinator `dse-node-6.lab`, in the pairs `dse-node-4.lab`/`dse-node-6.lab` and `dse-node-6.lab` with itself (4229 each); `dse-node-3.lab` shows `read_failures=1` (pair `dse-node-2.lab` to `dse-node-3.lab`) and `coordinator_unavailable=1`. `wrong_reads=0` and `cas_wrong=0` on all three.
 5. `oom 1a-prep`: six lines `node N: kernel OOM kills 0`.
 
-**STOP at step 4 (differs from the expected result).** Allowed were `RESULT: RED:` with only `coordinator dse-node-5.lab` (the questionnaire) and `coordinator dse-node-6.lab` (the owner, for this recovery) unavailable. The local-quorum and quorum canaries also name `dse-node-3.lab`, and the each-quorum canary names `dse-node-1.lab`, each unavailable 1 time. Neither was allowed. The window is long and holds the stall of 05:41, but the report does not give the time of these failures (the canary's event file shows 2000 events and 17859 dropped), so I cannot say that they belong to the stall. They are reported, not explained. `1a-prep/canary-*.txt` and the lab's `q54-dc` captures hold the reports.
+**Step 4 differed from the expected result.** Allowed were `RESULT: RED:` with only `coordinator dse-node-5.lab` (the questionnaire) and `coordinator dse-node-6.lab` (the owner, for this recovery) unavailable. The local-quorum and quorum canaries also name `dse-node-3.lab`, and the each-quorum canary names `dse-node-1.lab`, each unavailable 1 time. Neither was allowed. The window is long and holds the stall of 05:41, but the report does not give the time of these failures (the canary's event file shows 2000 events and 17859 dropped), so I cannot say that they belong to the stall. They are reported, not explained. `1a-prep/canary-*.txt` and the lab's `q54-dc` captures hold the reports.
+
+**Accepted by the owner (report and continue)**, 2026-10-13:
+
+* The failures on `dse-node-6` come from its stale view of `dse-node-4` (`DN`) while `dse-node-5` was down.
+* `dse-node-1` and `dse-node-3` (`.11` and `.13`) are the two nodes convicted across the cluster at 05:40:28 to 05:40:29, during the host's out-of-memory stall (`diag/host-0540.txt`). This is inferred from the times, not shown by a log line of the canary.
+* `wrong_reads=0` and `cas_wrong=0` everywhere. The mark `q54-rb1b` was set.
 
 Section 1 (second rollback) was **not** started, so the one-time rollback exception is still unused. Nothing else was changed after the restart. The cluster is: `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0, all six nodes `6 UN`, canaries running.
 
