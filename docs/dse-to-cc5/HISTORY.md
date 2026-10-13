@@ -1712,3 +1712,15 @@ section 1b checks the `\r\n` on the node, ends that rollback by hand (T3: every 
 `start_native_transport: true` again), upgrades `dse-node-5` again with DSE's legacy port off, and then section 1's
 rollback runs a third time, on the owner's instruction of 2026-10-13 to go on with the current lab; a further stop in it
 is a plain stop.
+
+## 2026-10-13 — Q54 finished: T2 as runbook 1.2 writes it ran end to end; the 3be lab round joins stage 14's gate (3bf)
+
+A54: section 1b showed the `\r\n` of the second stop on the node, ended that rollback by hand and upgraded `dse-node-5`
+again; section 1's third rollback ran T2 to its end: the rolled-back node's own view listed `dse-node-1` and
+`dse-node-3` `DN`, its echo reset freed both about 1 minute 50 seconds after their first failed echo, no node was
+restarted, and every node showed every node `UN` at T3's first poll. With DSE's legacy port on (section 3) T2 was
+skipped as designed. The canaries added no failure after section 1a; no wrong read in all of Q54. Two lab-side points:
+T2 recorded `dse-node-3` as "UN without a reset line" because of a race in the lab's script (fixed in lab `c1ae17a`;
+nothing was restarted either way), and the window logs were never committed (the root `.gitignore` has `logs/`), so one
+of decision 3al's two expected handshake ERROR lines is not yet attributed. The owner made the lab round on a build with
+3be part of stage 14's gate (decision 3bf). Review in `collect/REVIEW-ROUND3.md`, "A54 — Q54 finished".
