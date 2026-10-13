@@ -329,6 +329,47 @@ Times are UTC.
 2. Step 2 (`LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT=true ansible-playbook … internode-tls-apply.yml`): `recap: 6 host line(s), failed=0, unreachable=0`. Four lines (nodes 1, 2, 3, 5): `enable_legacy_ssl_storage_port true, restarted (settings changed); sees every node UN`. Four lines `enable_legacy_ssl_storage_port: true` from the `grep`. Canaries `cr -e canary_since=q54-legacy -e canary_mark=q54-reupgrade`, all three: `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`, RED only for coordinators `dse-node-1.lab`, `dse-node-2.lab`, `dse-node-3.lab` and `dse-node-5.lab` each unavailable 1 time. As expected.
 3. Step 3 (`upgrade-cluster.yml`, then canaries): `recap: 7 host line(s), failed=0, unreachable=0`. `Upgraded 1 node(s): ['dse-node-5.lab'].`. `RESULT: GREEN` from `canary-after-dse-node-5.lab.txt`. Then `cr -e canary_since=q54-reupgrade -e canary_mark=q54-rb2`: all three canaries `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`, RED only for `dse-node-5.lab` unavailable 1 time. `oom 2-legacy`: six lines `node N: kernel OOM kills 0`. As expected.
 
+### 3. The rollback of `dse-node-5` with DSE's legacy port on (T2 must not apply)
+
+Times are UTC.
+
+1. Step 1: `mem 3-rollback 2048` printed `MEMORY OK` (available 12603).
+2. Step 2: started 2026-10-13 16:32:40, ended 16:35:13 (2 minutes 33 seconds). `recap: 1 host line(s), failed=0, unreachable=0`. The `t2` lines, as printed:
+```
+T0 start_native_transport was true, set to false
+T1 statusbinary not running
+listening on ssl_storage_port 7001: the case of runbook section 4 does not apply
+LISTEN 0      500    192.168.57.15:7001 0.0.0.0:*
+LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*
+T2 skipped: the case of runbook section 4 does not apply (T1 line above); T3 follows.
+P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 2, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1
+```
+The summary line:
+```
+T2 on dse-node-5.lab: skipped (the case of runbook section 4 does not apply, T1); T3: P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 2, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1; outcome: done
+```
+The log lines:
+```
+logs of the rollback window (from a minute before its start, 20261013T163243Z [ctl]) in …/lab/captures/q54-dc-rb2/rollback-dse-node-5.lab/20261013T163243Z/logs/
+dse-node-1.lab: system.log 223 lines, debug.log 714 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-2.lab: system.log 229 lines, debug.log 882 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-3.lab: system.log 63 lines, debug.log 447 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-4.lab: system.log 60 lines, debug.log 586 lines, cc5; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-5.lab: system.log 757 lines, debug.log 2490 lines, dse; 3al: 2 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-6.lab: system.log 62 lines, debug.log 593 lines, cc5; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+```
+No T2 restart. As expected (`dse-node-5`: `2`, the others `0`; no `FLAG`).
+3. Step 3: `verify.yml` `recap: 7 host line(s), failed=0, unreachable=0`. `cr -e canary_since=q54-rb2 -e canary_mark=q54-finish`: all three canaries `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0` (local-quorum writes 8168, reads 8168; quorum 4333; each-quorum 4353), RED only for `dse-node-5.lab` unavailable 1 time. TLS check `recap: 6 host line(s), failed=0, unreachable=0`, six lines:
+```
+dse-node-1.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7001 192.168.57.16:7001; captures/q54-dc-tls2/tls-dse-node-1.lab.txt
+dse-node-2.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7001 192.168.57.16:7001; captures/q54-dc-tls2/tls-dse-node-2.lab.txt
+dse-node-3.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7001 192.168.57.16:7001; captures/q54-dc-tls2/tls-dse-node-3.lab.txt
+dse-node-4.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q54-dc-tls2/tls-dse-node-4.lab.txt
+dse-node-5.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.11:7001 192.168.57.12:7001 192.168.57.13:7001 192.168.57.14:7000 192.168.57.16:7000; captures/q54-dc-tls2/tls-dse-node-5.lab.txt
+dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q54-dc-tls2/tls-dse-node-6.lab.txt
+```
+The first `find` (a `t2.txt`) printed nothing; the second printed `12`. `oom 3-rollback`: six lines `node N: kernel OOM kills 0`. As expected.
+
 ### 2. to 4.
 
 Not run (stopped in section 1, step 2, in both runs).
