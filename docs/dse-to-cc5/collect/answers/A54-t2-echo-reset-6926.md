@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-13 |
-| Completeness | sections 0 and 1a |
+| Completeness | sections 0 and 1a; section 1 stopped in both runs (the second at T2's first wait); sections 2 to 4 not run |
 
 ---
 
@@ -131,9 +131,58 @@ Files: `captures/q54-6926/1-rollback-stop1/` (the capture directory of this firs
 
 **Confidence.** HIGH for what was seen. The cause is the playbook's templating error as printed; I did not test why it fails.
 
+#### Second run (lab `43f35f0`)
+
+The one-time exception of the owner (2026-10-13) was used: this is the only second run of `rollback-node.yml`. **It stopped, so it is a plain stop and report; no further exception.** Times are UTC.
+
+1. Step 1, 10:51 UTC: `mem 1-rollback 2048` printed `MEMORY OK` (available 14435). As expected.
+2. Step 2: started 2026-10-13 10:52:23, ended 10:54:37 (2 minutes 14 seconds; expected about 15 minutes). `recap: 1 host line(s), FAILED or UNREACHABLE: dse-node-5.lab`; the play recap reads `ok=67 changed=16 unreachable=0 failed=1 skipped=36 rescued=1 ignored=1`. Expected `failed=0`.
+
+**What the output (`1-rollback/02-rollback.txt`) shows, in order**
+
+* The lab step 6 that failed in the first run passed. The play drained and stopped HCD 2.0, restored DSE's files, started DSE at `2026-10-13T10:53:14Z` (the time the playbook took from the node's clock).
+* `t2 02-rollback.txt` printed nine lines: the four T0/T1 lines below, then `T2: stop (no NORMAL line)`, the stop message three times and the `T2 (3bc)` line. (An earlier sentence of mine, in a note made before I ran it from the right directory, said it printed nothing; that was wrong.) The T0 and T1 messages were: `T0 start_native_transport was true, set to false`; `T1 statusbinary not running`; `internode_encryption dc, listening on storage_port 7000 only: the case of runbook section 4 applies`; `LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*`. As expected.
+* T2 ran (task `T2: runbook 1.2 (lab_rollback_t2_mode=echo_reset)`, included from `tasks/t2-echo-reset.yml`). Its first task, the wait for the node's own `NORMAL` line, returned `none`, and the task `T2: stop (no NORMAL line)` failed with this message, which is also the stop message of the whole rollback:
+```
+T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted.
+```
+* The playbook added: "Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. The restore is done; do not run the rollback again. Client traffic stays off here: T3 by hand once the owner agrees …".
+* **The `T2 (3bc)` line, in full:**
+```
+T2 (3bc) on dse-node-5.lab: check not reached (NORMAL line not found within 600 s of the start); list: not reached; freed by reset: not reached; restarted: not reached; no-echo candidates: not reached; candidates after the reset wait: not reached; UN without a reset line: not reached; not restarted (UN at the re-check): not reached; upgraded in the list: not reached; T3: not reached; outcome: stopped (T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner); clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's
+```
+* `t2.txt` (the whole content; it was found in the lab's capture directory, `q54-dc-rb1/rollback-dse-node-5.lab/20261013T105226Z/`), first lines:
+```
+T2 (3bc) on dse-node-5.lab: check not reached (NORMAL line not found within 600 s of the start); …; outcome: stopped (…)
+stop: T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted. Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. …
+mode echo_reset; DSE started 2026-10-13T10:53:14Z; NORMAL line none; check -
+```
+  (the full file is in `1-rollback/lab/q54-dc-rb1/…/t2.txt` after the `ci` line).
+* The log capture ran after the failure (12 `.log.gz` files in the lab's capture directory). The task `Logs: report (and decision 3al's handshake ERROR lines since DSE's start)` failed with `No first item, sequence was empty` and was ignored (`...ignoring`); it printed no `dse-node-N…: system.log <n> lines` lines.
+
+**Facts that do not fit together (read-only checks, 14:58 to 15:03 UTC; nothing changed)**
+
+1. `dse-node-5`'s own `system.log` has the line the T2 step wanted: `INFO  [DSE main thread] 2026-10-13 10:54:07,545  StorageService.java:3320 - Node /192.168.57.15 state jump to NORMAL` (the node's zone is UTC). That is 53 seconds after the start time the playbook took, and 30 seconds before the play ended.
+2. The play ended 10:54:37, after about 83 seconds from the start; the wait for the line is allowed 600 seconds. So the wait returned `none` long before its deadline.
+3. The lab's own script (`playbooks/files/t2_logs.py`, command `normal`), copied by hand to `dse-node-5` and run with the start epoch of the rollback, the node's address and a deadline 5 seconds ahead, printed `normal=none` when run as the `vagrant` user, and `normal=2026-10-13T10:54:07.545Z` with `sudo`. The directory `/var/log/cassandra` has mode `drwxr-x---`, owner `cassandra`; the `vagrant` user gets `Permission denied` on `system.log`. In the playbook, the play has `become: true`, so I expected the same result as with `sudo`; I did not find why it returned `none`. I did not read more of the lab than the lines cited here, and I did not rerun anything.
+4. The cause of the early `none` is therefore **UNANSWERED**. Two readings fit the facts and neither was tested: the script ran without the rights to read the log, or its time test dropped the line. I make no claim between them.
+
+**State after the stop (read-only checks, 14:57 to 15:03 UTC)**
+
+* `oom 1-rollback`: six lines `node N: kernel OOM kills 0`. No request failure was reported, so no host kernel log was saved.
+* `nodetool status` on each node (`1-rollback/04-views-after-stop.txt`): `node 1 (dse): 6 UN`, `node 2 (dse): 6 UN`, `node 3 (dse): 6 UN`, `node 4 (cc5): 6 UN`, `node 5 (dse): 6 UN`, `node 6 (cc5): 6 UN`; no `DN` on any line. `statusbinary` on `dse-node-5`: `not running` (client traffic is off there by the playbook's T0).
+* `dse-node-5` runs DSE 6.9.26 with `start_native_transport: false`; the canaries are running; `dse-node-4` and `dse-node-6` are on HCD 2.0.
+* The stale-view rule of the 2026-10-13 version of Q54 did not apply (every node shows `6 UN`).
+
+T3 was not run and the client port of `dse-node-5` was not enabled (the playbook says T3 is done by hand once the owner agrees). Sections 2 to 4 were not run. The unanswered questions of Q54 (T2's list, the echo reset, T3) stay UNANSWERED: T2 did not get past its first wait.
+
+Files: `captures/q54-6926/1-rollback/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `04-status-after-stop-n1.txt` to `-n6.txt`, `04-views-after-stop.txt`, `oom.txt`, `host-free.txt`) and `1-rollback/lab/q54-dc-rb1/` (the lab's capture directory with `t2.txt` and the twelve log files).
+
+**Confidence.** HIGH for what was seen. The reason T2 found no `NORMAL` line is not established.
+
 ### 2. to 4.
 
-Not run (stopped in section 1, step 2).
+Not run (stopped in section 1, step 2, in both runs).
 
 ---
 
