@@ -180,6 +180,114 @@ Files: `captures/q54-6926/1-rollback-stop2/` (`01-rollback-start.txt`, `02-rollb
 
 **Confidence.** HIGH for what was seen. The reason T2 found no `NORMAL` line is not established.
 
+#### Third run (lab `080b439`)
+
+The owner's exception for a third run (after section 1b). **It completed: `outcome: done`.** Times are UTC.
+
+1. Step 1, 15:58 UTC: `mem 1-rollback 2048` printed `MEMORY OK` (available 7524). As expected.
+2. Step 2: started 2026-10-13 15:59:32, ended 16:03:56 (4 minutes 24 seconds). `recap: 1 host line(s), failed=0, unreachable=0`; the play recap for `dse-node-5.lab` reads `ok=89 changed=18 unreachable=0 failed=0 skipped=72 rescued=0 ignored=0`. As expected.
+
+**T0 and T1 (as printed):**
+```
+T0 start_native_transport was true, set to false
+T1 statusbinary not running
+internode_encryption dc, listening on storage_port 7000 only: the case of runbook section 4 applies
+LISTEN 0      500    192.168.57.15:7000 0.0.0.0:*
+```
+
+**T2's check and views (as printed):**
+```
+T2 check at 2026-10-13T16:01:25.599Z [node] (NORMAL line at 2026-10-13T16:01:15.592Z [log], + 10 s); DSE started at 2026-10-13T16:00:22Z [node]
+dse-node-5.lab's view: DN 192.168.57.11, UN 192.168.57.12, DN 192.168.57.13, UN 192.168.57.14, UN 192.168.57.15, UN 192.168.57.16
+list (DN in dse-node-5.lab's view): dse-node-1.lab, dse-node-3.lab; DSE: dse-node-1.lab, dse-node-3.lab; upgraded: none; down: none
+```
+The `view of dse-node-5.lab (dc node product state UTC [node])` lines are in `t2.txt` below (`dse-node-1.lab` DN 16:01:32, `dse-node-2.lab` UN 16:01:36, `dse-node-3.lab` DN 16:01:39, `dse-node-4.lab` UN 16:01:42, `dse-node-6.lab` UN 16:01:45).
+
+**The `T2 (3bc)` line, in full:**
+```
+T2 (3bc) on dse-node-5.lab: check 2026-10-13T16:01:25.599Z [node] (NORMAL line 2026-10-13T16:01:15.592Z [log]); list: dse-node-1.lab, dse-node-3.lab; freed by reset: dse-node-1.lab (first failed echo 2026-10-13T16:01:01.057Z [log], reset 2026-10-13T16:02:47.855Z [log], view 2026-10-13T16:02:54.325Z UN [node]); restarted: none; no-echo candidates: none; candidates after the reset wait: none; UN without a reset line: dse-node-3.lab (first failed echo 2026-10-13T16:01:01.059Z [log], no reset line, view 2026-10-13T16:02:54.325Z UN [node]); not restarted (UN at the re-check): none; upgraded in the list: none; T3: P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 1, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1; outcome: done; clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's
+```
+
+**The whole `t2.txt`** (`1-rollback/lab/q54-dc-rb1/rollback-dse-node-5.lab/20261013T155935Z/t2.txt`):
+```
+T2 (3bc) on dse-node-5.lab: check 2026-10-13T16:01:25.599Z [node] (NORMAL line 2026-10-13T16:01:15.592Z [log]); list: dse-node-1.lab, dse-node-3.lab; freed by reset: dse-node-1.lab (first failed echo 2026-10-13T16:01:01.057Z [log], reset 2026-10-13T16:02:47.855Z [log], view 2026-10-13T16:02:54.325Z UN [node]); restarted: none; no-echo candidates: none; candidates after the reset wait: none; UN without a reset line: dse-node-3.lab (first failed echo 2026-10-13T16:01:01.059Z [log], no reset line, view 2026-10-13T16:02:54.325Z UN [node]); not restarted (UN at the re-check): none; upgraded in the list: none; T3: P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 1, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1; outcome: done; clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's
+mode echo_reset; DSE started 2026-10-13T16:00:22Z; NORMAL line 2026-10-13T16:01:15.592Z; check 2026-10-13T16:01:25.599Z
+wait for the NORMAL line: normal=2026-10-13T16:01:15.592Z
+wait for the NORMAL line: normal_epoch=1791907275.592
+wait for the NORMAL line: found_at=2026-10-13T16:01:15.636Z
+view of dse-node-5.lab: DN 192.168.57.11
+view of dse-node-5.lab: UN 192.168.57.12
+view of dse-node-5.lab: DN 192.168.57.13
+view of dse-node-5.lab: UN 192.168.57.14
+view of dse-node-5.lab: UN 192.168.57.15
+view of dse-node-5.lab: UN 192.168.57.16
+view of dse-node-5.lab from dc1 dse-node-1.lab: dse DN 16:01:32
+view of dse-node-5.lab from dc1 dse-node-2.lab: dse UN 16:01:36
+view of dse-node-5.lab from dc1 dse-node-3.lab: dse DN 16:01:39
+view of dse-node-5.lab from dc2 dse-node-4.lab: cc5 UN 16:01:42
+view of dse-node-5.lab from dc2 dse-node-6.lab: cc5 UN 16:01:45
+event 2026-10-13T16:01:47.644Z check debug.log lines since the start: 2099
+event 2026-10-13T16:01:47.645Z echo 192.168.57.11 first failed echo reply at 2026-10-13T16:01:01.057Z (3 line(s) at the check)
+event 2026-10-13T16:01:47.645Z echo 192.168.57.13 first failed echo reply at 2026-10-13T16:01:01.059Z (3 line(s) at the check)
+event 2026-10-13T16:01:47.645Z wait 192.168.57.11 192.168.57.13 until 2026-10-13T16:11:15.592Z (the NORMAL line + 600 s)
+event 2026-10-13T16:02:51.621Z reset 192.168.57.11 line at 2026-10-13T16:02:47.855Z
+event 2026-10-13T16:02:54.325Z view 192.168.57.11 UN after the reset line
+event 2026-10-13T16:02:54.325Z view 192.168.57.13 UN without a reset line
+event 2026-10-13T16:02:54.325Z end of the reset wait
+result 192.168.57.11 freed first_echo_failure=2026-10-13T16:01:01.057Z reset=2026-10-13T16:02:47.855Z view=2026-10-13T16:02:54.325Z/UN
+result 192.168.57.13 un-no-reset first_echo_failure=2026-10-13T16:01:01.059Z reset=- view=2026-10-13T16:02:54.325Z/UN
+end=2026-10-13T16:02:54.325Z
+```
+
+**T3 (as printed):** `P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 1, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1`. No `T3 (runbook 1.2, the second case …)` line.
+
+**What T2 decided (the questionnaire asks to see it).**
+
+1. The rolled-back node's own view at the check listed two DSE nodes as `DN`: `dse-node-1` (`.11`) and `dse-node-3` (`.13`). The two HCD 2.0 nodes and `dse-node-2` were `UN`.
+2. The `debug.log` of `dse-node-5` has `Failed to receive echo reply from /192.168.57.11` and from `/192.168.57.13` first at 16:01:01.057 and 16:01:01.059 (3 lines each at the check), then about every 10 seconds.
+3. `dse-node-5` logged the reset for `.11` at 16:02:47.855 (WARN `Resetting connection pool to /192.168.57.11, too many failed echo attempts: 11.  This usually indicates a network issue.`) and for `.13` at 16:02:51.855 (same text with `.13`).
+4. T2's wait ended at 16:02:54.325, 1 minute 14 seconds before its 600-second bound. At that time `dse-node-5`'s view showed `.11` `UN` after its reset line (`freed by reset`) and `.13` `UN` too. T2 recorded `.13` as "UN without a reset line" (the event `view 192.168.57.13 UN without a reset line` at 16:02:54.325). `dse-node-5`'s own `system.log` has the reset WARN for `.13` at 16:02:51.855, 2.5 seconds before that event. Why T2 did not count that line is **UNANSWERED** (I did not read the lab's script for it; the two clocks involved are the log's and the node's, and the log lines are in the node's zone, UTC).
+5. Candidates for a restart: none. Nodes restarted by T2: none. The restart gate was not used. P1 passed at the first poll for all six nodes.
+
+**The log lines (as printed):**
+```
+logs of the rollback window (from a minute before its start, 20261013T155935Z [ctl]) in …/lab/captures/q54-dc-rb1/rollback-dse-node-5.lab/20261013T155935Z/logs/
+dse-node-1.lab: system.log 400 lines, debug.log 1592 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-2.lab: system.log 245 lines, debug.log 955 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-3.lab: system.log 407 lines, debug.log 1610 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-4.lab: system.log 77 lines, debug.log 633 lines, cc5; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+dse-node-5.lab: system.log 811 lines, debug.log 2585 lines, dse; 3al: 1 handshake ERROR line(s) since dse-node-5.lab's DSE start FLAG (3al: 2 upgraded node(s), one each expected)
+dse-node-6.lab: system.log 62 lines, debug.log 613 lines, cc5; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start
+```
+The `FLAG` is **(report and continue)**: the questionnaire expected `2` on `dse-node-5` and the count is `1`. The one line, in `dse-node-5`'s `system.log`, is `ERROR [CoreThread-0] 2026-10-13 16:00:49,053  InboundHandshakeHandler.java:124 - Unexpected error while negotiating internode protocol handshake`, followed by an `IndexOutOfBoundsException` (`readerIndex(13) + length(16) exceeds writerIndex(19)`). I did not look for a second line or for why only one was logged; that is **UNANSWERED**.
+
+**Step 3 (after it):**
+
+* `verify.yml`: `recap: 7 host line(s), failed=0, unreachable=0`. As expected.
+* `cr -e canary_since=q54-rb1c -e canary_mark=q54-legacy`:
+
+| canary | recap | totals | RESULT |
+|---|---|---|---|
+| local-quorum | failed=0, unreachable=0 | writes 10560, reads 10560, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 1, cas_writes 2640, serial_reads 2639, cas_failures 0, cas_wrong 0 | RED: coordinator dse-node-5.lab unavailable 1 time(s) |
+| quorum | failed=0, unreachable=0 | writes 5642, reads 5642, failures 0, wrong_reads 0, coordinator_unavailable 1, cas_writes 1409, serial_reads 1410, cas_failures 0, cas_wrong 0 | RED: coordinator dse-node-5.lab unavailable 1 time(s) |
+| each-quorum | failed=0, unreachable=0 | writes 5635, reads 5635, failures 0, wrong_reads 0, coordinator_unavailable 1, cas_writes 1409, serial_reads 1409, cas_failures 0, cas_wrong 0 | RED: coordinator dse-node-5.lab unavailable 1 time(s) |
+
+  As expected (RED only for `dse-node-5`; no node restarted by T2 or T3).
+* The TLS check: `recap: 6 host line(s), failed=0, unreachable=0`, and six lines:
+```
+dse-node-1.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.16:7001; captures/q54-dc-tls1/tls-dse-node-1.lab.txt
+dse-node-2.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.16:7001; captures/q54-dc-tls1/tls-dse-node-2.lab.txt
+dse-node-3.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.16:7001; captures/q54-dc-tls1/tls-dse-node-3.lab.txt
+dse-node-4.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q54-dc-tls1/tls-dse-node-4.lab.txt
+dse-node-5.lab (dse 6.9.26): internode_encryption dc, enable_legacy_ssl_storage_port false, listening on [7000], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q54-dc-tls1/tls-dse-node-5.lab.txt
+dse-node-6.lab (cc5): internode_encryption dc, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q54-dc-tls1/tls-dse-node-6.lab.txt
+```
+* `find … -name t2.txt`: the file above (27 lines). `find … -name '*.log.gz' | wc -l`: `12`. `oom 1-rollback`: six lines `node N: kernel OOM kills 0`.
+
+State: `dse-node-5` runs DSE 6.9.26 (legacy port off, `start_native_transport: true`, client port on); `dse-node-1..3` DSE 6.9.26; `dse-node-4` and `dse-node-6` HCD 2.0; canaries running; mark `q54-legacy` set.
+
+**Confidence.** HIGH for the lines above (pasted). The reason `.13` was counted "UN without a reset line" and the count of one handshake ERROR line are not established.
+
 ### 1b. T3 by hand, then `dse-node-5` on HCD 2.0 again (second restart of 2026-10-13)
 
 `D=1b-prep`. Times are UTC.

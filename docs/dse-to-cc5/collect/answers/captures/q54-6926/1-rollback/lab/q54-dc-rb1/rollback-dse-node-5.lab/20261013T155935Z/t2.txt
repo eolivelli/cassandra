@@ -1,0 +1,27 @@
+T2 (3bc) on dse-node-5.lab: check 2026-10-13T16:01:25.599Z [node] (NORMAL line 2026-10-13T16:01:15.592Z [log]); list: dse-node-1.lab, dse-node-3.lab; freed by reset: dse-node-1.lab (first failed echo 2026-10-13T16:01:01.057Z [log], reset 2026-10-13T16:02:47.855Z [log], view 2026-10-13T16:02:54.325Z UN [node]); restarted: none; no-echo candidates: none; candidates after the reset wait: none; UN without a reset line: dse-node-3.lab (first failed echo 2026-10-13T16:01:01.059Z [log], no reset line, view 2026-10-13T16:02:54.325Z UN [node]); not restarted (UN at the re-check): none; upgraded in the list: none; T3: P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 1, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1; outcome: done; clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's
+mode echo_reset; DSE started 2026-10-13T16:00:22Z; NORMAL line 2026-10-13T16:01:15.592Z; check 2026-10-13T16:01:25.599Z
+wait for the NORMAL line: normal=2026-10-13T16:01:15.592Z
+wait for the NORMAL line: normal_epoch=1791907275.592
+wait for the NORMAL line: found_at=2026-10-13T16:01:15.636Z
+view of dse-node-5.lab: DN 192.168.57.11
+view of dse-node-5.lab: UN 192.168.57.12
+view of dse-node-5.lab: DN 192.168.57.13
+view of dse-node-5.lab: UN 192.168.57.14
+view of dse-node-5.lab: UN 192.168.57.15
+view of dse-node-5.lab: UN 192.168.57.16
+view of dse-node-5.lab from dc1 dse-node-1.lab: dse DN 16:01:32
+view of dse-node-5.lab from dc1 dse-node-2.lab: dse UN 16:01:36
+view of dse-node-5.lab from dc1 dse-node-3.lab: dse DN 16:01:39
+view of dse-node-5.lab from dc2 dse-node-4.lab: cc5 UN 16:01:42
+view of dse-node-5.lab from dc2 dse-node-6.lab: cc5 UN 16:01:45
+event 2026-10-13T16:01:47.644Z check debug.log lines since the start: 2099
+event 2026-10-13T16:01:47.645Z echo 192.168.57.11 first failed echo reply at 2026-10-13T16:01:01.057Z (3 line(s) at the check)
+event 2026-10-13T16:01:47.645Z echo 192.168.57.13 first failed echo reply at 2026-10-13T16:01:01.059Z (3 line(s) at the check)
+event 2026-10-13T16:01:47.645Z wait 192.168.57.11 192.168.57.13 until 2026-10-13T16:11:15.592Z (the NORMAL line + 600 s)
+event 2026-10-13T16:02:51.621Z reset 192.168.57.11 line at 2026-10-13T16:02:47.855Z
+event 2026-10-13T16:02:54.325Z view 192.168.57.11 UN after the reset line
+event 2026-10-13T16:02:54.325Z view 192.168.57.13 UN without a reset line
+event 2026-10-13T16:02:54.325Z end of the reset wait
+result 192.168.57.11 freed first_echo_failure=2026-10-13T16:01:01.057Z reset=2026-10-13T16:02:47.855Z view=2026-10-13T16:02:54.325Z/UN
+result 192.168.57.13 un-no-reset first_echo_failure=2026-10-13T16:01:01.059Z reset=- view=2026-10-13T16:02:54.325Z/UN
+end=2026-10-13T16:02:54.325Z
