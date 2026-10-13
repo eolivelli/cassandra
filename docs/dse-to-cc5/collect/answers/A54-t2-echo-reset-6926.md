@@ -127,10 +127,38 @@ What the output (`1-rollback/02-rollback.txt`) shows, in order:
 
 Sections 2 to 4 were not run. The unanswered questions of Q54 (T2's list, the echo reset, the `T2 (3bc)` line and its `t2.txt`) are UNANSWERED: they depend on a rollback that stopped before T0. The lab at `d28713e` needs a fix to the Step 6 task of `rollback-node.yml` (or a different Ansible version) before this section can run; I did not change the lab.
 
-Files: `captures/q54-6926/1-rollback/` (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `03-status-after-stop-n1.txt`, `03-node5-state.txt`, `oom.txt`, `host-free.txt`).
+Files: `captures/q54-6926/1-rollback-stop1/` (the capture directory of this first run was renamed from `1-rollback` at the restart of 2026-10-13) (`01-rollback-start.txt`, `02-rollback.txt`, `02a-rollback-end.txt`, `03-status-after-stop-n1.txt`, `03-node5-state.txt`, `oom.txt`, `host-free.txt`).
 
 **Confidence.** HIGH for what was seen. The cause is the playbook's templating error as printed; I did not test why it fails.
 
 ### 2. to 4.
 
 Not run (stopped in section 1, step 2).
+
+---
+
+### 1a. `dse-node-5` back on HCD 2.0 before section 1 runs again (restart of 2026-10-13)
+
+**Restart.** 2026-10-13 06:30 UTC. The one-line block of the status printed `43f35f0` as its last line. The second block and the restart block printed `lab 43f35f0`; the branch was not ahead of the remote; the newest section line was `A54: section 1-rollback`, so the session went on with section 1a. (The helper file of the session was changed from `d28713e` to `43f35f0` for the `lab` check.)
+
+**STOP at step 3 (the wait for `6 UN`). Differs from the expected result.**
+
+1. 06:30:59 UTC. Lab at `43f35f0`; the capture directory `1-rollback` was renamed `1-rollback-stop1`; `mem 1a-prep 2048` printed `MEMORY OK` (available 14655). As expected.
+2. 06:31 UTC. `cc5 inactive disabled`, `dse inactive`. As expected.
+3. HCD 2.0 started on `dse-node-5` at about 06:31 UTC (`systemctl enable --now cc5` once; it printed the `Created symlink` line). The wait for `6 UN` printed, every 40 to 50 seconds from 06:31:36: `nodes with 6 UN: 2`, then `5` from 06:32:29 on, and it stayed at `5` until the last check at 06:58:43 (about 27 minutes after the start; the questionnaire allows about 20 minutes). Expected: `nodes with 6 UN: 6`. The wait lines are in `1a-prep/03-wait.txt`.
+
+What was seen at 06:59 UTC (read-only checks, files `1a-prep/03-*`):
+
+* `dse-node-1` to `dse-node-5` each show `6 UN`. `dse-node-6` shows `5 UN` and lists `192.168.57.14` (`dse-node-4`) as `DN`.
+* `dse-node-5`: `cc5` active, `statusbinary` prints `running`.
+* `dse-node-4`: `cc5` active, `statusbinary` prints `running`, and its own view is `6 UN`.
+* `dse-node-6`'s gossip about `dse-node-4` is current: generation and `NORMAL` status are the same as on `dse-node-4`, and the heartbeat is 55818 on node 6 against 55815 on node 4. The failure detector on node 6 prints phi 0.42 for `192.168.57.14`. So node 6 receives node 4's gossip but keeps it marked down.
+* `dse-node-6` has four established TCP connections with `dse-node-4` (two outbound to its port 7000, two inbound to its port 7000) and listens on 7000 and 7001. Ping works both ways.
+* `dse-node-6`'s journal has, for the last 60 minutes, no line about `192.168.57.14` with `is now UP`, `is now DOWN`, `Convicting`, `echo`, `Resetting` or `Failed` (`03-node6-journal-node4.txt` is empty); its only `is now UP` line seen earlier is for `192.168.57.15` at 06:31:30.
+* `oom 1a-prep`: six lines `node N: kernel OOM kills 0`. No request was reported failed, so no host kernel log was saved.
+
+Nothing was restarted or changed after the stop. Steps 4 of section 1a and sections 1 to 4 were not run. Section 1's second rollback was not run, so the one-time exception is still unused. The unanswered questions of Q54 stay UNANSWERED.
+
+**State at the stop.** `dse-node-1..3` DSE 6.9.26 (legacy port off), `dse-node-4..6` HCD 2.0 (`dse-node-5` again running HCD 2.0), canaries running. `dse-node-6` shows `dse-node-4` as `DN`; all other views are complete.
+
+**Confidence.** HIGH for what was seen. The cause of node 6's view of node 4 is not established.
