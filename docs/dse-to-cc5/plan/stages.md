@@ -1274,6 +1274,13 @@ echo reset most likely frees such a node about two minutes after it hears of it 
 rolled-back node's own view after its `NORMAL` line (3ba), the gate of two views with the clients' errors (3bb), no
 timed wait (3az); the lab stays stricter (its T2 change is pending in the lab's playbooks). Of the gate, the owner's
 review now covers the multi-DC sections of runbook 1.1 and 1.2's T2 and gate; T2 as written in 1.2 has not run.
+*Update (2026-10-13, A54 section 1a; decision 3be):* after a stall of the lab, an HCD 2.0 node kept another HCD 2.0 node
+`DN` with current gossip for about four hours (05:40 to 09:49 UTC), until it was restarted: the peer's answer to its
+echo request was most likely dropped as expired (A54's reading), and stage 8's retry covered only DSE nodes. In `DSE_6`
+mode an unanswered or failed echo request is now sent again to every peer, with the failure-callback flag as HCD 1.2
+sets it (`0dbce127ec9` on the stage 14 branch, umbrella `f80707d24de`; unit tests; not yet run in a lab). `NONE` mode is
+unchanged. A lab round on a build with 3be (REVIEW-ROUND3, A54, follow-up 1) is proposed for stage 14's gate (owner
+decision pending); until then `RUNBOOK.md` section 3b step 6c gives the restart that clears such a view.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1980,6 +1987,10 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    hints check repeated 10 minutes apart, or rephrase both as conditions later?", verbatim: "Keep them"). "Stopping a
    node"'s 15 s between `nodetool disablebinary` and `nodetool drain`, and section 4's hints check (the `ls` line on
    each DSE node, two checks 10 minutes apart), stay as written in `RUNBOOK.md`.
+3be. (2026-10-13) **The echo request is sent again to every peer in `DSE_6` mode** (owner, answering "whether to fix
+   the echo gap in the fork", verbatim: "fine"). A54 section 1a: one late echo answer between two HCD 2.0 nodes most
+   likely left a stale `DN` view until a restart (A54's reading); stage 8's retry now covers every peer, not only DSE
+   nodes (stage 14 update of 2026-10-13).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
@@ -2178,12 +2189,13 @@ reviewed before push (PRs #24, #22, #25, #23). Changes to the plan they caused:
   resend the ECHO to a DSE peer that stays unanswered. Runbook text until then: *if an upgraded node shows a DSE
   node `DN` while the DSE nodes show every node `UN`, restart that DSE node (and disable NodeSync on it again).*
   **Reproduced 2026-09-28** (two of about six DSE restarts; evidence `collect/answers/captures/lab-6865-flagged-255/`
-  §3). **Fixed in stage 8** (`e5a6bae330`, umbrella `3addb91870`): in `DSE_6` an ECHO to a DSE-identified peer that
-  is refused or unanswered is sent again (one gossip interval after a failure, or after the request timeout), and
-  ECHOs to DSE nodes carry the failure-callback flag as in HCD 1.2. Lab: six DSE restarts, node marked up every time;
-  twice DSE refused the first ECHO while starting and the retry marked it up 1.5 s later (evidence §4). The cause is
-  DSE refusing ECHO during its start. Stage 8 keeps the request-at-12/flagged-255 identification paths, documented
-  as not observed with 6.8.65; DSE peers are identified by gossiped `NET_VERSION`, the probe reply or the saved release.
+  §3). **Fixed in stage 8** (`e5a6bae330`, umbrella `3addb91870`): in `DSE_6` an ECHO to a DSE-identified peer that is
+  refused or unanswered is sent again (one gossip interval after a failure, or after the request timeout), and ECHOs to
+  DSE nodes carry the failure-callback flag as in HCD 1.2 (both extended to every peer on 2026-10-13, decision 3be).
+  Lab: six DSE restarts, node marked up every time; twice DSE refused the first ECHO while starting and the retry marked
+  it up 1.5 s later (evidence §4). The cause is DSE refusing ECHO during its start. Stage 8 keeps the
+  request-at-12/flagged-255 identification paths, documented as not observed with 6.8.65; DSE peers are identified by
+  gossiped `NET_VERSION`, the probe reply or the saved release.
   **Runbook text:** *after a DSE node restarts, an upgraded node can show it `DN` for a few seconds after it is
   NORMAL; `system.log` then shows `answered the echo request sent again ... marking it up` and `is now UP`. A DSE node
   that stays `DN` on an upgraded node while `nodetool gossipinfo` shows it NORMAL with a growing heartbeat is not

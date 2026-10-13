@@ -4104,3 +4104,86 @@ pattern search) finds nothing.
    11 s between two echo attempts.
 4. **LOW (lab)** — a rollback round where T2 waits for the rolled-back node's reset instead of restarting (Q51's `dc`
    setup, the legacy port off), with each node's `system.log` and `debug.log`.
+
+## A54 — Q54 so far: eight stops in sections 0 to 1 (received 2026-10-12 and 2026-10-13, reviewed 2026-10-13)
+
+**Verdict (interim: A54 is not finished; section 1b, section 1's third run and sections 2 to 4 are pending): every stop
+so far is explained or attributed, none by runbook 1.2, whose T2 has still not run past its first step. Section 0
+stopped four times on the lab host (the VMs off after a host shutdown, memory twice, the two lab networks inactive);
+section 1's first and second rollbacks stopped on two lab bugs (fixed in lab `43f35f0` and `080b439`); section 1a
+stopped on a stale view between two HCD 2.0 nodes after the host ran out of memory, a gap in the code addressed by
+decision 3be (unit tests only; follow-up 1), and its canaries showed that stall's failures, accepted by the owner. Four
+of these causes are not proven: why the VMs were off and that the dropped `ECHO_RSP` was node 4's answer (A54's
+reading), the `\r\n` cause (the lab's reading, reproduced on stand-in output), and the canary failures on `dse-node-1`
+and `dse-node-3` (put down to the stall from the times only).** Answer commits `0a0a0069e6f` ("A54: section 0-start",
+2026-10-12) to `ae0f1184244` ("A54: section 1-rollback", 2026-10-13), with the second run's `t2.txt` in `c5070373122`.
+Rules: met (each stop reported with its captures, no recovery without the owner, no DSE code).
+
+### §1. The stops
+
+1. **Section 0 (four stops on the host).** (a) 2026-10-12 11:54 UTC: every lab VM was off. The host was shut down on
+   2026-10-10 at 15:49 and booted on 2026-10-12 at 09:12 (host local time, UTC+2; `last -x`), and the seven domains have
+   autostart disabled; that this is why they were off is A54's reading (no domain log, which needs `sudo`). (b) 13:17:
+   memory too low to start the VMs (2679 MB available; a 17.5 GB Java process with `-ea -XX:+UseThreadPriorities`, a
+   test JVM, was the largest). (c) 14:10 and 15:50: the network `vagrant-libvirt` inactive, then memory low again. (d)
+   15:54: the network `test-env0` inactive. Both lab networks have autostart off. After the owner had both started and
+   memory allowed, section 0 passed.
+2. **Section 1, first rollback.** It stopped before T0, at the lab's step 6 check (`'item' is undefined`): ansible-core
+   2.19 renders `delegate_to` even on a skipped task, and the check delegates to the items of a loop that is undefined
+   when the Paxos steps do not run. The rollback had only taken client traffic off, drained, stopped and disabled HCD
+   2.0 on `dse-node-5`. Fixed in lab `43f35f0` (with the same pattern in the role `dse_security` and a default for the
+   tools box); Q54's section 1a started HCD 2.0 again, and the owner allowed section 1's rollback to run once more.
+3. **Section 1a, step 3.** `dse-node-6` (HCD 2.0) kept `dse-node-4` (HCD 2.0) `DN` while its gossip was current (same
+   generation, heartbeat advancing, phi 0.42). Its logs: at 05:40:28 to 05:40:45 several nodes convicted others at once;
+   node 6 reconnected to node 4 at 05:41:02 and 05:41:07; at 05:41:18 `ECHO_RSP messages were dropped ... 1 cross node
+   ... 14530 ms`, and nodes `.11` and `.13` came back UP in the same second; no later line naming node 4, and no `is now
+   UP` for it. The host was out of memory in that window (`1a-prep/diag/host-0540.txt`): a Docker container started on
+   the host at 05:39:03, a workload other than the lab; `systemd-oomd` killed the browser's scope at 05:41:17; the
+   kernel's out-of-memory killer ran at 05:41:18 to 05:41:19 and killed seven processes, none of the lab VMs. The stall
+   coincides with it; that it caused the stall is not proven. The source explains the stale view (HCD 2.0 at the build
+   Q54 runs): the pending echo request is not sent again with the same state, and stage 8's retry covered only DSE
+   nodes, so one lost answer between two HCD 2.0 nodes keeps the view until a restart. That the dropped `ECHO_RSP` was
+   node 4's answer is A54's reading, not proven. Recovery on the owner's instruction: `dse-node-6` drained and restarted
+   at 09:49:24; the first check, 33 s later, found every node showing `6 UN`.
+4. **Section 1a, step 4.** The canaries since section 0's mark were RED beyond the expected `dse-node-5` and
+   `dse-node-6`: write, read and CAS failures through `dse-node-6` (its stale view while `dse-node-5` was down) and
+   `dse-node-1` or `dse-node-3` unavailable once (the two nodes convicted in the stall, inferred from the times);
+   `wrong_reads=0` and `cas_wrong=0` everywhere. Accepted by the owner (report and continue).
+5. **Section 1, second rollback.** T0 and T1 as expected; T2 stopped at its first step: the playbook read `normal=none`
+   although `dse-node-5`'s `system.log` has its `NORMAL` line 53 s after DSE's start and the wait returned before its
+   600 s bound. Cause (the lab's reading, reproduced on stand-in output; A54 left it UNANSWERED):
+   `ansible.builtin.script` runs over `ssh -tt`, so its output ends each line with `\r\n`, and the playbook's
+   `^normal=(…)$` never matched (the log report after it failed the same way). Fixed in lab `080b439`; T2 restarted
+   nothing, T3 did not run, every node showed `6 UN`. Q54's section 1b checks the `\r\n` on the node, ends that rollback
+   by hand and upgrades `dse-node-5` again; section 1's rollback then runs a third time.
+
+### Contradictions resolved and new
+
+None with the runbook. New: decision 3be, in `DSE_6` mode an unanswered or failed echo request is sent again to any peer
+(stage 14 branch, merged into the umbrella; unit tests; not yet run in a lab). `RUNBOOK.md` section 3b step 6c says what
+to collect and how to clear an upgraded node shown `DN` by another (a restart as in "Stopping a node", only while every
+other node is `UN`), with a troubleshooting row and 3be among the items not validated. Q54 has a rule for a stale view
+between two HCD 2.0 nodes (one drain and restart of the viewer, report and continue), since its build predates the fix;
+section 1b and the third run of section 1 (lab `080b439`).
+
+### Errata (the answer)
+
+1. The header's Completeness row stayed at "0 of 5 sections run (section 0 stopped at step 1: all lab VMs are shut off)"
+   through `7b1cf9c2acf`, after sections 0 and 1a had run; the collector corrected it in `5e4c0c3b0d9` (section 1a's
+   recovery) and extended it with section 1's second run.
+2. The Collector row reads `collector` (the same erratum as A53).
+3. The heading "### 1. to 4." with "Not run (stopped in section 0, step 1)" is left over from the first stop and
+   contradicts the sections that follow; section 1a comes after "### 2. to 4." instead of before section 1.
+
+### Follow-ups, by severity
+
+1. **MEDIUM (code, then lab)** — reproduce the lost echo answer on purpose instead of waiting for a stall: an in-JVM
+   test with two HCD 2.0 nodes in `DSE_6` mode that drops one `ECHO_RSP` (a message filter) and checks that the peer is
+   marked up again with `answered the echo request sent again`; in the lab, a node paused past the echo timeout (`kill
+   -STOP`, or `tc netem` loss on one link) on a build with 3be, checking the same line and that no view stays stale.
+   Proposed for stage 14's gate (owner decision pending).
+2. **LOW (lab host)** — host hygiene: `AGENTS.md` ("The lab host") asks for "no other heavy workload on the host
+   (browsers with many tabs, IDEs, builds, other VMs)"; A54 found a test JVM of 17.5 GB, a Docker container started
+   during the session and browser scopes killed for memory. Later questionnaires also check for running containers in
+   their memory step, and the lab's setup should start the two lab networks (or give them autostart), which caused two
+   of section 0's stops.

@@ -1683,22 +1683,32 @@ and memory allowed, section 0 passed. Section 1's rollback of `dse-node-5` then 
 check (`'item' is undefined`): ansible-core 2.19 renders `delegate_to` even on a skipped task, and the check delegates
 to the items of a loop that is undefined when the Paxos steps do not run. Fixed in lab `43f35f0` (after a review), with
 the same pattern in the role `dse_security` and, on the tools box of step 6, a default for an inventory without one;
-checked with ansible-core 2.19.12 on a minimal playbook, not yet run on a cluster. The rollback had only drained,
-stopped and disabled HCD 2.0 on `dse-node-5`: Q54's new section 1a starts HCD 2.0 there again, then section 1's rollback
-runs once more: an exception to Q54's rule of never running a rollback twice, granted by the owner on 2026-10-13; a
-further stop in it is a plain stop.
+checked with ansible-core 2.19.12 on a minimal playbook, not yet run on a cluster. The rollback had only taken client
+traffic off, drained, stopped and disabled HCD 2.0 on `dse-node-5`: Q54's new section 1a starts HCD 2.0 there again,
+then section 1's rollback runs once more: an exception to Q54's rule of never running a rollback twice, granted by the
+owner on 2026-10-13; a further stop in it is a plain stop.
+
+## 2026-10-13 — A stale view between two HCD 2.0 nodes; the echo request sent again to every peer (3be)
+
+In A54 section 1a, after a stall of the lab, `dse-node-6` kept `dse-node-4` (both HCD 2.0) `DN` with current gossip
+until `dse-node-6` was drained and restarted (09:49 UTC): the answer to its echo request was most likely dropped as
+expired, and stage 8's retry covered only DSE nodes. The owner approved the fix (3be): in `DSE_6` mode an unanswered or
+failed echo request is sent again to every peer (stage 14 branch, merged into the umbrella after four review rounds;
+unit tests; not yet run in a lab). `RUNBOOK.md` section 3b step 6c and Q54 (a rule for such a view, since Q54's build
+predates the fix) are updated; review in `collect/REVIEW-ROUND3.md`, A54.
 
 ## 2026-10-13 — Q54 stopped again on a lab bug (T2's NORMAL line read as missing); section 1b, then a third run
 
-A54: section 1a brought `dse-node-5` back on HCD 2.0 (with the recovery restart of `dse-node-6`, after a stall that
-left `dse-node-4` `DN` in its view); section 1's second rollback then ran T0 and T1 as expected and stopped in T2's
-first step: the playbook read `normal=none` although `dse-node-5`'s `system.log` has its `NORMAL` line 53 s after DSE's
-start and the wait returned long before its 600 s bound. Cause: `ansible.builtin.script` runs over `ssh -tt`, so the
-output it registers ends each line with `\r\n`, and the playbook's `^normal=(…)$` never matched; the log report after
-it failed the same way. Fixed in lab `080b439` (two review rounds): the scripts' output is read from its split lines,
-and output that cannot be read now stops T2 as "not understood" instead of passing for a missing line; checked with
-ansible-core 2.19.12 on stand-in output, not yet run on a cluster. T2 restarted nothing and T3 did not run; every node
-showed 6 UN. Q54's new section 1b shows the `\r\n` on the node, ends that rollback by hand (T3: every node's view, the
-client port on, `start_native_transport: true` again), upgrades `dse-node-5` again with DSE's legacy port off, and then
-section 1's rollback runs a third time, on the owner's instruction of 2026-10-13 to go on with the current lab; a
-further stop in it is a plain stop.
+A54: section 1a brought `dse-node-5` back on HCD 2.0 (with the recovery restart of `dse-node-6`, after a stall that left
+`dse-node-4` `DN` in its view); section 1's second rollback then ran T0 and T1 as expected and stopped in T2's first
+step: the playbook read `normal=none` although `dse-node-5`'s `system.log` has its `NORMAL` line 53 s after DSE's start
+and the wait returned long before its 600 s bound. Cause (the lab's reading, reproduced on stand-in output; A54 left it
+UNANSWERED; section 1b checks it on the node): `ansible.builtin.script` runs over `ssh -tt`, so the output it registers
+ends each line with `\r\n`, and the playbook's `^normal=(…)$` never matched; the log report after it failed the same
+way. Fixed in lab `080b439` (two review rounds): the scripts' output is read from its split lines, and output that
+cannot be read now stops T2 as "not understood" instead of passing for a missing line; checked with ansible-core 2.19.12
+on stand-in output, not yet run on a cluster. T2 restarted nothing and T3 did not run; every node showed 6 UN. Q54's new
+section 1b checks the `\r\n` on the node, ends that rollback by hand (T3: every node's view, the client port on,
+`start_native_transport: true` again), upgrades `dse-node-5` again with DSE's legacy port off, and then section 1's
+rollback runs a third time, on the owner's instruction of 2026-10-13 to go on with the current lab; a further stop in it
+is a plain stop.
