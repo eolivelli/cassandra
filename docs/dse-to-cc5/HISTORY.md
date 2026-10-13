@@ -1674,3 +1674,16 @@ summary line per rollback with its outcome; each rollback's window of every node
 decision 3al's handshake ERROR counts (A51 follow-up 7, A53 follow-up 4). Not run on a cluster yet. Q54
 (`collect/round2/Q54-t2-echo-reset-6926.md`) runs it on Q51's cluster: a rollback of `dse-node-5` with DSE's legacy port
 off, then the port on and a rollback where T2 must not apply.
+
+## 2026-10-13 — Q54 stopped on a lab bug; the lab fixed, section 1 to run again
+
+A54: section 0 first stopped because the lab's VMs were off, most likely after a reboot of the collector's host
+(autostart disabled; not proven by a domain log); after the two lab networks were started (on the owner's instruction)
+and memory allowed, section 0 passed. Section 1's rollback of `dse-node-5` then stopped before T0, at the lab's step 6
+check (`'item' is undefined`): ansible-core 2.19 renders `delegate_to` even on a skipped task, and the check delegates
+to the items of a loop that is undefined when the Paxos steps do not run. Fixed in lab `43f35f0` (after a review), with
+the same pattern in the role `dse_security` and, on the tools box of step 6, a default for an inventory without one;
+checked with ansible-core 2.19.12 on a minimal playbook, not yet run on a cluster. The rollback had only drained,
+stopped and disabled HCD 2.0 on `dse-node-5`: Q54's new section 1a starts HCD 2.0 there again, then section 1's rollback
+runs once more: an exception to Q54's rule of never running a rollback twice, granted by the owner on 2026-10-13; a
+further stop in it is a plain stop.
