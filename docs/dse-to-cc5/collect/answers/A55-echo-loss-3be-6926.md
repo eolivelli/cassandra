@@ -135,3 +135,39 @@ As expected: `is now DOWN`, `sending it again` (attempts 2 and 3), multiple `ECH
    `wrong_reads=0`, `cas_wrong=0` on all three. The sum of failure counts from each canary's `cr` lines in sections 2 and 5: local-quorum `write_failures` 1+1=2, `read_failures` 0+0+1=1; quorum `write_failures` 0+1+1=2, `read_failures` 1+0+0=1; each-quorum `write_failures` 0+1+0=1, `read_failures` 3+2+2=7. The totals are at or within the bound. `oom 6-end`: six lines `node N: kernel OOM kills 0`. As expected.
 
 **End state (2026-10-14, after section 6).** `dse-node-1..3` on DSE 6.9.26 with `enable_legacy_ssl_storage_port: true`. `dse-node-4..6` on HCD 2.0 at `fa15ef2ba82` (checksum `7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5`), each with Q49's build kept in `/opt/cc5-5.0.7.0-SNAPSHOT.old-<UTC>` and its saved configuration under `/var/lib/cassandra/build-update/<UTC>/` (both left for the owner). The canaries are stopped. The build worktree `$HOME/hcd-q55-build` is kept. The lab is at `2b9c773`. Nothing was destroyed or rebuilt.
+
+### Cleanup (after Q55)
+
+Run 2026-10-14 after Q55. No node was started, stopped or restarted.
+
+Check command (each node):
+```
+node 4: /opt/cc5-5.0.7.0-SNAPSHOT 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5
+ls: cannot access '/var/lib/cassandra/build-update': Permission denied
+/opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084121Z
+node 5: /opt/cc5-5.0.7.0-SNAPSHOT 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5
+ls: cannot access '/var/lib/cassandra/build-update': Permission denied
+/opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084304Z
+node 6: /opt/cc5-5.0.7.0-SNAPSHOT 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5
+ls: cannot access '/var/lib/cassandra/build-update': Permission denied
+/opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084448Z
+```
+`/opt/cc5` points to `/opt/cc5-5.0.7.0-SNAPSHOT` (not an `.old-` directory) with checksum `7e42a50fb80a…` on all three nodes. `/var/lib/cassandra/build-update` shows `Permission denied` (not world-readable; it exists, as confirmed below by `sudo ls`). One `.old-` directory per node. As expected; proceeding with the cleanup.
+
+Cleanup command and `views after-cleanup`:
+```
+ls: cannot access '/opt/cc5-*.old-*': No such file or directory
+ls: cannot access '/var/lib/cassandra/build-update': Permission denied
+ls: cannot access '/opt/cc5-*.old-*': No such file or directory
+ls: cannot access '/var/lib/cassandra/build-update': Permission denied
+ls: cannot access '/opt/cc5-*.old-*': No such file or directory
+ls: cannot access '/var/lib/cassandra/build-update': Permission denied
+node 1 (dse): 6 UN; DN: 
+node 2 (dse): 6 UN; DN: 
+node 3 (dse): 6 UN; DN: 
+node 4 (cc5): 6 UN; DN: 
+node 5 (cc5): 6 UN; DN: 
+node 6 (cc5): 6 UN; DN: 
+```
+The `.old-` directories are gone. The `Permission denied` lines for `/var/lib/cassandra/build-update` come from the non-`sudo` `ls`; `sudo ls` confirms the directory is gone: `No such file or directory` on all three nodes. Six lines `6 UN; DN:` with nothing after it. As expected.
+
