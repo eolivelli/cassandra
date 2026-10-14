@@ -34,6 +34,7 @@ import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.junit.Rule;
@@ -43,6 +44,7 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
 import org.apache.cassandra.utils.JsonUtils;
+import org.msgpack.jackson.dataformat.MessagePackFactory;
 
 import static org.apache.cassandra.utils.FBUtilities.updateChecksumInt;
 import static org.junit.Assert.assertArrayEquals;
@@ -118,6 +120,48 @@ public class DseFixturesTest
         assertFalse(plain.contains(TRUNCATED_TABLE_ID));
         // in the plain file the key (fixstr of 12 characters) is followed by the empty map
         assertTrue(plain.contains("¬truncated_at\u0080"));
+    }
+
+    /**
+     * The nodes files of the two-data-center cluster (A49): sizes as the README gives them, a 29-key map in {@code local},
+     * an array of five 20-key maps in {@code peers}, and the local files of the mixed phase byte for byte those taken
+     * while every node ran DSE.
+     */
+    @Test
+    public void twoDataCenterNodeFilesAreWhatTheReadmeSays() throws IOException
+    {
+        for (int node = 1; node <= DseFixtures.TWO_DC_NODES; node++)
+        {
+            Path directory = DseFixtures.nodesDirectoryTwoDataCenters(node);
+            assertTwoDcNodeFiles(directory, 2381);
+            assertTrue(new String(Files.readAllBytes(directory.resolve("local")), StandardCharsets.ISO_8859_1)
+                       .contains(DseVersion.DSE_6_9_26.releaseVersion));
+        }
+        assertTwoDcNodeFiles(DseFixtures.nodesDirectoryTwoDataCentersMixed(1), 2396);
+        assertTwoDcNodeFiles(DseFixtures.nodesDirectoryTwoDataCentersMixed(4), 2391);
+        for (int node : new int[]{ 1, 4 })
+            assertArrayEquals("local of node " + node,
+                              Files.readAllBytes(DseFixtures.nodesDirectoryTwoDataCenters(node).resolve("local")),
+                              Files.readAllBytes(DseFixtures.nodesDirectoryTwoDataCentersMixed(node).resolve("local")));
+    }
+
+    private static void assertTwoDcNodeFiles(Path directory, int peersSize) throws IOException
+    {
+        ObjectMapper msgpack = new ObjectMapper(new MessagePackFactory()); // checkstyle: permit this instantiation
+        byte[] local = Files.readAllBytes(directory.resolve("local"));
+        assertEquals("size of local in " + directory, 728, local.length);
+        assertEquals("map16 marker in " + directory, (byte) 0xDE, local[0]);
+        JsonNode localMap = msgpack.readTree(local);
+        assertTrue(localMap.isObject());
+        assertEquals("keys of local in " + directory, 29, localMap.size());
+        byte[] peers = Files.readAllBytes(directory.resolve("peers"));
+        assertEquals("size of peers in " + directory, peersSize, peers.length);
+        assertEquals("fixarray of five peers in " + directory, 0x95, peers[0] & 0xFF);
+        JsonNode peersArray = msgpack.readTree(peers);
+        assertTrue(peersArray.isArray());
+        assertEquals("peers in " + directory, 5, peersArray.size());
+        for (JsonNode peer : peersArray)
+            assertEquals("keys of a peer in " + directory, 20, peer.size());
     }
 
     @Test
