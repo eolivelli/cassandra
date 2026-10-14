@@ -107,7 +107,39 @@ The 4 counted as "errors" in the FAIL line are WriteTimeout (write_type CAS, SER
 - oom: node 1–6: kernel OOM kills 0
 
 ---
-
 ### Section 4 — Views across data centers
+
+Section start: 2026-10-14 11:38:54 UTC
+
+**Step 1** (2026-10-14 11:38:54 UTC) — memory, m1-views-check.yml: as expected.
+
+- MEMORY OK, containers: 0
+- recap: 7 host line(s), failed=0, unreachable=0
+- PASS/FAIL/RESULT lines:
+  - PASS  view count at ALL, DSE coordinator equals CC5 coordinator (5000)
+  - PASS  write through CC5, view row seen through DSE (1)
+  - PASS  delete of v through CC5, view row gone on DSE (0)
+  - PASS  TTL'd v through CC5, visible on DSE (1)
+  - PASS  TTL'd v expired on DSE (0)
+  - PASS  TTL'd v expired on CC5 (0)
+  - PASS  write through DSE, view row seen through CC5 (1)
+  - PASS  change of v through DSE, old view row gone on CC5 (0)
+  - PASS  change of v through DSE, new view row on CC5 (1)
+  - PASS  change of v through DSE, new view row on DSE (1)
+  - PASS  view count back to the start, DSE coordinator (5000)
+  - PASS  view count back to the start, CC5 coordinator (5000)
+  - RESULT: 0 failure(s)
+
+**Step 2** — canaries since q56-views, mark q56-end, oom: as expected.
+
+- Canary lines:
+  - local-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=3072, reads=3072, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=768, serial_reads=768, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1657, reads=1657, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=414, serial_reads=414, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=2043, reads=2043, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=511, serial_reads=511, cas_failures=0, cas_wrong=0 RESULT: GREEN
+- oom: node 1–6: kernel OOM kills 0
+
+---
+
+### Section 5 — The canaries stopped; the end
 
 
