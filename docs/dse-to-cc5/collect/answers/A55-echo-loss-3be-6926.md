@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-14 |
-| Completeness | pending |
+| Completeness | all sections run: 0, 1, 2, 3, 4, 5, 6; every step as expected or (report and continue); no unanswered items |
 
 ---
 
@@ -119,3 +119,19 @@ INFO  [ScheduledTasks:1] 2026-10-14T09:11:34,696 MessagingMetrics.java:253 - ECH
 ```
 As expected: `is now DOWN`, `sending it again` (attempts 2 and 3), multiple `ECHO_RSP messages were dropped` reports, `answered the echo request sent again (attempt 8); marking it up`, `is now UP`. Canaries (since `q55-new2`, mark `q55-end`): `wrong_reads=0`, `cas_wrong=0` on all three; failures on coordinators `dse-node-4.lab` and `dse-node-5.lab` only (the two nodes of the round). `oom 5-new`: six lines `node N: kernel OOM kills 0`. As expected.
 
+
+### 6. The canaries stopped; the end
+
+`D=6-end`. Times are UTC.
+
+1. `mem 6-end 2048`: `MEMORY OK`, `containers: 0` (available 8169 MB). `verify.yml`: `recap: 7 host line(s), failed=0, unreachable=0`. Three canaries stopped, each `recap: 1 host line(s), failed=0, unreachable=0`. Final totals:
+
+| canary | totals | RESULT |
+|---|---|---|
+| local-quorum | writes 54858, reads 54859, write_failures 2, read_failures 1, wrong_reads 0, coordinator_unavailable 4, cas_writes 13615, serial_reads 13714, cas_failures 0, cas_wrong 0 | RED: write_failures 2; read_failures 1; coordinator dse-node-4.lab 1 time, dse-node-5.lab 1 time, dse-node-6.lab 2 times |
+| quorum | writes 29462, reads 29463, write_failures 2, read_failures 1, wrong_reads 0, coordinator_unavailable 4, cas_writes 7316, serial_reads 7366, cas_failures 0, cas_wrong 0 | RED: write_failures 2; read_failures 1; coordinator dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 2 |
+| each-quorum | writes 29289, reads 29282, write_failures 1, read_failures 8, wrong_reads 0, coordinator_unavailable 4, cas_writes 7273, serial_reads 7323, cas_failures 0, cas_wrong 0 | RED: write_failures 1; read_failures 8; coordinator dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 2 |
+
+   `wrong_reads=0`, `cas_wrong=0` on all three. The sum of failure counts from each canary's `cr` lines in sections 2 and 5: local-quorum `write_failures` 1+1=2, `read_failures` 0+0+1=1; quorum `write_failures` 0+1+1=2, `read_failures` 1+0+0=1; each-quorum `write_failures` 0+1+0=1, `read_failures` 3+2+2=7. The totals are at or within the bound. `oom 6-end`: six lines `node N: kernel OOM kills 0`. As expected.
+
+**End state (2026-10-14, after section 6).** `dse-node-1..3` on DSE 6.9.26 with `enable_legacy_ssl_storage_port: true`. `dse-node-4..6` on HCD 2.0 at `fa15ef2ba82` (checksum `7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5`), each with Q49's build kept in `/opt/cc5-5.0.7.0-SNAPSHOT.old-<UTC>` and its saved configuration under `/var/lib/cassandra/build-update/<UTC>/` (both left for the owner). The canaries are stopped. The build worktree `$HOME/hcd-q55-build` is kept. The lab is at `2b9c773`. Nothing was destroyed or rebuilt.
