@@ -71,3 +71,51 @@ As expected: `is now DOWN` then at least one `ECHO_RSP messages were dropped …
    As expected. Note: the command in step 2 as written uses `on` without `sudo` for `grep` on the yaml; it printed `Permission denied`. I ran the `grep` with `sudo` and got the correct output; the result is in `02-nodes.txt`.
 2. Node lines (with `sudo` for the yaml): nodes 4, 5, 6 each `7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5 internode_compatibility_mode: DSE_6`. All six nodes `6 UN; DN:` with nothing after it. `verify.yml`: `recap: 7 host line(s), failed=0, unreachable=0`. `cr -e canary_since=q55-update -e canary_mark=q55-new`: RED only for `coordinator dse-node-4.lab`, `dse-node-5.lab` and `dse-node-6.lab` each unavailable 1 time; `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`. `oom 4-update`: six lines `node N: kernel OOM kills 0`. As expected.
 
+
+### 5. The late echo answer on the build with 3be (twice)
+
+`D=5-new`. Times are UTC.
+
+1. 08:58 UTC. `mem 5-new 2048`: `MEMORY OK`, `containers: 0` (available 7640 MB). `failed=0`. Summary line (`dse-node-6` viewing `dse-node-4`):
+```
+echo-loss on dse-node-6.lab viewing dse-node-4.lab (pause 30 s, delay 20000 ms to port 7000 held 60 s; builds 7e42a50fb80a and 7e42a50fb80a, mode DSE_6): stopped 2026-10-14T08:58:34.370Z, delay on 2026-10-14T08:59:04.387Z, resumed 2026-10-14T08:59:04.391Z, delay removed 2026-10-14T09:00:04.401Z [peer]; the viewer's view of the peer: UN 2026-10-14T08:58:35.970Z, DN 2026-10-14T08:58:56.399Z, UN 2026-10-14T09:00:26.646Z [viewer]; the viewer's log: 7 "ECHO_RSP messages were dropped" report(s) from the resume to 5 s after the end of the delay (peer clock), and in the whole log window, about the peer 0 "Interrupted outbound connections", 2 "sending it again", 1 "answered the echo request sent again", 1 "is now UP" line(s); every node's view of the peer now: dse-node-1.lab dse UN, dse-node-2.lab dse UN, dse-node-3.lab dse UN, dse-node-4.lab cc5 UN, dse-node-5.lab cc5 UN, dse-node-6.lab cc5 UN; log windows: dse-node-6.lab: system.log 1293 lines, debug.log 1340 lines; dse-node-4.lab: system.log 144 lines, debug.log 594 lines; outcome: UN 22.2 s after the delay was removed (viewer clock minus peer clock)
+```
+As expected: `outcome: UN`, `≤ 60 s`, builds both `7e42a50fb80a`, at least 1 each of `ECHO_RSP dropped`, `sending it again`, `answered`, `is now UP`. As expected.
+2. Views: all six `6 UN; DN:` with nothing after it. `echo-lines.txt` from the `dse-node-6` capture:
+```
+INFO  [GossipStage:1] 2026-10-14T08:58:52,755 Gossiper.java:1737 - InetAddress /192.168.57.14:7000 is now DOWN
+DEBUG [GossipStage:1] 2026-10-14T08:59:14,774 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.14:7000 did not answer the echo request sent 10004 ms ago; sending it again (attempt 2), since it stays down until one is answered
+DEBUG [GossipStage:1] 2026-10-14T08:59:24,778 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.14:7000 did not answer the echo request sent 10003 ms ago; sending it again (attempt 3), since it stays down until one is answered
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:26,234 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20924 ms
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:41,303 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 23016 ms
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:46,312 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 22319 ms
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:56,336 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:00:06,383 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:00:16,440 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21761 ms
+INFO  [GossipStage:1] 2026-10-14T09:00:22,413 DseEchoRetries.java:187 - DSE 6 compatibility mode: peer /192.168.57.14:7000 answered the echo request sent again (attempt 8); marking it up
+INFO  [GossipStage:1] 2026-10-14T09:00:22,413 Gossiper.java:1721 - InetAddress /192.168.57.14:7000 is now UP
+INFO  [ScheduledTasks:1] 2026-10-14T09:00:26,464 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21063 ms
+```
+As expected: `is now DOWN`, `sending it again` (attempts 2 and 3), multiple `ECHO_RSP messages were dropped` reports, then `answered the echo request sent again (attempt 8); marking it up` and `is now UP`. Canaries (since `q55-new`, mark `q55-new2`): `wrong_reads=0`, `cas_wrong=0` on all three; failures on coordinators `dse-node-4.lab` and `dse-node-6.lab` only (the two nodes of the round). As expected.
+3. 09:09 UTC. `failed=0`. Summary line (`dse-node-4` viewing `dse-node-5`):
+```
+echo-loss on dse-node-4.lab viewing dse-node-5.lab (pause 30 s, delay 20000 ms to port 7000 held 60 s; builds 7e42a50fb80a and 7e42a50fb80a, mode DSE_6): stopped 2026-10-14T09:09:43.059Z, delay on 2026-10-14T09:10:13.073Z, resumed 2026-10-14T09:10:13.083Z, delay removed 2026-10-14T09:11:13.091Z [peer]; the viewer's view of the peer: UN 2026-10-14T09:09:44.983Z, DN 2026-10-14T09:10:04.843Z, UN 2026-10-14T09:11:35.614Z [viewer]; the viewer's log: 7 "ECHO_RSP messages were dropped" report(s) from the resume to 5 s after the end of the delay (peer clock), and in the whole log window, about the peer 0 "Interrupted outbound connections", 2 "sending it again", 1 "answered the echo request sent again", 1 "is now UP" line(s); every node's view of the peer now: dse-node-1.lab dse UN, dse-node-2.lab dse UN, dse-node-3.lab dse UN, dse-node-4.lab cc5 UN, dse-node-5.lab cc5 UN, dse-node-6.lab cc5 UN; log windows: dse-node-4.lab: system.log 1408 lines, debug.log 1454 lines; dse-node-5.lab: system.log 146 lines, debug.log 602 lines; outcome: UN 22.5 s after the delay was removed (viewer clock minus peer clock)
+```
+As expected.
+4. Views: all six `6 UN; DN:` with nothing after it. `echo-lines.txt` from the `dse-node-4` capture:
+```
+INFO  [GossipStage:1] 2026-10-14T09:10:01,644 Gossiper.java:1737 - InetAddress /192.168.57.15:7000 is now DOWN
+DEBUG [GossipStage:1] 2026-10-14T09:10:24,478 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.15:7000 did not answer the echo request sent 10817 ms ago; sending it again (attempt 2), since it stays down until one is answered
+INFO  [ScheduledTasks:1] 2026-10-14T09:10:34,458 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20924 ms
+DEBUG [GossipStage:1] 2026-10-14T09:10:34,481 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.15:7000 did not answer the echo request sent 10003 ms ago; sending it again (attempt 3), since it stays down until one is answered
+INFO  [ScheduledTasks:1] 2026-10-14T09:10:49,521 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 23016 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:10:54,529 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 22319 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:11:09,567 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 22319 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:11:19,605 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:11:29,643 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21761 ms
+INFO  [GossipStage:1] 2026-10-14T09:11:31,207 DseEchoRetries.java:187 - DSE 6 compatibility mode: peer /192.168.57.15:7000 answered the echo request sent again (attempt 8); marking it up
+INFO  [GossipStage:1] 2026-10-14T09:11:31,210 Gossiper.java:1721 - InetAddress /192.168.57.15:7000 is now UP
+INFO  [ScheduledTasks:1] 2026-10-14T09:11:34,696 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20556 ms
+```
+As expected: `is now DOWN`, `sending it again` (attempts 2 and 3), multiple `ECHO_RSP messages were dropped` reports, `answered the echo request sent again (attempt 8); marking it up`, `is now UP`. Canaries (since `q55-new2`, mark `q55-end`): `wrong_reads=0`, `cas_wrong=0` on all three; failures on coordinators `dse-node-4.lab` and `dse-node-5.lab` only (the two nodes of the round). `oom 5-new`: six lines `node N: kernel OOM kills 0`. As expected.
+
