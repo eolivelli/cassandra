@@ -66,7 +66,48 @@ Section start: 2026-10-14 11:30:48 UTC
 - oom: node 1–6: kernel OOM kills 0
 
 ---
-
 ### Section 3 — M3 across data centers
+
+Section start: 2026-10-14 11:35:13 UTC
+
+**Step 1** (2026-10-14 11:35:13 UTC) — memory, m3-checks.yml: **(report and continue)** — `recap: 1 host line(s), FAILED or UNREACHABLE: tools-node-1.lab`; FAIL/UNEXPECTED/KNOWN lines: 1.
+
+- MEMORY OK, containers: 0
+- recap: 1 host line(s), FAILED or UNREACHABLE: tools-node-1.lab
+- FAIL line from ck:
+  - FAIL  LWT: no error other than an unknown outcome or a SERIAL read timeout under contention: got 4, expected 0
+- Full ck output:
+  - check: RESULT: 68 passed, 1 failure(s), 0 known issue(s)
+  - FAIL/UNEXPECTED/KNOWN lines: 1
+  - canary over the check: totals: writes=191, reads=191, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=48, serial_reads=48, cas_failures=0, cas_wrong=0 RESULT: GREEN
+- Coordinator lines:
+  - dse-node-1.lab: applied 46, not applied (lost the race) 13, unknown outcome 0, SERIAL read timeouts 1, errors 0
+  - dse-node-2.lab: applied 43, not applied (lost the race) 14, unknown outcome 0, SERIAL read timeouts 3, errors 0
+  - dse-node-3.lab: applied 52, not applied (lost the race) 7, unknown outcome 0, SERIAL read timeouts 1, errors 0
+  - dse-node-4.lab: applied 48, not applied (lost the race) 8, unknown outcome 4, SERIAL read timeouts 0, errors 0
+  - dse-node-5.lab: applied 43, not applied (lost the race) 11, unknown outcome 4, SERIAL read timeouts 0, errors 2
+  - dse-node-6.lab: applied 42, not applied (lost the race) 13, unknown outcome 3, SERIAL read timeouts 0, errors 2
+  - sum of the counters 277, applied 274, unknown 11
+  - dse-node-1.lab: 100 increments acknowledged, 0 unknown, 0 errors
+  - dse-node-2.lab: 100 increments acknowledged, 0 unknown, 0 errors
+  - dse-node-3.lab: 100 increments acknowledged, 0 unknown, 0 errors
+  - dse-node-4.lab: 100 increments acknowledged, 0 unknown, 0 errors
+  - dse-node-5.lab: 100 increments acknowledged, 0 unknown, 0 errors
+  - dse-node-6.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- kl: kernel log 2026-10-14 11:35:13 to 2026-10-14 11:36:11 UTC: 2 lines
+
+The 4 counted as "errors" in the FAIL line are WriteTimeout (write_type CAS, SERIAL) on the HCD 2.0 coordinators (nodes 4–6) during LWT contention across six coordinators in two data centers; the canary shows wrong_reads=0 and cas_wrong=0.
+
+**Step 2** — canaries since q56-m3, mark q56-views, oom: as expected.
+
+- Canary lines:
+  - local-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=2859, reads=2859, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=714, serial_reads=714, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1542, reads=1542, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=386, serial_reads=386, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1541, reads=1541, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=385, serial_reads=385, cas_failures=0, cas_wrong=0 RESULT: GREEN
+- oom: node 1–6: kernel OOM kills 0
+
+---
+
+### Section 4 — Views across data centers
 
 
