@@ -28,13 +28,15 @@ import com.datastax.driver.core.Session;
 import org.apache.cassandra.distributed.UpgradeableCluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.distributed.shared.NetworkTopology;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase.TestCase;
 import org.apache.cassandra.distributed.util.SingleHostLoadBalancingPolicy;
 import org.apache.cassandra.net.Verb;
 
 /**
  * The two-data-center layout of the DSE 6 compatibility tests of several data centers: six nodes, data center
- * {@code datacenter1} with nodes 1 to 3 and {@code datacenter2} with nodes 4 to 6, one rack each. Every node starts as
+ * {@code datacenter1} with nodes 1 to 3 and {@code datacenter2} with nodes 4 to 6, one rack each (or, with
+ * {@link #testCaseWithTwoRacks}, a rack of two nodes and a rack of one in each). Every node starts as
  * HCD 1.2 at messaging version 11 (standing in for DSE 6, see {@link DseDialectTestBase}); nodes 1, 4 and 5 are upgraded to
  * this software in {@code DSE_6} mode, in that order: one data center partly upgraded (one node of three), the other mostly
  * (two of three), so that every coordinator, forwarder, leader and replica role is held by both versions somewhere. An
@@ -47,6 +49,9 @@ final class TwoDataCenters
 {
     static final String DC1 = "datacenter1";
     static final String DC2 = "datacenter2";
+    /** The racks of {@link #testCaseWithTwoRacks}; {@link #testCase} has one rack, {@value #RACK1}, in each data center. */
+    static final String RACK1 = "rack1";
+    static final String RACK2 = "rack2";
     static final int NODES = 6;
     /** The nodes upgraded to this software, in the order of the upgrade. */
     static final int[] UPGRADED = { 1, 4, 5 };
@@ -67,6 +72,25 @@ final class TwoDataCenters
         return DseDialectTestBase.dse6TestCase(NODES, extraConfig)
                                  .withBuilder(builder -> builder.withRacks(2, 1, 3))
                                  .nodesToUpgrade(UPGRADED);
+    }
+
+    /**
+     * As {@link #testCase}, with two racks in each data center, as in the two-data-center DSE lab (collection answer A49):
+     * {@value #RACK1} for the first two nodes of a data center (1 and 2, 4 and 5) and {@value #RACK2} for the third (3, 6).
+     * The tokens are those of {@link #testCase}: one per node, evenly spaced in the order of the nodes, so the ring holds
+     * the nodes of {@code datacenter1} (1, 2, 3) and then those of {@code datacenter2} (4, 5, 6).
+     */
+    static TestCase testCaseWithTwoRacks(Consumer<IInstanceConfig> extraConfig)
+    {
+        return DseDialectTestBase.dse6TestCase(NODES, extraConfig)
+                                 .withBuilder(builder -> builder.withNodeIdTopology(NetworkTopology.networkTopology(NODES, node -> NetworkTopology.dcAndRack(dataCenter(node), rack(node)))))
+                                 .nodesToUpgrade(UPGRADED);
+    }
+
+    /** The rack of a node in the layout of {@link #testCaseWithTwoRacks}. */
+    static String rack(int node)
+    {
+        return (node - 1) % 3 < 2 ? RACK1 : RACK2;
     }
 
     /** The replication of a keyspace with {@code dc1} replicas in {@code datacenter1} and {@code dc2} in {@code datacenter2}. */
