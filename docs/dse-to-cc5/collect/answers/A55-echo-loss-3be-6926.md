@@ -49,3 +49,12 @@ INFO  [ScheduledTasks:1] 2026-10-14T08:17:58,379 MessagingMetrics.java:253 - ECH
 ```
 As expected: `is now DOWN` then at least one `ECHO_RSP messages were dropped … cross node` report, no `is now UP` after it. Canaries (since `q55-old`, mark `q55-6c`): `wrong_reads=0`, `cas_wrong=0` on all three; local-quorum `write_failures=1` on coordinator `dse-node-4.lab`; quorum `read_failures=1` on coordinator `dse-node-4.lab`; each-quorum `read_failures=3` on coordinator `dse-node-4.lab` (2) and `dse-node-5.lab` (1). All within what the questionnaire allows for sections 2 and 5 (the two nodes of the round). `bc 02-coordinators`: in each canary's newest report, only nodes 4 and 6 showed failures or differences. `oom 2-old`: six lines `node N: kernel OOM kills 0`. As expected.
 
+
+### 3. Runbook section 3b step 6c: the view cleared by restarting the viewer
+
+`D=3-6c`. Times are UTC.
+
+1. `mem 3-6c 2048`: `MEMORY OK`, `containers: 0` (available 8669 MB). Views: same as section 2 — `node 6 (cc5): 5 UN; DN: 192.168.57.14`, all others `6 UN; DN:` with nothing after it. Gossipinfo for `dse-node-4` from `dse-node-6`, two reads 10 s apart: `STATUS_WITH_PORT:23:NORMAL,-1769495806398308712` (same both times), heartbeat 150855 then 150866 (second higher). As expected.
+2. `disablebinary exit 0`; sleep 15; `drain exit 0`; `DRAINED lines since the drain: 1`; `restart 08:34:00`; `node 6: 6 UN`. As expected.
+3. Wait: first line `08:37:04 nodes with 6 UN: 6` (the first check). `nt 6 cc5 statusbinary`: `running`. `cr -e canary_since=q55-6c -e canary_mark=q55-update`: RED only for `coordinator dse-node-6.lab was unavailable 1 time(s)` on local-quorum and quorum; each-quorum also shows `read_failures=1` (in the restart window, allowed per Q55). `wrong_reads=0`, `cas_wrong=0` on all three. `oom 3-6c`: six lines `node N: kernel OOM kills 0`. As expected.
+

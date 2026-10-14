@@ -1,0 +1,6 @@
+  heartbeat:150855
+  STATUS_WITH_PORT:23:NORMAL,-1769495806398308712
+  INDEX_STATUS:36:{"system":{"PaxosUncommittedIndex":3},"lab":{"types_all_text_sai":3}}
+  heartbeat:150866
+  STATUS_WITH_PORT:23:NORMAL,-1769495806398308712
+  INDEX_STATUS:36:{"system":{"PaxosUncommittedIndex":3},"lab":{"types_all_text_sai":3}}
