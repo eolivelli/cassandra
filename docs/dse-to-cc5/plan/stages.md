@@ -1298,6 +1298,17 @@ at 22 s), without a restart; no wrong read or wrong CAS result. Runbook 6c now c
 decision 3al's handshake ERROR line to the upgraded peer that dialed the rolled-back node first; the other was dialed
 first and caused none, and no round showed more than one per upgraded node, so the runbook counts at most one. Of stage
 14's gate, the items listed above as still open stay open. Review in `collect/REVIEW-ROUND3.md`, "A55".
+*Update (2026-10-14, decisions 3bh and 3bi):* the owner approved the runbook as it stands (3bh; its header's Status and
+"Not validated" rows now say that T2 as written in 1.2 ran once, A54) and kept the restart of every DSE node after the
+last rollback for internode TLS on DSE 6.9 only (3bi). Of the gate, still open: M2 and M3 across data centers beyond the
+canaries (reads beyond single rows and paging at `QUORUM` and `EACH_QUORUM`, logged batches, views; Q56, on the cluster
+Q55 left, where each data center runs one product, so `LOCAL_QUORUM` within a data center meets one product only, which
+a data center with both products, in the later round on new clusters, covers); the golden bytes of DSE's `FWD_TO` (that
+cluster runs `internode_encryption: dc`, so the bytes between data centers are encrypted there: captured in the later
+round on new clusters, the last item, before TLS is applied); the three in-JVM items (the stage 9 check on
+`SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks, the import of A49's two-DC
+nodes files; the next code round, on the stage 14 branch); internode TLS `rack` (and `all` on DSE 6.9) across data
+centers and the second data center's upgrade and the flag drop under internode TLS (a later round on new clusters).
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2017,6 +2028,13 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the VMs for it). A one-time exception to `AGENTS.md` ("The lab host"): the canaries are stopped during the build,
    the host must have 8192 MB available before it, and every node's view, the OOM kills and the memory are checked
    right after it (`collect/round2/Q55-echo-loss-3be-6926.md`, section 1).
+3bh. (2026-10-14) **The runbook as it stands is approved** (owner, answering "your review of runbook 1.1's multi-DC
+   sections, 1.2's T2 and restart gate, step 6c and today's changes", verbatim: "approved, current version is good
+   enough"). That item of stage 14's gate is met; the runbook's Status row says so.
+3bi. (2026-10-14) **The restart of every DSE node after the last rollback stays for internode TLS on DSE 6.9 only**
+   (owner, answering "should every DSE node be restarted after the last rollback on DSE 6.9 without internode TLS too,
+   not only with TLS?", verbatim: "only with TLS"). Runbook section 4 is unchanged: without internode TLS, a failed
+   repair or a refusal line after the last rollback is reported.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
