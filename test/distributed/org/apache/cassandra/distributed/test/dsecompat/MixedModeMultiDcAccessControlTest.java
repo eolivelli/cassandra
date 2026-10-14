@@ -16,8 +16,11 @@
 
 package org.apache.cassandra.distributed.test.dsecompat;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.Test;
 
@@ -47,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *     of the node's data center, which some ranges do not have: the read is unavailable from an upgraded node of either
  *     data center although every node is up, and after the wait of
  *     {@code cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds} (short here) the start is
- *     refused; {@code QUORUM} as {@code auth_read_consistency_level} reads it, and
+ *     refused, after two attempts or more; {@code QUORUM} as {@code auth_read_consistency_level} reads it, and
  *     {@code dse_restrictions_local_check_only} accepts the start on this node's replica alone, which then misses a grant
  *     this node does not replicate.</li>
  * </ul>
@@ -58,10 +61,25 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
 {
     private static final String RESOURCE = "rows/top_secret/data/ks1/table1";
     /**
-     * Two attempts of a read that fails at once: the first, the pause of {@code Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS}
-     * (5 s), the second; a third would start after the wait. The second is made as long as the first fails within 4 s.
+     * The wait of the cluster-wide read in these tests is twice {@code Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS}
+     * (read from the instance, 5 s today) plus this margin, 12 s today. A failed attempt is retried, after that pause,
+     * only when the pause ends within the wait; so the second attempt is made as long as the first fails within the
+     * interval plus the margin (7 s). The unavailable {@code LOCAL_QUORUM} reads of the {@code SimpleStrategy} case fail
+     * without waiting for a timeout (the coordinator throws once it plans a sub-range with too few live replicas in its
+     * data center, and the replicas it may have asked first are up and answer at once): they are normally attempted three
+     * times (at least two are asserted), about 10 s per node. The {@code QUORUM} read of node 1 cut off from
+     * {@code datacenter2} waits for the range request timeout (10 s), more than the wait less the interval, so it is
+     * attempted once; only a wait of more than 15 s (the timeout plus the interval) would retry it.
      */
-    private static final int SHORT_WAIT_SECONDS = 9;
+    private static final int WAIT_MARGIN_SECONDS = 2;
+    /** The refusal of an unavailable {@code LOCAL_QUORUM} read once a further attempt would start after the wait: the attempts, then the seconds. */
+    private static final Pattern LOCAL_QUORUM_UNAVAILABLE =
+        Pattern.compile(Pattern.quote("internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM " +
+                                      "(Cannot achieve consistency level LOCAL_QUORUM) after ") + "(\\d+)" + Pattern.quote(" attempts in ") +
+                        "(\\d+)" + Pattern.quote(" s, so the DSE access controls this software does not enforce cannot be checked across the " +
+                                                  "cluster; make the replicas of system_auth reachable, or start with " +
+                                                  "-Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true to rely on " +
+                                                  "the check of this node's replica alone"));
 
     @Test
     public void networkTopologyStrategyReadsInTheLocalDataCenter() throws Throwable
@@ -98,7 +116,7 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
                               setAuthReadConsistencyLevel(1, before);
                           }
                           IMessageFilters.Filter cutOff = cluster.filters().allVerbs().from(1).to(remoteNodes(1).stream().mapToInt(Integer::intValue).toArray()).drop();
-                          try (WithProperties wait = shortWait())
+                          try (WithProperties wait = shortWait(shortWaitSeconds(retryIntervalSeconds(1))))
                           {
                               assertThat(clusterWidePass(1)).isEqualTo(rowLevelRefusal("LOCAL_QUORUM", role));
                               // QUORUM (three of the four replicas) needs datacenter2: the cut-off is real
@@ -135,14 +153,24 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
                           for (int node : new int[]{ 1, 4 })
                           {
                               // every node is up, but some ranges have fewer than two replicas in the node's data center
-                              try (WithProperties wait = shortWait())
+                              long interval = retryIntervalSeconds(node);
+                              long waitSeconds = shortWaitSeconds(interval);
+                              try (WithProperties wait = shortWait(waitSeconds))
                               {
-                                  assertThat(clusterWidePass(node)).as("node %s", node)
-                                  .matches("\\Q" + "internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at LOCAL_QUORUM " +
-                                           "(Cannot achieve consistency level LOCAL_QUORUM) after 2 attempts in " + "\\E\\d+\\Q" + " s, so the DSE " +
-                                           "access controls this software does not enforce cannot be checked across the cluster; make the replicas " +
-                                           "of system_auth reachable, or start with -Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true " +
-                                           "to rely on the check of this node's replica alone" + "\\E");
+                                  String refusal = clusterWidePass(node);
+                                  assertThat(refusal).as("node %s", node).matches(LOCAL_QUORUM_UNAVAILABLE);
+                                  Matcher matcher = LOCAL_QUORUM_UNAVAILABLE.matcher(refusal);
+                                  matcher.matches(); // fills the groups; a mismatch was reported above
+                                  int attempts = Integer.parseInt(matcher.group(1));
+                                  long seconds = Long.parseLong(matcher.group(2));
+                                  // an attempt is made only when the pauses before it end within the wait
+                                  assertThat(attempts).as("node %s: attempts in %s", node, refusal)
+                                                      .isBetween(2, (int) (waitSeconds / interval) + 1);
+                                  // the seconds are the whole seconds from the first attempt to the refusal: a pause was taken
+                                  // after every attempt but the last, and the read is refused only once a further attempt
+                                  // would start after the wait, that is more than the wait less the interval from the first
+                                  assertThat(seconds).as("node %s: seconds in %s", node, refusal)
+                                                     .isGreaterThanOrEqualTo(Math.max((attempts - 1) * interval, waitSeconds - interval));
                               }
 
                               // QUORUM counts the replicas of both data centers
@@ -168,10 +196,37 @@ public class MixedModeMultiDcAccessControlTest extends DseDialectTestBase
                       .run();
     }
 
-    /** The wait of the cluster-wide read shortened to {@value #SHORT_WAIT_SECONDS} seconds. */
-    private static WithProperties shortWait()
+    /** {@code Dse6AccessControlCheck.RETRY_INTERVAL_SECONDS}, read through the class loader of an upgraded instance. */
+    private static long retryIntervalSeconds(int node)
     {
-        return new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, SHORT_WAIT_SECONDS);
+        try
+        {
+            Field interval = Class.forName("org.apache.cassandra.service.Dse6AccessControlCheck", true, instanceClassLoader(node))
+                                  .getDeclaredField("RETRY_INTERVAL_SECONDS");
+            interval.setAccessible(true);
+            long seconds = interval.getLong(null);
+            assertThat(seconds).as("RETRY_INTERVAL_SECONDS on node %s", node).isPositive();
+            return seconds;
+        }
+        catch (ReflectiveOperationException e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** The short wait of the cluster-wide read for the given retry interval, see {@link #WAIT_MARGIN_SECONDS}. */
+    private static long shortWaitSeconds(long retryIntervalSeconds)
+    {
+        return 2 * retryIntervalSeconds + WAIT_MARGIN_SECONDS;
+    }
+
+    /**
+     * The wait of the cluster-wide read shortened to the given seconds, by a system property, so for every instance of
+     * the JVM.
+     */
+    private static WithProperties shortWait(long waitSeconds)
+    {
+        return new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS, waitSeconds);
     }
 
     /**
