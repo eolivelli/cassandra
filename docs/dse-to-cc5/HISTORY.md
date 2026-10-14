@@ -1750,3 +1750,15 @@ caused none. The runbook now says "at most one per upgraded node", cites A55 in 
 one read refused at `disablebinary`, one `EACH_QUORUM` read that timed out at a replica's drain and that a timed-out
 request, unlike a refused one, may have run. The lab submodule moves to `2b9c773`. Review in `collect/REVIEW-ROUND3.md`,
 "A55".
+
+## 2026-10-14 — The runbook approved as it stands (3bh); the last-rollback restart only with TLS (3bi); Q56
+
+The owner approved the runbook as it stands, multi-DC sections, T2 and restart gate, step 6c and the changes of
+2026-10-14 included (decision 3bh), and kept the restart of every DSE node after the last rollback for internode TLS on
+DSE 6.9 only (decision 3bi). Of stage 14's gate, two items start at once: the three in-JVM tests (the next code round,
+on the stage 14 branch) and `collect/round2/Q56-multidc-m2-m3-6926.md`, M2 and M3 across data centers on the cluster Q55
+left: lab `62e3b41` adds `m2_levels=multi-dc` to `m2-checks.yml` (writes and reads at `LOCAL_QUORUM` and `EACH_QUORUM`
+too, and paging at `EACH_QUORUM`), then `m3-checks.yml` and `m1-views-check.yml`. The golden bytes of DSE's `FWD_TO`
+move to the TLS round's new clusters, before TLS is applied: the current cluster encrypts the traffic between data
+centers. The lab submodule moves to `62e3b41`. The runbook header's Status and "Not validated" rows now record that T2
+as written in 1.2 ran once (A54).
