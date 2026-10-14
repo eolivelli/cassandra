@@ -1340,9 +1340,22 @@ the in-JVM credits, A56's credits), and the later round on new clusters: M2 and 
 bytes of DSE's `FWD_TO` before TLS is applied. Review in `collect/REVIEW-ROUND3.md`, "A56".
 *Update (2026-10-14, decision 3bk):* the owner approved the runbook changes of 2026-10-14 made after decision 3bh (the
 access-control paragraph, the in-JVM credits, A56's credits and decision 3t's frequency); the runbook's Status and
-Version rows say so. Of stage 14's gate, only the later round on new clusters remains (Q57, being written): M2 and M3 in
-a data center with both products, `rack` and `all` across data centers, the second data center's upgrade and the flag
-drop under internode TLS, the golden bytes of DSE's `FWD_TO` before TLS is applied.
+Version rows say so. Of stage 14's gate, only the later round on new clusters remains (Q57,
+`collect/round2/Q57-fresh-clusters-tls-6926.md`): M2 and M3 in a data center with both products, `rack` and `all` across
+data centers, the second data center's upgrade and the flag drop under internode TLS, the golden bytes of DSE's `FWD_TO`
+before TLS is applied.
+*Update (2026-10-14, Q57 written):* `collect/round2/Q57-fresh-clusters-tls-6926.md`, lab `7cd879f`, no new build (Q55's,
+HCD 2.0 at `fa15ef2ba82`: code round 2 changed tests only). Section 1, a cluster without internode TLS and without
+internode compression, two nodes of `dc2` upgraded: whole packets captured on the three `dc2` nodes during the
+forwarding check, the packets with `FWD_TO` counted and the first ones dumped in hex (lab `pcap_handshakes.py --dump`),
+for the golden-bytes test. Sections 2 to 7, a new cluster with `internode_encryption: rack` and DSE's legacy TLS port
+on: `dc2` upgraded, then `dc1`'s two nodes that are not seeds (the second data center's upgrade under TLS), M2, M3 and
+the views with `dc1` running both products (`m3_checks.py` now counts decision 3t's write timeout of a SERIAL read
+through HCD 2.0 as `KNOWN`), the seed `dse-node-1` last with the legacy port still on, then the flag drop and F3, with
+the TLS evidence after each phase and, after the flag drop, each node's outbound connections from its log (lab
+`internode-tls-check.yml`'s new line; encrypted except within a rack of one data center). Section 8, if the collector's
+time allows, sections 2, 3, 4, 6 and 7 again with `all`; without it, `all` across data centers stays open for a later
+round. Lab `7cd879f` also corrects `echo-loss.yml`'s wording (A55 follow-up 2).
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
