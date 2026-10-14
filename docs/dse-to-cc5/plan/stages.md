@@ -1279,8 +1279,16 @@ review now covers the multi-DC sections of runbook 1.1 and 1.2's T2 and gate; T2
 echo request was most likely dropped as expired (A54's reading), and stage 8's retry covered only DSE nodes. In `DSE_6`
 mode an unanswered or failed echo request is now sent again to every peer, with the failure-callback flag as HCD 1.2
 sets it (`0dbce127ec9` on the stage 14 branch, umbrella `f80707d24de`; unit tests; not yet run in a lab). `NONE` mode is
-unchanged. A lab round on a build with 3be (REVIEW-ROUND3, A54, follow-up 1) is proposed for stage 14's gate (owner
-decision pending); until then `RUNBOOK.md` section 3b step 6c gives the restart that clears such a view.
+unchanged. A lab round on a build with 3be (REVIEW-ROUND3, A54, follow-up 1) is part of stage 14's gate (decision 3bf);
+until it has run, `RUNBOOK.md` section 3b step 6c gives the restart that clears such a view.
+*Update (2026-10-13, A54 finished):* T2 as runbook 1.2 writes it ran end to end once (section 1's third run): the
+rolled-back node's own view listed two DSE nodes `DN`, its echo reset freed both about 1 minute 50 seconds after their
+first failed echo (as A53 inferred), no node was restarted, every node showed every node `UN` at T3's first poll; with
+DSE's legacy port on, T2 was skipped as designed. The canaries added no failure after section 1a. Open from it: the
+attribution of one of decision 3al's two expected handshake ERROR lines (the window logs, not yet committed). Decision
+3bf's lab round is `collect/round2/Q55-echo-loss-3be-6926.md`: the late echo answer made on purpose (lab
+`echo-loss.yml`) on the current build, runbook section 3b step 6c's restart, then the same on a build with 3be installed
+by lab `cc5-build-update.yml`.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1991,6 +1999,15 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the echo gap in the fork", verbatim: "fine"). A54 section 1a: one late echo answer between two HCD 2.0 nodes most
    likely left a stale `DN` view until a restart (A54's reading); stage 8's retry now covers every peer, not only DSE
    nodes (stage 14 update of 2026-10-13).
+3bf. (2026-10-13) **A lab round on a build with 3be is part of stage 14's gate** (owner, answering "should a lab run on
+   a build with the echo fix (3be) be part of stage 14's gate?" by choosing "Gate: yes"). The round reproduces the late
+   echo answer between two HCD 2.0 nodes in `DSE_6` mode on purpose and checks that the peer is marked up again
+   without a restart (REVIEW-ROUND3, A54, follow-up 1).
+3bg. (2026-10-14) **Q55's build runs on the lab host with the VMs up, once** (owner, answering "AGENTS.md forbids
+   builds during a lab session ... how should Q55 do the build?" by choosing "Build with VMs up", rather than stopping
+   the VMs for it). A one-time exception to `AGENTS.md` ("The lab host"): the canaries are stopped during the build,
+   the host must have 8192 MB available before it, and every node's view, the OOM kills and the memory are checked
+   right after it (`collect/round2/Q55-echo-loss-3be-6926.md`, section 1).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

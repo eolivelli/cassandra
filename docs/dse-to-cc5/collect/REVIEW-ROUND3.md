@@ -4081,7 +4081,8 @@ pattern search) finds nothing.
   the restarting node (node 5) had not yet completed the DSE handshake"; node 5 is the rolled-back node). Read with (2):
   the `12` held by nodes 1 to 3 is most likely the version stored while node 5 ran HCD 2.0, never cleared; the `12` node
   5 held for node 3 in the first rollback was stored after its start (§1). Both inferred.
-* The header's Collector row says `collector` (the template's field is the collector's name).
+* ~~The header's Collector row says `collector` (the template's field is the collector's name).~~ *Withdrawn
+  2026-10-14: the template's field is `<initials or role>`, and `collector` is a role.*
 
 ### Follow-ups, by severity
 
@@ -4171,7 +4172,7 @@ section 1b and the third run of section 1 (lab `080b439`).
 1. The header's Completeness row stayed at "0 of 5 sections run (section 0 stopped at step 1: all lab VMs are shut off)"
    through `7b1cf9c2acf`, after sections 0 and 1a had run; the collector corrected it in `5e4c0c3b0d9` (section 1a's
    recovery) and extended it with section 1's second run.
-2. The Collector row reads `collector` (the same erratum as A53).
+2. ~~The Collector row reads `collector` (the same erratum as A53).~~ *Withdrawn 2026-10-14 (see A53's).*
 3. The heading "### 1. to 4." with "Not run (stopped in section 0, step 1)" is left over from the first stop and
    contradicts the sections that follow; section 1a comes after "### 2. to 4." instead of before section 1.
 
@@ -4181,9 +4182,95 @@ section 1b and the third run of section 1 (lab `080b439`).
    test with two HCD 2.0 nodes in `DSE_6` mode that drops one `ECHO_RSP` (a message filter) and checks that the peer is
    marked up again with `answered the echo request sent again`; in the lab, a node paused past the echo timeout (`kill
    -STOP`, or `tc netem` loss on one link) on a build with 3be, checking the same line and that no view stays stale.
-   Proposed for stage 14's gate (owner decision pending).
+   Proposed for stage 14's gate (owner decision pending). *The lab round is part of stage 14's gate (decision 3bf,
+   2026-10-13).*
 2. **LOW (lab host)** — host hygiene: `AGENTS.md` ("The lab host") asks for "no other heavy workload on the host
    (browsers with many tabs, IDEs, builds, other VMs)"; A54 found a test JVM of 17.5 GB, a Docker container started
    during the session and browser scopes killed for memory. Later questionnaires also check for running containers in
    their memory step, and the lab's setup should start the two lab networks (or give them autostart), which caused two
    of section 0's stops.
+
+## A54 — Q54 finished: section 1b, section 1's third run, sections 2 to 4 (received and reviewed 2026-10-13)
+
+**Verdict: Q54 is done, and T2 as runbook 1.2 writes it (decision 3bc) ran end to end once, with the outcome A53
+predicted. After the third rollback of `dse-node-5` to DSE with DSE's legacy port off, its own view listed `dse-node-1`
+and `dse-node-3` `DN`; DSE's echo reset on `dse-node-5` freed both about 1 minute 50 seconds after their first failed
+echo, T2 restarted nothing, and every node showed every node `UN` at T3's first poll. With the legacy port on (section
+3) T2 was skipped, as designed. No canary failure was added after section 1a (checked: see §1). Two facts are still
+open: the second handshake ERROR line that decision 3al expects (the window logs, never committed, are needed; §2) and,
+from the earlier part, why the VMs were off. T2's "UN without a reset line" for `dse-node-3` was a race in the lab's
+script, not a product behaviour (§2).** Answer commits `ae02696347a` ("A54: section 1b-prep") to `e171cd621aa` ("A54:
+final"), lab `080b439`. Rules: met (every step's lines pasted, the two differences reported and continued as the steps
+say, no DSE code).
+
+### §1. What the sections show
+
+1. **Section 1b.** The script of T2's first wait, run by Ansible as the rollback ran it, printed the `NORMAL` line it
+   found with `\r\n` at the end of each line (`1b-prep/02-normal-script.txt`: the `stdout` field reads
+   `normal=2026-10-13T10:54:07.545Z\r\n…`, while `stdout_lines` holds the clean lines): the cause of the second stop,
+   the lab's reading until then, is now seen on the node. T3 by hand (6 UN at the first check, the client port on,
+   `start_native_transport: true`) and the upgrade of `dse-node-5` (`failed=0`, `RESULT: GREEN`) passed; canaries RED
+   only for `dse-node-5`.
+2. **Section 1, third run.** T0 and T1 as expected; the `NORMAL` line 53 s after DSE's start (16:01:15.592), the check
+   10 s later. List: `dse-node-1` and `dse-node-3` (both DSE), whose echo replies first failed at 16:01:01.057 and .059.
+   `dse-node-5` logged `Resetting connection pool to /192.168.57.11, too many failed echo attempts: 11` at 16:02:47.855
+   and the same for `.13` at 16:02:51.855, 107 s and 111 s after the first failed echo (stage 14's update of 2026-10-12
+   on A53: the echo reset "most likely frees such a node about two minutes after it hears of it"; now seen once). Both
+   nodes were `UN` in `dse-node-5`'s view at 16:02:54.325; no restart, no candidate; P1 at the first poll for all six
+   nodes. The TLS check shows the DSE nodes connected to `dse-node-5` on `storage_port` 7000 and the HCD 2.0 nodes on
+   7000 as well, every node seeing 6 `UN`. Canaries since section 1b: RED only for `dse-node-5`, no failure.
+3. **Section 2.** DSE's legacy port on (nodes 1, 2, 3 and 5 restarted, every node `UN` after each), `dse-node-5`
+   upgraded again; canaries RED only for the restarted coordinators, no failure.
+4. **Section 3.** With `ssl_storage_port` 7001 listening, T2 was skipped (`T2 skipped: the case of runbook section 4
+   does not apply`), T3's P1 passed (`dse-node-1` at the second poll). The handshake ERROR count on `dse-node-5` was 2,
+   as decision 3al expects for two upgraded peers. The DSE nodes then reached `dse-node-5` on 7001.
+5. **Section 4.** `dse-node-5` upgraded again; the canaries stopped. Their totals since section 0 hold the same
+   `write_failures`, `read_failures` and `cas_failures` as the section 1a step 4 reports, number for number on all
+   three canaries (local-quorum 8458, 8459, 2633; quorum 4439, 4438, 1827; each-quorum 4434, 4432, 1820), and
+   `coordinator_unavailable` went from 3 to 13: the `cr` lines of sections 1b to 3 add 9 (`dse-node-5` six times:
+   section 1b steps 4 and 5, section 1 step 3, section 2 twice, section 3; `dse-node-1`, `-2` and `-3` once each in
+   section 2's restarts), and section 4's upgrade window adds `dse-node-5` once
+   (`4-finish/lab/q54-dc/canary-after-dse-node-5.lab.txt`: `coordinator_unavailable=1`, `RESULT: GREEN`; section 4
+   has no `cr` line). So sections 1b to 4 added no failure. `wrong_reads=0` and `cas_wrong=0` in
+   every report of Q54.
+6. **End state.** `dse-node-1..3` DSE 6.9.26 with `enable_legacy_ssl_storage_port: true`, `dse-node-4..6` HCD 2.0, each
+   node `6 UN`, canaries stopped, no OOM kill; nothing destroyed.
+
+### §2. Findings
+
+1. **T2 recorded `dse-node-3` as "UN without a reset line" (lab bug, a race; fixed in the lab).** The wait read
+   `system.log` at about 16:02:51.6 (it printed `.11`'s reset line at 16:02:51.621), then ran `nodetool status`, which
+   returned at 16:02:54.325 with both nodes `UN`; `.13`'s reset line was logged at 16:02:51.855, while the status ran,
+   so the script classified `.13` on a view without having read its line. Both outcomes free the node, so no decision
+   changed; the record was wrong. Fixed in the lab's `t2_logs.py` (lab `c1ae17a`): `system.log` is read again after each
+   status, and a node whose reset line appears in that read waits for the next status.
+2. **One handshake ERROR line on `dse-node-5` in the third run, two expected (decision 3al; open).** The line at
+   16:00:49,053 (`InboundHandshakeHandler`, `IndexOutOfBoundsException`) is most likely one upgraded peer's 4.0 dial
+   (decision 3al's reading); which peer, and why the other one logged no such line in that window, needs the window
+   logs. They were never committed:
+   the repository's root `.gitignore` has `logs/`, so every `…/logs/` directory that Q54's `ci` copied was left out
+   without a message (our questionnaire's fault; Q54's "twelve log files (copied when this run was committed)" was
+   wrong). The collector commits them as they are ("A54: window logs"); the attribution follows. Fewer lines than
+   upgraded peers fail no check (decision 3al counts them only to explain them), so this blocks nothing.
+3. **Section 4 is as expected (an erratum of the answer, below).**
+
+### Errata (the answer)
+
+1. Section 4, "Differs from the expected result": it does not. Q54's section 4 step 3 (as revised on 2026-10-13
+   before the run) allows `write_failures`, `read_failures` and `cas_failures` up to section 1a step 4's report plus
+   the later `cr` lines, and lists as allowed every coordinator that was unavailable (`dse-node-2` among the nodes
+   restarted on purpose in section 2). The totals equal that bound.
+2. Section 1b, step 2: the `\r\n` of the pasted line was written as a real line break, so the line shows split in
+   three; the capture `1b-prep/02-normal-script.txt` has it as printed.
+3. Still from the first part: the heading "### 1. to 4." with "Not run (stopped in section 0, step 1)", left over
+   from the first stop, contradicts the sections that follow it.
+
+### Follow-ups, by severity
+
+1. **MEDIUM (lab, stage 14's gate; decision 3bf)** — the lab round on a build with 3be (the A54 section above,
+   follow-up 1): `collect/round2/Q55-echo-loss-3be-6926.md`, with lab `2b9c773` (`echo-loss.yml`,
+   `cc5-build-update.yml`).
+2. **LOW (the collector, then us)** — the window logs committed, then decision 3al's second line attributed (§2, finding
+   2); if an upgraded peer can skip the 4.0 dial, the runbook's "per upgraded node" (section 3b step 5, section 4 "What
+   to expect in the logs at DSE's start", and the troubleshooting row) becomes "at most one per upgraded node".
+3. **LOW (questionnaires)** — every later `ci` adds the capture directory with `git add -f`, so that `logs/` is kept.

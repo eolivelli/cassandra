@@ -222,14 +222,14 @@ TASK [List the commit log segments left behind] ********************************
 ok: [dse-node-5.lab]
 
 TASK [Delete the commit log segments (drained; DSE cannot read CC5's version)] ***
-changed: [dse-node-5.lab] => (item=CommitLog-7-1791873078252.log)
+changed: [dse-node-5.lab] => (item=CommitLog-7-1791906604701.log)
 
 TASK [Delete the other files CC5 left] *****************************************
 changed: [dse-node-5.lab]
 
 TASK [Report the files removed] ************************************************
 ok: [dse-node-5.lab] => {
-    "msg": "removed 5: commitlog/CommitLog-680-1791578894990.log.replayed saved_caches/CounterCache-g.crc saved_caches/CounterCache-g.metadata metadata/nodes/.imported-by-cc5-769c0fca-0f4b-429e-ba1c-cb608c0fe0f8 metadata/dse-peers-seen"
+    "msg": "removed 3: commitlog/CommitLog-680-1791888809781.log.replayed metadata/nodes/.imported-by-cc5-769c0fca-0f4b-429e-ba1c-cb608c0fe0f8 metadata/dse-peers-seen"
 }
 
 TASK [Restore the nodes/ identity files if the importer moved them aside] ******
@@ -240,7 +240,7 @@ changed: [dse-node-5.lab]
 
 TASK [Report the restore] ******************************************************
 ok: [dse-node-5.lab] => {
-    "msg": "restored 30 table directories from pre-cc5-20261009T210222Z; the files they held are in /var/lib/cassandra/cc5-written-quarantine/20261009T210222Z"
+    "msg": "restored 30 table directories from pre-cc5-20261013T154836Z; the files they held are in /var/lib/cassandra/cc5-written-quarantine/20261013T154836Z"
 }
 
 TASK [Find the arguments of dsepreflight --paxos-rollback after the restore] ***
@@ -323,40 +323,265 @@ included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/ta
 TASK [T2: wait for this node's NORMAL line (this DSE start; at most 600 s from it)] ***
 ok: [dse-node-5.lab]
 
+TASK [T2: the wait's output (as the script printed it)] ************************
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "normal=2026-10-13T16:01:15.592Z",
+        "normal_epoch=1791907275.592",
+        "found_at=2026-10-13T16:01:15.636Z"
+    ]
+}
+
 TASK [T2: the NORMAL line] *****************************************************
 ok: [dse-node-5.lab]
 
+TASK [T2: a NORMAL line without its epoch is not understood either] ************
+skipping: [dse-node-5.lab]
+
+TASK [T2: record the failure (the wait's output not understood)] ***************
+skipping: [dse-node-5.lab]
+
+TASK [T2: stop (the wait's output not understood)] *****************************
+skipping: [dse-node-5.lab]
+
 TASK [T2: record the failure (no NORMAL line)] *********************************
-ok: [dse-node-5.lab]
+skipping: [dse-node-5.lab]
 
 TASK [T2: stop (no NORMAL line)] ***********************************************
-[ERROR]: Task failed: Action failed: T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted.
-Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/t2-echo-reset.yml:56:3
+skipping: [dse-node-5.lab]
 
-54   when: rb_t2_normal_utc == 'none'
-55
-56 - name: "T2: stop (no NORMAL line)"
-     ^ column 3
-
-fatal: [dse-node-5.lab]: FAILED! => {"changed": false, "msg": "T2 (3az): no \"Node /192.168.57.15 state jump to NORMAL\" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted."}
-
-TASK [Read the DSE service and the client port after the failure] **************
+TASK [T2: the check, 10 s after the NORMAL line: this node's view] *************
 ok: [dse-node-5.lab]
 
-TASK [The stop message] ********************************************************
+TASK [T2: the time of the check] ***********************************************
 ok: [dse-node-5.lab]
 
-TASK [Stop message (repeated by the final failure below)] **********************
+TASK [T2: record the failure (this node's nodetool status)] ********************
+skipping: [dse-node-5.lab]
+
+TASK [T2: stop (this node's nodetool status)] **********************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: every other node's view of this node (recorded, by data center; not used for the list)] ***
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [T2: the list (the nodes this node shows DN), each node's product and whether it answers] ***
+ok: [dse-node-5.lab]
+
+TASK [T2: report of the check (time; this node's view; every other node's view by data center; the list)] ***
 ok: [dse-node-5.lab] => {
-    "msg": "T2 (3az): no \"Node /192.168.57.15 state jump to NORMAL\" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted. Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. The restore is done; do not run the rollback again. Client traffic stays off here: T3 by hand once the owner agrees (P1 (every node UN in every node's view; if it fails, runbook 1.2's two cases at the end of T2: a node that showed dse-node-5.lab UN at its turn, report; a DSE node outside T2's list that shows it DN, restart it behind the restart gate and run P1 once more), nodetool enablebinary on dse-node-5.lab, and put the line back to \"start_native_transport: true\" in /opt/dse/resources/cassandra/conf/cassandra.yaml)."
+    "msg": [
+        "T2 check at 2026-10-13T16:01:25.599Z [node] (NORMAL line at 2026-10-13T16:01:15.592Z [log], + 10 s); DSE started at 2026-10-13T16:00:22Z [node]",
+        "dse-node-5.lab's view: DN 192.168.57.11, UN 192.168.57.12, DN 192.168.57.13, UN 192.168.57.14, UN 192.168.57.15, UN 192.168.57.16",
+        "view of dse-node-5.lab (dc node product state UTC [node]): dc1 dse-node-1.lab dse DN 16:01:32",
+        "view of dse-node-5.lab (dc node product state UTC [node]): dc1 dse-node-2.lab dse UN 16:01:36",
+        "view of dse-node-5.lab (dc node product state UTC [node]): dc1 dse-node-3.lab dse DN 16:01:39",
+        "view of dse-node-5.lab (dc node product state UTC [node]): dc2 dse-node-4.lab cc5 UN 16:01:42",
+        "view of dse-node-5.lab (dc node product state UTC [node]): dc2 dse-node-6.lab cc5 UN 16:01:45",
+        "list (DN in dse-node-5.lab's view): dse-node-1.lab, dse-node-3.lab; DSE: dse-node-1.lab, dse-node-3.lab; upgraded: none; down: none"
+    ]
 }
+
+TASK [T2: record the failure (this node does not show itself UN)] **************
+skipping: [dse-node-5.lab]
+
+TASK [T2: stop (this node does not show itself UN)] ****************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: record the failure (a DN address that is not a node of the dse group)] ***
+skipping: [dse-node-5.lab]
+
+TASK [T2: stop (a DN address that is not a node of the dse group)] *************
+skipping: [dse-node-5.lab]
+
+TASK [T2: the list is empty] ***************************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: record the failure (a node of the list is down)] *********************
+skipping: [dse-node-5.lab]
+
+TASK [T2: stop (a node of the list is down)] ***********************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: wait for this node's echo resets (3bc; polled together, at most 600 s from the NORMAL line)] ***
+ok: [dse-node-5.lab]
+
+TASK [T2: the end of the reset wait (the controller's clock, as the gate's)] ***
+ok: [dse-node-5.lab]
+
+TASK [T2: the outcome of the reset wait per DSE node of the list] **************
+ok: [dse-node-5.lab]
+
+TASK [T2: report of the reset wait (UTC times of each event; then the candidates in their order)] ***
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "event 2026-10-13T16:01:47.644Z check debug.log lines since the start: 2099",
+        "event 2026-10-13T16:01:47.645Z echo 192.168.57.11 first failed echo reply at 2026-10-13T16:01:01.057Z (3 line(s) at the check)",
+        "event 2026-10-13T16:01:47.645Z echo 192.168.57.13 first failed echo reply at 2026-10-13T16:01:01.059Z (3 line(s) at the check)",
+        "event 2026-10-13T16:01:47.645Z wait 192.168.57.11 192.168.57.13 until 2026-10-13T16:11:15.592Z (the NORMAL line + 600 s)",
+        "event 2026-10-13T16:02:51.621Z reset 192.168.57.11 line at 2026-10-13T16:02:47.855Z",
+        "event 2026-10-13T16:02:54.325Z view 192.168.57.11 UN after the reset line",
+        "event 2026-10-13T16:02:54.325Z view 192.168.57.13 UN without a reset line",
+        "event 2026-10-13T16:02:54.325Z end of the reset wait",
+        "result 192.168.57.11 freed first_echo_failure=2026-10-13T16:01:01.057Z reset=2026-10-13T16:02:47.855Z view=2026-10-13T16:02:54.325Z/UN",
+        "result 192.168.57.13 un-no-reset first_echo_failure=2026-10-13T16:01:01.059Z reset=- view=2026-10-13T16:02:54.325Z/UN",
+        "freed by reset: dse-node-1.lab (first failed echo 2026-10-13T16:01:01.057Z [log], reset 2026-10-13T16:02:47.855Z [log], view 2026-10-13T16:02:54.325Z UN [node])",
+        "UN without a reset line (not candidates): dse-node-3.lab (first failed echo 2026-10-13T16:01:01.059Z [log], no reset line, view 2026-10-13T16:02:54.325Z UN [node])",
+        "no-echo candidates: none",
+        "candidates after the reset wait: none",
+        "candidates in their order (another data center first, 3ax): none"
+    ]
+}
+
+TASK [T2: the restarts start] **************************************************
+ok: [dse-node-5.lab]
+
+TASK [T2: restart the candidates one at a time, each re-checked at its turn and behind the restart gate] ***
+skipping: [dse-node-5.lab]
+
+TASK [T2: the upgraded nodes' bound] *******************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: wait until this node shows the upgraded nodes of the list UN] ********
+skipping: [dse-node-5.lab]
+
+TASK [T2: the upgraded nodes of the list, each with its state in this node's view at the last poll] ***
+ok: [dse-node-5.lab]
+
+TASK [T2: record the failure (an upgraded node of the list not UN)] ************
+skipping: [dse-node-5.lab]
+
+TASK [T2: stop (an upgraded node of the list not UN)] **************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: wait until this node shows itself UN] ********************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: assert this node shows itself UN] ************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: the time of the check (the controller's clock)] **********************
+skipping: [dse-node-5.lab]
+
+TASK [T2: every other node's view of this node (one check)] ********************
+skipping: [dse-node-5.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-5.lab]
+
+TASK [T2: the DSE nodes to restart] ********************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: report (data center, node, product and its view of this node; then the nodes to restart)] ***
+skipping: [dse-node-5.lab]
+
+TASK [T2: the restarts start] **************************************************
+skipping: [dse-node-5.lab]
+
+TASK [T2: restart them one at a time, each behind the restart gate] ************
+skipping: [dse-node-5.lab]
+
+TASK [T2: done] ****************************************************************
+ok: [dse-node-5.lab]
+
+TASK [T3: wait until every node sees every node UN] ****************************
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab] => (item=dse-node-5.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [T3: the nodes that fail P1 (by runbook 1.2's two cases in echo_reset mode)] ***
+ok: [dse-node-5.lab]
+
+TASK [T3: record the failure (case a: a node that showed dse-node-5.lab UN at its turn)] ***
+skipping: [dse-node-5.lab]
+
+TASK [T3: record the failure (P1 failed, no restart applies)] ******************
+skipping: [dse-node-5.lab]
+
+TASK [T3: stop (P1 failed)] ****************************************************
+skipping: [dse-node-5.lab]
+
+TASK [T3: case b, report] ******************************************************
+skipping: [dse-node-5.lab]
+
+TASK [T3: case b starts] *******************************************************
+skipping: [dse-node-5.lab]
+
+TASK [T3: case b, restart them one at a time behind the restart gate] **********
+skipping: [dse-node-5.lab]
+
+TASK [T3: case b, P1 once more] ************************************************
+skipping: [dse-node-5.lab] => (item=dse-node-1.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-2.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-3.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-4.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-5.lab) 
+skipping: [dse-node-5.lab] => (item=dse-node-6.lab) 
+skipping: [dse-node-5.lab]
+
+TASK [T3: record the failure (P1 failed again after case b)] *******************
+skipping: [dse-node-5.lab]
+
+TASK [T3: stop (P1 failed again)] **********************************************
+skipping: [dse-node-5.lab]
+
+TASK [T3: every node sees every node UN (P1)] **********************************
+ok: [dse-node-5.lab]
+
+TASK [T3: report] **************************************************************
+ok: [dse-node-5.lab] => {
+    "msg": "P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 1, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1"
+}
+
+TASK [T3: nodetool enablebinary] ***********************************************
+changed: [dse-node-5.lab]
+
+TASK [T3: nodetool statusbinary] ***********************************************
+ok: [dse-node-5.lab]
+
+TASK [T3: put the start_native_transport line back as it was] ******************
+changed: [dse-node-5.lab]
+
+TASK [Wait for the client port and UN] *****************************************
+included: dse for dse-node-5.lab
+
+TASK [dse : Wait for DSE to accept CQL connections] ****************************
+ok: [dse-node-5.lab]
+
+TASK [dse : Wait for dse-node-5.lab to report Up/Normal] ***********************
+ok: [dse-node-5.lab]
+
+TASK [dse : Assert dse-node-5.lab joined the ring] *****************************
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [dse : Look for nodes of the ring that run HCD 2.0] ***********************
+ok: [dse-node-5.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [dse-node-5.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [dse-node-5.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [dse-node-5.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [dse : Wait for schema agreement] *****************************************
+ok: [dse-node-5.lab]
 
 TASK [T2: summary] *************************************************************
 ok: [dse-node-5.lab] => {
-    "msg": "T2 (3bc) on dse-node-5.lab: check not reached (NORMAL line not found within 600 s of the start); list: not reached; freed by reset: not reached; restarted: not reached; no-echo candidates: not reached; candidates after the reset wait: not reached; UN without a reset line: not reached; not restarted (UN at the re-check): not reached; upgraded in the list: not reached; T3: not reached; outcome: stopped (T2 (3az): no \"Node /192.168.57.15 state jump to NORMAL\" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner); clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's"
+    "msg": "T2 (3bc) on dse-node-5.lab: check 2026-10-13T16:01:25.599Z [node] (NORMAL line 2026-10-13T16:01:15.592Z [log]); list: dse-node-1.lab, dse-node-3.lab; freed by reset: dse-node-1.lab (first failed echo 2026-10-13T16:01:01.057Z [log], reset 2026-10-13T16:02:47.855Z [log], view 2026-10-13T16:02:54.325Z UN [node]); restarted: none; no-echo candidates: none; candidates after the reset wait: none; UN without a reset line: dse-node-3.lab (first failed echo 2026-10-13T16:01:01.059Z [log], no reset line, view 2026-10-13T16:02:54.325Z UN [node]); not restarted (UN at the re-check): none; upgraded in the list: none; T3: P1 passed; polls per node until its view showed every node UN (10 s apart, in turn): dse-node-1.lab 1, dse-node-2.lab 1, dse-node-3.lab 1, dse-node-4.lab 1, dse-node-5.lab 1, dse-node-6.lab 1; outcome: done; clocks: [log] the rolled-back node's log, [node] the node's own clock, [ctl] the controller's"
 }
 
-TASK [T2: save its record in the report directory (after the failure)] *********
+TASK [T2: save its record in the report directory] *****************************
 included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/t2-record.yml for dse-node-5.lab
 
 TASK [T2: the report directory] ************************************************
@@ -365,7 +590,7 @@ changed: [dse-node-5.lab -> localhost]
 TASK [T2: write t2.txt] ********************************************************
 changed: [dse-node-5.lab -> localhost]
 
-TASK [The log capture of this rollback (after the failure)] ********************
+TASK [The log capture of this rollback (every node's system.log and debug.log from its start)] ***
 included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/rollback-logs.yml for dse-node-5.lab
 
 TASK [Logs: remove an earlier copy on the nodes] *******************************
@@ -407,50 +632,18 @@ changed: [dse-node-5.lab] => (item=dse-node-5.lab)
 changed: [dse-node-5.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
 
 TASK [Logs: report (and decision 3al's handshake ERROR lines since DSE's start)] ***
-[ERROR]: Task failed: Finalization of task args for 'ansible.builtin.debug' failed: Error while resolving value for 'msg': No first item, sequence was empty.
-
-Task failed.
-Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/rollback-logs.yml:58:3
-
-56   ignore_unreachable: true
-57
-58 - name: "Logs: report (and decision 3al's handshake ERROR lines since DSE's start)"
-     ^ column 3
-
-<<< caused by >>>
-
-Finalization of task args for 'ansible.builtin.debug' failed.
-Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/rollback-logs.yml:59:3
-
-57
-58 - name: "Logs: report (and decision 3al's handshake ERROR lines since DSE's start)"
-59   ansible.builtin.debug:
-     ^ column 3
-
-<<< caused by >>>
-
-Error while resolving value for 'msg': No first item, sequence was empty.
-Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/rollback-logs.yml:60:10
-
-58 - name: "Logs: report (and decision 3al's handshake ERROR lines since DSE's start)"
-59   ansible.builtin.debug:
-60     msg: >-
-            ^ column 10
-
-fatal: [dse-node-5.lab]: FAILED! => {"msg": "Task failed: Finalization of task args for 'ansible.builtin.debug' failed: Error while resolving value for 'msg': No first item, sequence was empty."}
-...ignoring
-
-TASK [Stop] ********************************************************************
-[ERROR]: Task failed: Action failed: T2 (3az): no "Node /192.168.57.15 state jump to NORMAL" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted. Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. The restore is done; do not run the rollback again. Client traffic stays off here: T3 by hand once the owner agrees (P1 (every node UN in every node's view; if it fails, runbook 1.2's two cases at the end of T2: a node that showed dse-node-5.lab UN at its turn, report; a DSE node outside T2's list that shows it DN, restart it behind the restart gate and run P1 once more), nodetool enablebinary on dse-node-5.lab, and put the line back to "start_native_transport: true" in /opt/dse/resources/cassandra/conf/cassandra.yaml).
-Origin: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/rollback-node.yml:1404:11
-
-1402           ignore_errors: true
-1403
-1404         - name: Stop
-               ^ column 11
-
-fatal: [dse-node-5.lab]: FAILED! => {"changed": false, "msg": "T2 (3az): no \"Node /192.168.57.15 state jump to NORMAL\" line in /var/log/cassandra/system.log within 600 s of DSE's start (2026-10-13T10:53:14Z); the runbook stops here and reports to the upgrade owner. No DSE node was restarted. Now on dse-node-5.lab: dse active; statusbinary not running; start_native_transport: false. The restore is done; do not run the rollback again. Client traffic stays off here: T3 by hand once the owner agrees (P1 (every node UN in every node's view; if it fails, runbook 1.2's two cases at the end of T2: a node that showed dse-node-5.lab UN at its turn, report; a DSE node outside T2's list that shows it DN, restart it behind the restart gate and run P1 once more), nodetool enablebinary on dse-node-5.lab, and put the line back to \"start_native_transport: true\" in /opt/dse/resources/cassandra/conf/cassandra.yaml)."}
+ok: [dse-node-5.lab] => {
+    "msg": [
+        "logs of the rollback window (from a minute before its start, 20261013T155935Z [ctl]) in /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/captures/q54-dc-rb1/rollback-dse-node-5.lab/20261013T155935Z/logs/",
+        "dse-node-1.lab: system.log 400 lines, debug.log 1592 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start",
+        "dse-node-2.lab: system.log 245 lines, debug.log 955 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start",
+        "dse-node-3.lab: system.log 407 lines, debug.log 1610 lines, dse; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start",
+        "dse-node-4.lab: system.log 77 lines, debug.log 633 lines, cc5; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start",
+        "dse-node-5.lab: system.log 811 lines, debug.log 2585 lines, dse; 3al: 1 handshake ERROR line(s) since dse-node-5.lab's DSE start FLAG (3al: 2 upgraded node(s), one each expected)",
+        "dse-node-6.lab: system.log 62 lines, debug.log 613 lines, cc5; 3al: 0 handshake ERROR line(s) since dse-node-5.lab's DSE start"
+    ]
+}
 
 PLAY RECAP *********************************************************************
-dse-node-5.lab             : ok=67   changed=16   unreachable=0    failed=1    skipped=36   rescued=1    ignored=1   
+dse-node-5.lab             : ok=89   changed=18   unreachable=0    failed=0    skipped=72   rescued=0    ignored=0   
 
