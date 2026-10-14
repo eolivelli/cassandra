@@ -4421,3 +4421,55 @@ the logs at DSE's start", and in the troubleshooting row. This closes A54's foll
    that cluster removes them, unless the owner wants them kept.
 6. **LOW (code, optional)** — an in-JVM test that drops `ECHO_RSP` between two nodes in `DSE_6` mode would guard the
    gossiper path that `DseEchoRetryTest` covers only in isolation. The lab round now covers it once.
+
+## A56 — M2 and M3 across data centers (received and reviewed 2026-10-14)
+
+**Verdict: M2 and M3 across data centers pass, and with them that item of stage 14's gate (beyond the canaries: reads
+beyond single rows and paging at `QUORUM` and `EACH_QUORUM`, logged batches, views). `m2-checks.yml` with
+`m2_levels=multi-dc` passed all 1285 checks through the six coordinators (dc1 DSE 6.9.26, dc2 HCD 2.0), at `ONE`,
+`QUORUM`, `ALL`, `LOCAL_QUORUM` and `EACH_QUORUM`, paging at `QUORUM` and `EACH_QUORUM` included; `m1-views-check.yml`
+passed its 12 checks; `m3-checks.yml` passed 68 checks, the LWT totals, counters and batches among them, and failed one:
+4 SERIAL reads through HCD 2.0 coordinators answered with a `WriteTimeout` of write type `CAS`, the known limitation of
+decision 3t (runbook section 0), which the lab's script does not yet count as known (§1). The three canaries stayed
+`RESULT: GREEN` with every failure counter at 0 through all of Q56; no wrong read, no wrong CAS result, no OOM kill, an
+empty host kernel log (the answer's "2 lines" are two `-- No entries --`).** Answer commits `e91684d051d` ("A56: section
+1-start") to `cfc15b3fcba` ("A56: final"), lab `62e3b41`. Rules: met (the one difference reported and continued as
+section 3 says, `kl` run, no playbook run twice).
+
+### §1. M3's one failure: decision 3t's known limitation
+
+The check `LWT: no error other than an unknown outcome or a SERIAL read timeout under contention` counted 4 errors: 2
+through `dse-node-5` and 2 through `dse-node-6` (none through `dse-node-4`). Each error sample is a `WriteTimeout` with
+`write_type: CAS` and `consistency: SERIAL`, received 1 to 3 of 4 responses. The script counts such a timeout of the
+conditional `UPDATE` as an unknown outcome, so the errors come from its `SELECT …` at `SERIAL`, where it accepts only a
+`ReadTimeout`: on `dse-node-6` all five exceptions are sampled and all five are `WriteTimeout`/`CAS`, so both of its
+errors are of that kind (inferred for `dse-node-5`, five of its six exceptions sampled). HCD 2.0's legacy Paxos read
+rethrows the unknown result of its own (empty) proposal when fewer than a quorum accepted it
+(`CasWriteUnknownResultException`, Apache Cassandra since 4.0, CASSANDRA-15350; a timeout from contention instead is
+turned into a `ReadTimeout` with 0 responses), which a client on native protocol V4 receives as a `WriteTimeout` of
+write type `CAS`; the DSE coordinators answered their contended SERIAL reads with a `ReadTimeout` (5 of them, 0
+responses). That is decision 3t, in runbook section 0 ("Serial reads under contention fail with a write timeout, not a
+read timeout"), at the end of section 3, in appendix C and in the troubleshooting row. It is its second occurrence in
+the collector's labs: A41's first M3 run had one in the 60 serial reads coordinated by its upgraded node (none in its
+re-run nor in A42's run; A41's review explained it, without a follow-up for the lab's script, and Q56 still expected
+`errors 0`); here 4 in the 180 serial reads coordinated by HCD 2.0 nodes (60 attempts through each of three). Every
+coordinator then read the same total at `SERIAL` and at `ALL` (277), within applied 274 and unknown 11: no lost update.
+
+### Errata (the answer)
+
+1. The header's Date row says 2026-10-12; Q56 ran on 2026-10-14.
+2. Section 3, the sentence after `kl`: the 4 errors were on `dse-node-5` and `dse-node-6`, not on "nodes 4–6"
+   (`dse-node-4` had 4 unknown outcomes and no error), and they came from the SERIAL reads, not from the conditional
+   updates (§1).
+
+### Follow-ups, by severity
+
+1. **LOW (lab)** — `m3_checks.py`: count a `WriteTimeout` of write type `CAS` (or `CASWriteUnknown`) on a SERIAL read
+   through an HCD 2.0 coordinator as `KNOWN` (decision 3t), not as an error, and say from which statement each sample
+   comes; with the next lab change.
+2. **LOW (runbook, done in the same change)** — the header's "Validated" and "Not validated" rows, section 0 and
+   appendix C credit A56 (M2 and M3 across data centers with one product in each data center), and section 0's decision
+   3t gives the new frequency; with the other changes of 2026-10-14 after decision 3bh, not yet reviewed by the owner.
+3. **Stage 14's gate** — left: the owner's review of those runbook changes, and the later round on new clusters (M2 and
+   M3 in a data center with both products, `rack` and `all` across data centers, the second data center's upgrade and
+   the flag drop under internode TLS, the golden bytes of DSE's `FWD_TO` before TLS is applied).

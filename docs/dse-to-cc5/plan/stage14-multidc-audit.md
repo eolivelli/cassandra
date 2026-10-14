@@ -50,7 +50,7 @@ fails an assertion that expects version 10 when an inbound pre-4.0 connection re
 | 13 | Dynamic snitch severity | low | OK | none (lab check that DSE gossips none) |
 | 14 | Schema pulls at scale | low | OK (no code); none in an hour of the mixed phase in one data center (A44) | the two-DC lab per data center |
 | 15 | Preflight aggregate across data centers | low | OK (no check assumes one data center); **improved** | listing by data center and rack, `TOPOLOGY_MISMATCH` (commit 7) |
-| 16 | `system_distributed`, repair history, `system_auth` replication | medium | OK; runbook, owner decision | runbook: repair per data center; decision on `NetworkTopologyStrategy` for `system_auth`; in-JVM test of the stage 9 check (next code round) |
+| 16 | `system_distributed`, repair history, `system_auth` replication | medium | OK; runbook, owner decision | runbook: repair per data center; decision on `NetworkTopologyStrategy` for `system_auth`; in-JVM test of the stage 9 check (done in code round 2, 2026-10-14) |
 | 17 | Gossip and handshakes with hundreds of peers | medium (unmeasured) | OK by design; needs a scale measurement | a synthetic benchmark or a production dry run (owner decision) |
 | 18 | A data center outage during the mixed phase | medium | OK (no code); runbook | runbook text; optional lab step |
 | 19 | The time per node against `gc_grace_seconds` at scale | high on a large cluster | OK (no code); runbook, owner decision | the lab measures the time per node; the runbook's time limit at scale |
@@ -394,12 +394,12 @@ the whole replication factor (`db/ConsistencyLevel.java:119-124`) and counts onl
 center (`locator/ReplicaPlans.java:106-108`, `:152-164`), so it can be unavailable where `system_auth` has no replica in
 the node's data center.
 
-Verdict: OK for `system_distributed` (written again only after the flag drop: F3's repair per data center). Runbook
-and owner decision: whether to require `NetworkTopologyStrategy` with replicas in every data center for `system_auth`
-before the upgrade (DSE's own guidance for several data centers); needs test: the stage 9 check with `system_auth` on
-`SimpleStrategy` and on `NetworkTopologyStrategy` in two data centers, left out of this round's scope (the next code
-round; the wait of a failing check can be shortened with
-`cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds`).
+Verdict: OK for `system_distributed` (written again only after the flag drop: F3's repair per data center). Runbook and
+owner decision: whether to require `NetworkTopologyStrategy` with replicas in every data center for `system_auth` before
+the upgrade (DSE's own guidance for several data centers); needs test: the stage 9 check with `system_auth` on
+`SimpleStrategy` and on `NetworkTopologyStrategy` in two data centers, left out of this round's scope (the wait of a
+failing check can be shortened with `cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds`); done
+in code round 2 (`MixedModeMultiDcAccessControlTest`).
 
 ### 2.17 Gossip and handshakes with hundreds of peers
 
@@ -453,9 +453,13 @@ data-center-dependent bug was found in the paths above.
 | `MixedModeMultiDcBatchlogCounterTest` | items 2 and 3 | pass |
 | `MixedModeMultiDcViewTest` | item 7 (pairing) | pass |
 | `ClusterAggregateTest` (fifteen new tests) | item 15 | pass |
+| `MixedModeMultiDcAccessControlTest` (code round 2) | item 16: the stage 9 check on `NetworkTopologyStrategy` and `SimpleStrategy` | pass |
+| `MixedModeMultiDcPlacementTest` (code round 2) | replica placement across data centers and racks | pass |
+| `CC4NodesFileReaderDseTest` (three new tests), `DseFixturesTest` (code round 2) | A49's two-DC nodes files: reader and import | pass |
 
 The in-JVM tests use `TwoDataCenters`: six nodes, `datacenter1` with nodes 1-3 and `datacenter2` with nodes 4-6, one
-rack each, all starting as HCD 1.2 at version 11, nodes 1, 4 and 5 upgraded (one data center partly, the other mostly).
+rack each (or, with `testCaseWithTwoRacks`, a rack of two nodes and a rack of one in each), all starting as HCD 1.2 at
+version 11, nodes 1, 4 and 5 upgraded (one data center partly, the other mostly).
 
 The tests `plan/stages.md` lists for stage 14, item by item:
 
@@ -470,10 +474,10 @@ The tests `plan/stages.md` lists for stage 14, item by item:
 | In-JVM: batchlog endpoints | done | none |
 | In-JVM: Paxos at `SERIAL` and `LOCAL_SERIAL` | done | none |
 | In-JVM: `internode_compression: dc`, `internode_encryption: dc` | not done | blocked: HCD 1.2 forced to version 11 fails an inbound pre-4.0 connection requesting 11 (an assertion expecting 10, `InboundConnectionInitiator.java:352-353` of `origin/hcd-1.2.3`; with assertions off it would answer 10, not 11), so with real connections (`Feature.NETWORK`) neither the upgraded nodes nor the other HCD 1.2 nodes can connect to it (`Dse6GossipTest.hcd12PeerAtTheDialectJoinsDse6Nodes` is `@Ignore`d for that reason); it needs an HCD 1.2 stand-in that accepts version 11 inbound, otherwise lab only (owner decision, section 7); unit tests of the legacy LZ4 framing and of the TLS ports exist; DSE's own rules: lab |
-| In-JVM: the stage 9 check with `system_auth` on `SimpleStrategy` and on `NetworkTopologyStrategy` | not done | outside this round's scope: next code round, with a short wait (item 16) |
-| In-JVM: data center and rack imported from DSE's nodes files with two data centers | not done | needs DSE nodes files of two data centers, and the fixtures in `test/data/dse-compat` are of one data center (the HCD 1.2 stand-ins write no DSE nodes files): a two-DC fixture from the lab, then a test; the import is unit-tested per peer (stage 3) |
+| In-JVM: the stage 9 check with `system_auth` on `SimpleStrategy` and on `NetworkTopologyStrategy` | done (code round 2, 2026-10-14: `MixedModeMultiDcAccessControlTest`) | none: on `NetworkTopologyStrategy` the `LOCAL_QUORUM` read stays in the node's data center (for node 1 also with its messages to the other data center dropped); on `SimpleStrategy` it is unavailable with every node up and the check refuses once a further attempt would start after the (shortened) wait, with the documented text, `QUORUM` reads it, and `dse_restrictions_local_check_only` misses a grant the node does not replicate (item 16) |
+| In-JVM: data center and rack imported from DSE's nodes files with two data centers | done as unit tests (code round 2, 2026-10-14: `CC4NodesFileReaderDseTest` on A49's files, copied to `test/data/dse-compat/nodes/dse-6.9.26-2dc` and `-2dc-mixed`) | in-JVM not meaningful (the HCD 1.2 stand-ins write no DSE nodes files, the import is local to the starting node, and the files' 192.168.57.x peers are foreign to an in-JVM cluster): unit tests in place of the gate's in-JVM item, accepted by the owner (decision 3bj) |
 | In-JVM: `prefer_local` reconnection (`GossipingPropertyFileSnitch`) | not possible | needs gossip and distinct private and public addresses: the in-JVM tests run without gossip, the harness gives each node one address, and with real connections (`Feature.NETWORK`) the connections to HCD 1.2 do not form (items 8 and 9): lab |
-| In-JVM: replica placement across data centers and racks | not done | needs a layout with a rack of two nodes in each data center (three nodes in two racks with RF 2, the minimal topology of the A42 review §1, where `SimpleStrategy` and the rack rule differ; `TwoDataCenters` has one rack per data center): next code round, with `nodetool getendpoints` through both versions |
+| In-JVM: replica placement across data centers and racks | done (code round 2, 2026-10-14: `MixedModeMultiDcPlacementTest` on `TwoDataCenters.testCaseWithTwoRacks`, a rack of two nodes and a rack of one in each data center) | choosing between nodes of a rack already used (more replicas than racks, fewer than nodes) needs four nodes in a data center: not covered, nor in the lab |
 | Unit: golden bytes of DSE's `FWD_TO`/`FWD_FRM` | not possible yet | needs the two-DC packet capture: lab |
 | Unit: the preflight's EC2 warning and the aggregate by data center | done (EC2 in stage 12b; the aggregate here) | none |
 | Unit: `PaxosRollbackTest` on a two-DC layout | existing (`needsTheSerialConsistencyWhereTheQuorumsDiffer`, `checksTheDataCenter`) | the rollback on a real two-DC layout: lab |

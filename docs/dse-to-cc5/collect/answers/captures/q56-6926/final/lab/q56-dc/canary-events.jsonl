@@ -1,0 +1,4 @@
+{"time": "2026-10-14T11:24:34Z", "kind": "start", "run_id": "aea730e9", "consistency": "LOCAL_QUORUM", "table": "lab.canary"}
+{"time": "2026-10-14T11:24:35Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "e8b38cd8-e4d3-3173-bf65-745de2dc5240"}
+{"time": "2026-10-14T11:24:36Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-4.lab", "schema": "201b6c1a-1e22-3a7f-898c-a187fb8c2678", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-14T11:44:54Z", "kind": "stop", "state": "stopped"}
