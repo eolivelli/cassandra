@@ -1794,4 +1794,16 @@ The owner reviewed the three passages changed on 2026-10-14 after decision 3bh a
 "Starting an upgraded node while other replicas are down" (what `dse_restrictions_local_check_only` does, and why it is
 no remedy for `system_auth` on `SimpleStrategy`), the credits to stage 14's in-JVM tests in section 0 and "Not
 validated", and A56's credits with decision 3t's new frequency. The runbook's Status and Version rows say so. Of stage
-14's gate, only the later round on new clusters remains (Q57, being written).
+14's gate, only the later round on new clusters remains (Q57).
+
+## 2026-10-14 — Q57: the round on new clusters
+
+Q57 (`collect/round2/Q57-fresh-clusters-tls-6926.md`) is stage 14's last lab round, on new clusters of two data centers
+with Q55's build: a cluster without internode TLS or compression for the capture of DSE's `FWD_TO` (two `dc2` nodes
+upgraded, the packets dumped in hex for the golden-bytes test), then a cluster with `internode_encryption: rack` through
+`dc2`'s upgrade, `dc1`'s (the second data center's upgrade under TLS), M2 and M3 with `dc1` running both products, the
+last node with DSE's legacy TLS port on, and the flag drop, with the TLS evidence after each phase; `all` the same way
+if time allows (otherwise it stays open for a later round). Lab `7cd879f`: `m3_checks.py` counts decision 3t's write
+timeout of a SERIAL read through HCD 2.0 as `KNOWN` (A56 follow-up 1), `internode-tls-check.yml` reports each upgraded
+node's outbound connections, encrypted or not, `pcap_handshakes.py --dump`, and `echo-loss.yml`'s wording (A55 follow-up
+2). The lab submodule moves to `7cd879f`.

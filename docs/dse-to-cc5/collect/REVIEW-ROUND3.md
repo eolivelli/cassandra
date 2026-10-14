@@ -4408,9 +4408,12 @@ the logs at DSE's start", and in the troubleshooting row. This closes A54's foll
      `wrong_reads=0` and `cas_wrong=0` still required.
 
    An `EACH_QUORUM` coordinator in another data center waits for the drained replica too.
+   *Applied 2026-10-14 in Q57 ("The canaries at an upgrade or a restart"; Q57 reads no HCD 2.0 file by hand: the
+   playbooks read its log and configuration as root).*
 2. **LOW (lab)** — `echo-loss.yml`'s header comment and summary say the drop count runs "to 5 s after the end of the
    delay". The queueing discipline is deleted 25 s after the removal (the delay plus 5 s), and the code counts to 5 s
    after that, so the count ends 30 s after the removal. Correct the wording at the next lab change.
+   *Done 2026-10-14: lab `7cd879f`.*
 3. **LOW (runbook)** — "Stopping a node", *Why, and what clients see*, now records A55's read refused at `disablebinary`
    and its timed-out read. It also says that a timed-out request, unlike a refused one, may have run (done in the same
    change).
@@ -4467,6 +4470,7 @@ coordinator then read the same total at `SERIAL` and at `ALL` (277), within appl
 1. **LOW (lab)** — `m3_checks.py`: count a `WriteTimeout` of write type `CAS` (or `CASWriteUnknown`) on a SERIAL read
    through an HCD 2.0 coordinator as `KNOWN` (decision 3t), not as an error, and say from which statement each sample
    comes; with the next lab change.
+   *Done 2026-10-14: lab `7cd879f`, used by Q57.*
 2. **LOW (runbook, done in the same change)** — the header's "Validated" and "Not validated" rows, section 0 and
    appendix C credit A56 (M2 and M3 across data centers with one product in each data center), and section 0's decision
    3t gives the new frequency; with the other changes of 2026-10-14 after decision 3bh, not yet reviewed by the owner.
@@ -4474,4 +4478,5 @@ coordinator then read the same total at `SERIAL` and at `ALL` (277), within appl
 3. **Stage 14's gate** — left: the owner's review of those runbook changes, and the later round on new clusters (M2 and
    M3 in a data center with both products, `rack` and `all` across data centers, the second data center's upgrade and
    the flag drop under internode TLS, the golden bytes of DSE's `FWD_TO` before TLS is applied).
-   *2026-10-14: the review is done (decision 3bk); the round on new clusters is Q57, being written.*
+   *2026-10-14: the review is done (decision 3bk); the round on new clusters is Q57,
+   `collect/round2/Q57-fresh-clusters-tls-6926.md`.*
