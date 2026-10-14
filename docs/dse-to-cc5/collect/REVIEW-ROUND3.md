@@ -4274,3 +4274,150 @@ say, no DSE code).
    2); if an upgraded peer can skip the 4.0 dial, the runbook's "per upgraded node" (section 3b step 5, section 4 "What
    to expect in the logs at DSE's start", and the troubleshooting row) becomes "at most one per upgraded node".
 3. **LOW (questionnaires)** — every later `ci` adds the capture directory with `git add -f`, so that `logs/` is kept.
+
+## A55 — The late echo answer on purpose, before and after decision 3be (received and reviewed 2026-10-14)
+
+**Verdict: decision 3bf's lab round passed, and with it that item of stage 14's gate. On the build Q54 ran, the late
+echo answer left `dse-node-6` showing `dse-node-4` `DN` for the whole 5 minutes the playbook watched (301.5 s after the
+delay was removed), with no echo request sent again, as A54 section 1a saw for four hours; runbook section 3b step 6c's
+restart cleared it. On the build with 3be, the same round twice (`dse-node-6` viewing `dse-node-4`, `dse-node-4` viewing
+`dse-node-5`) ended with `answered the echo request sent again (attempt 8); marking it up` and `is now UP`, without a
+restart: the viewer's log shows the peer marked up 18.0 s and 18.1 s after the delay was removed, and the playbook's
+view showed it `UN` at 22.2 s and 22.5 s (both viewer clock minus peer clock). No wrong read and no wrong CAS result.
+Both new lab playbooks ran as designed on their first run. A54's open handshake line is now attributed (§2): decision
+3al's count becomes "at most one per upgraded node".** Answer commits `1fea43099e9` ("A54: window logs") to
+`027870e3840` ("A55: final"), lab `2b9c773`. Rules: met, except two lines that called for a stop and report or were
+miscounted (errata 1 and 2). Neither changes the outcome.
+
+### §1. What the sections show
+
+1. **Section 1.** The 3be build is `fa15ef2ba82`. Its only changes since Q49's build are `DseEchoRetries.java`,
+   `Gossiper.java` and `DseEchoRetryTest.java`, and its tarball checksum is `7e42a50fb80a…`. The build ran with the VMs
+   up (decision 3bg). After it, every node showed six nodes `UN`, there were no OOM kills, and 8957 MB were available.
+   `netem` was loaded on `dse-node-4..6`.
+2. **Section 2 (the build Q54 ran).** The playbook ran as designed. It stopped `dse-node-4` for 30 s, then delayed its
+   connections to `dse-node-6` by 20 s and held the delay for 60 s. `dse-node-6` logged one `ECHO_RSP messages were
+   dropped … 1 cross node` report, with a mean latency of 20924 ms, which is the delayed answer. It then logged no
+   `sending it again` line and no `is now UP`. That build sends an echo request again only to a DSE peer, and
+   `dse-node-4` runs HCD 2.0. This is A54 section 1a's stale view, made on purpose, and it confirms A54's reading of
+   1a.
+3. **Section 3 (runbook 6c).** Two `gossipinfo` reads showed the runbook's condition: `STATUS NORMAL` and a rising
+   heartbeat while the node was shown `DN`. A drain logged `DRAINED`, then the restart ran. `dse-node-6` showed six
+   nodes `UN` at the first check. The canaries' one read failure is erratum 1.
+4. **Section 4.** `cc5-build-update.yml` replaced the build on `dse-node-4`, `-5` and `-6` in turn. It kept each node's
+   configuration and saved a copy of it. Each node then showed every node `UN`, and every node showed it `UN`. The mode
+   stayed `DSE_6` and `verify.yml` passed. The canaries had no failures; only the three restarted coordinators were
+   unavailable, once each.
+
+   Each stop was a run of "Stopping a node": the playbook stops a node through the lab's `drain_stop`, which runs
+   `nodetool disablebinary`, waits 15 s, then drains. At `dse-node-5`'s stop, `each-quorum` had one read refused with
+   `Server is shutting down` (08:43:25, the same second as its `coordinator_down`). That is the refusal at
+   `disablebinary` the runbook describes. The canary counts it under `coordinator_unavailable`, not as a failure; the
+   statement was not run, so a driver can retry it.
+5. **Section 5 (the build with 3be).** The viewer sent the echo request again every 10 s, the request timeout.
+   - **The retry times.** In the first round, attempt 1 went at 08:59:04.8 on the viewer's clock (attempt 2's line, at
+     08:59:14.774, says it was sent 10004 ms before). So attempt k went at about 08:59:04.8 + 10 (k − 1) s.
+   - **The logging.** Retries are logged at DEBUG for attempts 2 and 3, then for every tenth attempt (10, 20, …), so
+     attempts 4 to 7 left no line.
+   - **The seven drops.** Each of the round's seven `ECHO_RSP … dropped` reports, from 08:59:26 to 09:00:26, counts one
+     cross-node answer, so each is one of the answers to attempts 1 to 7. Each arrived about 20 s late and was dropped
+     as expired. The summary's count of seven is right.
+   - **The answer that marked the peer up.** The answer to attempt 8 did it, at 09:00:22.4 in the viewer's log.
+     Attempt 8 was the first retry certainly sent after the delay was removed (09:00:04.4 on the peer's clock); it
+     went about 10 s after the removal. Attempt 7 went only about 0.4 s after the removal by the logged clocks, whose
+     offset is unknown.
+
+   The answers sent after the removal (attempt 8's) most likely waited behind the segments still in the queue on the
+   peer's connection: the change to 0 ms applies only to new packets, the queued ones still leave at their time, and TCP
+   delivers in order (inferred). The second round ended the same way, with the answer at 09:11:31.2. In that round
+   attempt 7 went at about 09:11:14.5, 1.4 s after the removal by the logged clocks. Its answer was most likely dropped
+   anyway, behind the queued segments (inferred).
+
+   Both outcomes are well within the 60 s bound. The retry interval is one request timeout, 10 s. So an answer delayed
+   past its expiry now costs the peer about the delay's tail plus at most one request timeout of `DN` after the delays
+   stop, not a restart.
+6. **The canaries.** The canaries' failures came at the rounds' pauses and delays, and once at section 3's restart.
+   They always went through a node of the round or the restarted node, except one: `each-quorum`'s 08:17:08 read
+   through `dse-node-5` during the pause of `dse-node-4`, which is allowed for any coordinator. The final totals equal
+   the sum of the `cr` lines of sections 2 to 5: `each-quorum` `read_failures` 8 is 3 + 1 + 2 + 2 (see erratum 2).
+   `wrong_reads=0` and `cas_wrong=0` in every report of Q55.
+
+### §2. A54's handshake line, attributed (A54 finished, finding 2)
+
+The window logs of A54 section 1's third run are in
+`1-rollback/lab/q54-dc-rb1/rollback-dse-node-5.lab/20261013T155935Z/logs`. In time order, they show the following at
+`dse-node-5`'s DSE start. Each time is from the clock of the node that logged it, and the clocks of different nodes are
+not aligned.
+
+- **16:00:48,677 (`dse-node-5`):** the connection attempt to `dse-node-4`.
+- **16:00:49,045 (`dse-node-5`):** it started DSE's handshake with `dse-node-4`.
+- **16:00:49,049 (`dse-node-5`):** `Peer /192.168.57.16:37640 wants to use a protocol version (110) …`. `dse-node-6`
+  had dialed `dse-node-5` before `dse-node-5` dialed it; `dse-node-5` dialed `dse-node-6` only at 16:00:50,928.
+- **16:00:49,051 (`dse-node-6`):** `Identified /192.168.57.15:7000 as a DSE 6 node (handshake reply with the DSE
+  messaging version 1536)`; it then reconnected at version 11.
+- **16:00:49,053 (`dse-node-5`):** the ERROR line (`IndexOutOfBoundsException` in `ThirdHandshakeMessage.maybeDecode`).
+- **16:00:49,066 (`dse-node-4`):** `Identified /192.168.57.15:7000 as a DSE 6 node (DSE-flagged first handshake
+  message)`.
+- **16:00:49,142 (`dse-node-4`):** its own connection to `dse-node-5` opened directly at version 11. It never made a
+  4.0 dial, so it caused no line.
+
+So the one line came from `dse-node-6`'s dial. An upgraded peer that the restarted DSE node dials first learns DSE's
+version from that handshake and causes no line on the DSE node. This capture shows only that a peer can cause none. The
+upper bound of one per peer comes from the earlier rounds: the DSE 6.8.65 lab, A48, A49 and A51 never showed more than
+one per upgraded peer.
+
+The runbook therefore now says "at most one per upgraded node" in section 3b step 5, in section 4 "What to expect in
+the logs at DSE's start", and in the troubleshooting row. This closes A54's follow-up 2.
+
+### Errata (the answer)
+
+1. **Section 3 step 3: a stop called for and not made.** The answer says `read_failures=1` on `each-quorum` was
+   "allowed per Q55". It was not: that step allows only `coordinator dse-node-6.lab was unavailable` in `RESULT: RED:`,
+   so the line called for a stop and report. That would also have saved the host's kernel log, which Q55's stop rule
+   asks for when a request fails, so that log is missing.
+
+   The failure is a `ReadTimeout` at 08:34:02, coordinated by `dse-node-4`, with 3 of the 4 responses `EACH_QUORUM`
+   needed. The canary saw `dse-node-6`'s client port close at 08:33:37 (`coordinator_down`). After the 15 s wait, that
+   puts the drain at about 08:33:52 to 08:34:00. With the server's read timeout (5 s by default), the read went out at
+   about 08:33:57, during the drain (inferred).
+   - Its cause was not traced: no log window of section 3 was collected.
+   - It is most likely the kind of timeout any replica that stops mid-request can cause (inferred), and it says
+     nothing about decision 3be.
+   - Continuing changed nothing: section 4 checked every view again.
+
+   Q55's expectation did not foresee this case (errata of the questionnaire, item 2).
+2. **Section 6: the bound added up wrong.** For `each-quorum` the answer sums `read_failures` as 3 + 2 + 2 = 7 and calls
+   the total of 8 "at or within the bound". The bound is the sum over sections 2 to 5, so it includes section 3's 1:
+   3 + 1 + 2 + 2 = 8. The total equals it. The other counters are right, since sections 3 and 4 added nothing to them.
+3. **Section 2 step 2: wrong text.** The text says "only nodes 4 and 6 showed failures". In
+   `2-old/02-coordinators.txt`, `each-quorum`'s `dse-node-5` line has `read_failures=1`: the 08:17:08 read, which is
+   allowed. The sentence just before it in the answer says this correctly.
+
+### Errata (the questionnaire)
+
+1. Section 4 step 2 read `/opt/cc5/conf/cassandra.yaml` without `sudo`, which printed `Permission denied`. The collector
+   ran it with `sudo`, said so, and the capture holds that output.
+2. Section 3 step 3 allowed no request failure at the restart of `dse-node-6`. A drain can most likely let a request
+   already sent to that replica time out through another coordinator (erratum 1).
+
+### Follow-ups, by severity
+
+1. **LOW (questionnaires)** — later questionnaires:
+   - read the HCD 2.0 configuration with `sudo`;
+   - at a planned restart, allow request failures through any coordinator, counted (as sections 2 and 5 did), with
+     `wrong_reads=0` and `cas_wrong=0` still required.
+
+   An `EACH_QUORUM` coordinator in another data center waits for the drained replica too.
+2. **LOW (lab)** — `echo-loss.yml`'s header comment and summary say the drop count runs "to 5 s after the end of the
+   delay". The queueing discipline is deleted 25 s after the removal (the delay plus 5 s), and the code counts to 5 s
+   after that, so the count ends 30 s after the removal. Correct the wording at the next lab change.
+3. **LOW (runbook)** — "Stopping a node", *Why, and what clients see*, now records A55's read refused at `disablebinary`
+   and its timed-out read. It also says that a timed-out request, unlike a refused one, may have run (done in the same
+   change).
+4. **LOW (lab)** — the lab submodule pointer moves to `2b9c773`, since no questionnaire still pins an older lab commit
+   (done in the same change).
+5. **LOW (lab, the owner)** — `dse-node-4..6` keep Q49's build in `/opt/cc5-5.0.7.0-SNAPSHOT.old-<UTC>` and its saved
+   configuration, store passwords included, under `/var/lib/cassandra/build-update/<UTC>/`. The next questionnaire on
+   that cluster removes them, unless the owner wants them kept.
+6. **LOW (code, optional)** — an in-JVM test that drops `ECHO_RSP` between two nodes in `DSE_6` mode would guard the
+   gossiper path that `DseEchoRetryTest` covers only in isolation. The lab round now covers it once.

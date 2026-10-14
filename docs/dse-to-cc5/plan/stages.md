@@ -1289,6 +1289,15 @@ attribution of one of decision 3al's two expected handshake ERROR lines (the win
 3bf's lab round is `collect/round2/Q55-echo-loss-3be-6926.md`: the late echo answer made on purpose (lab
 `echo-loss.yml`) on the current build, runbook section 3b step 6c's restart, then the same on a build with 3be installed
 by lab `cc5-build-update.yml`.
+*Update (2026-10-14, A55; decision 3bf met):* decision 3bf's lab round passed. On the build Q54 ran, an echo answer
+delayed past its request's expiry left one HCD 2.0 node showing another `DN` for the 5 minutes watched, with no request
+sent again (A54 section 1a's stale view, made on purpose), and runbook section 3b step 6c's restart cleared it. On
+`fa15ef2ba82` (3be), installed on `dse-node-4..6` by lab `cc5-build-update.yml`, two such rounds ended with the request
+sent again answered (attempt 8) and the peer marked up about 18 s after the delay was removed (the view showed it `UN`
+at 22 s), without a restart; no wrong read or wrong CAS result. Runbook 6c now cites it. A54's window logs attribute
+decision 3al's handshake ERROR line to the upgraded peer that dialed the rolled-back node first; the other was dialed
+first and caused none, and no round showed more than one per upgraded node, so the runbook counts at most one. Of stage
+14's gate, the items listed above as still open stay open. Review in `collect/REVIEW-ROUND3.md`, "A55".
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
