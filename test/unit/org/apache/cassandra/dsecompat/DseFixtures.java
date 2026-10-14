@@ -365,6 +365,49 @@ public final class DseFixtures
         return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_8_65.dir + "-mixed"));
     }
 
+    /** The number of nodes of the two-data-center DSE 6.9.26 lab cluster of {@link #nodesDirectoryTwoDataCenters}. */
+    public static final int TWO_DC_NODES = 6;
+
+    /**
+     * {@code nodes/local} and {@code nodes/peers} of node {@code node} (1 to {@link #TWO_DC_NODES}) of the two-data-center
+     * DSE 6.9.26 lab cluster {@code dse-lab} (collection answer A49), taken while every node ran DSE: 192.168.57.1&lt;node&gt;,
+     * data center {@code dc1} for nodes 1 to 3 and {@code dc2} for nodes 4 to 6, {@code rack1} for the first two nodes of each
+     * data center and {@code rack2} for the third; every file lists the five other nodes.
+     */
+    public static Path nodesDirectoryTwoDataCenters(int node)
+    {
+        if (node < 1 || node > TWO_DC_NODES)
+            throw new IllegalArgumentException("node " + node + " is not one of the 1 to " + TWO_DC_NODES + " of the two-data-center fixture");
+        return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_9_26.dir + "-2dc").resolve("node" + node));
+    }
+
+    /**
+     * {@code nodes/local} and {@code nodes/peers} of node 1 or node 4 of the same cluster as
+     * {@link #nodesDirectoryTwoDataCenters}, taken in the mixed phase, once nodes 4 to 6 ({@code dc2}) ran this software:
+     * DSE's peers file of node 1 lists the three nodes of {@code dc2} with the release {@code 5.0.7.0-SNAPSHOT} and the DSE
+     * version {@code 6.8.1} upgraded nodes gossip to DSE nodes; the one of node 4, as DSE wrote it before node 4 was switched,
+     * lists nodes 5 and 6 with that release and DSE version. The local files are byte for byte those of
+     * {@link #nodesDirectoryTwoDataCenters}.
+     */
+    public static Path nodesDirectoryTwoDataCentersMixed(int node)
+    {
+        if (node != 1 && node != 4)
+            throw new IllegalArgumentException("the mixed two-data-center fixture holds nodes 1 and 4, not " + node);
+        return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_9_26.dir + "-2dc-mixed").resolve("node" + node));
+    }
+
+    /**
+     * Copies {@code local} and {@code peers} of a fixture directory (such as {@link #nodesDirectoryTwoDataCenters}) into
+     * {@code <metadataDir>/nodes/} as a DSE node leaves them, so that a reader can be pointed at {@code metadataDir}.
+     */
+    public static Path installNodesDirectory(Path metadataDir, Path fixture) throws IOException
+    {
+        Path nodes = Files.createDirectories(metadataDir.resolve("nodes"));
+        Files.copy(existing(fixture.resolve("local")), nodes.resolve("local"), StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(existing(fixture.resolve("peers")), nodes.resolve("peers"), StandardCopyOption.REPLACE_EXISTING);
+        return nodes;
+    }
+
     /** The directory holding the commit log segment of a version. */
     public static Path commitLogDirectory(DseVersion version)
     {

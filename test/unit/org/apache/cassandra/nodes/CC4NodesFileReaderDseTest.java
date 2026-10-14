@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -51,6 +52,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseDialectVersions;
+import org.apache.cassandra.net.DsePeers;
 import org.apache.cassandra.net.EndpointMessagingVersions;
 import org.apache.cassandra.nodes.CC4UpgradeNodesPersistence.ImportState;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -61,9 +63,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The CC4 node-metadata reader against files written by real DSE 6.8.65 and 6.9.26 nodes (fixtures of
- * stage 0), and the import behaviour in {@code internode_compatibility_mode: DSE_6}: DSE's files stay in
- * place for a rollback, the import happens once per version of DSE's files, and the marker recording it is
- * bound to the host id and to the size and modification time of the files it covers.
+ * stage 0, and of a DSE 6.9.26 cluster of two data centers, stage 14), and the import behaviour in
+ * {@code internode_compatibility_mode: DSE_6}: DSE's files stay in place for a rollback, the import happens
+ * once per version of DSE's files, and the marker recording it is bound to the host id and to the size and
+ * modification time of the files it covers.
  */
 public class CC4NodesFileReaderDseTest extends CQLTester
 {
@@ -98,6 +101,8 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         finally
         {
             CC4UpgradeNodesPersistence.resetPendingCompletion();
+            // DseDialectVersions.seed presumes the peers it seeds to be DSE nodes: forget them
+            DsePeers.reset();
             DatabaseDescriptor.setMetadataDirectory(originalMetadataDir);
             DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
             new File(tempDir).deleteRecursive();
@@ -628,6 +633,220 @@ public class CC4NodesFileReaderDseTest extends CQLTester
         assertThat(Files.exists(migrated.resolve("local"))).isTrue();
         assertThat(Files.exists(migrated.resolve(CC4UpgradeNodesPersistence.markerName(HOST_6926)))).isTrue();
         assertThat(CC4NodesFileReader.hasCC4NodesDirectory()).isFalse();
+    }
+
+    /**
+     * The nodes files of a DSE 6.9.26 cluster of two data centers (A49), each with a rack of two nodes and a rack of one:
+     * every node's own data center, rack and host id, and those of its five peers, as {@code nodetool status} showed them
+     * on the cluster; every node's files give the same topology.
+     */
+    @Test
+    public void readsTheDataCenterAndRackOfEveryNodeOfTwoDataCenters() throws Exception
+    {
+        for (int node = 1; node <= DseFixtures.TWO_DC_NODES; node++)
+        {
+            DseFixtures.installNodesDirectory(tempDir, DseFixtures.nodesDirectoryTwoDataCenters(node));
+            LocalInfo local = CC4NodesFileReader.tryReadLocalInfo();
+            assertThat(local).as("node %s", node).isNotNull();
+            TwoDcNode self = TwoDcNode.of(node);
+            assertThat(local.getBroadcastAddressAndPort()).as("node %s", node).isEqualTo(self.address());
+            assertThat(local.getHostId()).as("node %s", node).isEqualTo(self.hostId);
+            assertThat(local.getDataCenter()).as("node %s", node).isEqualTo(self.dataCenter);
+            assertThat(local.getRack()).as("node %s", node).isEqualTo(self.rack);
+            assertThat(local.getReleaseVersion()).as("node %s", node).isEqualTo(new CassandraVersion(DseVersion.DSE_6_9_26.releaseVersion));
+            assertThat(local.getClusterName()).as("node %s", node).isEqualTo("dse-lab");
+            assertThat(local.getTokens()).as("node %s", node).containsExactlyInAnyOrderElementsOf(self.tokens);
+
+            List<PeerInfo> peers = CC4NodesFileReader.tryReadPeers().collect(Collectors.toList());
+            assertThat(peers).as("peers of node %s", node).hasSize(DseFixtures.TWO_DC_NODES - 1);
+            for (PeerInfo peer : peers)
+                TwoDcNode.assertPeer(node, peer, DseVersion.DSE_6_9_26.releaseVersion);
+
+            // the topology as this node's files give it: per data center, a rack of two nodes and a rack of one
+            Map<InetAddressAndPort, String> placement = new HashMap<>();
+            placement.put(local.getBroadcastAddressAndPort(), local.getDataCenter() + '/' + local.getRack());
+            for (PeerInfo peer : peers)
+                placement.put(peer.getPeerAddressAndPort(), peer.getDataCenter() + '/' + peer.getRack());
+            assertThat(placement).as("topology in the files of node %s", node).isEqualTo(TwoDcNode.placement());
+            assertThat(placement.values().stream().collect(Collectors.groupingBy(s -> s, Collectors.counting())))
+            .as("nodes per rack in the files of node %s", node)
+            .isEqualTo(Map.of("dc1/rack1", 2L, "dc1/rack2", 1L, "dc2/rack1", 2L, "dc2/rack2", 1L));
+        }
+    }
+
+    /**
+     * The stage 3 import in {@code DSE_6} of the files of every node of the two-data-center cluster: the system tables get
+     * the node's own data center and rack and those of each peer, and the files stay in place.
+     */
+    @Test
+    public void dse6ModeImportsTheDataCenterAndRackOfTwoDataCenters() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        for (int node = 1; node <= DseFixtures.TWO_DC_NODES; node++)
+        {
+            TwoDcNode self = TwoDcNode.of(node);
+            importIntoEmptyTables(tempDir.resolve("node" + node), DseFixtures.nodesDirectoryTwoDataCenters(node), self.hostId);
+
+            NodesPersistence tables = new NodesPersistence();
+            LocalInfo local = tables.loadLocal();
+            assertThat(local.getHostId()).as("node %s", node).isEqualTo(self.hostId);
+            assertThat(local.getDataCenter()).as("node %s", node).isEqualTo(self.dataCenter);
+            assertThat(local.getRack()).as("node %s", node).isEqualTo(self.rack);
+            assertThat(local.getTokens()).as("node %s", node).containsExactlyInAnyOrderElementsOf(self.tokens);
+            List<PeerInfo> peers = tables.loadPeers().collect(Collectors.toList());
+            assertThat(peers).as("peers of node %s", node).hasSize(DseFixtures.TWO_DC_NODES - 1);
+            for (PeerInfo peer : peers)
+                TwoDcNode.assertPeer(node, peer, DseVersion.DSE_6_9_26.releaseVersion);
+        }
+    }
+
+    /**
+     * The import of the files DSE wrote in the mixed phase of the two-data-center cluster, once {@code dc2} ran this software:
+     * the data center and rack of the peers of both releases are imported; the seeding of the dialect from the imported
+     * peers (what {@code DseDialectVersions.seedFromSavedPeers} does at startup with the saved peers) assumes it only for
+     * the peers stored with a DSE 6 release (on node 1 the two other nodes of {@code dc1}, on node 4 the three nodes of
+     * {@code dc1}).
+     */
+    @Test
+    public void dse6ModeImportsTheMixedPhaseFilesOfTwoDataCenters() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Map<Integer, List<Integer>> dsePeers = Map.of(1, List.of(2, 3), 4, List.of(1, 2, 3));
+        Map<Integer, List<Integer>> upgradedPeers = Map.of(1, List.of(4, 5, 6), 4, List.of(5, 6));
+        for (int node : new int[]{ 1, 4 })
+        {
+            TwoDcNode self = TwoDcNode.of(node);
+            importIntoEmptyTables(tempDir.resolve("mixed-node" + node), DseFixtures.nodesDirectoryTwoDataCentersMixed(node), self.hostId);
+
+            NodesPersistence tables = new NodesPersistence();
+            LocalInfo local = tables.loadLocal();
+            assertThat(local.getDataCenter()).as("node %s", node).isEqualTo(self.dataCenter);
+            assertThat(local.getRack()).as("node %s", node).isEqualTo(self.rack);
+            List<PeerInfo> peers = tables.loadPeers().collect(Collectors.toList());
+            assertThat(peers).as("peers of node %s", node).hasSize(DseFixtures.TWO_DC_NODES - 1);
+            for (PeerInfo peer : peers)
+            {
+                int peerNode = TwoDcNode.of(peer.getPeerAddressAndPort()).node;
+                boolean upgraded = upgradedPeers.get(node).contains(peerNode);
+                TwoDcNode.assertPeer(node, peer, upgraded ? "5.0.7.0-SNAPSHOT" : DseVersion.DSE_6_9_26.releaseVersion);
+            }
+
+            EndpointMessagingVersions versions = new EndpointMessagingVersions();
+            assertThat(DseDialectVersions.seed(peers.stream(), versions))
+            .as("peers of node %s assumed at the dialect", node)
+            .containsExactlyInAnyOrderElementsOf(dsePeers.get(node).stream().map(n -> TwoDcNode.of(n).address()).collect(Collectors.toList()));
+            for (int dse : dsePeers.get(node))
+                assertThat(versions.getRaw(TwoDcNode.of(dse).address())).as("node %s about DSE node %s", node, dse).isEqualTo(DseCompat.DSE_DIALECT);
+            for (int upgraded : upgradedPeers.get(node))
+                assertThat(versions.knows(TwoDcNode.of(upgraded).address())).as("node %s about upgraded node %s", node, upgraded).isFalse();
+        }
+    }
+
+    /**
+     * Imports {@code fixture} in a metadata directory of its own: the system tables start without peers (the peers of an
+     * earlier import of this test would otherwise stay), and the import completes (flush and marker) before returning.
+     */
+    private static void importIntoEmptyTables(Path metadataDir, Path fixture, UUID hostId) throws Exception
+    {
+        Path nodes = DseFixtures.installNodesDirectory(metadataDir, fixture);
+        DatabaseDescriptor.setMetadataDirectory(new File(metadataDir));
+        NodesPersistence tables = new NodesPersistence();
+        for (PeerInfo peer : tables.loadPeers().collect(Collectors.toList()))
+            tables.deletePeer(peer.getPeerAddressAndPort());
+        importBoth();
+        assertThat(Files.exists(nodes.resolve("local"))).isTrue();
+        assertThat(Files.exists(nodes.resolve("peers"))).isTrue();
+        assertThat(Files.exists(nodes.resolve(CC4UpgradeNodesPersistence.markerName(hostId)))).isTrue();
+    }
+
+    /**
+     * A node of the two-data-center DSE 6.9.26 cluster of A49, as {@code nodetool status} and {@code system.peers} list it
+     * there.
+     */
+    private static final class TwoDcNode
+    {
+        private static final List<TwoDcNode> NODES =
+        List.of(new TwoDcNode(1, "dc1", "rack1", "519bda59-070b-4e10-b6f5-c5ea3f53208a",
+                              -8810301412129867072L, -6974778074775089262L, -4083733693391014424L, -1872849444631886952L,
+                              -282844892117988314L, 2314323856095169058L, 5189000057153694475L, 7124673815337068492L),
+                new TwoDcNode(2, "dc1", "rack1", "cf32b1f0-a357-4dbd-98b3-2ac5f1130827",
+                              -7793816178483365996L, -5921487043724228803L, -5218308913267160133L, -2768857436371320769L,
+                              1191752632016034824L, 4032096029335362516L, 6363019207058630219L, 8665486272675390827L),
+                new TwoDcNode(3, "dc1", "rack2", "2e6cba03-2570-4c06-983e-cac8637531d6",
+                              -4531186455684457724L, -3290403690733641585L, -930973104345963152L, 536047973114541044L,
+                              3358242324213500183L, 4682804617734730429L, 5887892766905108872L, 8035657311466094646L),
+                new TwoDcNode(4, "dc2", "rack1", "4edea6c5-e95e-49ea-8d05-ddf09fddc10f",
+                              -7547514599920958809L, -4672838398862433391L, -2737164640679059375L, -225395794436443323L,
+                              1610127542918334486L, 4501171924302409324L, 6712056173061536795L, 8302060725575435433L),
+                new TwoDcNode(5, "dc2", "rack1", "dc59d445-10df-4270-acf0-00b534b86a24",
+                              -8670085824000093043L, -5829742426680765350L, -3498819248957497646L, -1196352183340737038L,
+                              791089439210057752L, 2663418573969194943L, 3366596704426263614L, 5816048181322102977L),
+                new TwoDcNode(6, "dc2", "rack2", "80f593ae-296a-4114-8aab-61487b6e03a3",
+                              -6503596131802627682L, -5179033838281397436L, -3973945689111018993L, -1826181144550033219L,
+                              4053719162008966023L, 5294501926959782161L, 7653932513347460594L, 9120953590807964791L));
+
+        final int node;
+        final String dataCenter;
+        final String rack;
+        final UUID hostId;
+        /** Its eight tokens. */
+        final List<LongToken> tokens;
+
+        private TwoDcNode(int node, String dataCenter, String rack, String hostId, long... tokens)
+        {
+            this.node = node;
+            this.dataCenter = dataCenter;
+            this.rack = rack;
+            this.hostId = UUID.fromString(hostId);
+            this.tokens = Arrays.stream(tokens).mapToObj(LongToken::new).collect(Collectors.toList());
+        }
+
+        static TwoDcNode of(int node)
+        {
+            return NODES.get(node - 1);
+        }
+
+        static TwoDcNode of(InetAddressAndPort address)
+        {
+            for (TwoDcNode candidate : NODES)
+                if (candidate.address().equals(address))
+                    return candidate;
+            throw new AssertionError("no node of the two-data-center fixture at " + address);
+        }
+
+        /** The storage address: DSE's entries carry the storage port 7000. */
+        InetAddressAndPort address()
+        {
+            try
+            {
+                return CC4NodesFileReaderDseTest.address("192.168.57.1" + node, 7000);
+            }
+            catch (Exception e)
+            {
+                throw new AssertionError(e);
+            }
+        }
+
+        /** Every node's data center and rack, as {@code <data center>/<rack>} by address. */
+        static Map<InetAddressAndPort, String> placement()
+        {
+            Map<InetAddressAndPort, String> placement = new HashMap<>();
+            for (TwoDcNode node : NODES)
+                placement.put(node.address(), node.dataCenter + '/' + node.rack);
+            return placement;
+        }
+
+        /** A peer in the files of {@code node}: another node of the cluster, with its data center, rack, host id and release. */
+        static void assertPeer(int node, PeerInfo peer, String releaseVersion)
+        {
+            TwoDcNode expected = of(peer.getPeerAddressAndPort());
+            assertThat(expected.node).as("peer of node %s", node).isNotEqualTo(node);
+            assertThat(peer.getHostId()).as("node %s about node %s", node, expected.node).isEqualTo(expected.hostId);
+            assertThat(peer.getDataCenter()).as("node %s about node %s", node, expected.node).isEqualTo(expected.dataCenter);
+            assertThat(peer.getRack()).as("node %s about node %s", node, expected.node).isEqualTo(expected.rack);
+            assertThat(peer.getReleaseVersion()).as("node %s about node %s", node, expected.node).isEqualTo(new CassandraVersion(releaseVersion));
+            assertThat(peer.getTokens()).as("node %s about node %s", node, expected.node).containsExactlyInAnyOrderElementsOf(expected.tokens);
+        }
     }
 
     // ---- helpers ----

@@ -8,16 +8,18 @@ node), and are read through `org.apache.cassandra.dsecompat.DseFixtures`. Two DS
 | Directory suffix | DSE build | `RELEASE_VERSION` | relative messaging version | origin |
 |---|---|---|---|---|
 | `dse-6.8.65` | 6.8.65, the public release (no build hash recorded) | `4.0.0.6865` | 4 | three-node lab cluster `dse-lab` (192.168.57.11–13, DC `dc1`) |
-| `dse-6.9.26` | 6.9.26-0c77b67 (tag `6.9.26`, commit `0c77b67`) | `4.0.0.6926` | 6 | three different clusters, see below |
+| `dse-6.9.26` | 6.9.26-0c77b67 (tag `6.9.26`, commit `0c77b67`) | `4.0.0.6926` | 6 | four different clusters, see below |
 
-The 6.9.26 fixtures come from three clusters: `nodes/` from a two-node cluster on the loopback
+The 6.9.26 fixtures come from four clusters: `nodes/dse-6.9.26/` from a two-node cluster on the loopback
 interface (127.0.0.1 and 127.0.0.2, DC `Cassandra`, cluster `Test Cluster`; collection answer A28),
 `schema/` from a single-node cluster on the loopback interface (127.0.0.1, DC `Cassandra`;
 collection answer A27), while `handshake/` (A31), `sstables/` (A29), `commitlog/` and `hints/`
-(A32) were taken on the three-node lab cluster `dse-lab` at 192.168.57.11–13 running 6.9.26. The
-lab itself (Vagrant and Ansible) is a private submodule, `docs/dse-to-cc5/lab`, pinned at
-`6b2e50b8e2`; everything needed to reproduce the fixtures is spelled out below, so the submodule is
-not needed to read them.
+(A32) were taken on the three-node lab cluster `dse-lab` at 192.168.57.11–13 running 6.9.26, and
+`nodes/dse-6.9.26-2dc/` and `nodes/dse-6.9.26-2dc-mixed/` (A49) on the six-node lab cluster
+`dse-lab` of two data centers at 192.168.57.11–16. The lab itself (Vagrant and Ansible) is a private
+submodule, `docs/dse-to-cc5/lab`, pinned at `6b2e50b8e2` when the first fixtures were taken (the
+sections whose fixtures were taken at a later lab commit name that commit); everything needed to
+reproduce the fixtures is spelled out below, so the submodule is not needed to read them.
 
 ## `nodes/<version>/`
 
@@ -49,6 +51,42 @@ and `conf/dse-6.8.65/`, while nodes 1 and 2 ran DSE 6.8.65 and node 3 already ra
 entry of 192.168.57.11 is a DSE 6.8.65 peer, the entry of 192.168.57.13 records the release
 `5.0.7.0-SNAPSHOT` and the DSE version `6.8.1` that upgraded nodes gossip to DSE nodes. Copied with
 `sudo cat` from `/var/lib/cassandra/metadata/nodes/` on the running node.
+
+## `nodes/dse-6.9.26-2dc/node<N>/` and `nodes/dse-6.9.26-2dc-mixed/node<N>/`
+
+`local` and `peers` of the nodes of a DSE 6.9.26 cluster of two data centers (collection answer
+A49, 2026-10-09; DSE 6.9.26 `0c77b67`, the lab at commit `264ac25`, this software built from commit
+`48749214c4` of `dse-to-cc5-integration`): cluster `dse-lab`, six nodes at 192.168.57.11–16, eight
+tokens per node, in each data center a rack of two nodes and a rack of one:
+
+| node | address | data center | rack | host id |
+|---|---|---|---|---|
+| 1 | 192.168.57.11 | `dc1` | `rack1` | `519bda59-070b-4e10-b6f5-c5ea3f53208a` |
+| 2 | 192.168.57.12 | `dc1` | `rack1` | `cf32b1f0-a357-4dbd-98b3-2ac5f1130827` |
+| 3 | 192.168.57.13 | `dc1` | `rack2` | `2e6cba03-2570-4c06-983e-cac8637531d6` |
+| 4 | 192.168.57.14 | `dc2` | `rack1` | `4edea6c5-e95e-49ea-8d05-ddf09fddc10f` |
+| 5 | 192.168.57.15 | `dc2` | `rack1` | `dc59d445-10df-4270-acf0-00b534b86a24` |
+| 6 | 192.168.57.16 | `dc2` | `rack2` | `80f593ae-296a-4114-8aab-61487b6e03a3` |
+
+The files were read from `/var/lib/cassandra/metadata/nodes/` of each node by the read-only captures
+of the questionnaire (Q49 step 1.7 and section 2, step 6) and copied unchanged.
+
+* `dse-6.9.26-2dc/node1` to `node6`: the files of every node, taken while all six ran DSE 6.9.26
+  (step 1.7, before any upgrade; `local` 728 bytes, `peers` 2381 bytes, an array of five 20-key
+  entries, all with the release `4.0.0.6926` and the DSE version `6.9.26`). Copied from
+  `docs/dse-to-cc5/collect/answers/captures/q49-6926/1-fresh/07-nodes-{local,peers}-n<N>.msgpack`.
+* `dse-6.9.26-2dc-mixed/node1` and `node4`: the files of nodes 1 and 4 in the mixed phase, once the
+  nodes of `dc2` were upgraded to this software in the order 5, 6, 4 (section 2, step 6). Node 1 ran
+  DSE: its `peers` (2396 bytes, written by DSE at 10:29 by the node's clock) lists nodes 4 to 6 with
+  the release `5.0.7.0-SNAPSHOT` and the DSE version `6.8.1` that upgraded nodes gossip to DSE nodes.
+  Node 4 ran this software: its `peers` (2391 bytes) is the one DSE wrote at 10:25, before node 4 was
+  drained (10:28) and switched, and lists nodes 5 and 6 already upgraded; the stage 3 import read it
+  at node 4's first start (its marker `.imported-by-cc5-<host id>`, not copied, was next to it).
+  Both `local` files are byte for byte those of the first set. Copied from
+  `docs/dse-to-cc5/collect/answers/captures/q49-6926/2-dc2/06-nodes-{local,peers}-n{1,4}.msgpack`.
+
+In every file, each node's data center, rack, host id and tokens are those of `system.local` and
+`system.peers` on the same node (A49, checked when the answer was reviewed).
 
 ## `sstables/<version>-t/`
 
