@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-12 |
-| Completeness | sections 1–5 answered |
+| Completeness | sections 1–5 answered; section 3 M3: 1 FAIL (report and continue, WriteTimeout on CAS, wrong_reads=0) |
 
 ---
 ### Section 1 — The state, the canaries started
@@ -139,7 +139,27 @@ Section start: 2026-10-14 11:38:54 UTC
 - oom: node 1–6: kernel OOM kills 0
 
 ---
-
 ### Section 5 — The canaries stopped; the end
+
+Section start: 2026-10-14 11:43:34 UTC
+
+**Step 1** (2026-10-14 11:43:34 UTC) — memory, verify.yml, canaries stopped with totals, views, oom: as expected.
+
+- MEMORY OK, containers: 0
+- verify.yml: recap: 7 host line(s), failed=0, unreachable=0
+- Canary totals (since section 1):
+  - local-quorum: totals: writes=16062, reads=16062, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=3915, serial_reads=4015, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - quorum: totals: writes=8734, reads=8734, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=2133, serial_reads=2183, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - each-quorum: totals: writes=8776, reads=8776, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=2144, serial_reads=2194, cas_failures=0, cas_wrong=0 RESULT: GREEN
+- Views:
+  - node 1 (dse): 6 UN; DN:
+  - node 2 (dse): 6 UN; DN:
+  - node 3 (dse): 6 UN; DN:
+  - node 4 (cc5): 6 UN; DN:
+  - node 5 (cc5): 6 UN; DN:
+  - node 6 (cc5): 6 UN; DN:
+- oom: node 1–6: kernel OOM kills 0
+
+The cluster is left as it was at the start (Q55's state, canaries stopped): dse-node-1..3 on DSE 6.9.26 in dc1, dse-node-4..6 on HCD 2.0 in dc2, all 6 UN.
 
 
