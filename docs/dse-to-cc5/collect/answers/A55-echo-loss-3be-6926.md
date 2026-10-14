@@ -58,3 +58,16 @@ As expected: `is now DOWN` then at least one `ECHO_RSP messages were dropped …
 2. `disablebinary exit 0`; sleep 15; `drain exit 0`; `DRAINED lines since the drain: 1`; `restart 08:34:00`; `node 6: 6 UN`. As expected.
 3. Wait: first line `08:37:04 nodes with 6 UN: 6` (the first check). `nt 6 cc5 statusbinary`: `running`. `cr -e canary_since=q55-6c -e canary_mark=q55-update`: RED only for `coordinator dse-node-6.lab was unavailable 1 time(s)` on local-quorum and quorum; each-quorum also shows `read_failures=1` (in the restart window, allowed per Q55). `wrong_reads=0`, `cas_wrong=0` on all three. `oom 3-6c`: six lines `node N: kernel OOM kills 0`. As expected.
 
+
+### 4. The build with 3be on `dse-node-4..6`
+
+`D=4-update`. Times are UTC.
+
+1. `mem 4-update 2048`: `MEMORY OK`, `containers: 0` (available 7742 MB). `cc5-build-update.yml`: `recap: 6 host line(s), failed=0, unreachable=0`. Three lines as expected (nodes 4, 5, 6, in that order):
+   - `dse-node-4.lab: build e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1 replaced by 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5; conf kept (saved in /var/lib/cassandra/build-update/20261014T084121Z/conf); the old build in /opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084121Z; shows every node UN and every node shows it UN`
+   - `dse-node-5.lab: build e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1 replaced by 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5; conf kept (saved in /var/lib/cassandra/build-update/20261014T084304Z/conf); the old build in /opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084304Z; shows every node UN and every node shows it UN`
+   - `dse-node-6.lab: build e04ab52aa155d8cf55dc4e5a862790c7d413706bded5038ff417d294c25e8ae1 replaced by 7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5; conf kept (saved in /var/lib/cassandra/build-update/20261014T084448Z/conf); the old build in /opt/cc5-5.0.7.0-SNAPSHOT.old-20261014T084448Z; shows every node UN and every node shows it UN`
+
+   As expected. Note: the command in step 2 as written uses `on` without `sudo` for `grep` on the yaml; it printed `Permission denied`. I ran the `grep` with `sudo` and got the correct output; the result is in `02-nodes.txt`.
+2. Node lines (with `sudo` for the yaml): nodes 4, 5, 6 each `7e42a50fb80aa9e949cb9cf3e3f814bc86c96b750846d68cf4e637083f3472b5 internode_compatibility_mode: DSE_6`. All six nodes `6 UN; DN:` with nothing after it. `verify.yml`: `recap: 7 host line(s), failed=0, unreachable=0`. `cr -e canary_since=q55-update -e canary_mark=q55-new`: RED only for `coordinator dse-node-4.lab`, `dse-node-5.lab` and `dse-node-6.lab` each unavailable 1 time; `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`. `oom 4-update`: six lines `node N: kernel OOM kills 0`. As expected.
+
