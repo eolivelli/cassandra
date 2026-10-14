@@ -1,0 +1,15 @@
+{"time": "2026-10-14T08:09:21Z", "kind": "start", "run_id": "56dfe67e", "consistency": "LOCAL_QUORUM", "table": "lab.canary"}
+{"time": "2026-10-14T08:09:21Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "e8b38cd8-e4d3-3173-bf65-745de2dc5240"}
+{"time": "2026-10-14T08:09:22Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-4.lab", "schema": "201b6c1a-1e22-3a7f-898c-a187fb8c2678", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-14T08:17:23Z", "kind": "write_failure", "coordinator": "dse-node-4.lab", "product": "hcd", "key": 2001000083, "n": 7743, "error": "OperationTimedOut(\"errors={'192.168.57.14:9042': 'Client request timeout. See Session.execute[_async](timeout)'}, last_host=192.168.57.14:9042\")"}
+{"time": "2026-10-14T08:33:37Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-14T08:34:28Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-14T08:41:40Z", "kind": "coordinator_down", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-14T08:42:32Z", "kind": "coordinator_up", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-14T08:43:25Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-14T08:44:17Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-14T08:45:08Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-14T08:46:00Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-14T08:58:54Z", "kind": "write_failure", "coordinator": "dse-node-4.lab", "product": "hcd", "key": 2001000473, "n": 48588, "error": "OperationTimedOut(\"errors={'192.168.57.14:9042': 'Client request timeout. See Session.execute[_async](timeout)'}, last_host=192.168.57.14:9042\")"}
+{"time": "2026-10-14T09:10:03Z", "kind": "read_failure", "coordinator": "dse-node-5.lab", "product": "hcd", "key": 2001000112, "error": "OperationTimedOut(\"errors={'192.168.57.15:9042': 'Client request timeout. See Session.execute[_async](timeout)'}, last_host=192.168.57.15:9042\")"}
+{"time": "2026-10-14T09:19:40Z", "kind": "stop", "state": "stopped"}
