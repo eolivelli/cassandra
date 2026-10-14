@@ -28,7 +28,19 @@ Section start: 2026-10-14 17:30:16 UTC
 - 1 (dsepreflight present)
 
 ---
-
 ### Section 1 — Without TLS: two `dc2` nodes upgraded, the capture of DSE's `FWD_TO`
+
+Section start: 2026-10-14 17:31:26 UTC
+
+**Step 1** (2026-10-14 17:31:26 UTC) — memory: as expected. MEMORY OK (17408), containers: 0.
+
+**Step 1 second block** — e2e.sh: **STOP AND REPORT** — `recap: 7 host line(s), FAILED or UNREACHABLE: dse-node-1.lab dse-node-2.lab dse-node-3.lab dse-node-4.lab dse-node-5.lab dse-node-6.lab`
+
+The VMs cannot reach `mirrors.almalinux.org` (network timeout from inside the VMs). All six DSE nodes failed at the task `dse : Install the JDK and runtime prerequisites`. Error: `Failed to download metadata for repo 'appstream': Cannot prepare internal mirrorlist: Curl error (28): Timeout was reached for https://mirrors.almalinux.org/mirrorlist/9/appstream [Failed to connect to mirrors.almalinux.org port 443: Connection timed out]`.
+
+- SUCCESS count: 0 (expected 1)
+- topology two-dc count: 1
+- Internode encryption: none; enable_legacy_ssl_storage_port: unset
+- oom: node 1–6: kernel OOM kills 0
 
 
