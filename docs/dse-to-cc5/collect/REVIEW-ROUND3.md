@@ -4470,6 +4470,8 @@ coordinator then read the same total at `SERIAL` and at `ALL` (277), within appl
 2. **LOW (runbook, done in the same change)** — the header's "Validated" and "Not validated" rows, section 0 and
    appendix C credit A56 (M2 and M3 across data centers with one product in each data center), and section 0's decision
    3t gives the new frequency; with the other changes of 2026-10-14 after decision 3bh, not yet reviewed by the owner.
+   *Done 2026-10-14: approved by the owner (decision 3bk).*
 3. **Stage 14's gate** — left: the owner's review of those runbook changes, and the later round on new clusters (M2 and
    M3 in a data center with both products, `rack` and `all` across data centers, the second data center's upgrade and
    the flag drop under internode TLS, the golden bytes of DSE's `FWD_TO` before TLS is applied).
+   *2026-10-14: the review is done (decision 3bk); the round on new clusters is Q57, being written.*

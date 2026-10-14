@@ -4,10 +4,11 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
-Status (2026-10-06): **first version of the runbook delivered**. The product code is on the stacked stage branches,
-merged in the umbrella branch `dse-to-cc5-integration` (stages 0–10 and 12b delivered); lab milestones M1–M5 are done
-on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42);
-`RUNBOOK.md` is the first version (stage 12), waiting for the owner's review. This branch holds the documents,
+Status (2026-10-14): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk and
+3q; first version delivered on 2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10 and
+12b delivered, and stage 14's code rounds), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5
+are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42). Of
+stage 14's gate (several data centers) only the round on new clusters is left. This branch holds the documents,
 questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
