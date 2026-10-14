@@ -41,7 +41,32 @@ Section start: 2026-10-14 11:23:57 UTC
   - local-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=2576, reads=2576, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=544, serial_reads=644, cas_failures=0, cas_wrong=0 RESULT: GREEN
   - quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1676, reads=1676, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=369, serial_reads=419, cas_failures=0, cas_wrong=0 RESULT: GREEN
   - each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1745, reads=1745, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=386, serial_reads=436, cas_failures=0, cas_wrong=0 RESULT: GREEN
+### Section 2 — M2 across data centers
+
+Section start: 2026-10-14 11:30:48 UTC
+
+**Step 1** (2026-10-14 11:30:48 UTC) — memory, m2-checks.yml at multi-dc levels: as expected.
+
+- MEMORY OK, containers: 0
+- recap: 1 host line(s), failed=0, unreachable=0
+- levels and coordinators lines:
+  - coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 dse 4.0.0.6926, dse-node-3.lab dc1 dse 4.0.0.6926, dse-node-4.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-5.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-6.lab dc2 hcd 5.0.7.0-SNAPSHOT
+  - levels: multi-dc
+- ck output:
+  - check: RESULT: 1285 passed, 0 failure(s), 0 known issue(s)
+  - FAIL/UNEXPECTED/KNOWN lines: 0
+  - canary over the check: totals: writes=980, reads=980, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=245, serial_reads=245, cas_failures=0, cas_wrong=0 RESULT: GREEN
+
+**Step 2** — canaries since q56-m2, mark q56-m3, oom: as expected.
+
+- Canary lines:
+  - local-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=3896, reads=3896, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=974, serial_reads=974, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1900, reads=1900, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=474, serial_reads=474, cas_failures=0, cas_wrong=0 RESULT: GREEN
+  - each-quorum: 1 host line(s), failed=0, unreachable=0 totals: writes=1856, reads=1856, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=464, serial_reads=464, cas_failures=0, cas_wrong=0 RESULT: GREEN
+- oom: node 1–6: kernel OOM kills 0
 
 ---
+
+### Section 3 — M3 across data centers
 
 
