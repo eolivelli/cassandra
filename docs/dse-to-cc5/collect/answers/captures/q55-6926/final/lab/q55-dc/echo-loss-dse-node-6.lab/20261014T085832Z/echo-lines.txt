@@ -1,0 +1,12 @@
+INFO  [GossipStage:1] 2026-10-14T08:58:52,755 Gossiper.java:1737 - InetAddress /192.168.57.14:7000 is now DOWN
+DEBUG [GossipStage:1] 2026-10-14T08:59:14,774 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.14:7000 did not answer the echo request sent 10004 ms ago; sending it again (attempt 2), since it stays down until one is answered
+DEBUG [GossipStage:1] 2026-10-14T08:59:24,778 DseEchoRetries.java:150 - DSE 6 compatibility mode: peer /192.168.57.14:7000 did not answer the echo request sent 10003 ms ago; sending it again (attempt 3), since it stays down until one is answered
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:26,234 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20924 ms
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:41,303 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 23016 ms
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:46,312 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 22319 ms
+INFO  [ScheduledTasks:1] 2026-10-14T08:59:56,336 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:00:06,383 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21970 ms
+INFO  [ScheduledTasks:1] 2026-10-14T09:00:16,440 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21761 ms
+INFO  [GossipStage:1] 2026-10-14T09:00:22,413 DseEchoRetries.java:187 - DSE 6 compatibility mode: peer /192.168.57.14:7000 answered the echo request sent again (attempt 8); marking it up
+INFO  [GossipStage:1] 2026-10-14T09:00:22,413 Gossiper.java:1721 - InetAddress /192.168.57.14:7000 is now UP
+INFO  [ScheduledTasks:1] 2026-10-14T09:00:26,464 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 21063 ms

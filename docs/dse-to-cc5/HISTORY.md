@@ -1736,3 +1736,17 @@ not yet, builds `fa15ef2ba82` (with 3be) on the lab host with the VMs up (a one-
 owner, decision 3bg), runs the round on the current build (the view is expected to stay `DN`), clears it with runbook
 section 3b step 6c's restart, installs the new build on `dse-node-4..6` and runs the round twice more (the peer is
 expected to be marked up again without a restart).
+
+## 2026-10-14 — A55: decision 3be works in the lab; decision 3al's count becomes "at most one per upgraded node"
+
+A55 ran Q55 on the first try. On the build Q54 ran, the late echo answer made on purpose left `dse-node-6` showing
+`dse-node-4` `DN` for the 5 minutes watched, with no echo request sent again; runbook section 3b step 6c's restart
+cleared it. With 3be (`fa15ef2ba82`, installed on `dse-node-4..6` by the new `cc5-build-update.yml`), the same round
+twice ended with `answered the echo request sent again (attempt 8); marking it up`, the peer marked up about 18 s after
+the delay was removed (the view showed it `UN` at 22 s), without a restart: decision 3bf's item of stage 14's gate is
+met. No wrong read or wrong CAS result. A54's window logs, committed by Q55, show that the one handshake ERROR line of
+A54's third rollback came from `dse-node-6`, which dialed the rolled-back node first; `dse-node-4` was dialed by it and
+caused none. The runbook now says "at most one per upgraded node", cites A55 in step 6c, and notes in "Stopping a node"
+one read refused at `disablebinary`, one `EACH_QUORUM` read that timed out at a replica's drain and that a timed-out
+request, unlike a refused one, may have run. The lab submodule moves to `2b9c773`. Review in `collect/REVIEW-ROUND3.md`,
+"A55".
