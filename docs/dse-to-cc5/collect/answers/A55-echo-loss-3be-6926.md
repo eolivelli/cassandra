@@ -32,3 +32,20 @@
 7. After the build: all six nodes `6 UN; DN:` with nothing after it. `oom 1-build`: six lines `node N: kernel OOM kills 0`. `mem 1-build 2048 07-host-free`: `MEMORY OK`, `containers: 0` (available 8957 MB). As expected.
 8. Three canaries started (reset), each `failed=0`, each `RESULT: GREEN`. `cr -e canary_mark=q55-old`: all three `RESULT: GREEN`, `write_failures=0, read_failures=0, wrong_reads=0, cas_failures=0, cas_wrong=0`. `oom 1-build`: six lines `node N: kernel OOM kills 0`. As expected.
 
+
+### 2. The late echo answer on the build Q54 ran (`dse-node-6` viewing `dse-node-4`)
+
+`D=2-old`. Times are UTC.
+
+1. 08:16 UTC. `mem 2-old 2048`: `MEMORY OK`, `containers: 0` (available 8639 MB). `failed=0`. Summary line:
+```
+echo-loss on dse-node-6.lab viewing dse-node-4.lab (pause 30 s, delay 20000 ms to port 7000 held 60 s; builds e04ab52aa155 and e04ab52aa155, mode DSE_6): stopped 2026-10-14T08:17:03.391Z, delay on 2026-10-14T08:17:33.403Z, resumed 2026-10-14T08:17:33.415Z, delay removed 2026-10-14T08:18:33.422Z [peer]; the viewer's view of the peer: UN 2026-10-14T08:17:04.986Z, DN 2026-10-14T08:17:24.542Z [viewer]; the viewer's log: 1 "ECHO_RSP messages were dropped" report(s) from the resume to 5 s after the end of the delay (peer clock), and in the whole log window, about the peer 0 "Interrupted outbound connections", 0 "sending it again", 0 "answered the echo request sent again", 0 "is now UP" line(s); every node's view of the peer now: dse-node-1.lab dse UN, dse-node-2.lab dse UN, dse-node-3.lab dse UN, dse-node-4.lab cc5 UN, dse-node-5.lab cc5 UN, dse-node-6.lab cc5 DN; log windows: dse-node-6.lab: system.log 1203 lines, debug.log 1306 lines; dse-node-4.lab: system.log 269 lines, debug.log 795 lines; outcome: still DN 301.5 s after the delay was removed (viewer clock minus peer clock)
+```
+As expected.
+2. Views: `node 6 (cc5): 5 UN; DN: 192.168.57.14`; all others `6 UN; DN:` with nothing after it. As expected after `still DN`. `echo-lines.txt` from the capture:
+```
+INFO  [GossipStage:1] 2026-10-14T08:17:22,297 Gossiper.java:1739 - InetAddress /192.168.57.14:7000 is now DOWN
+INFO  [ScheduledTasks:1] 2026-10-14T08:17:58,379 MessagingMetrics.java:253 - ECHO_RSP messages were dropped in last 5000 ms: 0 internal and 1 cross node. Mean internal dropped latency: 0 ms and Mean cross-node dropped latency: 20924 ms
+```
+As expected: `is now DOWN` then at least one `ECHO_RSP messages were dropped … cross node` report, no `is now UP` after it. Canaries (since `q55-old`, mark `q55-6c`): `wrong_reads=0`, `cas_wrong=0` on all three; local-quorum `write_failures=1` on coordinator `dse-node-4.lab`; quorum `read_failures=1` on coordinator `dse-node-4.lab`; each-quorum `read_failures=3` on coordinator `dse-node-4.lab` (2) and `dse-node-5.lab` (1). All within what the questionnaire allows for sections 2 and 5 (the two nodes of the round). `bc 02-coordinators`: in each canary's newest report, only nodes 4 and 6 showed failures or differences. `oom 2-old`: six lines `node N: kernel OOM kills 0`. As expected.
+
