@@ -1787,3 +1787,11 @@ check 12; `m3-checks.yml` 68 passed and one failed, 4 SERIAL reads through HCD 2
 canaries stayed green with no failure. The runbook credits A56 and gives decision 3t's new frequency. Of stage 14's
 gate, what remains is the owner's review of the runbook changes of 2026-10-14 made after decision 3bh, and the later
 round on new clusters. Review in `collect/REVIEW-ROUND3.md`, "A56".
+
+## 2026-10-14 — The owner approves the runbook changes made after 3bh (3bk)
+
+The owner reviewed the three passages changed on 2026-10-14 after decision 3bh and approved each (decision 3bk):
+"Starting an upgraded node while other replicas are down" (what `dse_restrictions_local_check_only` does, and why it is
+no remedy for `system_auth` on `SimpleStrategy`), the credits to stage 14's in-JVM tests in section 0 and "Not
+validated", and A56's credits with decision 3t's new frequency. The runbook's Status and Version rows say so. Of stage
+14's gate, only the later round on new clusters remains (Q57, being written).

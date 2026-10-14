@@ -1338,6 +1338,11 @@ remains: the owner's review of the runbook changes of 2026-10-14 made after deci
 the in-JVM credits, A56's credits), and the later round on new clusters: M2 and M3 in a data center with both products,
 `rack` and `all` across data centers, the second data center's upgrade and the flag drop under internode TLS, the golden
 bytes of DSE's `FWD_TO` before TLS is applied. Review in `collect/REVIEW-ROUND3.md`, "A56".
+*Update (2026-10-14, decision 3bk):* the owner approved the runbook changes of 2026-10-14 made after decision 3bh (the
+access-control paragraph, the in-JVM credits, A56's credits and decision 3t's frequency); the runbook's Status and
+Version rows say so. Of stage 14's gate, only the later round on new clusters remains (Q57, being written): M2 and M3 in
+a data center with both products, `rack` and `all` across data centers, the second data center's upgrade and the flag
+drop under internode TLS, the golden bytes of DSE's `FWD_TO` before TLS is applied.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2069,6 +2074,14 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    "Accept unit tests"). In-JVM is not meaningful there (the HCD 1.2 stand-ins write no DSE nodes files, the import is
    local to the starting node, and the files' peers are foreign addresses in an in-JVM cluster); the unit tests read
    A49's real files (stage 14 code round 2).
+3bk. (2026-10-14) **The runbook changes of 2026-10-14 made after decision 3bh are approved** (owner, sent a GitHub link
+   to each passage, the second also to the header's "Not validated" row, and answering each separately, verbatim: of
+   "Starting an upgraded node while other replicas are down", "looks good to me"; of the paragraph with "Not validated
+   with several data centers", "looks good to me"; of A56's credits and decision 3t's new frequency, "looks good"). The
+   passages: the access-control paragraph of section 3; the credits to the in-JVM tests of stage 14 (the rack rule,
+   replication factors 1 and 2) in section 0 and "Not validated"; A56's credits in the header's "Validated" and "Not
+   validated" rows, section 0 and appendix C, with decision 3t's new frequency in section 0. That item of stage 14's
+   gate is met; the runbook's Status and Version rows say so.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
