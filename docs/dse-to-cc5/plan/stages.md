@@ -1309,6 +1309,35 @@ round on new clusters, the last item, before TLS is applied); the three in-JVM i
 `SimpleStrategy` and `NetworkTopologyStrategy`, placement across data centers and racks, the import of A49's two-DC
 nodes files; the next code round, on the stage 14 branch); internode TLS `rack` (and `all` on DSE 6.9) across data
 centers and the second data center's upgrade and the flag drop under internode TLS (a later round on new clusters).
+*Update (2026-10-14, code round 2, tests only; decision 3bj):* the gate's three remaining test items are done on the
+stage 14 branch (`890bdef9a91`, `15fc4d5b329`, `fc983d50385`; umbrella `c5df5e3a0e7`; PR #43's body updated; three
+review rounds), two of them in-JVM. The stage 9 check: on `NetworkTopologyStrategy` the `LOCAL_QUORUM` read stays in the
+node's data center (for node 1 also with its messages to the other data center dropped); on `SimpleStrategy` it is
+unavailable with every node up and the check refuses once a further attempt would start after the (shortened) wait, with
+the documented text (asserted since the follow-up `c443b03b15f`, umbrella `f5ba314af56`: at least two attempts, and the
+reported seconds at least the pauses between them, with a 12 s wait so that a slow first attempt does not leave a single
+attempt), `QUORUM` reads it, and `dse_restrictions_local_check_only` misses a grant the node does not replicate (the
+runbook now says so). Replica placement across two data centers with a rack of two nodes and a rack of one in each: the
+same ordered replicas per range before and after the upgrade, the rack rule exercised, writes landing on the computed
+replicas; choosing between nodes of a rack already used needs four nodes in a data center and is not covered. A49's
+two-DC nodes files as fixtures: the reader and the stage 3 import give every node's data center, rack, host id and
+tokens, as unit tests, since in-JVM is not meaningful (the HCD 1.2 stand-ins write no nodes files, the import is local
+to the starting node, and the files' peers are foreign addresses there). The gate's in-JVM item (without audit items 8
+and 9, 3ah, and `prefer_local`, 3aq: lab only) is met: the two in-JVM items, and the nodes-files item by unit tests,
+which the owner accepted in its place (3bj). Still open: M2 and M3 across data centers beyond the canaries (Q56,
+reviewed in the next update), and the later round on new clusters (M2 and M3 in a data center with both products, `rack`
+and `all` across data centers, the second data center's upgrade and the flag drop under internode TLS, the golden bytes
+of DSE's `FWD_TO` before TLS is applied).
+*Update (2026-10-14, A56):* M2 and M3 across data centers pass (Q56 on the cluster Q55 left): `m2-checks.yml` with
+`m2_levels=multi-dc` 1285 checks at the five levels, paging at `QUORUM` and `EACH_QUORUM` included, the views check 12,
+`m3-checks.yml` 68 with one failure, 4 SERIAL reads through HCD 2.0 coordinators answered with a `WriteTimeout` of write
+type `CAS`, decision 3t's known limitation; the canaries `GREEN` with no failure throughout. That item of the gate is
+met, within the coverage limit above (each data center runs one product). The runbook now credits A56 (the header's
+"Validated" and "Not validated" rows, section 0, appendix C) and gives decision 3t's new frequency. Of the gate, what
+remains: the owner's review of the runbook changes of 2026-10-14 made after decision 3bh (the access-control paragraph,
+the in-JVM credits, A56's credits), and the later round on new clusters: M2 and M3 in a data center with both products,
+`rack` and `all` across data centers, the second data center's upgrade and the flag drop under internode TLS, the golden
+bytes of DSE's `FWD_TO` before TLS is applied. Review in `collect/REVIEW-ROUND3.md`, "A56".
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2035,6 +2064,11 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    (owner, answering "should every DSE node be restarted after the last rollback on DSE 6.9 without internode TLS too,
    not only with TLS?", verbatim: "only with TLS"). Runbook section 4 is unchanged: without internode TLS, a failed
    repair or a refusal line after the last rollback is reported.
+3bj. (2026-10-14) **The import of DSE's nodes files of two data centers is tested by unit tests, in place of the
+   gate's in-JVM item** (owner, answering "do you accept these unit tests in place of that gate item?" by choosing
+   "Accept unit tests"). In-JVM is not meaningful there (the HCD 1.2 stand-ins write no DSE nodes files, the import is
+   local to the starting node, and the files' peers are foreign addresses in an in-JVM cluster); the unit tests read
+   A49's real files (stage 14 code round 2).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

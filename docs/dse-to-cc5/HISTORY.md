@@ -1762,3 +1762,28 @@ too, and paging at `EACH_QUORUM`), then `m3-checks.yml` and `m1-views-check.yml`
 move to the TLS round's new clusters, before TLS is applied: the current cluster encrypts the traffic between data
 centers. The lab submodule moves to `62e3b41`. The runbook header's Status and "Not validated" rows now record that T2
 as written in 1.2 ran once (A54).
+
+## 2026-10-14 — Stage 14 code round 2: the three remaining test items of the gate (3bj)
+
+Stage 14 code round 2, tests only: three commits on `dse-to-cc5-s14-multidc` (`890bdef9a91`, `15fc4d5b329`,
+`fc983d50385`), merged into `dse-to-cc5-integration` as `c5df5e3a0e7`, PR #43's body updated, three review rounds with
+every finding fixed. The stage 9 check with `system_auth` on `NetworkTopologyStrategy` (the read stays in the local data
+center, for node 1 also with its messages to the other data center dropped) and on `SimpleStrategy` (`LOCAL_QUORUM`
+unavailable with every node up, the check refused once a further attempt would start after the shortened wait, asserted
+since the follow-up `c443b03b15f` (umbrella `f5ba314af56`), which no longer hard-codes two attempts; `QUORUM` reads it;
+the local-only check misses a grant the node does not replicate, which the runbook now says). Replica placement across
+two data centers with a rack of two nodes and a rack of one in each: identical ordered replicas per range before and
+after the upgrade. A49's two-DC nodes files as fixtures, the reader and the stage 3 import tested for every node, as
+unit tests (in-JVM is not meaningful there), which the owner accepted in place of the gate's in-JVM item (decision 3bj):
+that item of the gate is met. The runbook also credits the in-JVM tests with the rack rule and replication factors 1 (in
+a data center) and 2 (not validated in a lab) and quotes `compatstatus`'s line exactly.
+
+## 2026-10-14 — A56: M2 and M3 across data centers pass
+
+A56 ran Q56 on the first try. `m2-checks.yml` at `ONE`, `QUORUM`, `ALL`, `LOCAL_QUORUM` and `EACH_QUORUM` through the
+six coordinators of two data centers (paging at `QUORUM` and `EACH_QUORUM` included): 1285 checks passed; the views
+check 12; `m3-checks.yml` 68 passed and one failed, 4 SERIAL reads through HCD 2.0 coordinators answered with a
+`WriteTimeout` of write type `CAS`, decision 3t's known limitation, which the lab's script will count as known. The
+canaries stayed green with no failure. The runbook credits A56 and gives decision 3t's new frequency. Of stage 14's
+gate, what remains is the owner's review of the runbook changes of 2026-10-14 made after decision 3bh, and the later
+round on new clusters. Review in `collect/REVIEW-ROUND3.md`, "A56".
