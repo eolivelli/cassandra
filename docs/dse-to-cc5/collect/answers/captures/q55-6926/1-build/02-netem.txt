@@ -1,0 +1,3 @@
+node 4: netem ok
+node 5: netem ok
+node 6: netem ok

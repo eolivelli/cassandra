@@ -1,0 +1,2 @@
+/home/eolivelli/hcd-q55-build/build/db-all-5.0.7.0-SNAPSHOT-bin.tar.gz
+/home/eolivelli/hcd-q55-build/build/dse-db-5.0.7.0-SNAPSHOT-bin.tar.gz
