@@ -322,3 +322,48 @@ Section start: 2026-10-15 12:54:53 UTC
 ---
 
 
+### Section 7 — The flag drop and F3 under TLS (runbook section 5)
+
+Section start: 2026-10-15 13:02:54 UTC
+
+**Step 1** — memory: as expected. MEMORY OK (2048), containers: 0.
+
+**Step 2** — flag drop: as expected.
+
+- recap: 8 host line(s), failed=0, unreachable=0
+- dse-node-1.lab (dc1): 12 repair command(s) (one per keyspace) completed in 0:00:07.502988, system_distributed in 0:00:03.338823; Repair completed successfully Repair completed successfully
+- dse-node-2.lab (dc1): 12 repair command(s) (one per keyspace) completed in 0:00:05.744240, system_distributed in 0:00:03.400482; Repair completed successfully Repair completed successfully
+- dse-node-3.lab (dc1): 12 repair command(s) (one per keyspace) completed in 0:00:05.181254, system_distributed in 0:00:03.185974; Repair completed successfully Repair completed successfully
+- dse-node-4.lab (dc2): 12 repair command(s) (one per keyspace) completed in 0:00:05.177857, system_distributed in 0:00:02.393268; Repair completed successfully Repair completed successfully
+- dse-node-5.lab (dc2): 12 repair command(s) (one per keyspace) completed in 0:00:05.213763, system_distributed in 0:00:02.779277; Repair completed successfully Repair completed successfully
+- dse-node-6.lab (dc2): 12 repair command(s) (one per keyspace) completed in 0:00:05.300269, system_distributed in 0:00:02.793718; Repair completed successfully Repair completed successfully
+- RESULT: GREEN (canary-dc-preflight, canary-after-none-{1..6}, canary-final) — 8 GREEN
+
+**Step 3** — TLS evidence after flag drop: listening on [7000] only, INFO line absent (not expected) — as expected. Outbound since last start: (report and continue) — self-connections appear in the plain-to list.
+
+- failed=0
+- dse-node-1.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q57-rack-tls-none/tls-dse-node-1.lab.txt
+- dse-node-2.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q57-rack-tls-none/tls-dse-node-2.lab.txt
+- dse-node-3.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q57-rack-tls-none/tls-dse-node-3.lab.txt
+- dse-node-4.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q57-rack-tls-none/tls-dse-node-4.lab.txt
+- dse-node-5.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q57-rack-tls-none/tls-dse-node-5.lab.txt
+- dse-node-6.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q57-rack-tls-none/tls-dse-node-6.lab.txt
+- dse-node-1.lab outbound since its last start: 27 encrypted, 8 unencrypted; plain to: 192.168.57.11 192.168.57.12 **(report and continue: list includes self-address .11; expected only .12)**
+- dse-node-2.lab outbound since its last start: 27 encrypted, 4 unencrypted; plain to: 192.168.57.11 192.168.57.12 **(report and continue: list includes self-address .12; expected only .11)**
+- dse-node-3.lab outbound since its last start: 25 encrypted, 1 unencrypted; plain to: 192.168.57.13 **(report and continue: self-address .13; expected none)**
+- dse-node-4.lab outbound since its last start: 15 encrypted, 8 unencrypted; plain to: 192.168.57.14 192.168.57.15 **(report and continue: list includes self-address .14; expected only .15)**
+- dse-node-5.lab outbound since its last start: 15 encrypted, 4 unencrypted; plain to: 192.168.57.14 192.168.57.15 **(report and continue: list includes self-address .15; expected only .14)**
+- dse-node-6.lab outbound since its last start: 15 encrypted, 1 unencrypted; plain to: 192.168.57.16 **(report and continue: self-address .16; expected none)**
+
+**Step 4** — final counts, canaries stopped, views, oom: as expected per "The canaries at an upgrade or a restart" exception (every node restarted twice).
+
+- verify: failed=0
+- local-quorum: totals: writes=61480, reads=61480, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=12, cas_writes=15270, serial_reads=15370, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 2 time(s); coordinator dse-node-2.lab was unavailable 2 time(s); coordinator dse-node-3.lab was unavailable 2 time(s); coordinator dse-node-4.lab was unavailable 2 time(s); coordinator dse-node-5.lab was unavailable 2 time(s); coordinator dse-node-6.lab was unavailable 2 time(s)
+- quorum: totals: writes=33352, reads=33352, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=12, cas_writes=8290, serial_reads=8336, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 2 time(s); coordinator dse-node-2.lab was unavailable 2 time(s); coordinator dse-node-3.lab was unavailable 2 time(s); coordinator dse-node-4.lab was unavailable 2 time(s); coordinator dse-node-5.lab was unavailable 2 time(s); coordinator dse-node-6.lab was unavailable 2 time(s)
+- each-quorum: totals: writes=33277, reads=33277, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=12, cas_writes=8270, serial_reads=8319, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 2 time(s); coordinator dse-node-2.lab was unavailable 2 time(s); coordinator dse-node-3.lab was unavailable 2 time(s); coordinator dse-node-4.lab was unavailable 2 time(s); coordinator dse-node-5.lab was unavailable 2 time(s); coordinator dse-node-6.lab was unavailable 2 time(s)
+- Six lines `6 UN; DN:` (nothing after DN)
+- oom: node 1–6: kernel OOM kills 0
+
+---
+
+
