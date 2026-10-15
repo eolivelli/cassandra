@@ -1865,3 +1865,14 @@ which DSE received about 1580 times in A57 section 1 with no canary write failur
 owner's review of the runbook changes made after decision 3bl, the capture of the cross-DC handshake (a round without
 TLS and with `internode_compression: dc`), with the next build the lab check of a failed forwarded write, and whether
 `all` across data centers is needed, the owner's question.
+
+## 2026-10-15 — The owner approves the runbook changes after decision 3bl (3bm); the gate waits for `all` (3bn)
+
+The owner approved the runbook changes made on 2026-10-15 after decision 3bl ("looks good to me", decision 3bm): A57's
+credits, the wording after its post-review (the DSE nodes' connections to the upgraded nodes' `storage_port` credited by
+the upgraded nodes' logs), the `storage_port` rule of section 3b step 3 and DSE's compression rule in "Not validated"
+and section 0. The runbook's Status and Version rows say so. To the question of A57's review, whether stage 14 waits for
+internode TLS `all` across data centers, the owner answered "yes" (decision 3bn): the gate's TLS item is now `dc` (A51),
+`rack` (A57) and `all`. Of stage 14's gate, what remains: the capture of the cross-DC handshake (a round without TLS and
+with `internode_compression: dc`), with the next build the lab check of a failed forwarded write, and `all` across data
+centers through the second data center's upgrade and the flag drop.

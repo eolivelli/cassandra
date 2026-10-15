@@ -4,17 +4,17 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
-Status (2026-10-15): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk, 3bl
-and 3q; first version delivered on 2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10
-and 12b delivered, and stage 14's code rounds), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones
-M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions,
-A42). Of stage 14's gate (several data centers), after A57 (internode TLS `rack` across data centers to the flag drop,
-M2 and M3 with a data center running both products) and its post-review (DSE's connections verified encrypted, the
-golden bytes of DSE's `FWD_FRM`), what is left: the owner's review of the runbook's credits to A57, a lab check of a
-failed forwarded write with the next build, a capture of the cross-DC handshake (a round without TLS and with
-`internode_compression: dc`), and internode TLS `all` across data centers (a later round; whether the gate waits for it
-is the owner's question). This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has
-the details.
+Status (2026-10-15): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
+3bl, 3bm and 3q; first version delivered on 2026-10-06, stage 12). The product code is on the stacked stage branches
+(stages 0–10 and 12b delivered, and stage 14's code rounds), merged in the umbrella branch `dse-to-cc5-integration`; lab
+milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented
+exceptions, A42). Of stage 14's gate (several data centers), after A57 (internode TLS `rack` across data centers to the
+flag drop, M2 and M3 with a data center running both products) and its post-review (DSE's connections verified
+encrypted, the golden bytes of DSE's `FWD_FRM`), what is left: a lab check of a failed forwarded write with the next
+build, a capture of the cross-DC handshake (a round without TLS and with `internode_compression: dc`), and internode TLS
+`all` across data centers (the gate waits for it, decision 3bn); the owner approved the runbook's credits to A57
+(decision 3bm). This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the
+details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
