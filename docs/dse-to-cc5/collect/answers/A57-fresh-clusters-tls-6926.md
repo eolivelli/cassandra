@@ -285,3 +285,40 @@ Section start: 2026-10-15 12:44:56 UTC
 ---
 
 
+### Section 6 — The last node: `dse-node-1`, with DSE's legacy TLS port on
+
+Section start: 2026-10-15 12:54:53 UTC
+
+**Step 1** — memory: as expected. MEMORY OK (2048), containers: 0. T=rack: "not section 8: skipped".
+
+**Step 2** — upgrade dse-node-1 (last DSE node, seed of dc1): as expected.
+
+- recap: 7 host line(s), failed=0, unreachable=0
+- Upgraded 1 node(s): ['dse-node-1.lab']
+- RESULT: GREEN (canary-preflight, after-dse-node-1)
+
+**Step 3** — TLS evidence with all nodes upgraded, still DSE_6: as expected.
+
+- failed=0
+- dse-node-1.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-last/tls-dse-node-1.lab.txt
+- dse-node-2.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-last/tls-dse-node-2.lab.txt
+- dse-node-3.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-last/tls-dse-node-3.lab.txt
+- dse-node-4.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-last/tls-dse-node-4.lab.txt
+- dse-node-5.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q57-rack-tls-last/tls-dse-node-5.lab.txt
+- dse-node-6.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from  on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q57-rack-tls-last/tls-dse-node-6.lab.txt
+
+**Step 4** — forwarding check, all nodes upgraded: as expected.
+
+- failed=0
+- RESULT: 25 passed, 0 failure(s), 0 known issue(s)
+
+**Step 5** — canaries since section 5, mark q57-rack-drop, oom: as expected per "The canaries at an upgrade or a restart" exception.
+
+- local-quorum: totals: writes=7226, reads=7226, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1, cas_writes=1806, serial_reads=1806, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s)
+- quorum: totals: writes=3870, reads=3870, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1, cas_writes=968, serial_reads=968, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s)
+- each-quorum: totals: writes=3868, reads=3868, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=1, cas_writes=967, serial_reads=967, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-1.lab was unavailable 1 time(s)
+- oom: node 1–6: kernel OOM kills 0
+
+---
+
+
