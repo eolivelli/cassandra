@@ -1,0 +1,68 @@
+== dse-node-2.lab dse 2026-10-15T12:00:02Z
+== settings (cassandra.yaml; no password)
+dse_release: 6.9.26
+internode_compatibility_mode: none
+internode_encryption: rack
+keystore: /opt/dse/resources/cassandra/conf/certs/node-keystore.p12
+legacy_port: 'true'
+product: dse
+require_client_auth: 'true'
+require_endpoint_verification: 'true'
+ssl_storage_port: 7001
+storage_port: 7000
+store_type: PKCS12/PKCS12
+truststore: /opt/dse/resources/cassandra/conf/certs/node-truststore.p12
+
+== ss -ltnp (storage_port 7000, ssl_storage_port 7001)
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                           
+LISTEN 0      500    192.168.57.12:7000      0.0.0.0:*    users:(("java",pid=9430,fd=1014))
+LISTEN 0      500    192.168.57.12:7001      0.0.0.0:*    users:(("java",pid=9430,fd=1013))
+== ss -tnp established (either end on 7000 or 7001)
+Recv-Q Send-Q Local Address:Port   Peer Address:Port Process                           
+0      0      192.168.57.12:7000  192.168.57.11:37309 users:(("java",pid=9430,fd=1133))
+0      0      192.168.57.12:41431 192.168.57.16:7000  users:(("java",pid=9430,fd=1173))
+0      0      192.168.57.12:33895 192.168.57.13:7000  users:(("java",pid=9430,fd=1161))
+0      0      192.168.57.12:35675 192.168.57.13:7000  users:(("java",pid=9430,fd=1163))
+0      0      192.168.57.12:7000  192.168.57.16:43259 users:(("java",pid=9430,fd=1174))
+0      0      192.168.57.12:7000  192.168.57.11:40633 users:(("java",pid=9430,fd=1018))
+0      0      192.168.57.12:7000  192.168.57.15:38101 users:(("java",pid=9430,fd=1167))
+0      0      192.168.57.12:35443 192.168.57.16:7000  users:(("java",pid=9430,fd=1175))
+0      0      192.168.57.12:7000  192.168.57.16:46195 users:(("java",pid=9430,fd=1171))
+0      0      192.168.57.12:7000  192.168.57.14:39357 users:(("java",pid=9430,fd=1022))
+0      0      192.168.57.12:7000  192.168.57.13:36761 users:(("java",pid=9430,fd=1158))
+0      0      192.168.57.12:7000  192.168.57.16:43805 users:(("java",pid=9430,fd=1172))
+0      0      192.168.57.12:7000  192.168.57.13:39975 users:(("java",pid=9430,fd=1162))
+0      0      192.168.57.12:7000  192.168.57.14:39617 users:(("java",pid=9430,fd=1134))
+0      0      192.168.57.12:7000  192.168.57.11:41327 users:(("java",pid=9430,fd=1021))
+0      0      192.168.57.12:38409 192.168.57.11:7000  users:(("java",pid=9430,fd=1019))
+0      0      192.168.57.12:46871 192.168.57.15:7000  users:(("java",pid=9430,fd=1169))
+0      0      192.168.57.12:7000  192.168.57.15:40223 users:(("java",pid=9430,fd=1166))
+0      0      192.168.57.12:38305 192.168.57.15:7000  users:(("java",pid=9430,fd=1168))
+0      0      192.168.57.12:41507 192.168.57.16:7000  users:(("java",pid=9430,fd=1170))
+0      0      192.168.57.12:40275 192.168.57.13:7000  users:(("java",pid=9430,fd=1159))
+0      0      192.168.57.12:7000  192.168.57.14:34401 users:(("java",pid=9430,fd=1016))
+0      0      192.168.57.12:40991 192.168.57.14:7000  users:(("java",pid=9430,fd=1020))
+0      0      192.168.57.12:39809 192.168.57.11:7000  users:(("java",pid=9430,fd=1015))
+0      0      192.168.57.12:44093 192.168.57.11:7000  users:(("java",pid=9430,fd=1037))
+0      0      192.168.57.12:37593 192.168.57.15:7000  users:(("java",pid=9430,fd=1165))
+0      0      192.168.57.12:46637 192.168.57.14:7000  users:(("java",pid=9430,fd=1093))
+0      0      192.168.57.12:7000  192.168.57.15:43265 users:(("java",pid=9430,fd=1164))
+0      0      192.168.57.12:44205 192.168.57.14:7000  users:(("java",pid=9430,fd=1017))
+0      0      192.168.57.12:7000  192.168.57.13:35511 users:(("java",pid=9430,fd=1160))
+== nodetool status
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.11  417.98 KiB  8            100.0%            8697d384-c1a0-431c-81a5-d9a0ea324a36  rack1
+UN  192.168.57.12  400.32 KiB  8            100.0%            0815f3f7-14bb-42b5-876e-2826fa065ee0  rack1
+UN  192.168.57.13  412.26 KiB  8            100.0%            c70e4f19-e3a8-4e7d-8142-7109b7c03cda  rack2
+Datacenter: dc2
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.14  425.56 KiB  8            100.0%            a0a0bc0c-5361-4f8a-8d11-c5e3897708fc  rack1
+UN  192.168.57.15  389.17 KiB  8            100.0%            b6138951-75de-4b88-a726-6f4539196e83  rack1
+UN  192.168.57.16  359.75 KiB  8            100.0%            e28a541b-b8b9-4f66-830d-5298551a7667  rack2

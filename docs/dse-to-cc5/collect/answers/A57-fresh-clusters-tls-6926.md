@@ -92,3 +92,56 @@ Section start: 2026-10-14 18:33:45 UTC
 
 ### Section 2 — A new cluster with internode TLS (`rack`), the data set, the preflight
 
+Section start: 2026-10-14 (from 00-start.txt)
+
+**Step 1** — memory, destroy, e2e.sh: as expected.
+
+- Lab destroyed.
+- MEMORY OK (17408), containers: 0
+- recap: 7 host line(s), failed=0, unreachable=0
+- SUCCESS — DSE 6.9.26 deployed.: 1
+- topology two-dc: 1
+- Internode encryption: rack; enable_legacy_ssl_storage_port: true
+
+**Step 2** — views, oom, memory, TLS yaml, LISTEN: as expected.
+
+- Six lines `6 UN; DN:` (nothing after DN)
+- oom: node 1–6: kernel OOM kills 0
+- MEMORY OK (2048), containers: 0
+- server_encryption_options: internode_encryption: rack, enable_legacy_ssl_storage_port: true, require_client_auth: true, require_endpoint_verification: true, two .p12 stores
+- LISTEN on 192.168.57.11:7000 and 192.168.57.11:7001
+
+**Step 3** — dataset, paxos-schema, m1-prepare, verify: as expected.
+
+- dataset: failed=0
+- PASS  keyspace paxos_local replication ({'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'})
+- PASS  keyspace paxos_serial replication ({'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'})
+- RESULT: 2 passed, 0 failure(s), 0 known issue(s)
+- m1-prepare: failed=0; verify: failed=0; 24 count lines correct (types_all 300, wide/wide_by_v 5000, ttl_tomb 147, lwt/batched_a/batched_b/counters 100)
+
+**Step 4** — repair and preflight: as expected.
+
+- repair: failed=0; six lines `dse-node-N.lab (dcX): ['...', '...'] (repair, system_distributed)`
+- preflight: failed=0
+- dse-node-1.lab (dc1/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
+- dse-node-2.lab (dc1/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
+- dse-node-3.lab (dc1/rack2): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
+- dse-node-4.lab (dc2/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
+- dse-node-5.lab (dc2/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
+- dse-node-6.lab (dc2/rack2): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
+- Reports read: 6, in 2 data centers; Result: READY
+- nodes with INTERNODE_TLS: 6 (warning, not BLOCKING; settings to carry per decision 3am)
+- oom: node 1–6: kernel OOM kills 0
+
+**Step 5** — TLS evidence, all six DSE nodes: as expected.
+
+- failed=0
+- dse-node-1.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-dse/tls-dse-node-1.lab.txt
+- dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-dse/tls-dse-node-2.lab.txt
+- dse-node-3.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-dse/tls-dse-node-3.lab.txt
+- dse-node-4.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-dse/tls-dse-node-4.lab.txt
+- dse-node-5.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q57-rack-tls-dse/tls-dse-node-5.lab.txt
+- dse-node-6.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q57-rack-tls-dse/tls-dse-node-6.lab.txt
+
+---
+
