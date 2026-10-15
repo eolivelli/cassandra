@@ -4586,11 +4586,14 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
 
 1. Section 7 step 3's expected `plain to:` lists missed the node's connection to itself, which `rack` leaves plain (§1).
    Later questionnaires: expect the node's own address in that list, or none once the lab leaves it out (follow-up 1).
+   *Applied in Q58 section 7 step 3, with lab `174b2c9`.*
 
 ### Follow-ups, by severity
 
 1. **LOW (lab)** — `internode-tls-check.yml`: leave the node's own address out of the log-based outbound list, as the
    `ss` list does, or count it apart; with the next lab change.
+   *Done 2026-10-15: lab `174b2c9` counts the node's connections to its own address apart (`; to itself (not counted):
+   <n> encrypted, <n> unencrypted`); Q58 section 7 expects it.*
 2. **LOW (lab, on the cluster A57 left running)** — grep the HCD 2.0 nodes' `system.log*`, the rotated ones included,
    for the inbound connection lines from DSE addresses during sections 3 to 6 and their `encryption` field, to settle
    §2. It depends on the running cluster and on logs that rotate: do it before the lab is next destroyed, and the next
@@ -4640,6 +4643,9 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    "`rack` (and `all` on DSE 6.9)" since 2026-10-10, and Q57 ran `all` only if time allowed. Whether stage 14 closes
    without `all` is the owner's question.
    *2026-10-15: the dump of DSE's `FWD_FRM` is done and its golden bytes tested (follow-up 5).*
+   *2026-10-15: the runbook changes approved (decision 3bm); the gate waits for `all` (decision 3bn). The rest is
+   `collect/round2/Q58-handshake-failed-write-tls-all-6926.md`: the cross-DC handshake capture (section 1), the failed
+   forwarded write with the new build (sections 1 and 2) and `all` across data centers (sections 3 to 7).*
 9. **LOW (code)** — the preflight's aggregate compares `internode_encryption` and, with internode encryption,
    `ssl_storage_port` across the nodes (`ClusterAggregate`), not `storage_port`, which DSE needs the same on every node
    and which this software gives every address of a pre-4.0 message (addendum); compare it too, with the next code
