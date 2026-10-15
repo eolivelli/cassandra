@@ -7,7 +7,7 @@
 | Secondary version (if any) | HCD 2.0 at `fa15ef2ba82` (Q55's build) |
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
-| Date | 2026-10-14 |
+| Date | 2026-10-14 and 2026-10-15 *(Corrected at review, 2026-10-15: was 2026-10-14)* |
 | Completeness | sections 0, 1, 2, 3, 4, 5, 6, 7 answered / sections 0–7 (rack); section 8 skipped (less than 4 hours remaining after section 7) |
 
 ---
@@ -73,9 +73,45 @@ Section start: 2026-10-14 18:33:45 UTC
 
 - capture-start: failed=0; forwarding-check: failed=0; capture-stop: failed=0
 - RESULT: 25 passed, 0 failure(s), 0 known issue(s)
-- == node 4: packets with FWD_TO: 0; packets with FWD_FRM: 3163; packets dumped with FWD_TO: 0; connections: 0;
-- == node 5: 192.168.57.11 → 192.168.57.15:7000 535 packet(s) with FWD_TO; 192.168.57.12 → 535:7000 114; 192.168.57.13 → :7000 122; packets with FWD_TO: 1159; packets with FWD_FRM: 1560; packets dumped with FWD_TO: 24; connections: 0;
-- == node 6: 192.168.57.11 → 192.168.57.16:7000 533 packet(s) with FWD_TO; 192.168.57.12 → :7000 144; 192.168.57.13 → :7000 131; packets with FWD_TO: 1195; packets with FWD_FRM: 1596; packets dumped with FWD_TO: 24; connections: 0;
+- == node 4 *(Corrected at review, 2026-10-15: the lines of `none-1-fwd/06-counts-n4.txt`, with the last line from
+  `06-dump-fwd-to-n4.txt` and `06-connections-n4.txt`; the captures of nodes 5 and 6 count 788 packets each from
+  `192.168.57.14`. That node 4, on DSE then, sent them as DSE's forwarder is inferred until they are dumped: its capture
+  has no packet with `FWD_TO`, as DSE talks to DSE in its own messaging)*:
+  - packets with FWD_TO: 0
+  - 192.168.57.14 -> 192.168.57.15:7000  789 packet(s) with FWD_FRM
+  - 192.168.57.14 -> 192.168.57.16:7000  789 packet(s) with FWD_FRM
+  - 192.168.57.15 -> 192.168.57.14:7000  775 packet(s) with FWD_FRM
+  - 192.168.57.16 -> 192.168.57.14:7000  810 packet(s) with FWD_FRM
+  - packets with FWD_FRM: 3163
+  - packets dumped with FWD_TO: 0; connections: 0
+- == node 5 *(Corrected at review, 2026-10-15: the lines of `none-1-fwd/06-counts-n5.txt`, which the summary had
+  garbled, with the last line from `06-dump-fwd-to-n5.txt` and `06-connections-n5.txt`; the three lines from
+  `192.168.57.15` are the upgraded node's own `FWD_TO` as a coordinator, to a `dc1` forwarder)*:
+  - 192.168.57.11 -> 192.168.57.15:7000  535 packet(s) with FWD_TO
+  - 192.168.57.12 -> 192.168.57.15:7000  114 packet(s) with FWD_TO
+  - 192.168.57.13 -> 192.168.57.15:7000  122 packet(s) with FWD_TO
+  - 192.168.57.15 -> 192.168.57.11:7000  133 packet(s) with FWD_TO
+  - 192.168.57.15 -> 192.168.57.12:7000  124 packet(s) with FWD_TO
+  - 192.168.57.15 -> 192.168.57.13:7000  131 packet(s) with FWD_TO
+  - packets with FWD_TO: 1159
+  - 192.168.57.14 -> 192.168.57.15:7000  788 packet(s) with FWD_FRM
+  - 192.168.57.15 -> 192.168.57.14:7000  772 packet(s) with FWD_FRM
+  - packets with FWD_FRM: 1560
+  - packets dumped with FWD_TO: 24; connections: 0
+- == node 6 *(Corrected at review, 2026-10-15: the lines of `none-1-fwd/06-counts-n6.txt`, with the last line from
+  `06-dump-fwd-to-n6.txt` and `06-connections-n6.txt`; the three lines from `192.168.57.16` are the upgraded node's own
+  `FWD_TO` as a coordinator, to a `dc1` forwarder)*:
+  - 192.168.57.11 -> 192.168.57.16:7000  533 packet(s) with FWD_TO
+  - 192.168.57.12 -> 192.168.57.16:7000  144 packet(s) with FWD_TO
+  - 192.168.57.13 -> 192.168.57.16:7000  131 packet(s) with FWD_TO
+  - 192.168.57.16 -> 192.168.57.11:7000  120 packet(s) with FWD_TO
+  - 192.168.57.16 -> 192.168.57.12:7000  141 packet(s) with FWD_TO
+  - 192.168.57.16 -> 192.168.57.13:7000  126 packet(s) with FWD_TO
+  - packets with FWD_TO: 1195
+  - 192.168.57.14 -> 192.168.57.16:7000  788 packet(s) with FWD_FRM
+  - 192.168.57.16 -> 192.168.57.14:7000  808 packet(s) with FWD_FRM
+  - packets with FWD_FRM: 1596
+  - packets dumped with FWD_TO: 24; connections: 0
 - Capture files (kept in lab captures/, not committed):
   - q57-none-fwd-dse-node-4.lab.pcap: 8185832 bytes; sha256: a6e1221d304aedb9687e92ca2cfd55e23f51396941f6bb21f23eecb82e2e040a
   - q57-none-fwd-dse-node-5.lab.pcap: 5959918 bytes; sha256: ee349f4589f08aed4efc26ca6302b25ccfde8289cff436c9a23ed123fa1a7e64
@@ -92,7 +128,10 @@ Section start: 2026-10-14 18:33:45 UTC
 
 ### Section 2 — A new cluster with internode TLS (`rack`), the data set, the preflight
 
-Section start: 2026-10-14 (from 00-start.txt)
+Section start: 2026-10-14 19:19:27 UTC *(Corrected at review, 2026-10-15: the time of `rack-2-fresh/00-start.txt`; the
+section ran into 2026-10-15, its verify at 11:54 UTC, and was committed at 12:00 UTC)*
+
+*(Noted at review, 2026-10-15: the UTC time of each step was not recorded in this section.)*
 
 **Step 1** — memory, destroy, e2e.sh: as expected.
 
@@ -121,7 +160,14 @@ Section start: 2026-10-14 (from 00-start.txt)
 
 **Step 4** — repair and preflight: as expected.
 
-- repair: failed=0; six lines `dse-node-N.lab (dcX): ['...', '...'] (repair, system_distributed)`
+- repair: failed=0; six lines *(Corrected at review, 2026-10-15: the lines of `rack-2-fresh/04-repair.txt`, in place of
+  `['...', '...']`)*:
+  - dse-node-1.lab (dc1): ['0:00:03.795688', '0:00:04.218660'] (repair, system_distributed)
+  - dse-node-2.lab (dc1): ['0:00:04.015388', '0:00:03.512248'] (repair, system_distributed)
+  - dse-node-3.lab (dc1): ['0:00:04.533582', '0:00:02.967726'] (repair, system_distributed)
+  - dse-node-4.lab (dc2): ['0:00:02.907515', '0:00:03.439549'] (repair, system_distributed)
+  - dse-node-5.lab (dc2): ['0:00:05.403712', '0:00:04.549997'] (repair, system_distributed)
+  - dse-node-6.lab (dc2): ['0:00:05.248318', '0:00:04.776098'] (repair, system_distributed)
 - preflight: failed=0
 - dse-node-1.lab (dc1/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
 - dse-node-2.lab (dc1/rack1): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
@@ -131,6 +177,15 @@ Section start: 2026-10-14 (from 00-start.txt)
 - dse-node-6.lab (dc2/rack2): exit=0; ['Result: READY (0 blocking, 3 warnings, 4 notes)']
 - Reports read: 6, in 2 data centers; Result: READY
 - nodes with INTERNODE_TLS: 6 (warning, not BLOCKING; settings to carry per decision 3am)
+- *(Added at review, 2026-10-15: the `INTERNODE_TLS` lines of `preflight-dse-node-1.lab.txt` that step 4 prints and Q57
+  asks for in the answer, from `rack-2-fresh/lab/q57-rack-preflight/`; the warnings by code in the aggregate:
+  `AUTH_CONFIG_CHANGE`, `INTERNODE_TLS` and `PROXY_GRANT`, each on all six nodes.)*
+  - `[INTERNODE_TLS] DSE's cassandra.yaml sets internode_encryption: rack (server_encryption_options) on DSE 6.9.26,
+    with enable_legacy_ssl_storage_port: true, as required (runbook section 1); internode TLS between DSE and HCD 2.0
+    is validated in one data center only, on DSE 6.9.26 (all, rack and dc with one upgraded node, rack with two) and
+    DSE 6.8.65 (all, one upgraded node); runbook section 0 lists what is not validated` (one line in the file)
+  - `- Section 3b, step 3 (internode TLS): carry the keys of server_encryption_options HCD 2.0 accepts and
+    ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)` (one line in the file)
 - oom: node 1–6: kernel OOM kills 0
 
 **Step 5** — TLS evidence, all six DSE nodes: as expected.
@@ -149,7 +204,13 @@ Section start: 2026-10-14 (from 00-start.txt)
 
 Section start: 2026-10-15 12:01:42 UTC
 
-**Step 1** — memory: as expected. MEMORY OK (2048), containers: 0.
+*(Noted at review, 2026-10-15: the UTC time of each step was not recorded in this section.)*
+
+**Step 1** — memory: as expected. MEMORY OK (2048), containers: 0. *(Corrected at review, 2026-10-15: the first `mem`
+printed `CONTAINERS RUNNING: stop`: two Docker containers that something else on the host had started, a
+`testcontainers/ryuk` container and an HCD 1.2.7 container. The collector stopped them and ran the same `mem` line once
+more, as Q57's host-memory rule says; the line above and `rack-3-dc2/host-free.txt` are that second run. It also shows
+swap nearly full, 8186 of 8191 MB used, with 4375 MB available: `MEMORY OK` by the rule.)*
 
 **Step 2** — three canaries started, mark q57-rack-dc2: as expected.
 
@@ -193,6 +254,8 @@ Section start: 2026-10-15 12:01:42 UTC
 
 Section start: 2026-10-15 12:30:09 UTC
 
+*(Noted at review, 2026-10-15: the UTC time of each step was not recorded in this section.)*
+
 **Step 1** — memory: as expected. MEMORY OK (2048), containers: 0.
 
 **Step 2** — upgrade dse-node-2, dse-node-3: as expected.
@@ -229,6 +292,8 @@ Section start: 2026-10-15 12:30:09 UTC
 ### Section 5 — M2, M3 and the views with `dc1` running both products
 
 Section start: 2026-10-15 12:44:56 UTC
+
+*(Noted at review, 2026-10-15: the UTC time of each step was not recorded in this section.)*
 
 **Step 1** — memory, m2-checks at multi-dc levels: as expected.
 
@@ -289,6 +354,8 @@ Section start: 2026-10-15 12:44:56 UTC
 
 Section start: 2026-10-15 12:54:53 UTC
 
+*(Noted at review, 2026-10-15: the UTC time of each step was not recorded in this section.)*
+
 **Step 1** — memory: as expected. MEMORY OK (2048), containers: 0. T=rack: "not section 8: skipped".
 
 **Step 2** — upgrade dse-node-1 (last DSE node, seed of dc1): as expected.
@@ -326,6 +393,8 @@ Section start: 2026-10-15 12:54:53 UTC
 
 Section start: 2026-10-15 13:02:54 UTC
 
+*(Noted at review, 2026-10-15: the UTC time of each step was not recorded in this section.)*
+
 **Step 1** — memory: as expected. MEMORY OK (2048), containers: 0.
 
 **Step 2** — flag drop: as expected.
@@ -354,6 +423,9 @@ Section start: 2026-10-15 13:02:54 UTC
 - dse-node-4.lab outbound since its last start: 15 encrypted, 8 unencrypted; plain to: 192.168.57.14 192.168.57.15 **(report and continue: list includes self-address .14; expected only .15)**
 - dse-node-5.lab outbound since its last start: 15 encrypted, 4 unencrypted; plain to: 192.168.57.14 192.168.57.15 **(report and continue: list includes self-address .15; expected only .14)**
 - dse-node-6.lab outbound since its last start: 15 encrypted, 1 unencrypted; plain to: 192.168.57.16 **(report and continue: self-address .16; expected none)**
+- *(Added at review, 2026-10-15: each node's own address is its connection to itself, which HCD 2.0 opens for messages
+  addressed to the node and leaves plain under `rack` (same rack); it never leaves the host. Not a product finding:
+  `collect/REVIEW-ROUND3.md`, A57 §1.)*
 
 **Step 4** — final counts, canaries stopped, views, oom: as expected per "The canaries at an upgrade or a restart" exception (every node restarted twice).
 

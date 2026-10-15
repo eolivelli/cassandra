@@ -1831,3 +1831,20 @@ The owner reviewed the runbook passages changed with the build requirement of 20
 and the reading of the pre-4.0 message params within their declared length. The runbook's Status and Version rows say
 so. Of stage 14's gate, what remains: Q57's sections 2 to 7 (and 8 if the collector's time allows), and, with the next
 build, the lab check of a failed forwarded write and the dump of DSE's `FWD_FRM`.
+
+## 2026-10-15 — A57: internode TLS `rack` across data centers to the flag drop passes
+
+A57's sections 2 to 7 ran on a new cluster of two data centers on DSE 6.9.26 with `internode_encryption: rack` and DSE's
+legacy TLS port on: `dc2` upgraded, then two nodes of `dc1` (the second data center's upgrade under TLS), M2, M3 and the
+views with `dc1` running both products (1281 M2 checks; M3 69 passed and one known, decision 3t's write timeout on 7
+SERIAL reads through HCD 2.0; the views 12), the seed `dse-node-1` last with the legacy port still on, and the flag drop
+with F3. The forwarding check passed after each upgrade phase (sections 1, 3, 4, 6), and the canaries had no wrong read,
+no wrong CAS result and no failure. After the flag drop every connection was encrypted except within a rack of one data
+center and each node's connection to itself, which Q57's expectation missed: Cassandra sends a message addressed to the
+node itself over a real connection, and `rack` does not encrypt the node's own rack; it never leaves the host. In the
+mixed phase the DSE nodes' connections to the upgraded nodes' `storage_port` from other racks are encrypted by inference
+only, until the upgraded nodes' logs are read. Section 8 (`all`) was skipped for time. The runbook credits A57 (pending
+the owner's review). Of stage 14's gate, what remains: that review, the lab check of a failed forwarded write with the
+next build, a dump of DSE's `FWD_FRM` from A57's section 1 capture files, the capture of the cross-DC handshake (a round
+without TLS and with `internode_compression: dc`), and `all` across data centers, open for a later round (whether stage
+14 waits for it is the owner's question). Review in `collect/REVIEW-ROUND3.md`, "A57".

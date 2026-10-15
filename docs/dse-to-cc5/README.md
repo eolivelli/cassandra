@@ -8,15 +8,20 @@ Status (2026-10-15): **runbook version 1.2, approved by the upgrade owner, not f
 and 3q; first version delivered on 2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10
 and 12b delivered, and stage 14's code rounds), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones
 M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions,
-A42). Of stage 14's gate (several data centers) only Q57's sections 2 to 7 and, with the next build, two lab checks (a
-failed forwarded write, DSE's `FWD_FRM` bytes) are left. This branch holds the documents, questionnaires, answers and
+A42). Of stage 14's gate (several data centers), after A57 (internode TLS `rack` across data centers to the flag drop,
+M2 and M3 with a data center running both products), what is left: the owner's review of the runbook's credits to A57, a
+lab check of a failed forwarded write with the next build, a dump of DSE's `FWD_FRM`
+bytes from A57's capture files, a capture of the cross-DC handshake (a round without TLS and with
+`internode_compression: dc`), and internode TLS `all` across data centers (a later round; whether the
+gate waits for it is the owner's question). This branch holds the documents, questionnaires, answers and
 lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
 `plan/stages.md`. *Since 2026-10-10 (runbook 1.1, decision 3au):* one or more data centers, validated on two data
 centers of DSE 6.9.26 without internode TLS and with `internode_encryption: dc`; still not for production, and scale
-is deferred (decision 3ak).
+is deferred (decision 3ak). *Since 2026-10-15 (A57):* also with `rack`, through the second data center's upgrade and the
+flag drop (pending the owner's review of the runbook's credits).
 
 ## Scope in one sentence
 

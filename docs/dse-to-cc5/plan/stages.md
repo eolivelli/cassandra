@@ -1377,6 +1377,34 @@ of that date (decision 3be's echo change of 2026-10-13 and the reading of the pr
 declared length); the runbook's Status and Version rows say so. That item of the gate is met. Of stage 14's gate, what
 remains: Q57's sections 2 to 7 (and 8 if the collector's time allows), and, with the next build, the lab check of a
 write failing behind an HCD 2.0 forwarder and the dump of DSE's `FWD_FRM`.
+*Update (2026-10-15, A57):* Q57's sections 2 to 7 pass on DSE 6.9.26 with `internode_encryption: rack` across two data
+centers, DSE's legacy TLS port on and HCD 2.0's `legacy_ssl_storage_port_enabled: false`: `dc2` upgraded, then `dc1`'s
+two nodes that are not seeds (the second data center's upgrade under TLS), M2, M3 and the views with `dc1` running both
+products (`m2-checks.yml` 1281 checks at the multi-dc levels; `m3-checks.yml` 69 passed and one `KNOWN`, decision 3t's
+write timeout on 7 SERIAL reads through HCD 2.0; the views 12), the seed `dse-node-1` last with the legacy port still
+on, and the flag drop with F3's repairs; the forwarding check 25 of 25 after each upgrade phase (sections 1, 3, 4, 6);
+the canaries with no wrong read, no wrong CAS result and no failure, only the nodes switched on purpose unavailable; no
+OOM kill. After the flag drop every node listens on `storage_port` only, and its connections are encrypted except to the
+node of its rack and data center and to itself: each node's connection to its own address (stock Cassandra sends a
+message addressed to the node itself over a real connection, and `rack` does not encrypt the node's own rack) stays on
+the host and was missing from Q57's expectation; not a product finding. In the mixed phase the DSE nodes also held
+connections to the upgraded nodes' `storage_port` from other racks, encrypted by inference only (A45; a lab follow-up
+reads the upgraded nodes' logs on the cluster A57 left, before the lab is next destroyed, the logs rotating: the next
+collector prompt copies the HCD 2.0 nodes' `system.log*`, the rotated ones included, into the captures first). Section 8
+(`all`) was skipped for time. Those items of the gate are met: internode TLS `rack` across data centers, the second data
+center's upgrade, the last node with DSE's legacy TLS port on and the flag drop under TLS, M2 and M3 with a data center
+running both products. The runbook credits A57 (the header's "Scope", "Validated" and "Not validated" rows, "The
+procedure in brief", section 0, section 1, section 3b step 3, appendix C; pending the owner's review). Of stage 14's
+gate, what remains: the owner's review of those runbook changes; with the next build, the lab check of a write failing
+behind an HCD 2.0 forwarder; a dump of DSE's `FWD_FRM` for its golden bytes, which needs no new run: A57's section 1
+capture files, kept in the lab, hold the packets with `FWD_FRM` that `dse-node-4`, on DSE then, sent to the upgraded
+`dse-node-5` and `dse-node-6`; the capture of the cross-DC handshake that the gate's text names, which A51 met only
+partly (inside `dc2`, in plain) and A57 does not add to (its section 1 capture, without internode compression, saw no
+connection open; sections 2 to 7 encrypt across data centers): a round without TLS and with `internode_compression: dc`
+that captures a connection across data centers as it opens; and internode TLS `all` across data centers on DSE 6.9, open
+for a later round. The gate's text (the update of 2026-10-08 above) names internode TLS `dc`, then `rack`; the lists of
+what remains have carried "`rack` (and `all` on DSE 6.9)" since 2026-10-10, and Q57 ran `all` only if time allowed, so
+whether stage 14 closes without it is a question for the owner. Review in `collect/REVIEW-ROUND3.md`, "A57".
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
