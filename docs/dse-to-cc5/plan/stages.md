@@ -1405,6 +1405,27 @@ that captures a connection across data centers as it opens; and internode TLS `a
 for a later round. The gate's text (the update of 2026-10-08 above) names internode TLS `dc`, then `rack`; the lists of
 what remains have carried "`rack` (and `all` on DSE 6.9)" since 2026-10-10, and Q57 ran `all` only if time allowed, so
 whether stage 14 closes without it is a question for the owner. Review in `collect/REVIEW-ROUND3.md`, "A57".
+*Update (2026-10-15, A57's post-review; `FWD_FRM` golden bytes):* on the cluster A57 left, the collector copied the
+upgraded nodes' `system.log` (none had rotated) and dumped DSE's `FWD_FRM` from A57's section 1 capture files. The 35
+inbound connections the upgraded nodes logged from nodes still on DSE are encrypted across racks and data centers (30,
+10 of them on `storage_port`) and plain only within a rack (5): the inference of the A57 update is verified, and the
+runbook now cites the logs (pending the owner's review). The 32 dumped messages show both layouts: DSE's forwarder
+writes its own address in the header, then `FWD_FRM` (the coordinator's IPv4 address, no port) and `CAL_BAC`; the
+upgraded forwarders of the lab's build, without the fix of 2026-10-15, wrote the coordinator's address and `FWD_FRM`
+only, having lost `CAL_BAC` to DSE's padded `FWD_TO`. Tests only, on stage 14's branch (fork PR #54, merged into
+`dse-to-cc5-s14-multidc` and `dse-to-cc5-integration`): `DseForwardFromCaptureTest` (7) and two more
+`MutationVerbHandlerForwardingTest` tests (the forwarded copy of a captured DSE message carries DSE's exact params; a
+target answers the coordinator in `FWD_FRM` under DSE's id); this software writes DSE's forwarder messages byte for byte
+but for the creation time, and differs only in the header address of a forwarded copy (the coordinator's, where DSE
+writes its own; DSE received about 1580 such copies in A57 section 1 with no canary write failure). That item of the
+gate (the golden bytes of DSE's `FWD_FRM`) is met. Of stage 14's gate, what remains: the owner's review of the runbook
+changes made after decision 3bl; the capture of the cross-DC handshake (a round without TLS and with
+`internode_compression: dc`); with the next build, the lab check of a write failing behind an HCD 2.0 forwarder; and
+whether internode TLS `all` across data centers on DSE 6.9 is needed for the gate, the owner's question. Code follow-ups
+for the next code round, not gate items: the preflight's `INTERNODE_TLS` text, which still says internode TLS is
+validated in one data center only (A57 follow-up 4), and its aggregate comparing `storage_port` across the nodes too
+(A57 follow-up 9; the runbook now asks for DSE's `storage_port`, the same on every node, pending the owner's review).
+Review in `collect/REVIEW-ROUND3.md`, "A57", its addendum.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 

@@ -445,3 +445,37 @@ Section start: 2026-10-15 13:02:54 UTC
 Section 8 skipped: less than 4 hours remaining after section 7 was pushed (rack-7-drop at approximately 13:25 UTC, 2026-10-15).
 
 The last cluster left running is the `rack` cluster (internode_encryption: rack) after the flag drop (section 7); all six nodes are HCD 2.0 at NONE compatibility.
+
+### Post-review (2026-10-15)
+
+**Step 1** (2026-10-15 15:50:39 UTC) — pull, lab at 7cd879f, last commit `4d87f1b53e DSE 6 compatibility docs: A57 reviewed, internode TLS rack across data centers to the flag drop passes`: as expected.
+
+**Step 2** (2026-10-15 15:50:39 UTC) — HCD 2.0 log archives and connection lines:
+
+```
+node 1: system.log
+node 2: system.log
+node 3: system.log
+node 4: system.log
+node 5: system.log
+node 6: system.log
+node 1: 56 inbound messaging, 54 outbound, first line 2026-10-15T12:57:47
+node 2: 60 inbound messaging, 63 outbound, first line 2026-10-15T12:33:06
+node 3: 58 inbound messaging, 59 outbound, first line 2026-10-15T12:38:06
+node 4: 62 inbound messaging, 62 outbound, first line 2026-10-15T12:23:52
+node 5: 64 inbound messaging, 71 outbound, first line 2026-10-15T12:13:21
+node 6: 63 inbound messaging, 68 outbound, first line 2026-10-15T12:18:48
+```
+
+**Step 3** (2026-10-15 ~15:51 UTC) — FWD_FRM dumps from section 1 captures:
+
+```
+node 4: a6e1221d304aedb9687e92ca2cfd55e23f51396941f6bb21f23eecb82e2e040a
+packets dumped with FWD_FRM: 32
+node 5: ee349f4589f08aed4efc26ca6302b25ccfde8289cff436c9a23ed123fa1a7e64
+packets dumped with FWD_FRM: 16
+node 6: f6d5b8187b223537de00b79c47d08354303cf7579de27f11d81a979c9bc07d1c
+packets dumped with FWD_FRM: 16
+```
+
+Checksums match A57 section 1 step 6. Archives in `captures/q57-rack-logs/`; dump files in `captures/q57-6926/post-review/`. Section 1 pcap files remain in `captures/q57-none-fwd/`.
