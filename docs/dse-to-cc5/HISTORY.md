@@ -1865,3 +1865,26 @@ which DSE received about 1580 times in A57 section 1 with no canary write failur
 owner's review of the runbook changes made after decision 3bl, the capture of the cross-DC handshake (a round without
 TLS and with `internode_compression: dc`), with the next build the lab check of a failed forwarded write, and whether
 `all` across data centers is needed, the owner's question.
+
+## 2026-10-15 — The owner approves the runbook changes after decision 3bl (3bm); the gate waits for `all` (3bn)
+
+The owner approved the runbook changes made on 2026-10-15 after decision 3bl ("looks good to me", decision 3bm): A57's
+credits, the wording after its post-review (the DSE nodes' connections to the upgraded nodes' `storage_port` credited by
+the upgraded nodes' logs), the `storage_port` rule of section 3b step 3 and DSE's compression rule in "Not validated"
+and section 0. The runbook's Status and Version rows say so. To the question of A57's review, whether stage 14 waits for
+internode TLS `all` across data centers, the owner answered "yes" (decision 3bn): the gate's TLS item is now `dc` (A51),
+`rack` (A57) and `all`. Of stage 14's gate, what remains: the capture of the cross-DC handshake (a round without TLS and
+with `internode_compression: dc`), with the next build the lab check of a failed forwarded write, and `all` across data
+centers through the second data center's upgrade and the flag drop.
+
+## 2026-10-15 — Q58: the cross-DC handshake, a failed forwarded write, internode TLS `all` across data centers
+
+Q58 (`collect/round2/Q58-handshake-failed-write-tls-all-6926.md`, lab `174b2c9`) closes the rest of stage 14's gate on a
+new build, HCD 2.0 at `d603c5fca24` (the fix of 2026-10-15 its only code change since Q55's build). Section 1, without
+internode TLS and with `internode_compression: dc`, captures the handshakes of `dse-node-5`'s upgrade in both
+directions across data centers and within `dc2` (expected: the compression bit set across data centers only). Sections
+1 and 2 run the lab's new check of a failed forwarded write: one node of `dc2` refuses mutations above 1024 KiB, and
+writes of 1536 KiB at `ALL` through the DSE coordinators of `dc1` are expected to fail at once with a `WriteFailure`,
+first with DSE forwarders (the comparison), then with `dc2` on HCD 2.0. Sections 3 to 7 run Q57's TLS sections with
+`internode_encryption: all` (decision 3bn), ending with every node's connection lines from its logs. The lab also
+counts a node's connection to itself apart in its TLS check (A57 follow-up 1).

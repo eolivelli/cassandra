@@ -43,7 +43,7 @@ fails an assertion that expects version 10 when an inbound pre-4.0 connection re
 | 6 | `EACH_QUORUM` | medium | OK, tested | lab: `EACH_QUORUM` through DSE coordinators with an upgraded forwarder (item 1) |
 | 7 | Materialized views, pairing across versions | medium | OK, tested; DSE's own deletions need lab | lab: DSE's old-entry deletions reaching upgraded replicas of the other data center |
 | 8 | `internode_compression: dc` | medium | OK by code and unit tests; needs lab | in-JVM blocked (HCD 1.2 at 11 fails an inbound connection requesting 11, an assertion expecting 10): lab only (decision 3ah, risk R12) |
-| 9 | Internode TLS with `dc`/`rack` across data centers | high | OK by code; validated in one data center (A44), across two data centers with `dc` (A51, a rollback included) and `rack` (A57, through the flag drop; the DSE nodes' cross-rack connections to the upgraded nodes' `storage_port` encrypted too, by the upgraded nodes' logs at A57's post-review) | in-JVM blocked (as item 8): lab only (decision 3ah); not run: `all` across data centers on DSE 6.9 (A57 section 8 skipped), a rollback with `rack` across data centers; runbook credited, pending the owner's review |
+| 9 | Internode TLS with `dc`/`rack` across data centers | high | OK by code; validated in one data center (A44), across two data centers with `dc` (A51, a rollback included) and `rack` (A57, through the flag drop; the DSE nodes' cross-rack connections to the upgraded nodes' `storage_port` encrypted too, by the upgraded nodes' logs at A57's post-review) | in-JVM blocked (as item 8): lab only (decision 3ah); not run: `all` across data centers on DSE 6.9 (A57 section 8 skipped; Q58 sections 3–7), a rollback with `rack` across data centers; runbook credited, approved (decision 3bm) |
 | 10 | Hints held per upgraded node, a whole data center upgraded first | medium | OK (no code); runbook, lab | runbook text; lab measures the held hints |
 | 11 | Seeds and the shadow round across data centers | medium | OK by code; needs lab | lab: DSE non-seed restart with every seed of its data center upgraded |
 | 12 | Snitch, data center and rack carry, EC2 names with several regions | high (EC2), low otherwise | OK; needs lab (cloud) for `Ec2MultiRegionSnitch` | runbook; preflight `TOPOLOGY_MISMATCH` added (item 15); lab: `prefer_local` reconnection, the `system.peers` rows |
@@ -113,8 +113,8 @@ Finding 2 (2026-10-15): DSE pads its pre-4.0 `FWD_TO` value, and the header read
 
 Lab. The two-DC capture of DSE's `FWD_TO` (done: A57 section 1, 2026-10-15) and `FWD_FRM` (done: dumped from A57's
 section 1 capture files at its post-review, 2026-10-15), a DSE coordinator's write failing behind an upgraded forwarder
-(owed, finding 2), and `EACH_QUORUM` writes through DSE coordinators while an upgraded node is the first replica of the
-other data center (would time out without the fix).
+(owed, finding 2: Q58 sections 1 and 2, lab `fwd-failure-check.yml`), and `EACH_QUORUM` writes through DSE
+coordinators while an upgraded node is the first replica of the other data center (would time out without the fix).
 
 ### 2.2 Batchlog endpoints
 
@@ -484,7 +484,9 @@ skip and size readers read the name length unsigned. The 4.0 path is unchanged. 
 2.0 writes to a DSE forwarder (a 22-byte value, every target with the message's id) matched the capture byte for byte
 and needed no change. Lab check still owed with the next build: a write failing behind an HCD 2.0 forwarder
 of a DSE coordinator's write (expected: the DSE coordinator fails the write at once instead of timing
-out). DSE's `FWD_FRM`: dumped at A57's post-review and tested (2026-10-15, `DseForwardFromCaptureTest`).
+out); Q58 sections 1 and 2 run it, with one replica of the forwarder's data center refusing the write by its maximum
+mutation size, at `ALL`. DSE's `FWD_FRM`: dumped at A57's post-review and tested (2026-10-15,
+`DseForwardFromCaptureTest`).
 
 ## 4. Tests added in this round, and the stage 14 test list
 

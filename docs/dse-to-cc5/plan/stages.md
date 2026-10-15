@@ -1426,6 +1426,38 @@ for the next code round, not gate items: the preflight's `INTERNODE_TLS` text, w
 validated in one data center only (A57 follow-up 4), and its aggregate comparing `storage_port` across the nodes too
 (A57 follow-up 9; the runbook now asks for DSE's `storage_port`, the same on every node, pending the owner's review).
 Review in `collect/REVIEW-ROUND3.md`, "A57", its addendum.
+*Update (2026-10-15, decisions 3bm and 3bn):* the owner approved the runbook changes made on 2026-10-15 after decision
+3bl (A57's credits, the wording after its post-review, the `storage_port` rule of section 3b step 3, DSE's compression
+rule in "Not validated" and section 0); the runbook's Status and Version rows say so. That item of the gate is met. The
+owner also settled the question of A57's review: the gate waits for internode TLS `all` across data centers on DSE 6.9
+(3bn), beside `dc` (A51) and `rack` (A57). Of stage 14's gate, what remains: the capture of the cross-DC handshake (a
+round without TLS and with `internode_compression: dc`); with the next build, the lab check of a write failing behind an
+HCD 2.0 forwarder; internode TLS `all` across data centers, through the second data center's upgrade and the flag drop.
+*Update (2026-10-15, Q58 written):* `collect/round2/Q58-handshake-failed-write-tls-all-6926.md`, lab `174b2c9`, a new
+build: HCD 2.0 from `dse-to-cc5-integration` at `d603c5fca24`, whose only code change since Q55's build is the fix of
+2026-10-15 (`Message.java`; section 0 checks it). Section 1, a cluster without internode TLS and with
+`internode_compression: dc`: whole packets captured on `dse-node-1`, `-4`, `-5` and `-6` from before `dse-node-5`'s
+upgrade, so its connections across data centers and within `dc2` open under capture, both directions; expected the
+HCD 2.0 pre-4.0 first message with the compression bit (bit 2) set across data centers and clear within one (it dials a
+DSE node it identifies by its stored release at version 11 directly, `DseDialectVersions`, with the word `0x00000b05`
+to `0x00000b07` across data centers and `0x00000b11` to `0x00000b13` within one, `HandshakeProtocol.Initiate` and
+`OutboundConnectionSettings.shouldCompressConnection`); DSE's plain pre-4.0 words with the bit set across data centers,
+expected by the 3.0 header layout and to be seen (A51's DSE words, all within one data center, have it clear); DSE's
+own first message (`0x0600ff…`) recorded with no expectation on the bit; and the upgraded node's log lines counted by
+kind. Sections 1 and 2, the failed forwarded write:
+`dse-node-6` alone has a maximum mutation size of 1024 KiB (lab `LAB_MAX_MUTATION_NODE`), and the lab's new
+`fwd-failure-check.yml` writes values of 1536 KiB at `ALL` through the DSE coordinators of `dc1`; `dse-node-6` refuses
+each, as the forwarder (HCD 2.0 checks the size before forwarding, `MutationVerbHandler.doVerb`) or as a target of the
+forwarded copy, and its failure answer (`InboundSink.fail`, to `FWD_FRM`'s address or the sender) reaches the DSE
+coordinator only with `CALL_BACK_ON_FAILURE`; at `ALL` one failure leaves the level unreachable, so the expected
+answer is a `WriteFailure` before the 2 s write timeout (at `EACH_QUORUM` one refusing replica of three leaves the level
+reachable, and when it is the forwarder the other targets never get the write: no deterministic failure). Section 1
+runs it with DSE forwarders for comparison, section 2 with `dc2` on HCD 2.0 (the gate's check); the replica's received
+bytes per sender tell how many writes it refused as the forwarder and how many as a target. Sections 3 to 7, internode
+TLS `all` across data centers (decision 3bn): Q57's sections 2, 3, 4, 6 and 7 with `all`, the TLS evidence after each
+phase (the node's connection to itself counted apart, A57 follow-up 1, and encrypted under `all`), the forwarding
+check after each upgrade phase, and at the end every node's connection lines from its logs, expected all encrypted.
+About 6 hours.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2174,6 +2206,22 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    A55) rows; section 1's "Build requirement" with its two new items; the passage on upgraded nodes shown `DN`; the
    rollback's `--paxos-rollback` step; the header's Status and Version rows. That item of stage 14's gate is met; those
    two rows say so.
+3bm. (2026-10-15) **The runbook changes of 2026-10-15 made after decision 3bl are approved** (owner, sent a message
+   listing the passages, each summarised: A57's credits; the DSE nodes' TLS connections to the upgraded nodes, by the
+   upgraded nodes' logs; M2 and M3 with a data center running both products; a node's connection to itself; DSE's
+   compression rule; the `storage_port` rule; the note on the preflight's text; what stays not validated; answering
+   verbatim "looks good to me"). The changes: A57's credits (the header's "Scope", "Validated" and "Not validated" rows,
+   "The procedure in brief", section 0 with a node's connection to itself left plain by `rack` and decision 3t's
+   frequency, section 1 with DSE's legacy TLS port and the preflight's text, section 3b step 3, appendix C); the wording
+   after A57's post-review (the DSE nodes' connections to the upgraded nodes' `storage_port` from another rack credited
+   as encrypted by the upgraded nodes' logs); the `storage_port` rule of section 3b step 3, DSE's, the same on every
+   node, with its cross-reference in section 0; DSE's compression rule seen in A57's logs, in "Not validated" and
+   section 0. That item of stage 14's gate is met; the runbook's Status and Version rows say so.
+3bn. (2026-10-15) **Stage 14's gate waits for internode TLS `all` across data centers on DSE 6.9** (owner, answering
+   verbatim "yes" to the question whether stage 14 waits for `all` across data centers). The gate's text (the update of
+   2026-10-08) named internode TLS `dc`, then `rack`; the lists of what remains have carried `all` on DSE 6.9 since
+   2026-10-10, and Q57 ran it only if time allowed (it did not, A57). The gate's TLS item is now `dc` (met, A51), `rack`
+   (met, A57) and `all` across data centers, through the second data center's upgrade and the flag drop.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
