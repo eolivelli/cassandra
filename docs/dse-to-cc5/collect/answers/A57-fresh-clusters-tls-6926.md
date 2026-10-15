@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-14 |
-| Completeness | pending |
+| Completeness | sections 0, 1, 2, 3, 4, 5, 6, 7 answered / sections 0–7 (rack); section 8 skipped (less than 4 hours remaining after section 7) |
 
 ---
 ### Section 0 — The old cluster destroyed; the build (no VMs)
@@ -367,3 +367,9 @@ Section start: 2026-10-15 13:02:54 UTC
 ---
 
 
+
+### End
+
+Section 8 skipped: less than 4 hours remaining after section 7 was pushed (rack-7-drop at approximately 13:25 UTC, 2026-10-15).
+
+The last cluster left running is the `rack` cluster (internode_encryption: rack) after the flag drop (section 7); all six nodes are HCD 2.0 at NONE compatibility.
