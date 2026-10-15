@@ -35,7 +35,7 @@ fails an assertion that expects version 10 when an inbound pre-4.0 connection re
 
 | # | Area | Risk | Verdict | Action |
 |---|---|---|---|---|
-| 1 | Write forwarding to remote data centers (`FWD_TO`/`FWD_FRM`) | high | **fixed**, tested; capture needs lab | an upgraded forwarder now sends each target the id a DSE coordinator listed for it, so the targets answer under their own ids (commit 1); golden bytes of DSE's `FWD_TO` from the two-DC capture |
+| 1 | Write forwarding to remote data centers (`FWD_TO`/`FWD_FRM`) | high | **fixed**, tested (two bugs, section 3) | an upgraded forwarder now sends each target the id a DSE coordinator listed for it, so the targets answer under their own ids (commit 1); every pre-4.0 param read within its declared length, as DSE pads its `FWD_TO` (2026-10-15, golden bytes from A57); golden bytes of DSE's `FWD_FRM`: lab (no dump yet) |
 | 2 | Batchlog endpoints | low | OK, tested | none |
 | 3 | Counter leader across versions and data centers | medium | OK, tested | none (DSE leader with an upgraded forwarder: fixed by item 1) |
 | 4 | `LOCAL_SERIAL`/`SERIAL` Paxos, commit to every data center, dead replica and hint | medium | OK, tested | lab: rollback at `LOCAL_SERIAL` on two data centers |
@@ -96,16 +96,23 @@ keyed by id and peer.
 Tests. `MutationVerbHandlerForwardingTest` (unit: per-target ids in `DSE_6`, also when only some ids differ and when
 they are negative, as DSE's wrapping ids can be, also over the hop to an upgraded target and the answer to DSE; the
 forwarder's id in `DSE_6` for a 4.0+ coordinator, and in `NONE` whatever `FWD_TO` lists);
-`ForwardingInfoTest.testUseSameMessageID`; the pre-4.0 layout of `FWD_TO` is stage 7's `V11SerializationAuditTest`;
+`ForwardingInfoTest.testUseSameMessageID`; the pre-4.0 layout of `FWD_TO` is stage 7's `V11SerializationAuditTest`, and
+since 2026-10-15 `DseForwardToCaptureTest` with DSE's bytes from A57;
 `MixedModeForwardingTest.upgradedForwarderKeepsTheIdOfEachTarget` (in-JVM, in the layout of section 4: node 4 of this
 software receives a DSE-shaped mutation from node 2, HCD 1.2, injected with `doVerb`, so the decoding of `FWD_TO` at
-version 11 is not exercised there, and forwards it to node 5 (upgraded, at the current version) and node 6 (HCD 1.2,
-at version 11); each answers node 2 at version 11 under its own id; fails without the fix); the existing
-`forwardingAcrossDatacentersInBothDirections`.
+version 11 is not exercised there, and forwards it to node 5 (upgraded, at the current version) and node 6 (HCD 1.2, at
+version 11); each answers node 2 at version 11 under its own id; fails without the fix); the existing
+`forwardingAcrossDatacentersInBothDirections`; since 2026-10-15
+`MutationVerbHandlerForwardingTest.idPerTargetFromCapturedDseMessage` decodes the header and params of a message
+captured from DSE at version 11 and forwards it.
 
-Lab. The two-DC capture of DSE's `FWD_TO` and `FWD_FRM` (the golden-bytes unit test of `ForwardingInfo`'s pre-4.0
-layout, unchanged plan), and `EACH_QUORUM` writes through DSE coordinators while an upgraded node is the first replica
-of the other data center (would time out without the fix).
+Finding 2 (2026-10-15): DSE pads its pre-4.0 `FWD_TO` value, and the header reader dropped the param after it
+(`CAL_BAC`); fixed, see section 3.
+
+Lab. The two-DC capture of DSE's `FWD_TO` (done: A57 section 1, 2026-10-15) and `FWD_FRM` (counted in A57, not dumped:
+owed), a DSE coordinator's write failing behind an upgraded forwarder (owed, finding 2), and `EACH_QUORUM` writes
+through DSE coordinators while an upgraded node is the first replica of the other data center (would time out without
+the fix).
 
 ### 2.2 Batchlog endpoints
 
@@ -435,11 +442,31 @@ ten days.
 Verdict: OK (no code); runbook: the time limit at scale, with the minutes per node the lab measures; owner decision:
 how many nodes may be upgraded at once (section 7).
 
-## 3. The bug found
+## 3. The bugs found
 
-One: item 1, the forwarder's message ids (commit 1, `MutationVerbHandler.forwardToLocalNodes`, gated by
-`DseCompat.enabled()`). It affects only clusters with several data centers, so not the first version. No other
-data-center-dependent bug was found in the paths above.
+Two, both in item 1. The first: the forwarder's message ids (commit 1, `MutationVerbHandler.forwardToLocalNodes`, gated
+by `DseCompat.enabled()`). It affects only clusters with several data centers, so not the first version. No other
+data-center-dependent bug was found in the paths above by this round's audit.
+
+*Update (2026-10-15):* the second bug in item 1, found by the golden-bytes test of A57's capture (Q57 section 1). A DSE
+6.9.26 coordinator writes its pre-4.0 `FWD_TO` value as 128 bytes, of which the targets use only the first 22 (count,
+then address and id per target); the rest are zeros (with two targets, the only case captured). HCD 2.0 (before the
+fix), Cassandra 4.0 and HCD 1.2 read a pre-4.0 param value with its serializer and no regard for the declared length, so
+the reader took the first 6 zero bytes of the padding (an empty name, a zero length) for a further, nameless param,
+which used up the param count: the `CAL_BAC` param after `FWD_TO` was never read. An upgraded forwarder therefore
+dropped `CALL_BACK_ON_FAILURE` from DSE's forwarded writes, so neither it nor its targets answered the DSE coordinator
+with a failure: a write whose failures left the consistency level unreachable timed out at the DSE coordinator instead
+of failing at once (no data loss, no wrong answer). The message size and the payload start were right, as those paths
+skip a param by its declared length; the lab missed it because every write succeeded, and the in-JVM tests because their
+HCD 1.2 stand-in writes `FWD_TO` at its exact length. HCD 1.2's own reader has the same flaw, out of scope here: HCD 1.2
+is not an upgrade target of DSE in this work. Fixed in `DSE_6` only (`Message.Serializer.deserializeParams`): every
+pre-4.0 param is read within its declared length and what its serializer leaves unread is skipped; a serializer reading
+past the declared length, a value cut short and a negative length fail the message with an error naming the param; the
+skip and size readers read the name length unsigned. The 4.0 path is unchanged. The `FWD_TO` value and the params HCD
+2.0 writes to a DSE forwarder (a 22-byte value, every target with the message's id) matched the capture byte for byte
+and needed no change. Lab checks still owed with the next build: a write failing behind an HCD 2.0 forwarder of a DSE
+coordinator's write (expected: the DSE coordinator fails the write at once instead of timing out), and a dump of DSE's
+`FWD_FRM`.
 
 ## 4. Tests added in this round, and the stage 14 test list
 
@@ -456,6 +483,7 @@ data-center-dependent bug was found in the paths above.
 | `MixedModeMultiDcAccessControlTest` (code round 2) | item 16: the stage 9 check on `NetworkTopologyStrategy` and `SimpleStrategy` | pass |
 | `MixedModeMultiDcPlacementTest` (code round 2) | replica placement across data centers and racks | pass |
 | `CC4NodesFileReaderDseTest` (three new tests), `DseFixturesTest` (code round 2) | A49's two-DC nodes files: reader and import | pass |
+| `DseForwardToCaptureTest` (14 tests), `MutationVerbHandlerForwardingTest.idPerTargetFromCapturedDseMessage` (2026-10-15) | A57's `FWD_TO` bytes in both directions, DSE's padding, a value shorter or longer than its declared length, a value cut short, a negative length; the captured DSE message forwarded with its per-target ids and `CALL_BACK_ON_FAILURE` | pass; ten of them fail without the fix of section 3 |
 
 The in-JVM tests use `TwoDataCenters`: six nodes, `datacenter1` with nodes 1-3 and `datacenter2` with nodes 4-6, one
 rack each (or, with `testCaseWithTwoRacks`, a rack of two nodes and a rack of one in each), all starting as HCD 1.2 at
@@ -478,7 +506,7 @@ The tests `plan/stages.md` lists for stage 14, item by item:
 | In-JVM: data center and rack imported from DSE's nodes files with two data centers | done as unit tests (code round 2, 2026-10-14: `CC4NodesFileReaderDseTest` on A49's files, copied to `test/data/dse-compat/nodes/dse-6.9.26-2dc` and `-2dc-mixed`) | in-JVM not meaningful (the HCD 1.2 stand-ins write no DSE nodes files, the import is local to the starting node, and the files' 192.168.57.x peers are foreign to an in-JVM cluster): unit tests in place of the gate's in-JVM item, accepted by the owner (decision 3bj) |
 | In-JVM: `prefer_local` reconnection (`GossipingPropertyFileSnitch`) | not possible | needs gossip and distinct private and public addresses: the in-JVM tests run without gossip, the harness gives each node one address, and with real connections (`Feature.NETWORK`) the connections to HCD 1.2 do not form (items 8 and 9): lab |
 | In-JVM: replica placement across data centers and racks | done (code round 2, 2026-10-14: `MixedModeMultiDcPlacementTest` on `TwoDataCenters.testCaseWithTwoRacks`, a rack of two nodes and a rack of one in each data center) | choosing between nodes of a rack already used (more replicas than racks, fewer than nodes) needs four nodes in a data center: not covered, nor in the lab |
-| Unit: golden bytes of DSE's `FWD_TO`/`FWD_FRM` | not possible yet | needs the two-DC packet capture: lab |
+| Unit: golden bytes of DSE's `FWD_TO`/`FWD_FRM` | `FWD_TO` done (2026-10-15: `DseForwardToCaptureTest`, the bytes of A57 section 1 verbatim, both directions; `MutationVerbHandlerForwardingTest.idPerTargetFromCapturedDseMessage`); found the padding bug of section 3 | `FWD_FRM`: A57 counted its packets but dumped none; a dump in a later lab round |
 | Unit: the preflight's EC2 warning and the aggregate by data center | done (EC2 in stage 12b; the aggregate here) | none |
 | Unit: `PaxosRollbackTest` on a two-DC layout | existing (`needsTheSerialConsistencyWhereTheQuorumsDiffer`, `checksTheDataCenter`) | the rollback on a real two-DC layout: lab |
 | Lab only: seeds and the shadow round, `SEVERITY`, DSE's `system.peers` rows, schema pulls, `Ec2MultiRegionSnitch` | n/a | section 6 |
@@ -586,7 +614,8 @@ Tests (each with captures, as Q44), per data center and across data centers:
 3. M3 per data center and across them: LWTs at `LOCAL_SERIAL` and `SERIAL`, counters, hints, logged batches and views
    (DSE's deletions of old view entries reaching upgraded replicas of the other data center: a view row moved through a
    DSE coordinator, read at `ALL` in both data centers).
-4. Forwarding: a capture of DSE's `FWD_TO` and `FWD_FRM` (golden bytes for the unit test), DSE forwarding for an
+4. Forwarding: a capture of DSE's `FWD_TO` (done: A57 section 1) and `FWD_FRM` (owed: A57 dumped none) for the golden
+   bytes, a DSE coordinator's write failing behind an upgraded forwarder (owed, section 3), DSE forwarding for an
    upgraded coordinator; `EACH_QUORUM` writes through DSE coordinators while an upgraded node is the first replica of
    the other data center (item 1).
 5. The canary per data center at `LOCAL_QUORUM`, and at `QUORUM` and `EACH_QUORUM`, through DSE and upgraded
