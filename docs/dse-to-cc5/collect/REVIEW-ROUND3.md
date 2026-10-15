@@ -4506,6 +4506,7 @@ and no request failed. Sections 0 and 1 (`a6417472d7e`, `aa041787201`, `8289f027
 the golden bytes of DSE's `FWD_TO` they gave (`plan/stages.md`, stage 14, the update "2026-10-15, A57 section 1";
 `plan/stage14-multidc-audit.md`, section 3); the garbled count lines of section 1 step 6 are corrected here (erratum 2).
 Rules: met, except the step times (not recorded) and the lines of errata 2 to 5. None changes the outcome.
+*2026-10-15: verified by the upgraded nodes' logs (addendum).*
 
 ### §1. The node's own address in the plain lists after the flag drop
 
@@ -4543,6 +4544,7 @@ Q45.2, this file's A45 §1), as its first connection to an upgraded node is. The
 are shown encrypted by their logs (the outbound lists of sections 3, 4 and 6: plain only to the node of the rack and to
 itself). Until the logs are read (follow-up 2), the runbook credits the cross-rack connections from DSE to upgraded
 nodes in the mixed phase as encrypted by inference.
+*2026-10-15: verified by the upgraded nodes' logs (addendum).*
 
 ### §3. The host
 
@@ -4595,6 +4597,9 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    collector prompt copies the HCD 2.0 nodes' `system.log*`, the rotated ones included, into the captures first. Until
    then the runbook's credit for the cross-rack connections from DSE nodes to upgraded nodes in the mixed phase stays
    "inferred".
+   *Done 2026-10-15: A57's post-review copied each upgraded node's `system.log` (none had rotated) and its connection
+   lines (`post-review/conn-n1.txt` to `-n6.txt`); the 35 inbound connections from DSE nodes are encrypted across racks
+   and data centers, on `storage_port` too (addendum below). The runbook now says so.*
 3. **LOW (lab host, the owner)** — other workloads ran on the lab host during a round twice: in A57 two Docker
    containers, one of Testcontainers, which the `mem` check caught as designed; in A54 a test JVM of about 17 GiB
    (total-vm 18051512 kB) and a Docker container (§3). Keep test runs that start JVMs or containers off the host while a
@@ -4609,6 +4614,9 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    (`06-counts-n4.txt`), 788 from it in each of theirs (`06-counts-n5.txt`, `-n6.txt`). That they are DSE's forwarded
    writes is inferred until they are dumped (node 4's capture has no packet with `FWD_TO`, as DSE talks to DSE in its
    own messaging). Dump them with `pcap_handshakes.py --dump FWD_FRM`; keep the files until then.
+   *Done 2026-10-15: A57's post-review dumped them (`post-review/03-dump-fwd-frm-n4.txt` to `-n6.txt`); the golden-bytes
+   test `DseForwardFromCaptureTest` and two forwarding tests are on stage 14's branch (fork PR #54), tests only
+   (addendum below).*
 6. **LOW (answer, done in the same change)** — node 4's block of section 1 step 6 expanded like those of nodes 5 and 6
    (erratum 2).
 7. **LOW (runbook, done in the same change)** — the header's "Scope", "Validated" and "Not validated" rows, "The
@@ -4619,6 +4627,8 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    at `EACH_QUORUM` and `ALL` through every node and the clients at `QUORUM` and `EACH_QUORUM`); section 0 adds that a
    node's connection to itself stays plain under `rack`, and decision 3t's frequency; the Version and Status rows say
    so, pending the owner's review.
+   *2026-10-15: the credit for the DSE nodes' cross-rack connections now rests on the upgraded nodes' logs (follow-up
+   2), still pending the owner's review.*
 8. **Stage 14's gate** — left: the owner's review of those runbook changes; with the next build, the lab check of a DSE
    coordinator's write failing behind an HCD 2.0 forwarder; the dump of DSE's `FWD_FRM` (follow-up 5); the capture of
    the cross-DC handshake that the gate's text names (the update of 2026-10-08), which A51 met only partly (the
@@ -4629,3 +4639,59 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    gate's own text names internode TLS `dc`, then `rack`, across data centers; the lists of what remains have carried
    "`rack` (and `all` on DSE 6.9)" since 2026-10-10, and Q57 ran `all` only if time allowed. Whether stage 14 closes
    without `all` is the owner's question.
+   *2026-10-15: the dump of DSE's `FWD_FRM` is done and its golden bytes tested (follow-up 5).*
+9. **LOW (code)** — the preflight's aggregate compares `internode_encryption` and, with internode encryption,
+   `ssl_storage_port` across the nodes (`ClusterAggregate`), not `storage_port`, which DSE needs the same on every node
+   and which this software gives every address of a pre-4.0 message (addendum); compare it too, with the next code
+   round.
+
+### Addendum (2026-10-15): A57's post-review
+
+Answer section "Post-review", commit `c58987a32b5` ("A57: section post-review"), captures in
+`captures/q57-6926/post-review/`, run on the cluster A57 left (all six nodes on HCD 2.0 in `NONE`).
+
+**The DSE nodes' inbound connections (follow-up 2).** Each node's `system.log` holds the run since its HCD 2.0 start,
+with no rotated file (`01-files.txt`). In `conn-n1.txt` to `-n6.txt`, every inbound `messaging connection established`
+line whose sender still ran DSE at that time (the line's time before the sender's HCD 2.0 start line of the TLS evidence
+of sections 3 to 6) is a `LEGACY_MESSAGES` connection at messaging version 11: 35 in all, the 35 `LEGACY_MESSAGES` lines
+of the six files. 30 are across racks or data centers, all encrypted (TLSv1.3): 10 on `storage_port` (the connection id
+`->/<ip>:7000-`) and 20 on `ssl_storage_port` (`->/<ip>:7000(/<ip>:7001)-`), from `.11` to `.13`, `.14`, `.15` and
+`.16`, `.12` to `.14`, `.15` and `.16`, `.13` to `.12`, `.14`, `.15` and `.16`, `.14` to `.16` and `.16` to `.15`. The
+other 5 are within a rack, plain: `.11` to `.12` (3) and `.14` to `.15` (2). So §2's inference is verified: DSE 6.9.26
+encrypts its connections to an upgraded node across racks on `storage_port` as well as on `ssl_storage_port`. The
+runbook's header, section 0 and the stage 14 audit now cite the logs. The same 35 lines show DSE's rule for
+`internode_compression: dc` (Q43.03): the 21 across data centers have LZ4 framing, the 14 within a data center none
+(`UNPROTECTED`), within a rack (`.11` to `.12`, `.14` to `.15`) and across racks (`.11` to `.13`, `.13` to `.12`, `.14`
+to `.16`, `.16` to `.15`) alike; the runbook's "Not validated" row and section 0 now say so. The bytes of that framing,
+like those of the cross-DC handshake, are still not captured, so the gate's item of the cross-DC handshake capture stays
+as it is.
+
+**DSE's `FWD_FRM` (follow-up 5).** `03-dump-fwd-frm-n4.txt` holds 32 packets, `-n5.txt` and `-n6.txt` 16 each: 32
+messages, each seen at both ends, each a whole mutation in one packet, in two layouts. The DSE forwarder `.14` to `.15`
+and `.16` (16): its own address in the header, then `FWD_FRM` (4 bytes, the coordinator's IPv4 address without a port)
+and `CAL_BAC` (1 byte, `00`); 133 or 134 bytes. The upgraded forwarders `.15` and `.16` to `.14` (16): the coordinator's
+address in the header and `FWD_FRM` only, with no `CAL_BAC`, 119 or 120 bytes: their build predates the fix of
+2026-10-15, so DSE's padded `FWD_TO` had swallowed the `CAL_BAC` they would pass on, the bug of section 1 seen on the
+wire. Stage 14's branch tests them (fork PR #54, tests only, no product change; merged into `dse-to-cc5-s14-multidc` and
+`dse-to-cc5-integration`, where on JDK 17 `DseForwardFromCaptureTest` 7/7, `MutationVerbHandlerForwardingTest` 9/9 and
+`DseForwardToCaptureTest` 14/14 pass): this software reads both layouts, writes the DSE forwarder's messages byte for
+byte but for the creation time, and its forwarded copy of a DSE coordinator's message carries DSE's exact params; a
+target answers the coordinator in `FWD_FRM`, under DSE's id, not the forwarder. One difference stays: in a forwarded
+copy this software writes the coordinator in the header address, DSE its own. This software's receiver ignores that
+field; what DSE does with it is not tested, but DSE received about 1580 such copies in A57 section 1 (772 from `.15` and
+808 from `.16` in their captures) with no canary write failure. The 4-byte `FWD_FRM` value carries no port. That is the
+general rule in `DSE_6`: every pre-4.0 address without a port, `FWD_FRM` and the sender in the header alike
+(`InetAddressAndPort.Serializer.deserialize` and `extract`, sizes 4 and 16, then `getByAddress`), gets this node's own
+`storage_port`, the default port `DatabaseDescriptor` sets from it. It is safe because DSE dials every peer on its own
+`storage_port`: without encryption `portFor` returns `storage_port` whatever the peer's version (A45 Q45.2, row (e)),
+with it `storage_port` or `ssl_storage_port`, both its own (A45 §1 of this file); A12 says the same
+(`A12-v3-rewrite-unreviewed.md` Q12.06, unreviewed). So a working DSE cluster has one `storage_port`. The preflight
+lists `storage_port` among the settings to carry (`NodeInspector`), but its aggregate compares only
+`internode_encryption` and `ssl_storage_port` across the nodes (`ClusterAggregate`; follow-up 9). The runbook now says
+to keep `storage_port` as DSE's, the same on every node, with or without TLS (section 3b step 3, with a cross-reference
+in section 0's internode TLS item; pending the owner's review).
+
+**Errata (the answer, post-review).** Step 2 gives step 1's time (15:50:39, the time of `00-start.txt`) and step 3 an
+approximate one ("~15:51"): the step times were not recorded separately. The `first line` times of `02-counts.txt` are
+those of the first connection line of each node's extract, 9 to 12 s after its HCD 2.0 start line (node 1: 12:57:47
+against 12:57:37), not of `system.log`. The lines the answer prints match the files; nothing is corrected in the answer.

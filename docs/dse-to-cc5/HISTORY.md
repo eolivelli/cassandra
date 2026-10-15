@@ -1848,3 +1848,20 @@ the owner's review). Of stage 14's gate, what remains: that review, the lab chec
 next build, a dump of DSE's `FWD_FRM` from A57's section 1 capture files, the capture of the cross-DC handshake (a round
 without TLS and with `internode_compression: dc`), and `all` across data centers, open for a later round (whether stage
 14 waits for it is the owner's question). Review in `collect/REVIEW-ROUND3.md`, "A57".
+
+## 2026-10-15 — A57's post-review: DSE's connections verified encrypted; the golden bytes of DSE's `FWD_FRM`
+
+On the cluster A57 left, the collector copied the upgraded nodes' `system.log` and dumped DSE's `FWD_FRM` from A57's
+section 1 capture files. The logs settle the one inference of A57's review: the 35 inbound connections from nodes still
+on DSE are encrypted across racks and data centers (30, 10 of them on `storage_port`) and plain only within a rack (5);
+the runbook now cites the logs (pending the owner's review). The 32 dumped messages give DSE's forwarder layout (its own
+address in the header, `FWD_FRM` with the coordinator's IPv4 address and no port, then `CAL_BAC`) and that of the lab's
+upgraded forwarders, which, built before the fix of 2026-10-15, had lost `CAL_BAC` to DSE's padded `FWD_TO`: the bug
+seen on the wire. Golden-bytes tests on stage 14's branch, tests only (`DseForwardFromCaptureTest`, two more
+`MutationVerbHandlerForwardingTest` tests; fork PR #54, merged into `dse-to-cc5-s14-multidc` as `a6272758ebc` and into
+`dse-to-cc5-integration` as `f70a677252d`): this software writes DSE's forwarder messages byte for byte but for the
+creation time, and differs only in the header address of a forwarded copy (the coordinator's, where DSE writes its own),
+which DSE received about 1580 times in A57 section 1 with no canary write failure. Of stage 14's gate, what remains: the
+owner's review of the runbook changes made after decision 3bl, the capture of the cross-DC handshake (a round without
+TLS and with `internode_compression: dc`), with the next build the lab check of a failed forwarded write, and whether
+`all` across data centers is needed, the owner's question.
