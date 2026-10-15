@@ -1372,6 +1372,11 @@ what remains: the upgrade owner's review of the runbook's build requirement of 2
 if the collector's time allows), and, with the next build, a lab check of a write failing behind an HCD 2.0 forwarder
 (expected: the DSE coordinator fails the write at once instead of timing out) and a dump of DSE's `FWD_FRM` for its
 golden bytes (A57 counted those packets without dumping any).
+*Update (2026-10-15, decision 3bl):* the owner approved the runbook's build requirement of 2026-10-15, the whole work as
+of that date (decision 3be's echo change of 2026-10-13 and the reading of the pre-4.0 message params within their
+declared length); the runbook's Status and Version rows say so. That item of the gate is met. Of stage 14's gate, what
+remains: Q57's sections 2 to 7 (and 8 if the collector's time allows), and, with the next build, the lab check of a
+write failing behind an HCD 2.0 forwarder and the dump of DSE's `FWD_FRM`.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2111,6 +2116,15 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    replication factors 1 and 2) in section 0 and "Not validated"; A56's credits in the header's "Validated" and "Not
    validated" rows, section 0 and appendix C, with decision 3t's new frequency in section 0. That item of stage 14's
    gate is met; the runbook's Status and Version rows say so.
+3bl. (2026-10-15) **The runbook's build requirement is the whole work as of 2026-10-15** (owner, sent a GitHub link to
+   each passage, answering verbatim "both points approved"). The two points: decision 3be's echo change of 2026-10-13
+   named in the requirement, which the runbook until then described (step 6c) without requiring it; and the fix of
+   2026-10-15, the pre-4.0 message params read within their declared length, found by the golden bytes of A57's capture.
+   The passages: the header's "Build required" (A49 and A51 lack both changes, A56 and A57 only the second),
+   "Validated" (A49 and A51 lack both, A56 only the second) and "Not validated" (decision 3be's lab check credited to
+   A55) rows; section 1's "Build requirement" with its two new items; the passage on upgraded nodes shown `DN`; the
+   rollback's `--paxos-rollback` step; the header's Status and Version rows. That item of stage 14's gate is met; those
+   two rows say so.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

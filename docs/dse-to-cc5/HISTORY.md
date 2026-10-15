@@ -1823,3 +1823,11 @@ byte. Two commits on `dse-to-cc5-s14-fwdto-golden` (`c90ed8ac96f`, `8b438ccd8fa`
 merged into `dse-to-cc5-s14-multidc` as `3eb5d34e936` and into `dse-to-cc5-integration` as `4c48f639de0`. The runbook's
 build requirement now includes the fix (pending the owner's review). Owed with the next build: a lab check of a failed
 forwarded write, and the golden bytes of DSE's `FWD_FRM` (A57 dumped none).
+
+## 2026-10-15 — The owner approves the build requirement of 2026-10-15 (3bl)
+
+The owner reviewed the runbook passages changed with the build requirement of 2026-10-15 and approved both points
+(decision 3bl): the requirement is the whole work as of 2026-10-15, so it names decision 3be's echo change of 2026-10-13
+and the reading of the pre-4.0 message params within their declared length. The runbook's Status and Version rows say
+so. Of stage 14's gate, what remains: Q57's sections 2 to 7 (and 8 if the collector's time allows), and, with the next
+build, the lab check of a failed forwarded write and the dump of DSE's `FWD_FRM`.
