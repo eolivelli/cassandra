@@ -145,3 +145,47 @@ Section start: 2026-10-14 (from 00-start.txt)
 
 ---
 
+### Section 3 — The canaries; `dc2` upgraded under TLS
+
+Section start: 2026-10-15 12:01:42 UTC
+
+**Step 1** — memory: as expected. MEMORY OK (2048), containers: 0.
+
+**Step 2** — three canaries started, mark q57-rack-dc2: as expected.
+
+- LOCAL_QUORUM (lab.canary, conditional updates LOCAL_SERIAL): RESULT: GREEN
+- QUORUM (paxos_serial.canary, conditional updates SERIAL): RESULT: GREEN
+- EACH_QUORUM (paxos_serial.canary, conditional updates SERIAL): RESULT: GREEN
+- Canaries at mark q57-rack-dc2: local-quorum GREEN, quorum GREEN, each-quorum GREEN
+
+**Step 3** — upgrade dse-node-5, dse-node-6, dse-node-4: as expected.
+
+- recap: 7 host line(s), failed=0, unreachable=0
+- Upgraded 3 node(s): ['dse-node-5.lab', 'dse-node-6.lab', 'dse-node-4.lab']
+- RESULT: GREEN (canary-preflight, after-dse-node-5, after-dse-node-6, after-dse-node-4)
+
+**Step 4** — TLS evidence with dc2 upgraded: as expected.
+
+- failed=0
+- dse-node-1.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.15:7001 192.168.57.16:7000 192.168.57.16:7001; captures/q57-rack-tls-dc2/tls-dse-node-1.lab.txt
+- dse-node-2.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7001 192.168.57.16:7000 192.168.57.16:7001; captures/q57-rack-tls-dc2/tls-dse-node-2.lab.txt
+- dse-node-3.lab (dse 6.9.26): internode_encryption rack, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN, connected to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.14:7000 192.168.57.14:7001 192.168.57.15:7000 192.168.57.15:7001 192.168.57.16:7000 192.168.57.16:7001; captures/q57-rack-tls-dc2/tls-dse-node-3.lab.txt
+- dse-node-4.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.15:7000 192.168.57.16:7000; captures/q57-rack-tls-dc2/tls-dse-node-4.lab.txt
+- dse-node-5.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.16:7000; captures/q57-rack-tls-dc2/tls-dse-node-5.lab.txt
+- dse-node-6.lab (cc5): internode_encryption rack, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to 192.168.57.11:7000 192.168.57.12:7000 192.168.57.13:7000 192.168.57.14:7000 192.168.57.15:7000; captures/q57-rack-tls-dc2/tls-dse-node-6.lab.txt
+
+**Step 5** — forwarding check with dc2 upgraded, dc1 on DSE: as expected.
+
+- failed=0
+- RESULT: 25 passed, 0 failure(s), 0 known issue(s)
+
+**Step 6** — canaries since step 2, mark q57-rack-dc1, oom: as expected per "The canaries at an upgrade or a restart" exception.
+
+- local-quorum: totals: writes=16125, reads=16125, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=3, cas_writes=4032, serial_reads=4032, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-4.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)
+- quorum: totals: writes=8545, reads=8545, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=3, cas_writes=2137, serial_reads=2137, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-4.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)
+- each-quorum: totals: writes=8376, reads=8376, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=3, cas_writes=2094, serial_reads=2094, cas_failures=0, cas_wrong=0 RESULT: RED: coordinator dse-node-4.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)
+- oom: node 1–6: kernel OOM kills 0
+
+---
+
+
