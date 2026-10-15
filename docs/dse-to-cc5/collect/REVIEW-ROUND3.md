@@ -4480,3 +4480,152 @@ coordinator then read the same total at `SERIAL` and at `ALL` (277), within appl
    the flag drop under internode TLS, the golden bytes of DSE's `FWD_TO` before TLS is applied).
    *2026-10-14: the review is done (decision 3bk); the round on new clusters is Q57,
    `collect/round2/Q57-fresh-clusters-tls-6926.md`.*
+
+## A57 — New clusters: internode TLS `rack` across data centers to the flag drop (received and reviewed 2026-10-15)
+
+**Verdict: the items of stage 14's gate that Q57's sections 2 to 7 covered pass, on DSE 6.9.26 with
+`internode_encryption: rack` across two data centers (DSE's `enable_legacy_ssl_storage_port: true`, HCD 2.0's
+`legacy_ssl_storage_port_enabled: false`, `internode_compression: dc`): `dc2` upgraded under TLS, then `dc1`'s two nodes
+that are not seeds (the second data center's upgrade under TLS, with `dse-node-1` the only DSE node left), M2, M3 and
+the views with `dc1` running both products (`m2-checks.yml` at the multi-dc levels 1281 checks passed; `m3-checks.yml`
+69 passed and one `KNOWN`, decision 3t: 7 SERIAL reads through HCD 2.0 answered with a write timeout of write type
+`CAS`; `m1-views-check.yml` 12 passed), the last node, the seed `dse-node-1`, upgraded with DSE's legacy TLS port still
+on, and the flag drop under TLS (8 canary gates `GREEN`, the repairs of F3 on every node, every node listening on
+`storage_port` only afterwards, its outbound connections encrypted except within a rack of one data center and to
+itself, §1). The forwarding check passed 25 of 25 after each upgrade phase (sections 1, 3, 4, 6). The three canaries had
+`wrong_reads=0`, `cas_wrong=0` and every failure counter at 0 in every section; their only `RED` reasons were the
+coordinators switched on purpose (since section 3, each node twice). No OOM kill; no request failed, so no `kl` was
+needed. The plain connections each node listed to its own address after the flag drop are its connection to itself, not
+a product finding (§1). In the mixed phase the upgraded nodes' own connections were encrypted except within their rack,
+by their logs; the DSE nodes' connections to the upgraded nodes' `storage_port` from another rack are encrypted by
+inference only (§2). Section 8 (`all`) was skipped for time, so internode TLS `all` across data centers stays not
+validated (follow-up 8).** Answer commits `8bdc634c201` ("A57: section rack-2-fresh") to `4eda34ebac2` ("A57: final"),
+lab `7cd879f`, Q55's build (HCD 2.0 at `fa15ef2ba82`), without the fix of 2026-10-15 (the pre-4.0 params read within
+their declared length): that fix changes only a forwarded write whose failures leave the consistency level unreachable,
+and no request failed. Sections 0 and 1 (`a6417472d7e`, `aa041787201`, `8289f027f16`) were reviewed on 2026-10-15 with
+the golden bytes of DSE's `FWD_TO` they gave (`plan/stages.md`, stage 14, the update "2026-10-15, A57 section 1";
+`plan/stage14-multidc-audit.md`, section 3); the garbled count lines of section 1 step 6 are corrected here (erratum 2).
+Rules: met, except the step times (not recorded) and the lines of errata 2 to 5. None changes the outcome.
+
+### §1. The node's own address in the plain lists after the flag drop
+
+Section 7 step 3 expected each node's `plain to:` list to hold the node of the same rack and data center only
+(`192.168.57.12` for node 1, `192.168.57.11` for node 2, `192.168.57.15` for node 4, `192.168.57.14` for node 5, none
+for nodes 3 and 6). Each list also held the node's own address: node 1 `.11 .12`, node 2 `.11 .12`, node 3 `.13`, node 4
+`.14 .15`, node 5 `.14 .15`, node 6 `.16`. The collector reported it and continued, as the step says.
+
+In `rack-7-drop/lab/q57-rack-tls-none/`, each node's log has one or two outbound connections to its own address. The
+first, of `SMALL_MESSAGES` (`/192.168.57.11:7000(/192.168.57.11:48166)->/192.168.57.11:7000-SMALL_MESSAGES-… encryption
+= unencrypted` on node 1), opened 25.5 to 28.4 s after the node's start line on every node; a `LARGE_MESSAGES` one
+followed on node 1 (107.5 s) and node 4 (75.1 s). Stock Cassandra 5.0 sends a message addressed to the node itself over
+a real outbound connection (`MessagingService.send` logs `Message-to-self … going over MessagingService` at TRACE), and
+with `rack`, `EncryptionOptions.shouldEncrypt` is false for the node's own address, which is in its own rack and data
+center. The connection targets the node's own IP, so it never leaves the host. It is not new with the flag drop: the
+outbound lists of sections 3, 4 and 6 show it on every upgraded node too, the `SMALL_MESSAGES` one 19.4 to 21.5 s after
+each start, and the `LARGE_MESSAGES` one on node 4 at 60.8 s, on node 1 at 43.5 s, and on nodes 2, 3, 5 and 6 at 452 to
+1941 s, all at about 12:45:28, during section 5; Q57 had no expectation there. Lab `internode-tls-check.yml`'s
+`ss`-based "connected to" list leaves the node itself out ("not to itself"), but its log-based outbound list does not
+(follow-up 1). With `all` the connection would be encrypted. Every other entry matches Q57: only the rack peers of
+`dc1`'s `rack1` and of `dc2`'s `rack1` talk in plain; every outbound connection across racks and data centers is
+encrypted (encrypted counts 27, 27, 25, 15, 15, 15).
+
+### §2. The DSE nodes' connections to the upgraded nodes' `storage_port` in the mixed phase
+
+The TLS evidence of sections 3 and 4 shows each upgraded node connected from the DSE nodes outside its rack on
+`ssl_storage_port` (7001), as runbook section 0 says, but the DSE nodes also held connections to the upgraded nodes'
+`storage_port` (7000) across racks and data centers: in section 3, `.11` to `.15:7000` and `.16:7000`, `.12` to
+`.14:7000` and `.16:7000`, `.13` to `.14`, `.15` and `.16` on 7000; in section 4, `.11` to `.13`, `.15` and `.16`, all
+on that port. Under `rack` HCD 2.0's `storage_port` also takes plain connections (the DSE node of the same rack talks in
+plain there), and A57 has no evidence of how these were encrypted: the captures hold no inbound connection line with its
+`encryption =` field (none in any `tls-*.txt`). That they are encrypted is inferred: DSE 6.9.26 dials, on `storage_port`
+and with TLS where `internode_encryption` encrypts the pair, a peer whose messaging version it has not stored (A45
+Q45.2, this file's A45 §1), as its first connection to an upgraded node is. The upgraded nodes' own outbound connections
+are shown encrypted by their logs (the outbound lists of sections 3, 4 and 6: plain only to the node of the rack and to
+itself). Until the logs are read (follow-up 2), the runbook credits the cross-rack connections from DSE to upgraded
+nodes in the mixed phase as encrypted by inference.
+
+### §3. The host
+
+- **Containers.** At section 3 step 1 the first `mem` printed `CONTAINERS RUNNING: stop`: two Docker containers that
+  something else on the host had started, `testcontainers/ryuk` and an HCD 1.2.7 container (the collector's report; the
+  capture holds only the second run). The collector stopped them and ran the same `mem` line once more (`MEMORY OK`,
+  `containers: 0`), which Q57's host-memory rule allows. In A54 the host also ran other workloads: a test JVM of about
+  17 GiB (total-vm 18051512 kB), and a Docker container started two minutes before the kernel's OOM kills
+  (`q54-6926/1a-prep/diag/host-0540.txt`).
+- **Swap.** That second run (`rack-3-dc2/host-free.txt`) shows 4375 MB available with swap nearly full, 8186 of 8191 MB
+  used. `MEMORY OK` by the rule (2048 MB with the VMs up). Sections 4 to 7 had 4385 to 4879 MB available, with 7163 to
+  7988 MB of swap used.
+- **Section 2 across a night.** Its `00-start.txt` says 2026-10-14 19:19:27; its verify ran at 2026-10-15 11:54 UTC and
+  it was committed at 12:00 UTC. The collector reported a rerun of `e2e.sh` after a mirror timeout; the capture holds
+  the last run only.
+
+### Errata (the answer)
+
+Corrected in the answer file, each place marked *(Corrected at review, 2026-10-15: …)*:
+
+1. The header's Date row says 2026-10-14; Q57 ran on 2026-10-14 and 2026-10-15.
+2. Section 1 step 6: node 5's and node 6's count lines were garbled (`192.168.57.12 → 535:7000 114`, `→ :7000`). They
+   are replaced by the lines of `none-1-fwd/06-counts-n5.txt` and `-n6.txt`, with the last line from
+   `06-dump-fwd-to-nN.txt` and `06-connections-nN.txt`; they also show each upgraded node's own `FWD_TO` as a
+   coordinator, to a `dc1` forwarder (node 5: 133, 124 and 131 packets to `.11`, `.12` and `.13`; node 6: 120, 141 and
+   126). Node 4's block is expanded the same way from `06-counts-n4.txt` (follow-up 6).
+3. Section 2's start said "2026-10-14 (from 00-start.txt)"; the file says 2026-10-14 19:19:27 (§3).
+4. Section 2 step 4: the six repair lines read `['...', '...']`; they now give the durations of
+   `rack-2-fresh/04-repair.txt` (2.9 to 5.4 s, `system_distributed` 3.0 to 4.8 s). The `INTERNODE_TLS` lines Q57 asks
+   for in the answer were missing; added.
+5. Section 3 step 1 said "as expected" although the first `mem` printed `CONTAINERS RUNNING: stop` (§3). The rerun the
+   rule allows was right; the answer must say so. Added.
+6. Section 7 step 3: a sentence on the node's own address, pointing to §1.
+
+Not corrected, noted at each section: Q57 asks for each step's UTC time; sections 2 to 7 give only the section's start
+(sections 0 and 1 give step 1's time only). The times were not recorded and are not reconstructed.
+
+### Errata (the questionnaire)
+
+1. Section 7 step 3's expected `plain to:` lists missed the node's connection to itself, which `rack` leaves plain (§1).
+   Later questionnaires: expect the node's own address in that list, or none once the lab leaves it out (follow-up 1).
+
+### Follow-ups, by severity
+
+1. **LOW (lab)** — `internode-tls-check.yml`: leave the node's own address out of the log-based outbound list, as the
+   `ss` list does, or count it apart; with the next lab change.
+2. **LOW (lab, on the cluster A57 left running)** — grep the HCD 2.0 nodes' `system.log*`, the rotated ones included,
+   for the inbound connection lines from DSE addresses during sections 3 to 6 and their `encryption` field, to settle
+   §2. It depends on the running cluster and on logs that rotate: do it before the lab is next destroyed, and the next
+   collector prompt copies the HCD 2.0 nodes' `system.log*`, the rotated ones included, into the captures first. Until
+   then the runbook's credit for the cross-rack connections from DSE nodes to upgraded nodes in the mixed phase stays
+   "inferred".
+3. **LOW (lab host, the owner)** — other workloads ran on the lab host during a round twice: in A57 two Docker
+   containers, one of Testcontainers, which the `mem` check caught as designed; in A54 a test JVM of about 17 GiB
+   (total-vm 18051512 kB) and a Docker container (§3). Keep test runs that start JVMs or containers off the host while a
+   round runs.
+4. **LOW (code)** — the preflight's `INTERNODE_TLS` text (`NodeInspector`) still says that internode TLS between DSE and
+   HCD 2.0 "is validated in one data center only"; A51 validated `dc` and A57 `rack` across two data centers. Point it
+   to the runbook's header instead of listing the runs, with the next code round. Meanwhile runbook section 1 says that
+   the header supersedes it (done in the same change).
+5. **Stage 14's gate (lab, no new run)** — the golden bytes of DSE's `FWD_FRM`: section 1's capture files, kept in the
+   lab's `captures/` (sizes and sha256 in A57 section 1 step 6), hold the packets with `FWD_FRM` that `dse-node-4`, on
+   DSE then, sent to the upgraded nodes: 789 to each of `dse-node-5` and `dse-node-6` in its own capture
+   (`06-counts-n4.txt`), 788 from it in each of theirs (`06-counts-n5.txt`, `-n6.txt`). That they are DSE's forwarded
+   writes is inferred until they are dumped (node 4's capture has no packet with `FWD_TO`, as DSE talks to DSE in its
+   own messaging). Dump them with `pcap_handshakes.py --dump FWD_FRM`; keep the files until then.
+6. **LOW (answer, done in the same change)** — node 4's block of section 1 step 6 expanded like those of nodes 5 and 6
+   (erratum 2).
+7. **LOW (runbook, done in the same change)** — the header's "Scope", "Validated" and "Not validated" rows, "The
+   procedure in brief", section 0, section 1 (DSE's legacy TLS port, and the paragraph on the preflight's text), section
+   3b step 3 and appendix C credit A57 (internode TLS `rack` across two data centers through the second data center's
+   upgrade, the last node with DSE's legacy TLS port on and the flag drop, the DSE nodes' cross-rack connections to the
+   upgraded nodes' `storage_port` encrypted by inference, §2; M2 and M3 with a data center running both products; writes
+   at `EACH_QUORUM` and `ALL` through every node and the clients at `QUORUM` and `EACH_QUORUM`); section 0 adds that a
+   node's connection to itself stays plain under `rack`, and decision 3t's frequency; the Version and Status rows say
+   so, pending the owner's review.
+8. **Stage 14's gate** — left: the owner's review of those runbook changes; with the next build, the lab check of a DSE
+   coordinator's write failing behind an HCD 2.0 forwarder; the dump of DSE's `FWD_FRM` (follow-up 5); the capture of
+   the cross-DC handshake that the gate's text names (the update of 2026-10-08), which A51 met only partly (the
+   handshakes inside `dc2`, in plain) and A57 does not add to: its section 1 capture ran without internode compression
+   and saw no connection open (`connections: 0` on all three nodes), and sections 2 to 7 encrypt every pair across data
+   centers, so it needs a round without TLS and with `internode_compression: dc` that captures a connection across data
+   centers as it opens; and internode TLS `all` across data centers on DSE 6.9, which stays open for a later round. The
+   gate's own text names internode TLS `dc`, then `rack`, across data centers; the lists of what remains have carried
+   "`rack` (and `all` on DSE 6.9)" since 2026-10-10, and Q57 ran `all` only if time allowed. Whether stage 14 closes
+   without `all` is the owner's question.

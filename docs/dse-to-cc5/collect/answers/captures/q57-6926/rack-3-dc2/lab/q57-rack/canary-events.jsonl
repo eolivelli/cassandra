@@ -1,0 +1,9 @@
+{"time": "2026-10-15T12:02:06Z", "kind": "start", "run_id": "146772ef", "consistency": "LOCAL_QUORUM", "table": "lab.canary"}
+{"time": "2026-10-15T12:02:06Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "3d63e32e-4b0b-3eaa-9f87-6356461b0db2"}
+{"time": "2026-10-15T12:10:55Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T12:13:42Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T12:13:50Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-5.lab", "schema": "af5775b3-1da2-3ae8-a893-436664855e3c", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-15T12:16:24Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T12:19:01Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T12:21:38Z", "kind": "coordinator_down", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T12:24:05Z", "kind": "coordinator_up", "coordinator": "dse-node-4.lab"}

@@ -1,0 +1,15 @@
+{"time": "2026-10-15T12:02:36Z", "kind": "start", "run_id": "b6ac0236", "consistency": "QUORUM", "table": "paxos_serial.canary"}
+{"time": "2026-10-15T12:02:37Z", "kind": "dse_schema_baseline", "coordinator": "dse-node-1.lab", "schema": "3d63e32e-4b0b-3eaa-9f87-6356461b0db2"}
+{"time": "2026-10-15T12:10:55Z", "kind": "coordinator_down", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T12:13:42Z", "kind": "coordinator_up", "coordinator": "dse-node-5.lab"}
+{"time": "2026-10-15T12:13:42Z", "kind": "hcd_schema_seen", "coordinator": "dse-node-5.lab", "schema": "af5775b3-1da2-3ae8-a893-436664855e3c", "release": "5.0.7.0-SNAPSHOT"}
+{"time": "2026-10-15T12:16:24Z", "kind": "coordinator_down", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T12:19:03Z", "kind": "coordinator_up", "coordinator": "dse-node-6.lab"}
+{"time": "2026-10-15T12:21:39Z", "kind": "coordinator_down", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T12:24:06Z", "kind": "coordinator_up", "coordinator": "dse-node-4.lab"}
+{"time": "2026-10-15T12:30:59Z", "kind": "coordinator_down", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-15T12:33:31Z", "kind": "coordinator_up", "coordinator": "dse-node-2.lab"}
+{"time": "2026-10-15T12:35:58Z", "kind": "coordinator_down", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-15T12:38:20Z", "kind": "coordinator_up", "coordinator": "dse-node-3.lab"}
+{"time": "2026-10-15T12:55:41Z", "kind": "coordinator_down", "coordinator": "dse-node-1.lab"}
+{"time": "2026-10-15T12:57:58Z", "kind": "coordinator_up", "coordinator": "dse-node-1.lab"}

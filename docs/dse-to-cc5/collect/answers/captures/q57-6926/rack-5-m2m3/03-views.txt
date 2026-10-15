@@ -1,0 +1,84 @@
+
+PLAY [Pick one coordinator per product] ****************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-6.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-4.lab]
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-6.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-1.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+PLAY [View checks] *************************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Assert both products are running] ****************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Write the check script] **************************************************
+changed: [tools-node-1.lab]
+
+TASK [Run the checks] **********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [Save the output on the controller] ***************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "PASS  view count at ALL, DSE coordinator equals CC5 coordinator (5000)",
+        "PASS  write through CC5, view row seen through DSE (1)",
+        "PASS  delete of v through CC5, view row gone on DSE (0)",
+        "PASS  TTL'd v through CC5, visible on DSE (1)",
+        "PASS  TTL'd v expired on DSE (0)",
+        "PASS  TTL'd v expired on CC5 (0)",
+        "PASS  write through DSE, view row seen through CC5 (1)",
+        "PASS  change of v through DSE, old view row gone on CC5 (0)",
+        "PASS  change of v through DSE, new view row on CC5 (1)",
+        "PASS  change of v through DSE, new view row on DSE (1)",
+        "PASS  view count back to the start, DSE coordinator (5000)",
+        "PASS  view count back to the start, CC5 coordinator (5000)",
+        "RESULT: 0 failure(s)"
+    ]
+}
+
+TASK [Assert every check passed] ***********************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-2.lab             : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-3.lab             : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-4.lab             : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-5.lab             : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+dse-node-6.lab             : ok=3    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+tools-node-1.lab           : ok=8    changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+
