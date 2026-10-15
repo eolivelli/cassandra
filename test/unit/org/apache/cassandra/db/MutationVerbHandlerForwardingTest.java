@@ -18,12 +18,14 @@ package org.apache.cassandra.db;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.Ints;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -36,13 +38,17 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseForwardToCaptureTest;
 import org.apache.cassandra.net.ForwardingInfo;
 import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessageFlag;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Hex;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -181,6 +187,46 @@ public class MutationVerbHandlerForwardingTest
         assertThat(forwarded.get(target1)).as("one message for every target").isSameAs(forwarded.get(target2));
     }
 
+    /**
+     * The mutation of a DSE coordinator captured in the lab ({@link DseForwardToCaptureTest#DSE_COORDINATOR_MUTATION}):
+     * its header and params as DSE wrote them, FWD_TO padded to 128 bytes, then a mutation of this test's table as the
+     * payload. Each target gets the id DSE listed for it.
+     */
+    @Test
+    public void idPerTargetFromCapturedDseMessage() throws IOException
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        InetAddressAndPort dse = InetAddressAndPort.getByName("192.168.57.11");
+        InetAddressAndPort first = InetAddressAndPort.getByName("192.168.57.14");
+        InetAddressAndPort second = InetAddressAndPort.getByName("192.168.57.16");
+        Mutation mutation = new RowUpdateBuilder(metadata, 0, 1).add("v", 1).build();
+        Message<Mutation> message;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ByteBuffer captured = ByteBuffer.wrap(Hex.hexToBytes(DseForwardToCaptureTest.DSE_COORDINATOR_MUTATION));
+            // a creation time of now: the captured one would make the write expire whenever it falls in the timeout window
+            captured.putInt(DseForwardToCaptureTest.CREATED_AT_OFFSET, (int) FBUtilities.now().toEpochMilli());
+            out.write(captured.array(), 0, DseForwardToCaptureTest.DSE_COORDINATOR_PARAMS_END);
+            out.writeInt(Ints.checkedCast(Mutation.serializer.serializedSize(mutation, MessagingService.VERSION_3014)));
+            Mutation.serializer.serialize(mutation, out, MessagingService.VERSION_3014);
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            {
+                message = Message.serializer.deserialize(in, dse, MessagingService.VERSION_3014);
+            }
+        }
+        assertThat(message.id()).as("id of the message to the forwarder").isEqualTo(228716);
+        // the CAL_BAC after the padded FWD_TO: the flag the forwarder and its targets need to answer DSE with a failure
+        int callBackOnFailure = Message.builder(Verb.MUTATION_REQ, mutation).withFlag(MessageFlag.CALL_BACK_ON_FAILURE).build().header.flags();
+        assertThat(message.header.flags() & callBackOnFailure).as("CAL_BAC of the message to the forwarder").isEqualTo(callBackOnFailure);
+
+        MutationVerbHandler.instance.doVerb(message);
+        assertThat(forwarded.keySet()).as("targets of the forwarded mutations").containsExactlyInAnyOrder(first, second);
+        assertForwarded(first, 228717, dse);
+        assertForwarded(second, 228718, dse);
+        assertThat(forwarded.get(first).header.flags() & callBackOnFailure).as("CAL_BAC of the mutation forwarded to %s", first).isEqualTo(callBackOnFailure);
+        assertThat(forwarded.get(second).header.flags() & callBackOnFailure).as("CAL_BAC of the mutation forwarded to %s", second).isEqualTo(callBackOnFailure);
+    }
+
     private void forward(long[] targetIds)
     {
         Mutation mutation = new RowUpdateBuilder(metadata, 0, 1).add("v", 1).build();
@@ -210,10 +256,15 @@ public class MutationVerbHandlerForwardingTest
 
     private void assertForwarded(InetAddressAndPort target, long id)
     {
+        assertForwarded(target, id, coordinator);
+    }
+
+    private void assertForwarded(InetAddressAndPort target, long id, InetAddressAndPort from)
+    {
         Message<?> message = forwarded.get(target);
         assertThat(message).as("mutation forwarded to %s", target).isNotNull();
         assertThat(message.id()).as("id of the mutation forwarded to %s", target).isEqualTo(id);
-        assertThat(message.respondTo()).as("the target answers the coordinator").isEqualTo(coordinator);
+        assertThat(message.respondTo()).as("the target answers the coordinator").isEqualTo(from);
         assertThat(message.forwardTo()).as("the target forwards nothing").isNull();
     }
 }

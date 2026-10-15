@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.net;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
@@ -41,6 +42,7 @@ import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.io.util.TrackedDataInputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.tracing.Tracing.TraceType;
@@ -1449,17 +1451,22 @@ public class Message<T>
 
             for (int i = 0; i < count; i++)
             {
+                String alias = version >= VERSION_40 ? null : in.readUTF();
                 ParamType type = version >= VERSION_40
                                ? ParamType.lookUpById(in.readUnsignedVInt32())
-                               : ParamType.lookUpByAlias(in.readUTF());
+                               : ParamType.lookUpByAlias(alias);
 
                 int length = version >= VERSION_40 ? in.readUnsignedVInt32() : in.readInt();
+                if (version < VERSION_40 && length < 0)
+                    throw new IOException(String.format("The pre-4.0 param %s has a negative declared length of %d bytes", abbreviatedPre40Alias(alias), length));
 
                 if (null != type)
                 {
                     // the pre-4.0 FWD_FRM value is a raw address whose length is only known from the param length
                     if (version < VERSION_40 && type == ParamType.RESPOND_TO)
                         params.put(type, InetAddressAndPort.FwdFrmSerializer.fwdFrmSerializer.pre40DeserializeWithLength(in, version, length));
+                    else if (version < VERSION_40)
+                        params.put(type, deserializeParamPre40(type, in, version, length));
                     else
                         params.put(type, type.serializer.deserialize(in, version));
                 }
@@ -1470,6 +1477,68 @@ public class Message<T>
             }
 
             return params;
+        }
+
+        /**
+         * Reads the value of a pre-4.0 param within its declared length: a DSE 6 peer may write a value longer than
+         * what its content needs (the {@code FWD_TO} of a DSE 6.9.26 coordinator is a 128-byte value of which the
+         * targets use only the first bytes, the rest are zeros, collection answer A57), so the bytes the serializer
+         * leaves unread are skipped. Cassandra 4.0 and HCD 1.2 read the value with no regard for its length, and so
+         * misread the params after a longer one; this reader does not. A serializer that reads more than the declared
+         * length, or a value cut short by the end of the input, fails the message with an exception naming the param
+         * and the lengths, rather than misframe the params after it; the inbound handler then closes the connection, as
+         * for any message it cannot read.
+         */
+        private static Object deserializeParamPre40(ParamType type, DataInputPlus in, int version, int length) throws IOException
+        {
+            TrackedDataInputPlus tracked = new TrackedDataInputPlus(in);
+            Object value;
+            try
+            {
+                value = type.serializer.deserialize(tracked, version);
+            }
+            catch (EOFException e)
+            {
+                // the count holds only the reads that succeeded: from the declared length on, the serializer wanted more;
+                // below it, the failed read may have wanted bytes of the value, or bytes past it
+                long read = tracked.getBytesRead();
+                throw paramEndOfInput(read >= length
+                                      ? String.format("The serializer of the pre-4.0 param %s needs more than its declared length of %d bytes: it read %d bytes, then reached the end of the input",
+                                                      type.legacyAlias, length, read)
+                                      : String.format("The input ended while the serializer of the pre-4.0 param %s was reading its value: it had read %d of the %d declared bytes",
+                                                      type.legacyAlias, read, length), e);
+            }
+
+            long read = tracked.getBytesRead();
+            if (read > length)
+                throw new IOException(String.format("The serializer of the pre-4.0 param %s read %d bytes, more than its declared length of %d bytes",
+                                                    type.legacyAlias, read, length));
+            if (read < length)
+            {
+                try
+                {
+                    in.skipBytesFully((int) (length - read));
+                }
+                catch (EOFException e)
+                {
+                    throw paramEndOfInput(String.format("The value of the pre-4.0 param %s is cut short: the input ends before its declared length of %d bytes (its serializer read %d bytes)",
+                                                        type.legacyAlias, length, read), e);
+                }
+            }
+            return value;
+        }
+
+        /** A pre-4.0 param name as an error names it: at most its first 64 characters, as the peer may send 65535. */
+        private static String abbreviatedPre40Alias(String alias)
+        {
+            return alias.length() <= 64 ? alias : alias.substring(0, 64) + "...";
+        }
+
+        private static EOFException paramEndOfInput(String message, EOFException cause)
+        {
+            EOFException eof = new EOFException(message);
+            eof.initCause(cause);
+            return eof;
         }
 
         private Map<ParamType, Object> extractParams(ByteBuffer buf, int readerIndex, int version) throws IOException
@@ -1509,7 +1578,7 @@ public class Message<T>
 
             for (int i = 0; i < count; i++)
             {
-                in.skipBytesFully(in.readShort());
+                in.skipBytesFully(in.readUnsignedShort()); // the name, written by writeUTF: an unsigned short length
                 in.skipBytesFully(in.readInt());
             }
         }
@@ -1556,7 +1625,7 @@ public class Message<T>
 
                 if (index > readerLimit)
                     return -1;
-                index += buf.getShort(index - 2);
+                index += buf.getShort(index - 2) & 0xFFFF; // the name, written by writeUTF: an unsigned short length
                 // try to read length and skip to the end of the param value
                 index += 4;
                 if (index > readerLimit)
