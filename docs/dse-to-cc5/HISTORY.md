@@ -1807,3 +1807,19 @@ if time allows (otherwise it stays open for a later round). Lab `7cd879f`: `m3_c
 timeout of a SERIAL read through HCD 2.0 as `KNOWN` (A56 follow-up 1), `internode-tls-check.yml` reports each upgraded
 node's outbound connections, encrypted or not, `pcap_handshakes.py --dump`, and `echo-loss.yml`'s wording (A55 follow-up
 2). The lab submodule moves to `7cd879f`.
+
+## 2026-10-15 — The golden bytes of DSE's `FWD_TO` find a bug in reading pre-4.0 params
+
+A57's section 1 counted 2354 packets with `FWD_TO` between the two data centers, without TLS or compression, and dumped
+48 of them. DSE 6.9.26 pads the pre-4.0 `FWD_TO` value to 128 bytes, of which the targets use 22 (with two targets, the
+only case captured). The golden-bytes test built from the capture showed that the header reader took the zero padding
+for a further param and so dropped the `CAL_BAC` param after it: an upgraded forwarder lost `CALL_BACK_ON_FAILURE` on
+DSE's forwarded writes, and a write whose failures left the consistency level unreachable timed out at the DSE
+coordinator instead of failing at once. Every write in the lab succeeded, and the in-JVM tests' HCD 1.2 stand-in does
+not pad, so no run had shown it. Fixed in `DSE_6` only: every pre-4.0 param is read within its declared length, an
+over-read, a value cut short or a negative length fail with a named error, and the name length is read unsigned in the
+skip and size readers. The `FWD_TO` value and the params HCD 2.0 writes to a DSE forwarder matched the capture byte for
+byte. Two commits on `dse-to-cc5-s14-fwdto-golden` (`c90ed8ac96f`, `8b438ccd8fa`), fork PR #51, three review rounds,
+merged into `dse-to-cc5-s14-multidc` as `3eb5d34e936` and into `dse-to-cc5-integration` as `4c48f639de0`. The runbook's
+build requirement now includes the fix (pending the owner's review). Owed with the next build: a lab check of a failed
+forwarded write, and the golden bytes of DSE's `FWD_FRM` (A57 dumped none).

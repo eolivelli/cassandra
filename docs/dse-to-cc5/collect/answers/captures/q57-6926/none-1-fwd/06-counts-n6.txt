@@ -1,0 +1,10 @@
+192.168.57.11 -> 192.168.57.16:7000  533 packet(s) with FWD_TO
+192.168.57.12 -> 192.168.57.16:7000  144 packet(s) with FWD_TO
+192.168.57.13 -> 192.168.57.16:7000  131 packet(s) with FWD_TO
+192.168.57.16 -> 192.168.57.11:7000  120 packet(s) with FWD_TO
+192.168.57.16 -> 192.168.57.12:7000  141 packet(s) with FWD_TO
+192.168.57.16 -> 192.168.57.13:7000  126 packet(s) with FWD_TO
+packets with FWD_TO: 1195
+192.168.57.14 -> 192.168.57.16:7000  788 packet(s) with FWD_FRM
+192.168.57.16 -> 192.168.57.14:7000  808 packet(s) with FWD_FRM
+packets with FWD_FRM: 1596

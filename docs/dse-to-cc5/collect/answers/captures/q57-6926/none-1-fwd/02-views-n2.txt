@@ -1,0 +1,17 @@
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.11  173.25 KiB  8            100.0%            3642daf3-0e3c-4394-a08c-78e44d04f862  rack1
+UN  192.168.57.12  183.7 KiB  8            100.0%            c39f7cfc-0b80-415f-9af4-034ea17e2429  rack1
+UN  192.168.57.13  208.68 KiB  8            100.0%            7714590e-5a16-491d-a335-6709812317d9  rack2
+Datacenter: dc2
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving/Stopped
+--  Address        Load       Tokens       Owns (effective)  Host ID                               Rack
+UN  192.168.57.14  140.17 KiB  8            100.0%            48ce89ee-a395-4790-8b72-e9db3742010e  rack1
+UN  192.168.57.15  211.23 KiB  8            100.0%            91141b36-f479-4a53-8c75-1c685f7ddcce  rack1
+UN  192.168.57.16  200.48 KiB  8            100.0%            92b781c1-c18a-4630-9533-b68c1716cfbc  rack2
+

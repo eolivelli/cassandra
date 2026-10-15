@@ -1356,6 +1356,22 @@ the TLS evidence after each phase and, after the flag drop, each node's outbound
 `internode-tls-check.yml`'s new line; encrypted except within a rack of one data center). Section 8, if the collector's
 time allows, sections 2, 3, 4, 6 and 7 again with `all`; without it, `all` across data centers stays open for a later
 round. Lab `7cd879f` also corrects `echo-loss.yml`'s wording (A55 follow-up 2).
+*Update (2026-10-15, A57 section 1; `FWD_TO` golden bytes):* the capture worked: 2354 packets with `FWD_TO` counted on
+the two upgraded `dc2` nodes and 48 dumped, all in the pre-4.0 layout. DSE's coordinator pads the `FWD_TO` value to 128
+bytes (22 used, then zeros; with two targets, the only case captured) and gives each target its own id (the message's
+plus 1 and 2); HCD 2.0's coordinator sends 22 bytes and the message's id for every target; both send `CAL_BAC` after it.
+The golden-bytes test from those bytes found a bug: the reader took DSE's padding for a further param and dropped
+`CAL_BAC`, so an upgraded forwarder lost `CALL_BACK_ON_FAILURE` on DSE's forwarded writes, and a write whose failures
+left the consistency level unreachable timed out at the DSE coordinator instead of failing at once. Fixed in `DSE_6`
+only (every pre-4.0 param read within its declared length), with the test, on stage 14's branch (fork PR #51) and merged
+into the integration branch; details in `plan/stage14-multidc-audit.md`, section 3. The rest of Q57 runs on Q55's build,
+without the fix: only a forwarded write whose failures leave the consistency level unreachable behaves differently. The
+runbook's build requirement now includes the fix (its date 2026-10-15, a new item in section 1's list; pending the
+owner's review). That item of the gate (the golden bytes of DSE's `FWD_TO` before TLS is applied) is met. Of the gate,
+what remains: the upgrade owner's review of the runbook's build requirement of 2026-10-15, Q57's sections 2 to 7 (and 8
+if the collector's time allows), and, with the next build, a lab check of a write failing behind an HCD 2.0 forwarder
+(expected: the DSE coordinator fails the write at once instead of timing out) and a dump of DSE's `FWD_FRM` for its
+golden bytes (A57 counted those packets without dumping any).
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
