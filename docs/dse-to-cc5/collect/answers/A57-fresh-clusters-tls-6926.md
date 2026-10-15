@@ -226,3 +226,62 @@ Section start: 2026-10-15 12:30:09 UTC
 ---
 
 
+### Section 5 — M2, M3 and the views with `dc1` running both products
+
+Section start: 2026-10-15 12:44:56 UTC
+
+**Step 1** — memory, m2-checks at multi-dc levels: as expected.
+
+- MEMORY OK, containers: 0
+- failed=0
+- coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 hcd 5.0.7.0-SNAPSHOT, dse-node-3.lab dc1 hcd 5.0.7.0-SNAPSHOT, dse-node-4.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-5.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-6.lab dc2 hcd 5.0.7.0-SNAPSHOT
+- levels: multi-dc
+- check: RESULT: 1281 passed, 0 failure(s), 0 known issue(s)
+- FAIL/UNEXPECTED/KNOWN lines: 0
+- canary over the check: RESULT: GREEN
+- cr (since q57-rack-m2, mark q57-rack-m3): local-quorum GREEN, quorum GREEN, each-quorum GREEN; oom: node 1–6: kernel OOM kills 0
+
+**Step 2** — m3-checks: as expected. 1 KNOWN line (decision 3t), errors 0 on all coordinators.
+
+- failed=0
+- check: RESULT: 69 passed, 0 failure(s), 1 known issue(s)
+- FAIL/UNEXPECTED/KNOWN lines: 1
+- KNOWN  LWT: no SERIAL read through HCD 2.0 answered with a CAS write timeout: got 7, expected 0; decision 3t: under contention HCD 2.0 reports the unknown result of a SERIAL read's Paxos round as a write timeout of write type CAS where DSE answers a read timeout (runbook section 0)
+- canary over the check: RESULT: GREEN
+- dse-node-1.lab: applied 49, not applied 9, unknown outcome 1, SERIAL read timeouts 1, SERIAL reads with a CAS write timeout 0, errors 0
+- dse-node-2.lab: applied 32, not applied 20, unknown outcome 7, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 1, errors 0
+- dse-node-3.lab: applied 41, not applied 14, unknown outcome 3, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 2, errors 0
+- dse-node-4.lab: applied 46, not applied 8, unknown outcome 5, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 1, errors 0
+- dse-node-5.lab: applied 36, not applied 17, unknown outcome 5, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 2, errors 0
+- dse-node-6.lab: applied 45, not applied 12, unknown outcome 2, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 1, errors 0
+- dse-node-1.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- dse-node-2.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- dse-node-3.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- dse-node-4.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- dse-node-5.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- dse-node-6.lab: 100 increments acknowledged, 0 unknown, 0 errors
+- cr (since q57-rack-m3, mark q57-rack-views): local-quorum GREEN, quorum GREEN, each-quorum GREEN; oom: node 1–6: kernel OOM kills 0
+
+**Step 3** — m1-views-check: as expected.
+
+- failed=0
+- PASS  view count at ALL, DSE coordinator equals CC5 coordinator (5000)
+- PASS  write through CC5, view row seen through DSE (1)
+- PASS  delete of v through CC5, view row gone on DSE (0)
+- PASS  TTL'd v through CC5, visible on DSE (1)
+- PASS  TTL'd v expired on DSE (0)
+- PASS  TTL'd v expired on CC5 (0)
+- PASS  write through DSE, view row seen through CC5 (1)
+- PASS  change of v through DSE, old view row gone on CC5 (0)
+- PASS  change of v through DSE, new view row on CC5 (1)
+- PASS  change of v through DSE, new view row on DSE (1)
+- PASS  view count back to the start, DSE coordinator (5000)
+- PASS  view count back to the start, CC5 coordinator (5000)
+- RESULT: 0 failure(s)
+- cr (since q57-rack-views, mark q57-rack-last): local-quorum GREEN, quorum GREEN, each-quorum GREEN; oom: node 1–6: kernel OOM kills 0
+
+**Step 4** — verify counts: as expected. 24 count lines correct (types_all 300, wide/wide_by_v 5000, ttl_tomb 147, lwt/batched_a/batched_b/counters 100).
+
+---
+
+

@@ -1,0 +1,168 @@
+coordinators: dse-node-1.lab dse 4.0.0.6926, dse-node-2.lab hcd 5.0.7.0-SNAPSHOT, dse-node-3.lab hcd 5.0.7.0-SNAPSHOT, dse-node-4.lab hcd 5.0.7.0-SNAPSHOT, dse-node-5.lab hcd 5.0.7.0-SNAPSHOT, dse-node-6.lab hcd 5.0.7.0-SNAPSHOT
+scratch lab.scratch from 1768510000, counters lab.counters from 1668510000
+== 1. LWT (Paxos v1) from both products on the same partitions
+PASS  LWT row 1768510000 created via dse-node-1.lab(dse) (True)
+PASS  LWT row 1768510001 created via dse-node-1.lab(dse) (True)
+PASS  LWT row 1768510002 created via dse-node-1.lab(dse) (True)
+  dse-node-1.lab: applied 49, not applied (lost the race) 9, unknown outcome 1, SERIAL read timeouts 1, SERIAL reads with a CAS write timeout 0, errors 0 []; outcome samples ['SERIAL read: ReadTimeout: Error from server: code=1200 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 0 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 0}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="CAS timed out due to contention - tried 4 times" info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 0, \'write_type\': \'CAS\'}']
+  dse-node-2.lab: applied 32, not applied (lost the race) 20, unknown outcome 7, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 1, errors 0 []; outcome samples ['SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 3 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 3, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  dse-node-3.lab: applied 41, not applied (lost the race) 14, unknown outcome 3, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 2, errors 0 []; outcome samples ['SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 3 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 3, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 3 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 3, \'write_type\': \'CAS\'}', 'SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  dse-node-4.lab: applied 46, not applied (lost the race) 8, unknown outcome 5, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 1, errors 0 []; outcome samples ['conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 3 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 3, \'write_type\': \'CAS\'}']
+  dse-node-5.lab: applied 36, not applied (lost the race) 17, unknown outcome 5, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 2, errors 0 []; outcome samples ['conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 3 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 3, \'write_type\': \'CAS\'}', 'SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 1 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 1, \'write_type\': \'CAS\'}']
+  dse-node-6.lab: applied 45, not applied (lost the race) 12, unknown outcome 2, SERIAL read timeouts 0, SERIAL reads with a CAS write timeout 1, errors 0 []; outcome samples ['conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 3 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 3, \'write_type\': \'CAS\'}', 'conditional update: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 2 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 2, \'write_type\': \'CAS\'}', 'SERIAL read: WriteTimeout: Error from server: code=1100 [Coordinator node timed out waiting for replica nodes\' responses] message="Operation timed out - received only 2 responses." info={\'consistency\': \'SERIAL\', \'required_responses\': 4, \'received_responses\': 2, \'write_type\': \'CAS\'}']
+  360 attempts in 4.1 s
+PASS  LWT: no error other than an unknown outcome or a SERIAL read timeout under contention (0)
+KNOWN  LWT: no SERIAL read through HCD 2.0 answered with a CAS write timeout: got 7, expected 0; decision 3t: under contention HCD 2.0 reports the unknown result of a SERIAL read's Paxos round as a write timeout of write type CAS where DSE answers a read timeout (runbook section 0)
+PASS  LWT: every coordinator applied at least one update (True)
+PASS  LWT: the 6 coordinator(s) with a final SERIAL total (of 6) read the same total (1)
+  sum of the counters 255, applied 249, unknown 23
+PASS  LWT: no lost update (applied <= total <= applied + unknown) (True)
+PASS  LWT: total read at ALL via dse-node-1.lab(dse) equals the SERIAL total (255)
+PASS  LWT: total read at ALL via dse-node-2.lab(hcd) equals the SERIAL total (255)
+PASS  LWT: total read at ALL via dse-node-3.lab(hcd) equals the SERIAL total (255)
+PASS  LWT: total read at ALL via dse-node-4.lab(hcd) equals the SERIAL total (255)
+PASS  LWT: total read at ALL via dse-node-5.lab(hcd) equals the SERIAL total (255)
+PASS  LWT: total read at ALL via dse-node-6.lab(hcd) equals the SERIAL total (255)
+== 2. counters from both products
+  dse-node-1.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-2.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-3.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-4.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-5.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+  dse-node-6.lab: 100 increments acknowledged, 0 unknown, 0 errors []
+PASS  counters: no error other than a timeout (0)
+PASS  counters: total read via dse-node-1.lab(dse) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-1.lab(dse) at QUORUM: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-1.lab(dse) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-1.lab(dse) at ALL: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-2.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-2.lab(hcd) at QUORUM: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-2.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-2.lab(hcd) at ALL: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-3.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-3.lab(hcd) at QUORUM: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-3.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-3.lab(hcd) at ALL: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-4.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-4.lab(hcd) at QUORUM: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-4.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-4.lab(hcd) at ALL: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-5.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-5.lab(hcd) at QUORUM: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-5.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-5.lab(hcd) at ALL: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-6.lab(hcd) at QUORUM within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-6.lab(hcd) at QUORUM: 600 (acknowledged 600)
+PASS  counters: total read via dse-node-6.lab(hcd) at ALL within [acknowledged, acknowledged + unknown] (True)
+  total via dse-node-6.lab(hcd) at ALL: 600 (acknowledged 600)
+== 3. batches from both products
+PASS  conditional batch via dse-node-1.lab(dse) applied (True)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-1.lab(dse) ([(1768510103, 'b', 'logged-dse-node-1.lab'), (1768510104, 'b', 'logged-dse-node-1.lab'), (1768510105, 'u1', 'cas-dse-node-1.lab'), (1768510105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-2.lab(hcd) ([(1768510103, 'b', 'logged-dse-node-1.lab'), (1768510104, 'b', 'logged-dse-node-1.lab'), (1768510105, 'u1', 'cas-dse-node-1.lab'), (1768510105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-3.lab(hcd) ([(1768510103, 'b', 'logged-dse-node-1.lab'), (1768510104, 'b', 'logged-dse-node-1.lab'), (1768510105, 'u1', 'cas-dse-node-1.lab'), (1768510105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-4.lab(hcd) ([(1768510103, 'b', 'logged-dse-node-1.lab'), (1768510104, 'b', 'logged-dse-node-1.lab'), (1768510105, 'u1', 'cas-dse-node-1.lab'), (1768510105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-5.lab(hcd) ([(1768510103, 'b', 'logged-dse-node-1.lab'), (1768510104, 'b', 'logged-dse-node-1.lab'), (1768510105, 'u1', 'cas-dse-node-1.lab'), (1768510105, 'u2', 'unlogg...)
+PASS  batches via dse-node-1.lab(dse) read at ALL via dse-node-6.lab(hcd) ([(1768510103, 'b', 'logged-dse-node-1.lab'), (1768510104, 'b', 'logged-dse-node-1.lab'), (1768510105, 'u1', 'cas-dse-node-1.lab'), (1768510105, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-2.lab(hcd) applied (True)
+PASS  batches via dse-node-2.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1768510106, 'b', 'logged-dse-node-2.lab'), (1768510107, 'b', 'logged-dse-node-2.lab'), (1768510108, 'u1', 'cas-dse-node-2.lab'), (1768510108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(hcd) read at ALL via dse-node-2.lab(hcd) ([(1768510106, 'b', 'logged-dse-node-2.lab'), (1768510107, 'b', 'logged-dse-node-2.lab'), (1768510108, 'u1', 'cas-dse-node-2.lab'), (1768510108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1768510106, 'b', 'logged-dse-node-2.lab'), (1768510107, 'b', 'logged-dse-node-2.lab'), (1768510108, 'u1', 'cas-dse-node-2.lab'), (1768510108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(hcd) read at ALL via dse-node-4.lab(hcd) ([(1768510106, 'b', 'logged-dse-node-2.lab'), (1768510107, 'b', 'logged-dse-node-2.lab'), (1768510108, 'u1', 'cas-dse-node-2.lab'), (1768510108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(hcd) read at ALL via dse-node-5.lab(hcd) ([(1768510106, 'b', 'logged-dse-node-2.lab'), (1768510107, 'b', 'logged-dse-node-2.lab'), (1768510108, 'u1', 'cas-dse-node-2.lab'), (1768510108, 'u2', 'unlogg...)
+PASS  batches via dse-node-2.lab(hcd) read at ALL via dse-node-6.lab(hcd) ([(1768510106, 'b', 'logged-dse-node-2.lab'), (1768510107, 'b', 'logged-dse-node-2.lab'), (1768510108, 'u1', 'cas-dse-node-2.lab'), (1768510108, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-3.lab(hcd) applied (True)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1768510109, 'b', 'logged-dse-node-3.lab'), (1768510110, 'b', 'logged-dse-node-3.lab'), (1768510111, 'u1', 'cas-dse-node-3.lab'), (1768510111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-2.lab(hcd) ([(1768510109, 'b', 'logged-dse-node-3.lab'), (1768510110, 'b', 'logged-dse-node-3.lab'), (1768510111, 'u1', 'cas-dse-node-3.lab'), (1768510111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1768510109, 'b', 'logged-dse-node-3.lab'), (1768510110, 'b', 'logged-dse-node-3.lab'), (1768510111, 'u1', 'cas-dse-node-3.lab'), (1768510111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-4.lab(hcd) ([(1768510109, 'b', 'logged-dse-node-3.lab'), (1768510110, 'b', 'logged-dse-node-3.lab'), (1768510111, 'u1', 'cas-dse-node-3.lab'), (1768510111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-5.lab(hcd) ([(1768510109, 'b', 'logged-dse-node-3.lab'), (1768510110, 'b', 'logged-dse-node-3.lab'), (1768510111, 'u1', 'cas-dse-node-3.lab'), (1768510111, 'u2', 'unlogg...)
+PASS  batches via dse-node-3.lab(hcd) read at ALL via dse-node-6.lab(hcd) ([(1768510109, 'b', 'logged-dse-node-3.lab'), (1768510110, 'b', 'logged-dse-node-3.lab'), (1768510111, 'u1', 'cas-dse-node-3.lab'), (1768510111, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-4.lab(hcd) applied (True)
+PASS  batches via dse-node-4.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1768510112, 'b', 'logged-dse-node-4.lab'), (1768510113, 'b', 'logged-dse-node-4.lab'), (1768510114, 'u1', 'cas-dse-node-4.lab'), (1768510114, 'u2', 'unlogg...)
+PASS  batches via dse-node-4.lab(hcd) read at ALL via dse-node-2.lab(hcd) ([(1768510112, 'b', 'logged-dse-node-4.lab'), (1768510113, 'b', 'logged-dse-node-4.lab'), (1768510114, 'u1', 'cas-dse-node-4.lab'), (1768510114, 'u2', 'unlogg...)
+PASS  batches via dse-node-4.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1768510112, 'b', 'logged-dse-node-4.lab'), (1768510113, 'b', 'logged-dse-node-4.lab'), (1768510114, 'u1', 'cas-dse-node-4.lab'), (1768510114, 'u2', 'unlogg...)
+PASS  batches via dse-node-4.lab(hcd) read at ALL via dse-node-4.lab(hcd) ([(1768510112, 'b', 'logged-dse-node-4.lab'), (1768510113, 'b', 'logged-dse-node-4.lab'), (1768510114, 'u1', 'cas-dse-node-4.lab'), (1768510114, 'u2', 'unlogg...)
+PASS  batches via dse-node-4.lab(hcd) read at ALL via dse-node-5.lab(hcd) ([(1768510112, 'b', 'logged-dse-node-4.lab'), (1768510113, 'b', 'logged-dse-node-4.lab'), (1768510114, 'u1', 'cas-dse-node-4.lab'), (1768510114, 'u2', 'unlogg...)
+PASS  batches via dse-node-4.lab(hcd) read at ALL via dse-node-6.lab(hcd) ([(1768510112, 'b', 'logged-dse-node-4.lab'), (1768510113, 'b', 'logged-dse-node-4.lab'), (1768510114, 'u1', 'cas-dse-node-4.lab'), (1768510114, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-5.lab(hcd) applied (True)
+PASS  batches via dse-node-5.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1768510115, 'b', 'logged-dse-node-5.lab'), (1768510116, 'b', 'logged-dse-node-5.lab'), (1768510117, 'u1', 'cas-dse-node-5.lab'), (1768510117, 'u2', 'unlogg...)
+PASS  batches via dse-node-5.lab(hcd) read at ALL via dse-node-2.lab(hcd) ([(1768510115, 'b', 'logged-dse-node-5.lab'), (1768510116, 'b', 'logged-dse-node-5.lab'), (1768510117, 'u1', 'cas-dse-node-5.lab'), (1768510117, 'u2', 'unlogg...)
+PASS  batches via dse-node-5.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1768510115, 'b', 'logged-dse-node-5.lab'), (1768510116, 'b', 'logged-dse-node-5.lab'), (1768510117, 'u1', 'cas-dse-node-5.lab'), (1768510117, 'u2', 'unlogg...)
+PASS  batches via dse-node-5.lab(hcd) read at ALL via dse-node-4.lab(hcd) ([(1768510115, 'b', 'logged-dse-node-5.lab'), (1768510116, 'b', 'logged-dse-node-5.lab'), (1768510117, 'u1', 'cas-dse-node-5.lab'), (1768510117, 'u2', 'unlogg...)
+PASS  batches via dse-node-5.lab(hcd) read at ALL via dse-node-5.lab(hcd) ([(1768510115, 'b', 'logged-dse-node-5.lab'), (1768510116, 'b', 'logged-dse-node-5.lab'), (1768510117, 'u1', 'cas-dse-node-5.lab'), (1768510117, 'u2', 'unlogg...)
+PASS  batches via dse-node-5.lab(hcd) read at ALL via dse-node-6.lab(hcd) ([(1768510115, 'b', 'logged-dse-node-5.lab'), (1768510116, 'b', 'logged-dse-node-5.lab'), (1768510117, 'u1', 'cas-dse-node-5.lab'), (1768510117, 'u2', 'unlogg...)
+PASS  conditional batch via dse-node-6.lab(hcd) applied (True)
+PASS  batches via dse-node-6.lab(hcd) read at ALL via dse-node-1.lab(dse) ([(1768510118, 'b', 'logged-dse-node-6.lab'), (1768510119, 'b', 'logged-dse-node-6.lab'), (1768510120, 'u1', 'cas-dse-node-6.lab'), (1768510120, 'u2', 'unlogg...)
+PASS  batches via dse-node-6.lab(hcd) read at ALL via dse-node-2.lab(hcd) ([(1768510118, 'b', 'logged-dse-node-6.lab'), (1768510119, 'b', 'logged-dse-node-6.lab'), (1768510120, 'u1', 'cas-dse-node-6.lab'), (1768510120, 'u2', 'unlogg...)
+PASS  batches via dse-node-6.lab(hcd) read at ALL via dse-node-3.lab(hcd) ([(1768510118, 'b', 'logged-dse-node-6.lab'), (1768510119, 'b', 'logged-dse-node-6.lab'), (1768510120, 'u1', 'cas-dse-node-6.lab'), (1768510120, 'u2', 'unlogg...)
+PASS  batches via dse-node-6.lab(hcd) read at ALL via dse-node-4.lab(hcd) ([(1768510118, 'b', 'logged-dse-node-6.lab'), (1768510119, 'b', 'logged-dse-node-6.lab'), (1768510120, 'u1', 'cas-dse-node-6.lab'), (1768510120, 'u2', 'unlogg...)
+PASS  batches via dse-node-6.lab(hcd) read at ALL via dse-node-5.lab(hcd) ([(1768510118, 'b', 'logged-dse-node-6.lab'), (1768510119, 'b', 'logged-dse-node-6.lab'), (1768510120, 'u1', 'cas-dse-node-6.lab'), (1768510120, 'u2', 'unlogg...)
+PASS  batches via dse-node-6.lab(hcd) read at ALL via dse-node-6.lab(hcd) ([(1768510118, 'b', 'logged-dse-node-6.lab'), (1768510119, 'b', 'logged-dse-node-6.lab'), (1768510120, 'u1', 'cas-dse-node-6.lab'), (1768510120, 'u2', 'unlogg...)
+== clean-up
+PASS  scratch and counter partitions deleted ((0, 0))
+RESULT: 69 passed, 0 failure(s), 1 known issue(s)
+
+== canary over the checks (not judged)
+canary run 146772ef, state running, started 2026-10-15T12:02:06Z, last status 2026-10-15T12:48:35Z (3 s ago), counted since mark before-m3-checks (2026-10-15T12:48:25Z)
+consistency LOCAL_QUORUM, table lab.canary, keys 500
+data centers dc1, dc2, pairs and keys per data center
+conditional updates: 50 keys per lane, one round in 5, serial consistency LOCAL_SERIAL
+totals: writes=127, reads=127, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=32, serial_reads=32, cas_failures=0, cas_wrong=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 3d63e32e-4b0b-3eaa-9f87-6356461b0db2  writes=21, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-2.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema af5775b3-1da2-3ae8-a893-436664855e3c  writes=21, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-3.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema af5775b3-1da2-3ae8-a893-436664855e3c  writes=21, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-4.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema af5775b3-1da2-3ae8-a893-436664855e3c  writes=22, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-5.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema af5775b3-1da2-3ae8-a893-436664855e3c  writes=21, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-6.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema af5775b3-1da2-3ae8-a893-436664855e3c  writes=21, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=5, cas_failures=0, cas_wrong=0
+per data center (same window):
+  dc1      dse-node-1.lab,dse-node-2.lab,dse-node-3.lab writes=63, reads=63, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=15, serial_reads=15, cas_failures=0, cas_wrong=0
+  dc2      dse-node-4.lab,dse-node-5.lab,dse-node-6.lab writes=64, reads=64, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=17, serial_reads=17, cas_failures=0, cas_wrong=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=2238, reads=2238, cas_writes=554, serial_reads=571
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=1298, reads=1297, cas_writes=318, serial_reads=318
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=1605, reads=1606, cas_writes=393, serial_reads=393
+  dse:dse-node-1.lab->hcd:dse-node-2.lab               writes=742, reads=742, cas_writes=186, serial_reads=186
+  dse:dse-node-1.lab->hcd:dse-node-3.lab               writes=447, reads=447, cas_writes=111, serial_reads=111
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=1298, reads=1298, cas_writes=317, serial_reads=317
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=1297, reads=1297, cas_writes=319, serial_reads=339
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=1297, reads=1297, cas_writes=317, serial_reads=317
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=1605, reads=1605, cas_writes=397, serial_reads=397
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=1298, reads=1298, cas_writes=321, serial_reads=321
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=1606, reads=1606, cas_writes=396, serial_reads=409
+  dse:dse-node-3.lab->hcd:dse-node-2.lab               writes=106, reads=106, cas_writes=27, serial_reads=27
+  dse:dse-node-4.lab->dse:dse-node-4.lab               writes=1008, reads=1009, cas_writes=246, serial_reads=265
+  dse:dse-node-4.lab->dse:dse-node-5.lab               writes=358, reads=358, cas_writes=83, serial_reads=83
+  dse:dse-node-4.lab->dse:dse-node-6.lab               writes=690, reads=689, cas_writes=165, serial_reads=165
+  dse:dse-node-4.lab->hcd:dse-node-5.lab               writes=433, reads=433, cas_writes=109, serial_reads=109
+  dse:dse-node-4.lab->hcd:dse-node-6.lab               writes=112, reads=112, cas_writes=29, serial_reads=29
+  dse:dse-node-5.lab->dse:dse-node-4.lab               writes=357, reads=357, cas_writes=84, serial_reads=84
+  dse:dse-node-5.lab->dse:dse-node-5.lab               writes=358, reads=358, cas_writes=81, serial_reads=98
+  dse:dse-node-5.lab->dse:dse-node-6.lab               writes=358, reads=358, cas_writes=86, serial_reads=86
+  dse:dse-node-6.lab->dse:dse-node-4.lab               writes=689, reads=689, cas_writes=169, serial_reads=169
+  dse:dse-node-6.lab->dse:dse-node-5.lab               writes=357, reads=357, cas_writes=86, serial_reads=86
+  dse:dse-node-6.lab->dse:dse-node-6.lab               writes=689, reads=689, cas_writes=164, serial_reads=178
+  dse:dse-node-6.lab->hcd:dse-node-5.lab               writes=115, reads=115, cas_writes=29, serial_reads=29
+  hcd:dse-node-2.lab->dse:dse-node-1.lab               writes=740, reads=741, cas_writes=185, serial_reads=185
+  hcd:dse-node-2.lab->dse:dse-node-3.lab               writes=107, reads=106, cas_writes=27, serial_reads=27
+  hcd:dse-node-2.lab->hcd:dse-node-2.lab               writes=741, reads=741, cas_writes=184, serial_reads=184
+  hcd:dse-node-2.lab->hcd:dse-node-3.lab               writes=448, reads=448, cas_writes=112, serial_reads=112
+  hcd:dse-node-3.lab->dse:dse-node-1.lab               writes=448, reads=448, cas_writes=112, serial_reads=112
+  hcd:dse-node-3.lab->hcd:dse-node-2.lab               writes=447, reads=447, cas_writes=112, serial_reads=112
+  hcd:dse-node-3.lab->hcd:dse-node-3.lab               writes=448, reads=448, cas_writes=112, serial_reads=112
+  hcd:dse-node-4.lab->hcd:dse-node-4.lab               writes=1114, reads=1114, cas_writes=279, serial_reads=279
+  hcd:dse-node-4.lab->hcd:dse-node-5.lab               writes=1114, reads=1114, cas_writes=278, serial_reads=278
+  hcd:dse-node-4.lab->hcd:dse-node-6.lab               writes=1113, reads=1113, cas_writes=280, serial_reads=280
+  hcd:dse-node-5.lab->dse:dse-node-4.lab               writes=432, reads=432, cas_writes=110, serial_reads=110
+  hcd:dse-node-5.lab->dse:dse-node-6.lab               writes=115, reads=115, cas_writes=29, serial_reads=29
+  hcd:dse-node-5.lab->hcd:dse-node-4.lab               writes=1113, reads=1113, cas_writes=279, serial_reads=279
+  hcd:dse-node-5.lab->hcd:dse-node-5.lab               writes=1741, reads=1741, cas_writes=435, serial_reads=435
+  hcd:dse-node-5.lab->hcd:dse-node-6.lab               writes=1420, reads=1420, cas_writes=354, serial_reads=354
+  hcd:dse-node-6.lab->dse:dse-node-4.lab               writes=113, reads=113, cas_writes=28, serial_reads=28
+  hcd:dse-node-6.lab->hcd:dse-node-4.lab               writes=1113, reads=1113, cas_writes=278, serial_reads=278
+  hcd:dse-node-6.lab->hcd:dse-node-5.lab               writes=1422, reads=1422, cas_writes=356, serial_reads=356
+  hcd:dse-node-6.lab->hcd:dse-node-6.lab               writes=1421, reads=1421, cas_writes=356, serial_reads=356
+DSE schema baseline 3d63e32e-4b0b-3eaa-9f87-6356461b0db2; changed: None
+HCD 2.0 schema versions seen: ['af5775b3-1da2-3ae8-a893-436664855e3c']
+events logged 13 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: GREEN
