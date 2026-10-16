@@ -1928,9 +1928,10 @@ way back judged on the evidence that HCD 2.0 never started (the unit's journal, 
 marker's text, three preflight findings), ending with HCD 2.0 refused on the node, the step 1 snapshot cleared and
 section 4's "Time limit" named; if HCD 2.0 started, a startup refusal as step 4 says, otherwise the upgrade owner
 decides; every check tied to the drain's UTC time, so that a node upgraded again after a rollback is judged on this
-attempt; the unit of HCD 2.0 enabled in step 4 instead of step 3; section 3b step 3 saying that internode TLS is
-validated in two data centers with `dc`, `rack` and `all`; the diagrams and "The procedure in brief" with the way back;
-and the wording of A58's credits. The runbook's Status and Version rows mark it pending.
+attempt; DSE's JDK and `JAVA_HOME` checked before DSE starts; a JDK 17 missing at step 3 put there as a tarball only;
+the unit of HCD 2.0 enabled in step 4 instead of step 3; section 3b step 3 saying that internode TLS is validated in two
+data centers with `dc`, `rack` and `all`; the diagrams and "The procedure in brief" with the way back; and the wording
+of A58's credits. The runbook's Status and Version rows mark it pending.
 
 ## 2026-10-16 — The code-only view in three commits
 
