@@ -1960,3 +1960,46 @@ rationale, the edge cases), linked from each section. Later lab results go to th
 runbook only when a step changes. The split is stage 14b of `plan/stages.md`: after stage 14's code round, before stage
 15, by a worker with a picky review and the owner's approval. The owner also reminded that stage 15's sync with the
 latest `origin/main-5.0` (a merge, decision 3y) comes before any TDE work or TDE lab test.
+
+## 2026-10-16 — Stage 14's code follow-ups of A57 and A58 (3br, 3bs)
+
+The comments of the inbound pre-4.0 handshake now say that DSE 6.9.26 completes its flagged first handshake message (and
+a plain one at 12) on the same socket (A34, A35, A58) while DSE 6.8.65 reconnects at 11; comments only. The two debug
+lines of the abandoned socket's case still say "expected from a DSE 6 node, which gives up … and reconnects at 11 on a
+new one", a code follow-up (log text) left open. The node report's `INTERNODE_TLS` no longer calls internode TLS
+validated in one data center only (the stage 14 branch, which does not have stage 12b's code round, said "not validated
+in the lab in this version"): it says that internode TLS between DSE and HCD 2.0 "is validated on DSE 6.9.26 with all,
+rack and dc, in one data center and between two, and on DSE 6.8.65 with all in one data center only", and points to the
+runbook's header (its Validated and Not validated rows) and section 0 for the details and what is not validated; its
+step reads `Section 3b, step 3 (internode TLS): …`. The aggregate gains `MIXED_STORAGE_PORTS`, blocking (3br: the owner
+kept it blocking, where A57 follow-up 9 had rated the item LOW), when the DSE nodes' `storage_port` values differ: a
+missing key counts as 7000, a value is read as a typed YAML loader reads a port (`07000`, quoted or not, is octal, 3584;
+a non-integer is shown as written; DSE's loader is assumed to read it so, not verified), and the remedy asks for the
+same `storage_port` in every DSE node's `cassandra.yaml`, with DSE's JVM options checked for `-Dcassandra.storage_port`,
+because DSE's pre-4.0 messages carry addresses without a port and HCD 2.0 gives each one its own `storage_port`. A
+report with a null `upgrade_path` is not compared, and a report whose `cassandra.yaml` the tool could not read is
+compared on neither port nor TLS (before, it counted as `internode_encryption: none` in the aggregate's
+`INTERNODE_TLS`). Three commits, fork PR #56 (branch `dse-to-cc5-s14-followups` from `dse-to-cc5-s14-multidc` at
+`a6272758ebc`: `5bc6377a852`, `9e33c91411c`, `464fa04ba51`), three review rounds with every finding fixed, merged into
+`dse-to-cc5-s14-multidc` (`4c9234b27e3`) and into `dse-to-cc5-integration` (`310c0ae041c`, stage 12b's `INTERNODE_TLS`
+structure kept with the new sentence). Tests on JDK 17, the branch then the integration merge: `ClusterAggregateTest`
+26/26 and 27/27, `DsePreflightTest` 77/77 and 80/80, `DsePreflightToolTest` 2/2, `PaxosRollbackTest` 23/23,
+`DseHandshakeTest` 40/40, `DseDialectVersionsTest` 14/14; checkstyle and checkstyle-test pass.
+`DseHandshakeTest.knownDsePeerIsFirstSentThePre40MessageNeverTheProbe` failed once ("expected:<1L> but was:<0L>") in an
+intermediate run on a comments-only commit and passed in every other run: intermittent. Runbook corrections 3bs (owner:
+"yes", to the corrections as proposed): section 3b step 3's `storage_port` rule no longer rests on DSE dialling every
+peer on its own `storage_port`, which is wrong with TLS (with TLS DSE 6.9.26's code dials `ssl_storage_port` towards
+peers below 6.9.7, A45 Q45.2, A53 Q53.2, and DSE 6.8.65's towards every peer it encrypts to, A45 Q45.1), but on the
+upgraded node giving every portless address of a pre-4.0 message its own `storage_port`; section 0 no longer says which
+port each product dials, only that a node that dials a peer's `ssl_storage_port` dials the port number its own
+`ssl_storage_port` sets; section 1 names a later build's `INTERNODE_TLS` text; appendices A.11 and B list
+`MIXED_STORAGE_PORTS`, with a check by hand for the required build, which does not have it. For the owner to confirm:
+what was written beyond the four corrections (that check by hand, A.11's note on `INTERNODE_TLS`, section 0's wording,
+"with or without internode TLS" in section 3b step 3), and whether the build requirement, which says that every text the
+runbook quotes comes from the required build, should state the exception or be raised. Open (`collect/REVIEW-ROUND3.md`,
+A58 follow-ups 9 to 13): the debug log text; the remedy text of the aggregate's `INTERNODE_TLS` ("HCD 2.0 uses its own
+ssl_storage_port for every DSE node, and DSE does the same", its first half wrong for DSE 6.9.7 and later, which HCD 2.0
+dials on `storage_port`, its second true towards the upgraded nodes only); the intermittent test; A53's list of the
+writers of DSE's versions map, which leaves out the gossip writer that A45, A19 and A48 name, and on which the runbook's
+T2 explanation rests; the collector questions (does DSE honour `-Dcassandra.storage_port`, not verified; DSE's reading
+of an octal port). Next: stage 14b (the runbook split), then stage 15.

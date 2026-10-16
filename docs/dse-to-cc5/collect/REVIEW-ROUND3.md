@@ -4012,16 +4012,16 @@ with internode encryption required towards a peer (`dc`: another data center; `r
 `all`: every peer), DSE dials the peer's `ssl_storage_port` when the messaging version it has stored for that address is
 below `DSE_697` (the value `12`, `OSS_40`, is below; `dse(6)`, `DSE_697` itself, is not), and `storage_port` otherwise,
 also when it has none (`MessagingService.java:1220-1225`). (2) The stored version is written by every completed
-handshake, inbound or outbound, and cleared only when the peer is removed from the cluster. (3) The port is chosen again
-at every connection attempt, never on a working connection (`changing connectionId …`,
-`OutboundMessagingConnection.java:456`). (4) `Sending messages to <x>` at a start goes only to the ring members gossip
-holds live; a peer whose echo reply failed is not live. (5) The node that sends echoes to a peer resets its own pool to
-that peer after more than `echo_attempts_before_reset` (default 10) failed echo replies (`Gossiper.java:1284-1289`; the
-WARN prints `11`), and again after each further run of failures.** Answer commits `ea3ac8220e7` ("A53: Q53.1",
-2026-10-12 10:21 CEST, holding all five answers) to `6b335e1cd6d` ("A53: final"); the commits for Q53.2 to the end are
-empty, within 57 s, against Q53's "commit and push after every question" (harmless, noted). Rules: met otherwise (file
-and line for every answer; no DSE code in the collector's sentences; log texts with `<x>`); the final check of Q53 (the
-pattern search) finds nothing.
+handshake, inbound or outbound, and cleared only when the peer is removed from the cluster *(2026-10-16: the list leaves
+out the gossip writer, A58 follow-up 13)*. (3) The port is chosen again at every connection attempt, never on a working
+connection (`changing connectionId …`, `OutboundMessagingConnection.java:456`). (4) `Sending messages to <x>` at a start
+goes only to the ring members gossip holds live; a peer whose echo reply failed is not live. (5) The node that sends
+echoes to a peer resets its own pool to that peer after more than `echo_attempts_before_reset` (default 10) failed echo
+replies (`Gossiper.java:1284-1289`; the WARN prints `11`), and again after each further run of failures.** Answer
+commits `ea3ac8220e7` ("A53: Q53.1", 2026-10-12 10:21 CEST, holding all five answers) to `6b335e1cd6d` ("A53: final");
+the commits for Q53.2 to the end are empty, within 57 s, against Q53's "commit and push after every question" (harmless,
+noted). Rules: met otherwise (file and line for every answer; no DSE code in the collector's sentences; log texts with
+`<x>`); the final check of Q53 (the pattern search) finds nothing.
 
 ### §1. What it explains, with A50's and A52's logs
 
@@ -4611,6 +4611,11 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    HCD 2.0 "is validated in one data center only"; A51 validated `dc` and A57 `rack` across two data centers. Point it
    to the runbook's header instead of listing the runs, with the next code round. Meanwhile runbook section 1 says that
    the header supersedes it (done in the same change).
+   *Done 2026-10-16: stage 14's code follow-ups (fork PR #56, `9e33c91411c`; integration `310c0ae041c`): the text now
+   says that internode TLS between DSE and HCD 2.0 "is validated on DSE 6.9.26 with all, rack and dc, in one data center
+   and between two, and on DSE 6.8.65 with all in one data center only", naming no lab run, and points to the runbook's
+   header (its Validated and Not validated rows) and section 0 for the details; runbook section 1 names it (decision
+   3bs).*
 5. **Stage 14's gate (lab, no new run)** — the golden bytes of DSE's `FWD_FRM`: section 1's capture files, kept in the
    lab's `captures/` (sizes and sha256 in A57 section 1 step 6), hold the packets with `FWD_FRM` that `dse-node-4`, on
    DSE then, sent to the upgraded nodes: 789 to each of `dse-node-5` and `dse-node-6` in its own capture
@@ -4650,6 +4655,12 @@ Not corrected, noted at each section: Q57 asks for each step's UTC time; section
    `ssl_storage_port` across the nodes (`ClusterAggregate`), not `storage_port`, which DSE needs the same on every node
    and which this software gives every address of a pre-4.0 message (addendum); compare it too, with the next code
    round.
+   *Done 2026-10-16: stage 14's code follow-ups (fork PR #56, `464fa04ba51`; integration `310c0ae041c`): the aggregate's
+   `MIXED_STORAGE_PORTS`, blocking (decision 3br), when the DSE nodes differ in `storage_port` (a missing key counts as
+   7000); runbook appendices A.11 and B list it (decision 3bs). The addendum's reason is corrected below: DSE dials its
+   own `storage_port` without TLS, but with TLS DSE 6.9.26's code dials `ssl_storage_port` towards a peer below DSE
+   6.9.7 (A45 Q45.2, A53 Q53.2) and DSE 6.8.65's towards every peer it encrypts to (A45 Q45.1 item 5), so the rule rests
+   on this software's port completion.*
 
 ### Addendum (2026-10-15): A57's post-review
 
@@ -4691,11 +4702,18 @@ general rule in `DSE_6`: every pre-4.0 address without a port, `FWD_FRM` and the
 `storage_port`, the default port `DatabaseDescriptor` sets from it. It is safe because DSE dials every peer on its own
 `storage_port`: without encryption `portFor` returns `storage_port` whatever the peer's version (A45 Q45.2, row (e)),
 with it `storage_port` or `ssl_storage_port`, both its own (A45 §1 of this file); A12 says the same
-(`A12-v3-rewrite-unreviewed.md` Q12.06, unreviewed). So a working DSE cluster has one `storage_port`. The preflight
-lists `storage_port` among the settings to carry (`NodeInspector`), but its aggregate compares only
-`internode_encryption` and `ssl_storage_port` across the nodes (`ClusterAggregate`; follow-up 9). The runbook now says
-to keep `storage_port` as DSE's, the same on every node, with or without TLS (section 3b step 3, with a cross-reference
-in section 0's internode TLS item; pending the owner's review).
+(`A12-v3-rewrite-unreviewed.md` Q12.06, unreviewed). So a working DSE cluster has one `storage_port`. *Correction
+(2026-10-16, decision 3bs): that holds without TLS, and for DSE 6.9.26 with TLS towards a peer at 6.9.7 or later or of
+unknown version (A45 Q45.2 rows (a) and (d)); towards a peer below DSE 6.9.7, the upgraded nodes included, DSE 6.9.26's
+code dials `ssl_storage_port` (A45 Q45.2 rows (b) and (c), A53 Q53.2), and DSE 6.8.65's towards every peer it encrypts
+to (A45 Q45.1 item 5, checked on the 6.8.65 jar in A46's review). So a DSE cluster whose nodes are below 6.9.7, with
+internode TLS, could run with several `storage_port` values on its encrypted pairs (with `dc` or `rack` the plain pairs
+still use `storage_port`); the rule rests on this software's port completion, and the runbook's section 3b step 3 no
+longer gives DSE's dialling as its reason.* The preflight lists `storage_port` among the settings to carry
+(`NodeInspector`), but its aggregate compares only `internode_encryption` and `ssl_storage_port` across the nodes
+(`ClusterAggregate`; follow-up 9). The runbook now says to keep `storage_port` as DSE's, the same on every node, with or
+without TLS (section 3b step 3, with a cross-reference in section 0's internode TLS item; pending the owner's review).
+*(2026-10-16: approved, decision 3bm; its reason corrected by 3bs.)*
 
 **Errata (the answer, post-review).** Step 2 gives step 1's time (15:50:39, the time of `00-start.txt`) and step 3 an
 approximate one ("~15:51"): the step times were not recorded separately. The `first line` times of `02-counts.txt` are
@@ -4861,10 +4879,19 @@ Not corrected, noted here:
    … kept for a DSE version that would send it", while DSE 6.9.26 reaches it on every first contact (A58's
    `Identified … (DSE-flagged first handshake message)` lines). All describe DSE 6.8.65 only. Say "DSE 6.8.65; DSE
    6.9.26 completes the handshake on the same socket (A34, A58)", with the next code round.
+   *Done 2026-10-16: stage 14's code follow-ups (fork PR #56, `5bc6377a852`; integration `310c0ae041c`): the javadoc
+   of `initiatePre40`, `isAbandonedByDse` and `channelInactive`, the comment before `DsePeers.fromPre40Initiate` in
+   `confirmPre40` (the one on plain requests at 10 or 11), the class comment and `fromPre40Initiate` javadoc of
+   `DsePeers`, and the comments of `DseDialectVersions`, `DseEchoRetries` and `DseHandshakeTest` now say that DSE 6.9.26
+   completes its flagged first message, and a plain one at 12, on the same socket (A34, A35, A58), while DSE 6.8.65
+   reconnects at 11; comments only. Left open: follow-up 9 below (the debug lines' text).*
 2. **LOW (code)** — the preflight's `INTERNODE_TLS` text still says "validated in one data center only" (A57 follow-up
    4; A58 section 3 printed it again). Point it to the runbook's header, with the next code round.
+   *Done 2026-10-16: with A57 follow-up 4 (fork PR #56, `9e33c91411c`).*
 3. **LOW (code)** — the preflight's aggregate compares `storage_port` across the nodes too (A57 follow-up 9), with the
    next code round.
+   *Done 2026-10-16: with A57 follow-up 9 (fork PR #56, `464fa04ba51`): `MIXED_STORAGE_PORTS`, blocking (decision
+   3br).*
 4. **LOW (lab)** — `upgrade-node.yml`: install the JDK and the other packages, and copy and unpack the tarball, before
    the drain (as the runbook now says), and give the playbook's rescue the runbook's way back to DSE in its revised text
    (decision 3bp), its four sub-steps: no check when HCD 2.0 is not on the node; otherwise, before anything is copied
@@ -4891,3 +4918,69 @@ Not corrected, noted here:
    the flag drop (decision 3bn). What remains of stage 14: its code follow-ups 1 to 3 (2 and 3 are A57's 4 and 9), its
    lab follow-ups 4 and 5 (`upgrade-node.yml`'s order and rescue with a mirror check, `debug.log` copied), and scale,
    deferred (decision 3ak); stage 15 is next.
+   *2026-10-16: the code follow-ups 1 to 3 are done (fork PR #56); what remains of stage 14: follow-ups 4, 5 and 9 to
+   13, the owner's confirmation of the runbook text written beyond decision 3bs's corrections and the owner's choice on
+   the build requirement's wording (decision 3bs), and scale; stage 14b (the runbook split, decision 3bq) is next, then
+   stage 15.*
+9. **LOW (code, log text)** — the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up (the
+   handshake timeout and `channelInactive`) still say "expected from a DSE 6 node, which gives up … and reconnects at 11
+   on a new one" (asserted by `DseHandshakeTest`); that describes DSE 6.8.65 only, as DSE 6.9.26 completes the handshake
+   on the same socket (follow-up 1). Name DSE 6.8.65 in them, with the test, in a later code round. Found by stage 14's
+   code follow-ups (2026-10-16), which left log texts out of their scope.
+10. **Collector question (a later questionnaire)** — does DSE honour `-Dcassandra.storage_port` (a JVM option that
+    overrides `storage_port` of `cassandra.yaml`)? Not verified. The preflight reads `cassandra.yaml` only, so
+    `MIXED_STORAGE_PORTS`'s remedy (A57 follow-up 9, decision 3br) and runbook appendix A.11 tell the operator to check
+    DSE's JVM options for it; the answer tells whether that check is needed, and whether the tool should read DSE's JVM
+    options too. In the same questionnaire: does DSE's YAML loader read a quoted `07000` as octal, 3584, and `0x1B62` as
+    7010, as `MIXED_STORAGE_PORTS` assumes? Until it is answered, the javadoc of `ClusterAggregate.portNumber` ("a typed
+    YAML loader, such as DSE's and HCD 2.0's") should say "HCD 2.0's; DSE's assumed", with the next code round.
+11. **LOW (code, remedy text)** — the remedy of the aggregate's `INTERNODE_TLS` says "HCD 2.0 uses its own
+    ssl_storage_port for every DSE node, and DSE does the same" (`ClusterAggregate`); the first half is wrong for DSE
+    6.9.7 and later: HCD 2.0 dials a DSE 6.9.7+ node on `storage_port` (`OutboundConnectionSettings`, runbook section
+    0). The second half holds towards the upgraded nodes but reads as if it covered every peer: DSE 6.9.26 dials an
+    upgraded node's `ssl_storage_port` once it has stored a version below `DSE_697` for it: 12 (`OSS_40`) from the
+    `NET_VERSION` the node gossips, or 11 from a handshake (A45 Q45.2 row (b) and item 3, A19 Q19.04, A53 Q53.3 for 12
+    below `DSE_697`), and its `storage_port` before that, with no version stored or with the node's `DSE_697` entry from
+    its DSE life, which `markDead` keeps (rows (a) and (d), A53 Q53.2); DSE 6.8.65 dials `ssl_storage_port` towards
+    every peer it encrypts to (A45 Q45.1). Say "HCD 2.0 uses its own ssl_storage_port for every DSE node below 6.9.7,
+    and for one of unknown version when legacy_ssl_storage_port_enabled is on, and DSE its own towards the upgraded
+    nodes: DSE 6.8 always, DSE 6.9.7+ once it has their version", in a later code round. Who writes DSE's versions map
+    is follow-up 13. Found at the review of the docs of stage 14's code follow-ups (2026-10-16).
+12. **LOW (test)** — `DseHandshakeTest.knownDsePeerIsFirstSentThePre40MessageNeverTheProbe` failed once (`expected:<1L>
+    but was:<0L>`) on JDK 17, in an intermediate run of the code follow-ups on a comments-only commit, and passed in
+    every other run of the branch and of the integration merge: intermittent, not explained. Run the class repeatedly to
+    find whether it is timing-dependent, with the next code round.
+13. **LOW (answers, then runbook text) — A53 leaves out the gossip writer of DSE's versions map.** A53 Q53.2 lists two
+    writers, the inbound and the outbound handshake; A45 Q45.2 item 3, A19 Q19.04 (e) and Q19.06 item 2, and A48 Q48.3.1
+    rows 2 and 4 also name `StorageService.updateNetVersion`, on a peer's gossiped `NET_VERSION` (A45:
+    `StorageService.java:2933-2944`; A19: 2934-2945; A48: 2899, 2939, 3846). This file already reads the labs with all
+    of them: the A44 review's "Inferred" paragraph (from the Apache lineage, DSE's code not read) has `onRestart` store
+    the `NET_VERSION` of a peer's previous state at a generation change, and `onChange` ignore every state but the
+    status states of an endpoint in a dead state such as `hibernate`, so a rolled-back node's 1536 is skipped; the A50
+    review's bullet on the gossiped `NET_VERSION` 1536 adds that it did not move node 2's port after node 3's `NORMAL`
+    either (an unchanged value is not sent again), the port most likely moving with node 3's new inbound connection
+    (inferred from the timing; A50 step 2.7 holds the gossip samples, the review's timeline the 7001 dials). By that
+    reading (inferred) A53's "Still open" and the first case of its follow-up 3's second question (node 5 on node 1)
+    have a likely answer: at node 5's generation change on node 1 (20:48:29.0), `onRestart` stored node 5's previous
+    version, HCD 2.0's 12, so the new pool took 7001; the rest of A53 follow-up 3 stays open (which listener closes the
+    pool, though the same A44 paragraph infers `markDead` convicting and `onDead` dropping it, against A53 Q53.4; node 3
+    on node 5, a handshake on 7001 at 12; the 11 s echo interval). Texts that rest on A53's two writers: runbook section
+    4's T2 explanation ("that version changes only with a new handshake, at the peer's next connection to it", and its
+    next clause on the port the reset dials); this file's A53 review: verdict item 2, §1's first, second and fourth
+    bullets, "Still open" and the Errata's last Q53.3 row ("never cleared"); and, depending on (c) below, the A48 review
+    §3's "so a full state with `STATUS NORMAL` carries the version again". Ask the collector, with A53 follow-up 3, what
+    DSE 6.9.26's source has not answered: (a) does DSE's `onChange` skip `NET_VERSION` for an endpoint in a dead state
+    (yes/no, file:line; the A44 review's proposed question 2(b), not asked in Q48); (b) does `onRestart` store the
+    previous state's `NET_VERSION` (yes/no, file:line; proposed question 2(a), not asked either); (c) within one
+    generation, does DSE's gossip leave out an unchanged `NET_VERSION` once the receiver's digest advertises a version
+    at or above it for that generation, and does it send the whole state at a generation change, as the Apache lineage
+    does (file:line)? A38 Q38.03's delta (`getStateForVersionBiggerThan`, `Gossiper.java:1115`) already says the first,
+    without the generation (asked to confirm it), which supports the A50 review's reading (nodes 1 and 2 held
+    `NET_VERSION:3:1536` under `STATUS:8:hibernate`). The A48 review §3 clause holds only if DSE sends the whole state
+    at a generation change and node 2 first received node 3's new generation at its `NORMAL`, which A48 did not capture
+    (the A48 review §3's "Open"); otherwise it falls. HCD 2.0's full state within a generation (CASSANDRA-19983, fixed
+    towards DSE peers by stage 8) is not at issue: the endpoints in question run DSE. Then correct A53's review, the A48
+    review §3 clause if (c) and that condition say so, and, with the owner's approval, the runbook's T2 explanation
+    (T2's steps go by what the operator sees, so they are not expected to change). Runbook section 0's "from a handshake
+    or from gossip" agrees with the answers above and A02 Q02.08. Found at the review of the docs of stage 14's code
+    follow-ups (2026-10-16).

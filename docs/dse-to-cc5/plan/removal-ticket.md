@@ -249,3 +249,26 @@ From stage 14 `9527f65cd4` to `c6d0c48cf1` (PR #43, umbrella `8d27131132`).
   center, the `TOPOLOGY_MISMATCH` warning, `DUPLICATE_REPORT` by broadcast address and `UNREADABLE_REPORT` for a report
   with empty entries or a finding without a code or severity; in `tools/dsepreflight/DsePreflight.java` the text of
   `printAggregate` (the nodes by data center) and `dataCenterCounts` (the "Reports read" line by data center).
+
+## Addendum (2026-10-16): stage 14's code follow-ups after `a6272758ebc`
+
+From stage 14 `5bc6377a852` to `464fa04ba51` (fork PR #56, branch `dse-to-cc5-s14-followups`; merged into
+`dse-to-cc5-s14-multidc` as `4c9234b27e3`, umbrella `310c0ae041c`).
+* Comments only, no new call site: `net/InboundConnectionInitiator.java`, `net/DsePeers.java`,
+  `net/DseDialectVersions.java`, `gms/DseEchoRetries.java` (DSE 6.9.26 completes its flagged first handshake message,
+  and a plain one at 12, on the same socket; DSE 6.8.65 reconnects at 11); they go with the code they describe.
+* The preflight tool (deleted with it): in `tools/dsepreflight/NodeInspector.java` the `INTERNODE_TLS` text (what is
+  validated, pointing to the runbook's header and section 0), `DEFAULT_STORAGE_PORT` and the helper `cannotRead` that
+  the `UNREADABLE_INPUT` findings of an unreadable input file, `nodes/local` and `nodes/peers` use; in
+  `tools/dsepreflight/ClusterAggregate.java` the blocking aggregate finding `MIXED_STORAGE_PORTS` (the DSE nodes differ
+  in `storage_port`), its reading of a port, and the reports left out of the internode comparisons (`upgrade_path` null,
+  or `cassandra.yaml` not read).
+* Existing tests: `tools/dsepreflight/ClusterAggregateTest.java` extended (`storagePortsMustAgree`),
+  `tools/dsepreflight/DsePreflightTest.java` asserting the new texts; `net/DseHandshakeTest.java` with comments changed
+  only.
+* Operator texts: the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up ("expected from a DSE 6
+  node, which gives up … and reconnects at 11 on a new one", asserted by `DseHandshakeTest`) describe DSE 6.8.65 only
+  and can be corrected before removal; `MIXED_STORAGE_PORTS`'s remedy cites "runbook section 3b, step 3", and the node
+  report's `INTERNODE_TLS` "the runbook's header (its Validated and Not validated rows) and section 0"; on the stage 14
+  branch its `runbook_steps` label changed from `Section 3b, step 3 (internode TLS, not validated)` to `Section 3b, step
+  3 (internode TLS)`, stage 12b's label.
