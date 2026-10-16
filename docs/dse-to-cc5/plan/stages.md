@@ -1458,6 +1458,28 @@ TLS `all` across data centers (decision 3bn): Q57's sections 2, 3, 4, 6 and 7 wi
 phase (the node's connection to itself counted apart, A57 follow-up 1, and encrypted under `all`), the forwarding
 check after each upgrade phase, and at the end every node's connection lines from its logs, expected all encrypted.
 About 6 hours.
+*Update (2026-10-16, A58; decision 3bo):* **stage 14's lab gate is complete.** A58 meets Q58's gate on the first build
+that meets the runbook's build requirement (HCD 2.0 at `d603c5fca24`). The failed forwarded write: with `dc2` on HCD
+2.0, 12 writes at `ALL` through the DSE coordinators of `dc1` answered `WriteFailure` at once, slowest 77.6 ms against
+the 2 s write timeout, 8 of them refused by `dse-node-6` as a target behind an HCD 2.0 forwarder (the path of the fix of
+2026-10-15), the other 4 by `dse-node-6` as the forwarder; with every node on DSE the same (slowest 134.9 ms). The
+cross-DC handshake: HCD 2.0's first message with the compression bit set across data centers and clear within one, as
+its code says; DSE opened every connection to the upgraded node with its own first message (`0x0600ff04` across data
+centers, bit set; `0x0600ff00` within one), never a plain pre-4.0 word, as A34 implies (DSE 6.9.26 completes its flagged
+handshake on the same socket), which Q58 had missed (questionnaire erratum); the post-review showed that the four early
+DSE sockets per run with no line in HCD 2.0's log were DSE-to-DSE connections closed by the node's drain before its
+switch (DSE's own answer `00000600`, as A31's golden bytes). Internode TLS `all` across data centers: `dc2` upgraded,
+then two of `dc1`'s nodes, the last node with DSE's legacy TLS port on, and the flag drop; every connection line of every
+node encrypted, the 30 from DSE senders (9 on `storage_port`) and a node's connection to itself included. The forwarding
+check passed after each upgrade phase; the canaries had no wrong read and no failure. The first run of sections 1 and 2
+stopped on a network failure (VPN changes on the lab host) in the lab's upgrade, after it had drained, stopped and
+disabled DSE, and its cluster was lost to a host restart; sections 1 and 2 ran again. The owner approved the runbook's
+changes after it (decision 3bo): section 3b puts JDK 17 and the unpacked HCD 2.0 on the node before step 0, adds the way
+back to DSE after a failure between the drain and HCD 2.0's first start, and A58 is credited in the header, section 0,
+section 1 and appendix C. Left of stage 14: the code follow-ups (comments on DSE 6.9's flagged handshake in
+`InboundConnectionInitiator`, the preflight's `INTERNODE_TLS` text, `storage_port` in its aggregate) and the lab's
+(`upgrade-node.yml` installs before the drain, with a rescue back to DSE; a mirror check; `debug.log` copied), with the
+next rounds; scale stays deferred (decision 3ak). Stage 15 is next. Review in `collect/REVIEW-ROUND3.md`, "A58".
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2222,6 +2244,19 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    2026-10-08) named internode TLS `dc`, then `rack`; the lists of what remains have carried `all` on DSE 6.9 since
    2026-10-10, and Q57 ran it only if time allowed (it did not, A57). The gate's TLS item is now `dc` (met, A51), `rack`
    (met, A57) and `all` across data centers, through the second data center's upgrade and the flag drop.
+3bo. (2026-10-16) **Section 3b stages HCD 2.0 before the drain and has a way back to DSE; A58 is credited** (owner,
+   answering verbatim "yes" to two runbook changes after A58's review). The changes: section 3b's "Staging, before step
+   0" (JDK 17 and the unpacked HCD 2.0 on the node while DSE still runs, so nothing is installed between the drain and
+   HCD 2.0's start; step 3 no longer installs them) and "A failure between the drain and HCD 2.0's first start" (the
+   drop-in removed, DSE enabled and started, the node `UN` with its client port open, then the upgrade again from
+   section 3a; once `systemctl start hcd` has run, section 4 instead), with the diagram of one node and "The procedure
+   in brief"; A58's credits (internode TLS `all` across two data centers on DSE 6.9.26 through the second data center's
+   upgrade, the last node with DSE's legacy TLS port on and the flag drop; the DSE nodes' connections to the upgraded
+   nodes' `storage_port`, and a node's connection to itself, encrypted under `all`; a DSE coordinator's write failing at
+   once behind an upgraded forwarder; the first lab round on a build that meets the build requirement) in the header's
+   "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 and
+   appendix C. The runbook's Status and Version rows say so. The way back to DSE is not validated in a lab (the lab's
+   `upgrade-node.yml` gets the same order and rescue with its next change).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

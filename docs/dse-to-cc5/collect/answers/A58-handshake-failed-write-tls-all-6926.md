@@ -49,7 +49,7 @@ the lab's `captures/q58-none-hs-run1/`, not committed).
 | 3 | 2026-10-16 07:46:58 (dataset), 07:48:13 (Paxos schema), 07:48:54 (m1-prepare), 07:50:25 (verify) | Four recaps `failed=0` (7, 8, 6 and 7 host lines). `PASS  keyspace paxos_local replication` and `PASS  keyspace paxos_serial replication`, both NetworkTopologyStrategy with `dc1: 3`, `dc2: 3`; `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`. 24 count lines: `lab.types_all` 300, `lab.wide` 5000, `lab.wide_by_v` 5000, `lab.ttl_tomb` 147, `lab.lwt` 100, `lab.batched_a` 100, `lab.batched_b` 100, `lab.counters` 100, each through .11, through .14 and at `ALL`, the same number in the three lines of a table. As expected. |
 | 4 | 2026-10-16 07:52:26 (start), 07:55:47 (reports) | Three canary starts `failed=0`: `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; conditional updates at `LOCAL_SERIAL`, `SERIAL`, `SERIAL` (50 keys per lane); three `RESULT: GREEN`. After 120 s the three `cr` lines, all `failed=0`, wrong_reads 0, cas_wrong 0, write_failures 0, read_failures 0, cas_failures 0, `RESULT: GREEN` (local-quorum: writes 2421, cas_writes 505; quorum: writes 1511, cas_writes 327; each-quorum: writes 1648, cas_writes 361). As expected. |
 | 5 | 2026-10-16 07:58:31 | See "The comparison" below. As expected, with the `WriteFailure` result the questionnaire asked to be recorded. |
-| 6 | 2026-10-16 08:02:46 (memory 08:02:39: `MEMORY OK`, `containers: 0`) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. Time of capture `2026-10-16 08:02:46`. As expected. |
+| 6 | 2026-10-16 08:02:46 (memory 08:02:39: `MEMORY OK`, `containers: 0`; *(Corrected at review, 2026-10-16: printed only: `host-free.txt` of this section still holds step 1's values)*) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. Time of capture `2026-10-16 08:02:46`. As expected. |
 | 7 | 2026-10-16 08:02:50 (end 08:08:12) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN` from `canary-preflight.txt` and from the gate after `dse-node-5`. As expected. |
 | 8 | 2026-10-16 08:11:29 | Capture stop `failed=0` (4 host lines); the blocks below. The DSE plain pre-4.0 word is not among them: see "Differences in step 8". |
 | 9 | 2026-10-16 08:12:06 | Canary lines below (RED only with `dse-node-5` unavailable once); six `oom` lines with 0 kills. As expected. |
@@ -256,7 +256,7 @@ New cluster after the host restart. `D=none-1-hs`, capture tags `q58-none` and `
 | 3 | 2026-10-16 09:52:39 (dataset), 09:53:48 (Paxos schema), 09:54:27 (m1-prepare), 09:55:48 (verify) | Four recaps `failed=0` (7, 8, 6, 7 host lines). `PASS  keyspace paxos_local replication` and `PASS  keyspace paxos_serial replication`, both NetworkTopologyStrategy with `dc1: 3`, `dc2: 3`; `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`. 24 count lines: `lab.types_all` 300, `lab.wide` 5000, `lab.wide_by_v` 5000, `lab.ttl_tomb` 147, `lab.lwt` 100, `lab.batched_a` 100, `lab.batched_b` 100, `lab.counters` 100, each through .11, through .14 and at `ALL`, equal within a table. As expected. |
 | 4 | 2026-10-16 09:56:46 (start), 10:00:04 (reports) | Three canary starts `failed=0`: `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; conditional updates at `LOCAL_SERIAL`, `SERIAL`, `SERIAL` (50 keys per lane); three `RESULT: GREEN`. Three `cr` lines, `failed=0`, all failure and wrong counters 0, `RESULT: GREEN` (local-quorum writes 2464, cas_writes 515; quorum writes 1560, cas_writes 339; each-quorum writes 1729, cas_writes 382). As expected. |
 | 5 | 2026-10-16 10:03:19 | See "The comparison". As expected, with the `WriteFailure` result the questionnaire asked to be recorded. |
-| 6 | 2026-10-16 10:07:33 (memory 10:07:25: `MEMORY OK`, `containers: 0`) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. As expected. |
+| 6 | 2026-10-16 10:07:33 (memory 10:07:25: `MEMORY OK`, `containers: 0`; *(Corrected at review, 2026-10-16: printed only: `host-free.txt` of this section still holds step 1's values, available 21571 MB)*) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. As expected. |
 | 7 | 2026-10-16 10:07:33 (end 10:13:18) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN` from `canary-preflight.txt` and from the gate after `dse-node-5`. As expected. |
 | 8 | 2026-10-16 10:14:26 | Capture stop `failed=0` (4 host lines); blocks below. Known difference from the questionnaire (DSE's words), see below: (report and continue). |
 | 9 | 2026-10-16 10:14:54 | Canary lines below (RED only with `dse-node-5` unavailable once); six `oom` lines with 0 kills. As expected. |
@@ -338,8 +338,13 @@ Last lines: `magic lines across data centers: 0, compression bit set in 0; withi
 1. As in the first run: from `.11`, `.12` and `.13` (DSE) to `.15`, no plain pre-4.0 DSE word (`0x00000b04` or
    `0x00000c04`) was captured; all 9 connections carry DSE's own first message `0x0600ff04`, with the compression bit
    **set** across data centers. Within `dc2`, DSE's words are `0x0600ff00` (bit clear).
-2. This run captured no `0x00000b13` (large connection) from `.15` to `.14` or `.16`, and one connection fewer
-   within `dc2`; the first run had one. Counts per word depend on which connections the nodes opened during the capture.
+2. This run captured no `0x00000b13` (large connection) from `.15` to `.14` or `.16`, and one connection fewer within
+   `dc2`; the first run had one. Counts per word depend on which connections the nodes opened during the capture.
+   *(Corrected at review, 2026-10-16: node 5's lines within `dc2` went from 11 to 9: no `0x00000b13`, and one
+   `0x0600ff00` fewer from `.14` (the first run's early socket, "Post-review"). Not a difference: Q58 allows
+   `0x00000b11`, `0x00000b12` or `0x00000b13`, and the large-message connection opens only when a large message needs
+   it; in the first run it opened at 08:07:22, in this one the capture stopped before one was needed, while `.15` to
+   `.11` `0x00000b07` opened at 10:12:37.)*
 3. Everything else matched: HCD 2.0's words across data centers `0x00000b05` to `0x00000b07` with the bit set, within
    `dc2` `0x00000b11` and `0x00000b12` with the bit clear; node 5 across 16, bit set in 16 (HCD 2.0's own lines across:
    7), within 9, set in 0; node 1 within 0; nodes 4 and 6 across 0; no `TLS` line; no `0x6e0c6e…` word from `.15`.
@@ -386,7 +391,7 @@ Six `oom` lines, 0 kills each. No request failed outside the planned restart, so
 
 | Step | UTC | Result |
 |---|---|---|
-| 1 | 2026-10-16 10:18:16 | `MEMORY OK` (available 7879 MB, minimum 2048); `containers: 0`. Mirror check before the upgrade: `host: 200`. As expected. |
+| 1 | 2026-10-16 10:18:16 | `MEMORY OK` (available 7879 MB, minimum 2048); `containers: 0`. Mirror check before the upgrade: `host: 200` *(Corrected at review, 2026-10-16: printed only, no file in `none-2-fail/`)*. As expected. |
 | 2 | 2026-10-16 10:18:23 (end 10:29:25) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 2 node(s): ['dse-node-6.lab', 'dse-node-4.lab']`; `RESULT: GREEN` from `canary-preflight.txt`, after `dse-node-6` and after `dse-node-4`. The three `cr` lines (mark `q58-none-fail`) are below. As expected. |
 | 3 | 2026-10-16 10:32:06 | `node 4: `, `node 5: ` (nothing after the colon), `node 6: max_mutation_size: 1024KiB`. As expected. |
 | 4 | 2026-10-16 10:32:07 | See "The check". As expected. |
@@ -422,7 +427,12 @@ So behind HCD 2.0 forwarders (every forwarder of `dc2` upgraded, `dse-node-6` th
 coordinator at `ALL` answers `WriteFailure` at once, as in the comparison of section 1 (12 `WriteFailure`, slowest 134.9
 ms in the second run, 184.4 ms in the first): HCD 2.0's failure answer reaches the DSE coordinator. The writes
 `dse-node-6` refused as the forwarder never reached `dse-node-4` and `-5`: the DSE coordinators hint them and keep those
-hints (this cluster is not upgraded further).
+hints (this cluster is not upgraded further). *(Corrected at review, 2026-10-16: the hints are Q58's expectation, not
+observed: no hint count was captured. Observed, from the replica's file: 8 of the 12 values reached `dse-node-6` from
+the HCD 2.0 forwarders `.14` (5) and `.15` (3), so in 8 writes `dse-node-6` was a target behind an HCD 2.0 forwarder,
+the path of the fix of 2026-10-15 (the forwarder keeps `CAL_BAC`, so the refusing target answers the DSE coordinator);
+the other 4 came straight from `.12` and `.13` (2 each), with `dse-node-6` the forwarder; `.11` sent no value, 38695
+bytes.)*
 
 Canaries after step 4 (`cr`, mark `q58-none-fwd`), all `failed=0`, all failure and wrong counters 0, `RESULT: GREEN`:
 local-quorum writes 2671, cas_writes 668; quorum writes 1440, cas_writes 359; each-quorum writes 1464, cas_writes 367.
@@ -531,9 +541,13 @@ all, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node
 | dse-node-3 | .11:7000 .12:7000 .14:7001 .15:7000 .15:7001 .16:7000 .16:7001 |
 
 (each `192.168.57.<n>`; the DSE nodes reach the upgraded nodes on 7001, DSE's legacy TLS port; the lists include
-connections to ports 7000 and 7001 of the same node in some cases.) Three `cc5` lines, each `internode_encryption all,
-legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected),
-connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to <list>`:
+connections to ports 7000 and 7001 of the same node in some cases. *(Corrected at review, 2026-10-16: the DSE nodes also
+reach the upgraded nodes on `storage_port`: `.11` to `.16:7000`, `.12` to `.14:7000` and `.16:7000`, `.13` to `.15:7000`
+and `.16:7000`, 5 such pairs here and 2 in section 5 (`.11` to `.12:7000` and `.16:7000`); all encrypted, as section 7
+step 5 shows: the 30 `LEGACY_MESSAGES` lines of the six nodes are `encrypted`, 9 of them on `storage_port`
+(`->/<ip>:7000-`) and 21 on `ssl_storage_port` (`->/<ip>:7000(/<ip>:7001)-`).)*) Three `cc5` lines, each
+`internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO
+line present (expected), connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to <list>`:
 
 | Node | to |
 |---|---|
@@ -686,7 +700,11 @@ Six summary lines (`unencrypted 0` everywhere, no `NOT READ`):
 
 <m> is `0` for node 1 (no DSE node was left when it started HCD 2.0) and above 0 for nodes 2 to 6, as expected. Every
 connection line of every node is encrypted, the node's connection to itself and the streaming ones of the repairs
-included. The kinds seen at version 11 (the pre-4.0 dialect with DSE, `LEGACY_MESSAGES`), per node, all `encrypted`:
+included. The kinds seen at version 11 (the pre-4.0 dialect with DSE, `LEGACY_MESSAGES`), per node, all `encrypted`
+*(Corrected at review, 2026-10-16: only the inbound lines from DSE senders are `LEGACY_MESSAGES`, 30 in all; the other
+version-11 lines are HCD 2.0 nodes talking at 11 to a peer whose DSE release they still held, for example node 1's
+inbound `/192.168.57.12:7000(…)->/192.168.57.11:7000-URGENT_MESSAGES-… version = 11` at 11:54:09, after its own upgrade,
+which is why node 1 has version-11 lines and `LEGACY_MESSAGES 0`)*:
 
 | Node | version 11 kinds |
 |---|---|
