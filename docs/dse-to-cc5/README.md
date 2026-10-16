@@ -5,22 +5,26 @@ DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 Status (2026-10-16): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
-3bl, 3bm, 3bo, 3bp and 3q; the runbook split decided by 3bq; first version delivered on 2026-10-06, stage 12). The
-product code is on the stacked stage branches (stages 0–10 and 12b delivered, and stage 14's code rounds), merged in
-the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the
+3bl, 3bm, 3bo, 3bp, 3bs and 3q; the runbook split decided by 3bq; first version delivered on 2026-10-06, stage 12). The
+product code is on the stacked stage branches (stages 0–10 and 12b delivered, and stage 14's code rounds), merged in the
+umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the
 collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is
 complete with A58: the cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders,
 and internode TLS `all` across data centers to the flag drop (decision 3bn), on the first build that meets the runbook's
 build requirement; the owner approved the runbook's two changes after it as first proposed (decision 3bo: JDK 17 and HCD
 2.0 put on the node before the drain, a way back to DSE after a failure before HCD 2.0's first start, A58's credits),
 and their text as revised after review (section 3's staging before 3a, the way back judged on evidence) was approved too
-(decision 3bp). Left of stage 14: its code follow-ups (the preflight's `INTERNODE_TLS` text and `storage_port` in its
-aggregate, comments on DSE 6.9's handshake), its lab follow-ups (`upgrade-node.yml` installing before the drain with a
-rescue back to DSE and a mirror check, `debug.log` copied) and scale, deferred (decision 3ak). Then the runbook split
-(stage 14b, decision 3bq): `RUNBOOK.md` becomes a short operator runbook with the same section numbers, today's text
-`RUNBOOK-REFERENCE.md`, as production will not use the lab's ansible files; then stage 15, whose sync with the latest
-`origin/main-5.0` comes before any TDE work. This branch holds the documents, questionnaires, answers and lab
-automation; `HISTORY.md` has the details.
+(decision 3bp). Stage 14's code round is done (2026-10-16): the comments on DSE 6.9's handshake, the preflight's
+`INTERNODE_TLS` text, and the aggregate's `MIXED_STORAGE_PORTS`, blocking (decision 3br), with the runbook's corrections
+after it (decision 3bs). Left of stage 14: a debug log text of the handshake, a remedy text of the aggregate, an
+intermittent test, an answer that leaves out a writer of DSE's versions map, two collector questions
+(`-Dcassandra.storage_port` among them), the owner's confirmation of the runbook text written beyond decision 3bs's
+corrections and the owner's choice on the build requirement's wording, stage 14's lab follow-ups (`upgrade-node.yml`
+installing before the drain with a rescue back to DSE and a mirror check, `debug.log` copied) and scale, deferred
+(decision 3ak). Next, the runbook split (stage 14b, decision 3bq): `RUNBOOK.md` becomes a short operator runbook with
+the same section numbers, today's text `RUNBOOK-REFERENCE.md`, as production will not use the lab's ansible files; then
+stage 15, whose sync with the latest `origin/main-5.0` comes before any TDE work. This branch holds the documents,
+questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

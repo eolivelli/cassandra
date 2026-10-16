@@ -1483,6 +1483,43 @@ evidence) was approved by the owner the same day (decision 3bp). Left of stage 1
 aggregate) and the lab's (`upgrade-node.yml` installs before the drain, with a rescue back to DSE; a mirror check;
 `debug.log` copied), with the next rounds; scale stays deferred (decision 3ak). Stage 15 is next. Review in
 `collect/REVIEW-ROUND3.md`, "A58".
+*Update (2026-10-16, stage 14's code follow-ups; decisions 3br and 3bs):* **stage 14's code round is done** (fork PR
+#56, branch `dse-to-cc5-s14-followups` from `dse-to-cc5-s14-multidc` at `a6272758ebc`, three commits: `5bc6377a852`,
+`9e33c91411c`, `464fa04ba51`; merged into `dse-to-cc5-s14-multidc` as `4c9234b27e3` and into `dse-to-cc5-integration` as
+`310c0ae041c`; three review rounds, every finding fixed). A58 follow-up 1: the comments of the inbound pre-4.0 handshake
+(`InboundConnectionInitiator`, `DsePeers`, `DseDialectVersions`, `DseEchoRetries`, the tests of `DseHandshakeTest`) now
+say that DSE 6.9.26 completes its flagged first handshake message, and a plain one at 12, on the same socket (A34, A35,
+A58), while DSE 6.8.65 reconnects at 11; comments only. The two debug lines of the abandoned socket's case still say
+"expected from a DSE 6 node, which gives up … and reconnects at 11 on a new one": a code follow-up (log text) for a
+later round. A57 follow-up 4 and A58 follow-up 2: the node report's `INTERNODE_TLS` now says that internode TLS between
+DSE and HCD 2.0 "is validated on DSE 6.9.26 with all, rack and dc, in one data center and between two, and on DSE 6.8.65
+with all in one data center only", and points to the runbook's header (its Validated and Not validated rows) and section
+0 for the details and what is not validated; on the stage 14 branch its step is now labelled `Section 3b, step 3
+(internode TLS): …` (stage 12b's label, kept by the merge). A57 follow-up 9 and A58 follow-up 3: the aggregate gains
+`MIXED_STORAGE_PORTS`, blocking (decision 3br), when the DSE nodes' `storage_port` values differ: a missing key counts
+as 7000; a value is read as a typed YAML loader reads a port (`07000`, quoted or not, is octal, 3584; a value that is no
+integer is shown as written; HCD 2.0's loader reads it so, DSE's is not verified); a report with a null `upgrade_path`,
+or one whose `cassandra.yaml` the tool could not read, is not compared, and the second guard now also applies to the
+aggregate's `INTERNODE_TLS` comparison (before, such a report counted as `internode_encryption: none`). Its remedy: the
+same `storage_port` in the `cassandra.yaml` of every DSE node, with DSE's JVM options checked for
+`-Dcassandra.storage_port`, because DSE's pre-4.0 messages carry addresses without a port and HCD 2.0 gives each one its
+own `storage_port`. Whether DSE honours `-Dcassandra.storage_port` is not verified (a question for a later
+questionnaire, A58 follow-up 10). Tests on JDK 17 (the stage branch, then the integration merge): `ClusterAggregateTest`
+26/26 and 27/27, `DsePreflightTest` 77/77 and 80/80, `DsePreflightToolTest` 2/2, `PaxosRollbackTest` 23/23,
+`DseHandshakeTest` 40/40, `DseDialectVersionsTest` 14/14; checkstyle and checkstyle-test pass.
+`DseHandshakeTest.knownDsePeerIsFirstSentThePre40MessageNeverTheProbe` failed once ("expected:<1L> but was:<0L>"), in an
+intermediate run on a comments-only commit, and passed in every other run: intermittent, not explained (A58 follow-up
+12). The runbook's corrections after it (decision 3bs): section 3b step 3's `storage_port` rule rests on the upgraded
+node's port completion alone (with TLS DSE 6.9.26's code dials `ssl_storage_port` towards peers below 6.9.7, A45 Q45.2,
+A53 Q53.2, and DSE 6.8.65's towards every peer it encrypts to, A45 Q45.1), section 1 names a later build's
+`INTERNODE_TLS` text, appendices A.11 and B list `MIXED_STORAGE_PORTS`. Left of stage 14: the lab follow-ups
+(`upgrade-node.yml` installs before the drain, with a rescue back to DSE and a mirror check; `debug.log` copied), the
+debug log text above (A58 follow-up 9), the remedy text of the aggregate's `INTERNODE_TLS` (follow-up 11), the
+intermittent test (follow-up 12), A53's list of the writers of DSE's versions map, without the gossip writer A45, A19
+and A48 name (follow-up 13), the collector questions of follow-up 10, the owner's confirmation of the runbook text
+written beyond decision 3bs's corrections and the owner's choice on the build requirement's wording (decision 3bs), and
+scale, deferred (decision 3ak). Next: stage 14b (the runbook split), then stage 15. Review in
+`collect/REVIEW-ROUND3.md`, "A57" and "A58".
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
 
@@ -1494,11 +1531,15 @@ evidence, the rationale, the edge cases), linked from each section of the short 
 reference first, and to the short runbook only when a step changes.
 
 Timing: after stage 14's code round (the comments on DSE 6.9's flagged handshake in `InboundConnectionInitiator` and
-`DsePeers`, the preflight's `INTERNODE_TLS` text, `storage_port` in `ClusterAggregate`), before stage 15. How: as any
-runbook change, by a worker, with a picky review before it is pushed, and the owner's approval of the short runbook (a
-new decision). Its gate: every step of today's runbook is either in the short runbook or, with its reason, in the
-reference; every section number HCD 2.0 cites exists in the short runbook with the same meaning; no SHA or PR number in
-either file.
+`DsePeers`, the preflight's `INTERNODE_TLS` text, `storage_port` in `ClusterAggregate`), before stage 15. *Update
+(2026-10-16):* that code round is done (stage 14's update of that date), with the runbook's corrections after it
+(decision 3bs); stage 14b is next. How: as any runbook change, by a worker, with a picky review before it is pushed, and
+the owner's approval of the short runbook (a new decision). Its gate: every step of today's runbook is either in the
+short runbook or, with its reason, in the reference; every section number HCD 2.0 cites exists in the short runbook with
+the same meaning; no SHA or PR number in either file. *Proposed (2026-10-16), for the worker and the owner's approval:*
+the gate also checks the other parts of the runbook that HCD 2.0's texts cite, since the node report's `INTERNODE_TLS`
+(stage 14's code follow-ups) cites "the runbook's header (its Validated and Not validated rows) and section 0": the
+short runbook keeps a header with those two rows, or the text changes.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2322,6 +2363,35 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    go to the reference first and to the short runbook only when a step changes. The timing the owner chose: after stage
    14's code round, before stage 15 (stage 14b). The owner also reminded that stage 15's sync with the latest
    `origin/main-5.0` (a merge, decision 3y) comes before any TDE work or TDE lab test.
+3br. (2026-10-16) **`MIXED_STORAGE_PORTS` stays blocking** (owner, verbatim: "MIXED_STORAGE_PORTS keep it blocking").
+   Stage 14's code round added the aggregate finding `MIXED_STORAGE_PORTS`, blocking, when the DSE nodes differ in
+   `storage_port`; A57 follow-up 9 had rated the item LOW and asked only for the comparison. Blocking like the other
+   cluster-wide mismatches that make the upgrade unsafe (`MIXED_RELEASES`, `SCHEMA_DISAGREEMENT`, `CLUSTER_NAMES`):
+   the runbook states the rule as a requirement (section 3b step 3), its breach would show only as write timeouts in
+   the mixed phase, and its remedy is a change on DSE before the first upgrade.
+3bs. (2026-10-16) **Four runbook corrections after stage 14's code round are approved as proposed** (owner, answering
+   "may I make these runbook corrections now" verbatim: "yes", before the text was written and reviewed). Section 3b
+   step 3: the reason "as DSE itself requires: DSE dials every peer on its own `storage_port`" removed, since with TLS
+   DSE 6.9.26's code dials `ssl_storage_port` towards peers below DSE 6.9.7 (A45 Q45.2, A53 Q53.2) and DSE 6.8.65's
+   towards every peer it encrypts to (A45 Q45.1 item 5); the same-port rule rests on the clause already there (an
+   upgraded node gives every address of a pre-4.0 message, which carries no port, its own `storage_port`), extended, as
+   the correction proposed, with "the coordinator of a forwarded write included", with section 0's internode TLS item
+   worded to match. Section 1: after the sentence on the builds as of 2026-10-15, the `INTERNODE_TLS` text of a later
+   build. Appendix A.11: `MIXED_STORAGE_PORTS`, blocking, what it means and its remedy. Appendix B: a row for it. The
+   runbook's Status and Version rows say so. Written after the approval and not yet seen by the owner (for the owner to
+   confirm): in section 3b step 3, "with or without internode TLS" added to the rule; in A.11, that the build the
+   runbook requires (as of 2026-10-15) does not compare `storage_port`, with a check by hand of every DSE node's
+   `cassandra.yaml` and JVM options in its place, which appendix B's row points to; that the new build no longer
+   compares a report whose `cassandra.yaml` could not be read in the aggregate's `INTERNODE_TLS` either; and, in section
+   0, the reason for one `ssl_storage_port` reduced to "a node that dials a peer's `ssl_storage_port`, as the two items
+   above say, dials the port number its own `ssl_storage_port` sets". Left for the owner: section 1's build requirement
+   still says that every text the runbook quotes comes from the required build, while section 1 and A.11 now also
+   describe the later build (an exception to state there, or a new build requirement). Section 1 item 0, which lists the
+   checks the tool does not make, is not changed either: the check by hand stays in A.11, reached from appendix B's row,
+   which item 0 names among what the tool checks; a line in item 0 is the owner's call. Nor is the header's "Not
+   validated" row: it does not list `MIXED_STORAGE_PORTS` or the check by hand, both of which never ran in a lab (the
+   finding in unit tests only), since A.11 marks them so inline and the required build has neither; a line there is the
+   owner's call too.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

@@ -49,7 +49,7 @@ fails an assertion that expects version 10 when an inbound pre-4.0 connection re
 | 12 | Snitch, data center and rack carry, EC2 names with several regions | high (EC2), low otherwise | OK; needs lab (cloud) for `Ec2MultiRegionSnitch` | runbook; preflight `TOPOLOGY_MISMATCH` added (item 15); lab: `prefer_local` reconnection, the `system.peers` rows |
 | 13 | Dynamic snitch severity | low | OK | none (lab check that DSE gossips none) |
 | 14 | Schema pulls at scale | low | OK (no code); none in an hour of the mixed phase in one data center (A44) | the two-DC lab per data center |
-| 15 | Preflight aggregate across data centers | low | OK (no check assumes one data center); **improved** | listing by data center and rack, `TOPOLOGY_MISMATCH` (commit 7) |
+| 15 | Preflight aggregate across data centers | low | OK (no check assumes one data center); **improved** | listing by data center and rack, `TOPOLOGY_MISMATCH` (commit 7); `MIXED_STORAGE_PORTS`, blocking (2026-10-16, decision 3br) |
 | 16 | `system_distributed`, repair history, `system_auth` replication | medium | OK; runbook, owner decision | runbook: repair per data center; decision on `NetworkTopologyStrategy` for `system_auth`; in-JVM test of the stage 9 check (done in code round 2, 2026-10-14) |
 | 17 | Gossip and handshakes with hundreds of peers | medium (unmeasured) | OK by design; needs a scale measurement | a synthetic benchmark or a production dry run (owner decision) |
 | 18 | A data center outage during the mixed phase | medium | OK (no code); runbook | runbook text; optional lab step |
@@ -296,6 +296,18 @@ upgraded nodes' logs show every connection encrypted: the 30 inbound connections
 connection encrypted, a node's connection to itself included. A rollback with `rack` or `all` across data centers did
 not run.
 
+*Update (2026-10-16, stage 14's code follow-ups, fork PR #56):* the node report's `INTERNODE_TLS` no longer says that
+internode TLS is validated in one data center only: it says that it "is validated on DSE 6.9.26 with all, rack and dc,
+in one data center and between two, and on DSE 6.8.65 with all in one data center only", and points to the runbook's
+header and section 0 (A57 follow-up 4). The runbook's same-port rule (section 3b step 3) now rests on this software's
+port completion alone: it gives every address of a pre-4.0 message, which carries no port, its own `storage_port`. DSE
+dials its own `storage_port` without TLS, and DSE 6.9.26 with TLS towards a peer at 6.9.7 or later or of unknown
+version; towards a peer below DSE 6.9.7, the upgraded nodes included, DSE 6.9.26's code dials `ssl_storage_port` (A45
+Q45.2, A53 Q53.2), and DSE 6.8.65's towards every peer it encrypts to (A45 Q45.1 item 5, checked on the 6.8.65 jar in
+A46's review), so a DSE cluster below 6.9.7 with internode TLS could run with several `storage_port` values on its
+encrypted pairs, and DSE's dialling is no longer given as the rule's reason (decision 3bs). The preflight's aggregate
+checks it (`MIXED_STORAGE_PORTS`, section 2.15).
+
 ### 2.10 Hints held per upgraded node; a whole data center upgraded first
 
 Code. This software: `service/StorageProxy.java:2916-2960` (`shouldHint`, the persistent window); hints to DSE nodes
@@ -419,6 +431,17 @@ replaced at the same address shows in both findings. Runbook appendix A.11 has a
 `reportsWithoutAHostIdAreToldApartByAddress`, `aRecordIsComparedOnWhatItHas`, `threeHundredReports`,
 `reportsWithoutHostIdOrAddress`, `twoHostIdsAtOneAddressAreADuplicate`, `reportsWithEmptyEntriesCannotBeUsed`,
 `aTieGoesToTheNodesOwnDataCenterAndRack`, `theDataCentersAndRacksOfANodeAreBounded`).
+
+*Update (2026-10-16, stage 14's code follow-ups, fork PR #56; A57 follow-up 9):* the aggregate gains
+`MIXED_STORAGE_PORTS`, blocking (decision 3br), when the DSE nodes differ in `storage_port`, across every report
+whatever its data center: a report without the key counts as 7000; a value is read as a typed YAML loader reads a port
+(`07000`, quoted or not, is octal, 3584; a value that is no integer is shown as written and differs from every port; HCD
+2.0's loader reads it so, DSE's is not verified); a report whose `upgrade_path` is null, or whose `cassandra.yaml` the
+tool could not read, is compared neither on `storage_port` nor on the internode TLS settings (before, the second counted
+as `internode_encryption: none`). The remedy: the same `storage_port` in the `cassandra.yaml` of every DSE node, DSE's
+JVM options checked for `-Dcassandra.storage_port` (the tool reads `cassandra.yaml` only; whether DSE honours that
+property is not verified), carried into HCD 2.0 unchanged. Tests: `ClusterAggregateTest.storagePortsMustAgree`. Runbook
+appendices A.11 and B list it (decision 3bs).
 
 ### 2.16 `system_distributed`, repair history, `system_auth`
 
