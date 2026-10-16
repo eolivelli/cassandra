@@ -445,7 +445,8 @@ public class DseHandshakeTest
 
     /**
      * A peer sending DSE's flagged first message connects to us: that first message, our 4-byte answer, its third message,
-     * the connection is established at 11 (DSE 6.8.65 itself reconnects at 11 instead of sending the third message).
+     * the connection is established at 11, as with DSE 6.9.26 (collection answers A34 and A58; DSE 6.8.65 reconnects at 11
+     * instead of sending the third message).
      */
     @Test
     public void dseNodeConnectsToUs() throws Exception
@@ -469,8 +470,8 @@ public class DseHandshakeTest
                 in.readFully(reply);
                 assertThat(reply).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
                 // a peer that confirms at the version we answered after a flagged first message, with its address (A19
-                // Q19.02); not what DSE 6.8.65 does, which closes this socket and reconnects at 11 (see
-                // InboundConnectionInitiator.Handler.isAbandonedByDse)
+                // Q19.02), as DSE 6.9.26 does (A34, A58); not what DSE 6.8.65 does, which closes this socket and
+                // reconnects at 11 (see InboundConnectionInitiator.Handler.isAbandonedByDse)
                 out.write(bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, dsePeer).encode()));
                 out.flush();
                 awaitKnown(dsePeer);
@@ -510,9 +511,9 @@ public class DseHandshakeTest
      * The first message tells a DSE node from HCD 1.2 at the dialect, for the ordinals of gossip: DSE's flagged one and a
      * pre-4.0 one requesting 12 (DSE once it knows our NET_VERSION) identify the peer when a third message follows on the
      * same socket, a plain one at 11 does not. A DSE node identified once stays identified when it reconnects with a plain
-     * message at 11, which it sends once it has stored 11 for us. DSE 6.8.65 never sends that third message after a
-     * request at 12 or 255 (it closes the socket and reconnects at 11, {@link #dseNodeReconnectingAt11IsIdentifiedByGossip}):
-     * this covers a DSE version that would.
+     * message at 11, which it sends once it has stored 11 for us. DSE 6.9.26 sends that third message after a request at
+     * 12 or 255 (collection answers A34, A35 and A58); DSE 6.8.65 never does (it closes the socket and reconnects at 11,
+     * {@link #dseNodeReconnectingAt11IsIdentifiedByGossip}).
      */
     @Test
     public void inboundFirstMessageIdentifiesDseNodes() throws Exception
@@ -1428,7 +1429,8 @@ public class DseHandshakeTest
 
     /**
      * DSE's plain pre-4.0 first message at 12 answered with 11 and no third message: DSE gave the socket up to reconnect at
-     * 11 on a new one (lab, DSE 6.8.65), so the timeout closes the socket quietly, with a debug line and no error.
+     * 11 on a new one (lab, DSE 6.8.65; DSE 6.9.26 sends the third message instead, A35), so the timeout closes the socket
+     * quietly, with a debug line and no error.
      */
     @Test
     public void socketAbandonedByDseAfterOurDowngradeIsClosedQuietly()
@@ -1449,9 +1451,10 @@ public class DseHandshakeTest
     }
 
     /**
-     * DSE's own flagged first message answered with 11 and no third message: DSE gives that socket up and reconnects at 11
-     * on a new one (lab, DSE 6.8.65, 2026-09-28), so a socket left open is closed quietly by the timeout. A socket left
-     * open was not observed (the lab shows an immediate close); this covers a DSE version that keeps it open.
+     * DSE's own flagged first message answered with 11 and no third message: DSE 6.8.65 gives that socket up and reconnects
+     * at 11 on a new one (lab, 2026-09-28; DSE 6.9.26 sends the third message instead, A34 and A58), so a socket left open
+     * is closed quietly by the timeout. A socket left open was not observed (the lab shows an immediate close); this
+     * covers a DSE version that keeps it open.
      */
     @Test
     public void socketAbandonedByDseAfterItsFlaggedRequestIsClosedQuietly() throws Exception
