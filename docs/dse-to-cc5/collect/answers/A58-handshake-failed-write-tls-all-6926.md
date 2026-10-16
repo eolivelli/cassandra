@@ -714,3 +714,67 @@ this file for `{`, `}`, `;` at line ends, `public `, `private `, `return `, `imp
 outputs and in my own prose where the words are ordinary English (for example "new cluster", "new session", "returned");
 no code is pasted. No `.pcap`, no log archive and no password is committed: the packet captures stay in the lab's
 `captures/q58-none-hs-run1/` and `captures/q58-none-hs/`, the copied logs in `captures/q58-all-logs/`.
+
+## Post-review
+
+Read only: no playbook was run and the running cluster was not touched. `D=post-review`, files in
+`captures/q58-6926/post-review/`. The pull gave `cae05e8827`; `lab 174b2c9`; the branch line without `[ahead N]`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 13:42:19 | Two sha256 lines and `tcpdump version 4.99.6`. As expected. |
+| 2 | 2026-10-16 13:42:24 | Two files, each with 4 `== socket` blocks, every block with packet lines (13 to 24 per socket). As expected. |
+| 3 | 2026-10-16 13:42:39 | Payload dumps of the first twelve packets with data of run 1's `.11:36177` (104 lines) and run 2's `.16:40583` (94 lines). Recorded below, no check. |
+
+**sha256 of the capture on `dse-node-5`:**
+
+| Run | File | sha256 |
+|---|---|---|
+| 1 | `captures/q58-none-hs-run1/q58-none-hs-dse-node-5.lab.pcap` | `e7740a1e51f0d714a7bd695cc45bd5f8cc43218eea89478b58e5bd6fa4d01044` (equal to the table of run 1) |
+| 2 | `captures/q58-none-hs/q58-none-hs-dse-node-5.lab.pcap` | `d20bf6b2813115e1c64ce2430b4a7b70432a06a8b25f8328fc377200de4ac16e` (equal to the table of run 2) |
+
+**Time zone.** `tcpdump -tttt` prints the host's local time, CEST (UTC+2); the tables give that time and the UTC time
+beside it. Both captures are inside their step 7 upgrade window of `dse-node-5` (run 1: upgrade 08:02:50 to 08:08:12 UTC;
+run 2: 10:07:33 to 10:13:18 UTC).
+
+### The 8 sockets, each from its SYN to its close (all `-> 192.168.57.15:7000`)
+
+"DSE" is the node that opened the connection. Payload lengths are the TCP payload bytes of each packet with data, in
+order.
+
+| Run | Socket | SYN (capture time / UTC) | `.15` answered SYN-ACK | DSE -> `.15` payload lengths, in order | `.15` -> DSE payload lengths | DSE sent after `.15`'s 4-byte answer? | First FIN | Other FIN / RST | SYN to first FIN | SYN to last packet |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | `.11:36177` | 10:05:01.987700 / 08:05:01.987700 | yes, after 0.079 ms | 8, 35, 495, 499, 161 | 4 | yes: 35, 495, 499, 161 bytes | `.15`, 10:05:07.046924 | DSE FIN 10:05:07.048112; no RST | 5.059 s | 5.060 s |
+| 1 | `.13:34881` | 10:05:02.988101 / 08:05:02.988101 | yes, after 0.042 ms | 8, 35, 516, 161, 161, 161 | 4 | yes: 35, 516, 161, 161, 161 bytes | `.15`, 10:05:07.047113 | DSE FIN 10:05:07.047714; no RST | 4.059 s | 4.060 s |
+| 1 | `.16:43079` | 10:05:04.450569 / 08:05:04.450569 | yes, after 0.112 ms | 8, 35, 143, 143, 143 | 4 | yes: 35, 143, 143, 143 bytes | `.15`, 10:05:07.047323 | DSE FIN 10:05:07.047810; no RST | 2.597 s | 2.597 s |
+| 1 | `.14:34649` | 10:05:05.670098 / 08:05:05.670098 | yes, after 0.095 ms | 8, 35, 143 | 4 | yes: 35, 143 bytes | `.15`, 10:05:07.047240 | DSE FIN 10:05:07.047713; no RST | 1.377 s | 1.378 s |
+| 2 | `.16:40583` | 12:09:53.071976 / 10:09:53.071976 | yes, after 0.068 ms | 8, 35, 937, 143 | 4 | yes: 35, 937, 143 bytes | `.15`, 12:09:58.512899 | DSE FIN 12:09:58.513253; no RST | 5.441 s | 5.441 s |
+| 2 | `.11:43877` | 12:09:53.071977 / 10:09:53.071977 | yes, after 0.101 ms | 8, 35, 648, 103, 487, 161, 104, 161 | 4 | yes: 35, 648, 103, 487, 161, 104, 161 bytes | `.15`, 12:09:58.512491 | DSE FIN 12:09:58.513076; no RST | 5.441 s | 5.441 s |
+| 2 | `.12:39551` | 12:09:54.073532 / 10:09:54.073532 | yes, after 0.053 ms | 8, 35, 524 | 4 | yes: 35, 524 bytes | `.15`, 12:09:58.512777 | DSE FIN 12:09:58.513606; no RST | 4.439 s | 4.440 s |
+| 2 | `.13:45615` | 12:09:57.248436 / 10:09:57.248436 | yes, after 0.114 ms | 8, 35, 161 | 4 | yes: 35, 161 bytes | `.15`, 12:09:58.512845 | DSE FIN 12:09:58.515204; no RST | 1.264 s | 1.267 s |
+
+What the table shows, facts only:
+
+1. All 8 sockets completed the TCP handshake, DSE's 8-byte first message was acknowledged at once and answered by `.15`
+   with 4 bytes, 0.15 to 1.5 ms after the 8 bytes (run 1: 1.5, 0.6, 0.2 and 0.8 ms; run 2: 0.9, 0.5, 0.15 and 1.5 ms).
+2. In all 8, DSE sent more data after `.15`'s 4-byte answer: first a 35-byte packet right after the answer (0.2 to 0.6 ms later in the sockets I read), then larger packets. `.15` sent no data after its 4 bytes; it only acknowledged.
+3. No socket has an RST. In all 8, `.15` sent the first FIN, and the DSE node answered with its own FIN 0.3 to 2.4
+   ms later; `.15` acknowledged it last. The four first FINs of a run came within 0.4 ms of each other (run 1: 10:05:07.0469
+   to 10:05:07.0473; run 2: 12:09:58.5125 to 12:09:58.5129), whatever the age of the socket (1.3 s to 5.4 s).
+4. The packet times at the end are inside the step 7 upgrade window of `dse-node-5` in each run (see the time zone note);
+   I did not read `dse-node-5`'s log to say what `.15` was doing at those instants.
+
+### The payload of each run's first socket (hex dumps, step 3)
+
+Only the starts are given; the full dumps are `03-run1-payload.txt` and `03-run2-payload.txt`.
+
+| Run, socket | Packet, direction, length | First bytes of the payload (hex) | Reading |
+|---|---|---|---|
+| 1, `.11:36177` | 1st, DSE -> `.15`, 8 | `ca55 2dfa 0600 ff04` | the magic `ca552dfa`, then DSE's first-message word `0x0600ff04` (version 255, range 0..6, compression bit set) |
+| 1 | 2nd, `.15` -> DSE, 4 | `0000 0600` | `.15`'s answer |
+| 1 | 3rd, DSE -> `.15`, 35 | `0000 0600 04c0 a839 0b02 000e` then the ASCII `BASE_TIMESTAMP` | DSE's next message: the address `192.168.57.11` (`c0a8390b`) and the text `BASE_TIMESTAMP` |
+| 1 | 4th, DSE -> `.15`, 495 | `4c5a 3442 6c6f 636b` ("LZ4Block") ... | the first LZ4 block, with JSON text (cluster name `dse-lab`, version `6.9.26`) in it |
+| 2, `.16:40583` | 1st, DSE -> `.15`, 8 | `ca55 2dfa 0600 ff00` | the magic, then DSE's word `0x0600ff00` (compression bit clear) |
+| 2 | 2nd, `.15` -> DSE, 4 | `0000 0600` | `.15`'s answer |
+| 2 | 3rd, DSE -> `.15`, 35 | `0000 0600 04c0 a839 1002 000e` then the ASCII `BASE_TIMESTAMP` | the same shape; the address is `192.168.57.16` (`c0a83910`) |
+| 2 | 4th, DSE -> `.15`, 937 | `0000 03a5 0501 0100 0000 0000` ... | no `LZ4Block` text in the first bytes (this socket is within `dc2`, where the compression bit of the first word is clear) |
