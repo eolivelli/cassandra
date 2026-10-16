@@ -708,3 +708,9 @@ nodes `dse-node-1` to `dse-node-6` in two data centers, every node on HCD 2.0 (`
 (totals above). The seven VMs run. The earlier clusters (the first run of sections 1 and 2, and the cluster of the
 second run of sections 1 and 2) were destroyed by section 3's step 1; their committed records are
 `none-1-hs-run1`, `none-2-fail-run1`, `none-1-hs` and `none-2-fail`.
+
+**End check.** Completeness in the header: sections 0 to 7 answered (sections 1 and 2 twice), 0 UNANSWERED. The search of
+this file for `{`, `}`, `;` at line ends, `public `, `private `, `return `, `import ` and `new ` found hits only in pasted
+outputs and in my own prose where the words are ordinary English (for example "new cluster", "new session", "returned");
+no code is pasted. No `.pcap`, no log archive and no password is committed: the packet captures stay in the lab's
+`captures/q58-none-hs-run1/` and `captures/q58-none-hs/`, the copied logs in `captures/q58-all-logs/`.
