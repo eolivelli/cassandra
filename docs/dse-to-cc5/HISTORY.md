@@ -1927,15 +1927,17 @@ node whose HCD 2.0 had started to section 4, whose steps need a running HCD 2.0,
 node where the staging had failed. The revised text (decision 3bp, pending the owner's approval): the staging before 3a
 with a rule for DSE's JDK; the way back retitled "A failure after the drain, before HCD 2.0 starts" and judged on the
 evidence that HCD 2.0 has not started since the drain, every check tied to the drain's UTC time (written down with
-`date -u '+%Y-%m-%d %H:%M:%S'`): as root, the unit's journal read with `TZ=UTC`, no `system.log*` file in HCD 2.0's log
-directories modified since (`find -newermt`), the upgrade marker absent, without text or dated before the drain, three
-preflight findings, with JDK 17 and HCD 2.0's tools copied from another node if missing, and no check at all when HCD
-2.0 is not on the node; then HCD 2.0 refused on the node, DSE's JDK and `JAVA_HOME` checked before DSE starts, the step
-1 snapshot cleared so that the attempt adds no second one, and section 4's "Time limit" named; if HCD 2.0 started, a
-startup refusal as step 4 says, otherwise the upgrade owner decides; a JDK 17 missing at step 3 put there as a tarball
-only; the unit of HCD 2.0 enabled in step 4 instead of step 3; section 3b step 3 saying that internode TLS is validated
-in two data centers with `dc`, `rack` and `all`; the diagrams and "The procedure in brief" with the way back; and the
-wording of A58's credits. The runbook's Status and Version rows mark it pending.
+`date -u '+%Y-%m-%d %H:%M:%S'`): in four numbered sub-steps: no check when HCD 2.0 is not on the node; otherwise, before
+anything is copied onto the node, as root the unit's journal read with `TZ=UTC`, no `system.log*` file in HCD 2.0's log
+directories modified since (`find -newermt`) unless its last lines are older, the upgrade marker absent, without text or
+dated before the drain, then three preflight findings from a scratch copy of the HCD 2.0 tarball (with JDK 17 copied as
+a tarball tree if missing, never another node's `<hcd>`); then HCD 2.0 refused on the node and `hcd` disabled, DSE's JDK
+and `JAVA_HOME` checked before DSE starts, the step 1 snapshot cleared so that the attempt adds no second one, and
+section 4's "Time limit" named; if HCD 2.0 started, a startup refusal as step 4 says, otherwise the upgrade owner
+decides; an HCD 2.0 or JDK 17 missing at step 3 put there from the same tarball files only; the unit of HCD 2.0 enabled
+in step 4 instead of step 3; section 3b step 3 saying that internode TLS is validated in two data centers with `dc`,
+`rack` and `all`; the diagrams and "The procedure in brief" with the way back; and the wording of A58's credits. The
+runbook's Status and Version rows mark it pending.
 
 ## 2026-10-16 — The code-only view in three commits
 
