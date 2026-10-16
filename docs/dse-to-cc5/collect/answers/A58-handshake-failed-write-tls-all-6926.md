@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 to 5 answered (second run of 1 and 2); sections 6 and 7 not run |
+| Completeness | sections 0 to 6 answered (second run of 1 and 2); section 7 not run |
 
 ---
 
@@ -582,3 +582,36 @@ sees 6 node(s) UN, connected to` .12:7000 .12:7001 .13:7001 .14:7001 .15:7001 .1
 was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 1 time(s)` (the planned restarts): local-quorum
 writes 12628, cas_writes 3155; quorum writes 6723, cas_writes 1681; each-quorum writes 6678, cas_writes 1669. As
 expected. No request failed outside the planned restarts, so no kernel log was saved.
+
+## 6. The last node: `dse-node-1`, with DSE's legacy TLS port on
+
+`T=all`, `D=all-6-last`, capture tags `q58-all` and `q58-all-tls-last`. Files: `captures/q58-6926/all-6-last/`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 11:51:36 | `MEMORY OK` (available 7711 MB, minimum 2048); `containers: 0`. As expected. |
+| 2 | 2026-10-16 11:51:36 (end 11:55:38) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 1 node(s): ['dse-node-1.lab']`; two `RESULT: GREEN` (`canary-preflight.txt`, after `dse-node-1`). As expected. |
+| 3 | 2026-10-16 12:00:25 | See below. As expected. |
+| 4 | 2026-10-16 12:00:40 | `recap: 1 host line(s), failed=0, unreachable=0`; `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`. As expected. |
+| 5 | 2026-10-16 12:01:11 | Canary lines below; six `oom` lines, 0 kills each. As expected. |
+
+**Step 3, the TLS evidence with every node upgraded** (recap `failed=0`, 6 host lines). Six `cc5` lines, each
+`internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line
+present (expected), connected from  on 7001` (nothing listed after `from`: no DSE node is left) `and to <list>`:
+
+| Node | to (port 7000) |
+|---|---|
+| dse-node-1 | .12 .13 .14 .15 .16 |
+| dse-node-2 | .11 .13 .14 .15 .16 |
+| dse-node-3 | .11 .12 .14 .15 .16 |
+| dse-node-4 | .11 .12 .13 .15 .16 |
+| dse-node-5 | .11 .12 .13 .14 .16 |
+| dse-node-6 | .11 .12 .13 .14 .15 |
+
+(each `192.168.57.<n>`.)
+
+**Step 5, the canaries since section 5** (mark `q58-all-drop`), all `failed=0`, `write_failures=0`, `read_failures=0`,
+`wrong_reads=0`, `cas_failures=0`, `cas_wrong=0`, `coordinator_unavailable=1`, `RESULT: RED: coordinator dse-node-1.lab
+was unavailable 1 time(s)` (the planned restart): local-quorum writes 9140, cas_writes 2285; quorum writes 4893,
+cas_writes 1224; each-quorum writes 4858, cas_writes 1215. As expected. No request failed outside the planned restart, so
+no kernel log was saved.
