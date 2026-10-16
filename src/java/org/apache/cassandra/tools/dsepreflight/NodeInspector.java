@@ -108,6 +108,11 @@ final class NodeInspector
     static final String UNKNOWN_COMMAND = "Found unexpected parameters";
     /** The default {@code ssl_storage_port} of DSE 6 and of HCD 2.0. */
     static final String DEFAULT_SSL_STORAGE_PORT = "7001";
+    /**
+     * The default {@code storage_port} of DSE 6 and of HCD 2.0; the node report carries {@code storage_port} only when DSE's
+     * {@code cassandra.yaml} sets it.
+     */
+    static final String DEFAULT_STORAGE_PORT = "7000";
 
     private final NodeLayout layout;
     @Nullable
@@ -160,16 +165,16 @@ final class NodeInspector
             snitchNote = " (not used by the snitch " + snitch + ')';
         layout.unreadable.forEach((what, why) -> {
             if (what.equals(NodeLayout.RACKDC) && rackdcUsed)
-                findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the data center and rack are taken from nodes/local",
+                findings.add(warning("UNREADABLE_INPUT", cannotRead(what) + why + "; the data center and rack are taken from nodes/local",
                                      "pass --rackdc <file>: with GossipingPropertyFileSnitch the data center and rack of HCD 2.0 come from it"));
             else if (what.equals(NodeLayout.RACKDC) && ec2)
-                findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the dc_suffix " + snitch + " adds to the data center " +
+                findings.add(warning("UNREADABLE_INPUT", cannotRead(what) + why + "; the dc_suffix " + snitch + " adds to the data center " +
                                                          "is not known",
                                      "pass --rackdc <file>: with " + snitch + " HCD 2.0 needs the dc_suffix of DSE's cassandra-rackdc.properties (EC2_NAMING)"));
             else if (what.equals(NodeLayout.RACKDC))
-                findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why + snitchNote));
+                findings.add(info("UNREADABLE_INPUT", cannotRead(what) + why + snitchNote));
             else
-                findings.add(blocking("UNREADABLE_INPUT", "cannot read " + what + ": " + why + ", so the checks that depend on it cannot be made",
+                findings.add(blocking("UNREADABLE_INPUT", cannotRead(what) + why + ", so the checks that depend on it cannot be made",
                                       "run the tool as the user DSE runs as (or as root), or point it at the file (--cassandra-yaml, --dse-yaml, --conf-dir, --dse-home)"));
         });
         if (!layout.defaultsAssumed.isEmpty())
@@ -225,6 +230,15 @@ final class NodeInspector
         }
     }
 
+    /**
+     * The start of the message of an {@code UNREADABLE_INPUT} finding for the input {@code what} ({@link NodeLayout}'s
+     * names, such as {@link NodeLayout#CASSANDRA_YAML}), which the aggregate mode reads back ({@code ClusterAggregate}).
+     */
+    static String cannotRead(String what)
+    {
+        return "cannot read " + what + ": ";
+    }
+
     private void recordInputs()
     {
         report.inputs.put("dse_home", layout.dseHome == null ? null : layout.dseHome.toString());
@@ -259,7 +273,7 @@ final class NodeInspector
         }
         catch (RuntimeException e)
         {
-            findings.add(blocking("UNREADABLE_INPUT", "cannot read nodes/local: " + e.getMessage(),
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage(),
                                   "run the tool as the user DSE runs as (or as root); a damaged nodes/local must be repaired on DSE first"));
         }
         try
@@ -268,7 +282,7 @@ final class NodeInspector
         }
         catch (RuntimeException e)
         {
-            findings.add(blocking("UNREADABLE_INPUT", "cannot read nodes/peers: " + e.getMessage() + "; the releases and workloads of the peers cannot be checked",
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage() + "; the releases and workloads of the peers cannot be checked",
                                   "run the tool as the user DSE runs as (or as root)"));
         }
 
@@ -740,8 +754,8 @@ final class NodeInspector
      * and dials each one on the port its release listens on (DSE 6.8 and 6.9 before 6.9.7: {@code ssl_storage_port}; 6.9.7
      * and later: {@code storage_port}), so neither DSE's {@code enable_legacy_ssl_storage_port} nor HCD 2.0's
      * {@code legacy_ssl_storage_port_enabled} needs a change; the operator carries the TLS settings and
-     * {@code ssl_storage_port}. Warned whenever DSE encrypts internode traffic, since internode TLS between the two is
-     * not validated in the lab yet (runbook section 0).
+     * {@code ssl_storage_port}. Warned whenever DSE encrypts internode traffic, with the settings to carry and what the
+     * lab validated of internode TLS between the two (the runbook's header and section 0).
      */
     private void checkInternodeTls(Map<String, Object> yaml)
     {
@@ -760,9 +774,11 @@ final class NodeInspector
             if (path != null && !path.toString().trim().startsWith("/"))
                 relative.add(store + ": " + path.toString().trim());
         }
+        String validated = "internode TLS between DSE and HCD 2.0 is validated on DSE 6.9.26 with all, rack and dc, in one data center " +
+                           "and between two, and on DSE 6.8.65 with all in one data center only; the runbook's header (its Validated " +
+                           "and Not validated rows) and section 0 give the details and what is not validated";
         findings.add(warning("INTERNODE_TLS",
-                             "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options): internode TLS between " +
-                             "DSE and HCD 2.0 is not validated in the lab in this version (runbook section 0)",
+                             "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options): " + validated,
                              "carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
                              "(internode_encryption: " + encryption + ", optional, require_client_auth, require_endpoint_verification, keystore, " +
                              "keystore_password, truststore, truststore_password, store_type, protocol, accepted_protocols, cipher_suites, " +
@@ -1585,7 +1601,7 @@ final class NodeInspector
         steps.add("Section 3b, step 1 (snapshot): nodetool flush, then nodetool snapshot -t pre-cc5-<UTC timestamp>; copy cassandra.yaml, dse.yaml and cassandra-rackdc.properties aside");
         steps.add("Section 3b, step 3: install HCD 2.0 with the settings to carry listed here");
         if (!yaml.isEmpty() && !internodeEncryption(yaml).equalsIgnoreCase("none"))
-            steps.add("Section 3b, step 3 (internode TLS, not validated): carry the keys of server_encryption_options HCD 2.0 accepts and " +
+            steps.add("Section 3b, step 3 (internode TLS): carry the keys of server_encryption_options HCD 2.0 accepts and " +
                       "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
     }
 

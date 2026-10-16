@@ -43,7 +43,7 @@ import org.apache.cassandra.utils.Clock;
  * normally. Why the request went unanswered is not established. Two explanations fit: DSE refuses echo requests while
  * it is not yet ready to answer them (A04 Q04.04, Q04.10: {@code isSafeToReplyEchos}), with a failure response
  * ({@code UNKNOWN}) to a peer whose release it takes to support the serial echo, as it does ours, and silently to
- * others; or the request or its answer is lost while DSE sets up its connections to this node (its flagged first
+ * others; or the request or its answer is lost while DSE 6.8.65 sets up its connections to this node (its flagged first
  * handshake message, the socket closed once answered with the dialect, a reconnection at 11 about 120 ms later). Which
  * one holds, and whether DSE sends the failure response, is a lab check (milestone M1): this node logs the retries at
  * debug level with the reason of a refusal. Then between two nodes of this software, both in the mode

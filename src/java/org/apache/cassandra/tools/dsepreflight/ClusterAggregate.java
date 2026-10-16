@@ -37,6 +37,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectReader;
 
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
@@ -49,13 +53,19 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * {@code *.json} file of one directory, as the operator collected them) and checks the cluster as a whole. It reads
  * nothing but the reports, so it runs anywhere, and in time linear in the number of nodes. The cluster is ready when:
  * every report reads and comes from this tool; no report has a blocking finding; every node runs the same DSE release,
- * with one schema version and one cluster name; no node is reported twice (one host id or one broadcast address); and
- * every node a report lists as a DSE peer
- * has a report of its own (a peer recorded with a release of this software is an upgraded node and needs none). It warns
- * when the DSE nodes differ in their internode TLS settings ({@code internode_encryption}, {@code ssl_storage_port}), and
- * when the reports record a node with more than one data center or rack, in its own {@code nodes/local} and in the
- * {@code nodes/peers} of the others ({@code TOPOLOGY_MISMATCH}). Every check is cluster-wide, whatever the number of data
- * centers; the nodes are listed by data center, with the rack of each (the JSON groups them by rack too).
+ * with one schema version and one cluster name; no node is reported twice (one host id or one broadcast address); every
+ * node a report lists as a DSE peer has a report of its own (a peer recorded with a release of this software is an
+ * upgraded node and needs none); and every node has the same {@code storage_port} ({@code MIXED_STORAGE_PORTS}: DSE's
+ * pre-4.0 messages carry addresses without a port, which HCD 2.0 completes with its own {@code storage_port}, runbook
+ * section 3b step 3). It warns when the DSE nodes differ in their internode TLS settings ({@code internode_encryption},
+ * {@code ssl_storage_port}), and when the reports record a node with more than one data center or rack, in its own
+ * {@code nodes/local} and in the {@code nodes/peers} of the others ({@code TOPOLOGY_MISMATCH}). A node report whose
+ * settings lack a port compares as the default of both products (its {@code cassandra.yaml} sets none; a report without
+ * {@code upgrade_path} reads with empty settings, so every port is the default), while one whose {@code upgrade_path}
+ * is null, or that could not read {@code cassandra.yaml}, is not compared on the internode settings. The tool reads
+ * {@code cassandra.yaml} only, not a {@code -Dcassandra.storage_port} in DSE's JVM options. Every check is cluster-wide,
+ * whatever the number of data centers; the nodes are listed by data center, with the rack of each (the JSON groups them
+ * by rack too).
  */
 final class ClusterAggregate
 {
@@ -176,6 +186,8 @@ final class ClusterAggregate
         Map<String, List<String>> clusterNames = new TreeMap<>();
         Map<String, List<String>> builds = new TreeMap<>();
         Map<String, List<String>> internodeTls = new TreeMap<>();
+        Map<String, List<String>> storagePorts = new TreeMap<>();
+        boolean storagePortDefaulted = false;
         boolean authorizationOn = false;
         long rolePermissionsRows = 0;
         Map<String, List<String>> hostIds = new TreeMap<>();
@@ -214,8 +226,16 @@ final class ClusterAggregate
             schemaVersions.computeIfAbsent(String.valueOf(report.node.schemaVersion), s -> new ArrayList<>()).add(node);
             clusterNames.computeIfAbsent(String.valueOf(report.node.clusterName), c -> new ArrayList<>()).add(node);
             builds.computeIfAbsent(String.valueOf(report.softwareVersion), b -> new ArrayList<>()).add(node);
-            if (report.upgradePath != null && report.upgradePath.settings != null)
+            // a node whose cassandra.yaml could not be read is blocked for that already (NODE_BLOCKED): its settings say
+            // nothing of the internode settings DSE runs with
+            if (report.upgradePath != null && report.upgradePath.settings != null && !cassandraYamlUnread(report))
+            {
                 internodeTls.computeIfAbsent(internodeTls(report.upgradePath.settings), t -> new ArrayList<>()).add(node);
+                String storagePort = report.upgradePath.settings.get("storage_port");
+                storagePortDefaulted |= storagePort == null;
+                storagePorts.computeIfAbsent("storage_port " + (storagePort == null ? NodeInspector.DEFAULT_STORAGE_PORT : portNumber(storagePort)),
+                                             p -> new ArrayList<>()).add(node);
+            }
             if (report.accessControls != null && Boolean.TRUE.equals(report.accessControls.authorizationEnabled))
                 authorizationOn = true;
             if (report.accessControls != null && report.accessControls.rolePermissionsRows != null)
@@ -267,6 +287,15 @@ final class ClusterAggregate
             findings.add(Finding.warning("INTERNODE_TLS", "the DSE nodes differ in their internode TLS settings: " + groups(internodeTls),
                                          "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: HCD 2.0 uses " +
                                          "its own ssl_storage_port for every DSE node, and DSE does the same"));
+        if (storagePorts.size() > 1)
+            findings.add(blocking("MIXED_STORAGE_PORTS", "the DSE nodes differ in their storage_port: " + groups(storagePorts) +
+                                                         (storagePortDefaulted ? " (a report without storage_port counts as " + NodeInspector.DEFAULT_STORAGE_PORT + ": its " +
+                                                                                 "cassandra.yaml sets none, and that is the default of both products)" : ""),
+                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node (this " +
+                                  "tool reads cassandra.yaml only, so check DSE's JVM options for a -Dcassandra.storage_port too), and run the " +
+                                  "tool again on those nodes; then carry it into HCD 2.0 unchanged: DSE's pre-4.0 messages give their " +
+                                  "addresses without a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them " +
+                                  "its own storage_port (runbook section 3b, step 3)"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
@@ -337,10 +366,51 @@ final class ClusterAggregate
         String encryption = settings.getOrDefault("server_encryption_options.internode_encryption", "none").trim().toLowerCase(Locale.ROOT);
         if (encryption.equals("none"))
             return "internode_encryption none";
-        String port = settings.getOrDefault("ssl_storage_port", NodeInspector.DEFAULT_SSL_STORAGE_PORT).trim();
-        // the note the node report adds to a default port
+        return "internode_encryption " + encryption + ", ssl_storage_port " + port(settings.getOrDefault("ssl_storage_port", NodeInspector.DEFAULT_SSL_STORAGE_PORT));
+    }
+
+    /** A port of a node report's settings, without the note the node report adds to a default port. */
+    private static String port(String setting)
+    {
+        String port = setting.trim();
         int note = port.indexOf(' ');
-        return "internode_encryption " + encryption + ", ssl_storage_port " + (note < 0 ? port : port.substring(0, note));
+        return note < 0 ? port : port.substring(0, note);
+    }
+
+    /**
+     * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as the
+     * number a typed YAML loader, such as DSE's and HCD 2.0's, reads into an {@code int} setting (YAML 1.1: {@code 07000}
+     * is octal, 3584, quoted or not; the loader of the node report already read an unquoted one so); a value that such a
+     * loader does not read as an integer, a quoted one with spaces around it included, is given as written, in double
+     * quotes, and so differs from every port.
+     */
+    private static String portNumber(String setting)
+    {
+        if (setting.equals(setting.trim()))
+        {
+            try
+            {
+                Object value = new Yaml(new SafeConstructor(new LoaderOptions())).load(setting);
+                if (value instanceof Integer)
+                    return value.toString();
+            }
+            catch (RuntimeException e)
+            {
+                // not YAML: shown as written
+            }
+        }
+        return '"' + setting + '"';
+    }
+
+    /**
+     * Whether the node report says that DSE's {@code cassandra.yaml} could not be read (its blocking
+     * {@code UNREADABLE_INPUT}), so that its settings do not give the internode settings DSE runs with.
+     */
+    private static boolean cassandraYamlUnread(NodeReport report)
+    {
+        String prefix = NodeInspector.cannotRead(NodeLayout.CASSANDRA_YAML);
+        return report.findings.stream().anyMatch(f -> "UNREADABLE_INPUT".equals(f.code) && f.severity == Finding.Severity.BLOCKING &&
+                                                      f.message != null && f.message.startsWith(prefix));
     }
 
     /**

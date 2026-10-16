@@ -42,11 +42,13 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  *   <li>its first handshake message is one only DSE sends, followed by a third message on the same socket: DSE-flagged
  *       ({@code 0xFF} and its relative version, {@link DseCompat#isDseFlaggedInitiate}), or pre-4.0-shaped and
  *       requesting version 12, which DSE sends once it has read this node's gossiped {@code NET_VERSION} (A19 Q19.03,
- *       Q19.04), while a 3.x or HCD 1.2 node never requests more than 11 in that shape. Not observed: after either
- *       first message, answered with 11, DSE 6.8.65 closes the socket without a third message and reconnects at 11 on
- *       a new one, with a plain first message that identifies nothing (lab, wp2-handshake-design.md §2). The case is
- *       kept, since only a DSE node can produce it, for a DSE version that would send the third message (A12 Q12.02
- *       read DSE's code that way); in practice a DSE node is identified by the evidence below;</li>
+ *       Q19.04), while a 3.x or HCD 1.2 node never requests more than 11 in that shape. DSE 6.9.26 sends the third
+ *       message on the same socket after either first message, answered with 11 (collection answers A34 and A58 for
+ *       the flagged one, A35 for a plain one at 12), as A12 Q12.02 read DSE's code, so a DSE 6.9.26 node is identified
+ *       here by a connection it opens with one of them (in A58 every DSE connection to the captured upgraded node
+ *       opened with the flagged one). DSE 6.8.65 does not: it closes the socket without a third message and
+ *       reconnects at 11 on a new one, with a plain first message that identifies nothing (lab,
+ *       wp2-handshake-design.md §2), and is identified by the evidence below;</li>
  *   <li>it answers our 4.0-style first handshake message with a DSE messaging version (256 or more, A19 Q19.01);</li>
  *   <li>gossip carries a DSE {@code NET_VERSION} (256 or more) for it, whichever node relayed the state:
  *       {@code NET_VERSION} has ordinal 11 in DSE and here, so it is read correctly before the relaying peer's
@@ -62,9 +64,9 @@ import org.apache.cassandra.locator.InetAddressAndPort;
  * for this node reconnects with a plain pre-4.0 first message at 11, which looks exactly like HCD 1.2's, so the record
  * survives reconnects. It is forgotten when the gossiper removes or evicts the endpoint, and it is not persisted: after
  * a restart a DSE peer is identified again by the first gossip message carrying its state, or by the handshake when this
- * node does not know its version and sends the 4.0-style first message, which DSE answers with its own version (an
- * inbound first message only DSE sends identifies it only if a third message follows, which DSE 6.8.65 does not send,
- * see the first item). The record of peers at a pre-4.0 version that {@code DsePeersRecord} persists for the startup
+ * node does not know its version and sends the 4.0-style first message, which DSE answers with its own version, or by
+ * an inbound first message only DSE sends when a third message follows, as DSE 6.9.26 sends it and DSE 6.8.65 does not
+ * (see the first item). The record of peers at a pre-4.0 version that {@code DsePeersRecord} persists for the startup
  * checks does not tell a DSE node from HCD 1.2 at the dialect, so it neither identifies nor presumes a peer.
  * <p>
  * A peer stored with a DSE 6 release ({@link DseDialectVersions}) is first connected to at the dialect, which DSE
@@ -237,9 +239,11 @@ public final class DsePeers
     /**
      * Records the sender of a pre-4.0 first handshake message, named {@code peer} by the third message, as a DSE node
      * when only DSE sends such a first message: DSE-flagged, or requesting the version this node gossips as its
-     * {@code NET_VERSION} in DSE 6 compatibility mode, 12 (see the class comment). Not reached with DSE 6.8.65, which
-     * sends no third message after either of those first messages but closes the socket and reconnects at 11 (lab,
-     * wp2-handshake-design.md §2); kept for a DSE version that would send it.
+     * {@code NET_VERSION} in DSE 6 compatibility mode, 12 (see the class comment). Reached with DSE 6.9.26, which sends
+     * the third message on the same socket after either of those first messages (collection answers A34 Q34.07 and A35,
+     * whose logs show the identifications made here, and A58 §1 of {@code docs/dse-to-cc5/collect/REVIEW-ROUND3.md} on
+     * the documentation branch {@code dse-to-cc5}); not with DSE 6.8.65, which sends no third message after them but
+     * closes the socket and reconnects at 11 (lab, wp2-handshake-design.md §2).
      */
     static void fromPre40Initiate(InetAddressAndPort peer, int requestedVersion)
     {
