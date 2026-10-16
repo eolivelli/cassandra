@@ -4867,16 +4867,17 @@ Not corrected, noted here:
    next code round.
 4. **LOW (lab)** — `upgrade-node.yml`: install the JDK and the other packages, and copy and unpack the tarball, before
    the drain (as the runbook now says), and give the playbook's rescue the runbook's way back to DSE in its revised text
-   (decision 3bp, pending): the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time; the
-   drop-in removed and `rolled-back.conf` in place for HCD 2.0; DSE's JDK checked; DSE enabled and started, `UN`
-   awaited; the step 1 snapshot cleared; and `hcd.service` enabled only when HCD 2.0 starts (step 4). Also a check of
-   the package mirror from every VM in the upgrade's preflight; with the next lab change.
+   (decision 3bp, pending): the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time, with
+   only the three preflight findings counted; an empty marker removed; the drop-in removed and `rolled-back.conf` in
+   place for HCD 2.0; DSE's JDK checked; DSE enabled and started, `UN` awaited; the step 1 snapshot cleared; and
+   `hcd.service` enabled only when HCD 2.0 starts (step 4). Also a check of the package mirror from every VM in the
+   upgrade's preflight; with the next lab change.
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
    early sockets could have been settled from HCD 2.0's debug lines; the post-review needed the captures instead).
 6. **LOW (lab host, the owner)** — no VPN or other network change on the lab host while a round runs (§5).
 7. **Runbook (done in the same change; decision 3bo for the changes as first proposed, 3bp, pending the owner's
    approval, for their text as revised after review)** — section 3's "Staging, before 3a", section 3b's "A failure
-   between the drain and HCD 2.0's first start", steps 3 and 4 (the unit of HCD 2.0 enabled in step 4), the diagrams;
+   after the drain, before HCD 2.0 starts", steps 3 and 4 (the unit of HCD 2.0 enabled in step 4), the diagrams;
    A58's credits in the header's "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in
    brief", section 0, section 1 (the build requirement, DSE's legacy TLS port, the paragraph on the preflight's text)
    and appendix C; the Version and Status rows.
