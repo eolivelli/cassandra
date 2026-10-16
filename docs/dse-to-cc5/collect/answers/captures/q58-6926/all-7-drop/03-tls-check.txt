@@ -1,0 +1,291 @@
+
+PLAY [Internode TLS evidence] **************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-4.lab]
+
+TASK [Assert a capture tag is given] *******************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-1.lab, dse-node-2.lab, dse-node-3.lab, dse-node-4.lab, dse-node-5.lab, dse-node-6.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Assert the node runs DSE or HCD 2.0] *************************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the cassandra.yaml the node runs with] ******************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-4.lab]
+
+TASK [Read the DSE release] ****************************************************
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+
+TASK [Fix the internode settings of the node] **********************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-4.lab]
+
+TASK [Read the listening sockets and the established connections of the internode ports] ***
+ok: [dse-node-6.lab]
+ok: [dse-node-1.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-2.lab]
+
+TASK [Read the listening ports and the established connections] ****************
+[WARNING]: WorkerProcess for [dse-node-1.lab/TASK: Read the listening ports and the established connections] errantly sent data directly to stderr instead of using Display:
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible nested set at position 1
+      return re.findall(regex, value, flags)
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible ne
+
+[WARNING]: WorkerProcess for [dse-node-3.lab/TASK: Read the listening ports and the established connections] errantly sent data directly to stderr instead of using Display:
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible nested set at position 1
+      return re.findall(regex, value, flags)
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible ne
+
+[WARNING]: WorkerProcess for [dse-node-4.lab/TASK: Read the listening ports and the established connections] errantly sent data directly to stderr instead of using Display:
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible nested set at position 1
+      return re.findall(regex, value, flags)
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible ne
+
+[WARNING]: WorkerProcess for [dse-node-2.lab/TASK: Read the listening ports and the established connections] errantly sent data directly to stderr instead of using Display:
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible nested set at position 1
+      return re.findall(regex, value, flags)
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible ne
+
+[WARNING]: WorkerProcess for [dse-node-5.lab/TASK: Read the listening ports and the established connections] errantly sent data directly to stderr instead of using Display:
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible nested set at position 1
+      return re.findall(regex, value, flags)
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible ne
+
+[WARNING]: WorkerProcess for [dse-node-6.lab/TASK: Read the listening ports and the established connections] errantly sent data directly to stderr instead of using Display:
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible nested set at position 1
+      return re.findall(regex, value, flags)
+    /usr/lib/python3.14/site-packages/ansible/plugins/filter/core.py:187: FutureWarning: Possible ne
+
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Read the ring as this node sees it] **************************************
+ok: [dse-node-1.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-6.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-4.lab]
+
+TASK [Read the INFO lines of the last start of HCD 2.0] ************************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Create the capture directory] ********************************************
+changed: [dse-node-1.lab -> localhost]
+
+TASK [Save the evidence] *******************************************************
+changed: [dse-node-5.lab -> localhost]
+changed: [dse-node-3.lab -> localhost]
+changed: [dse-node-1.lab -> localhost]
+changed: [dse-node-4.lab -> localhost]
+changed: [dse-node-2.lab -> localhost]
+changed: [dse-node-6.lab -> localhost]
+
+TASK [Fix what the node must listen on, log and be connected to] ***************
+ok: [dse-node-1.lab]
+ok: [dse-node-2.lab]
+ok: [dse-node-4.lab]
+ok: [dse-node-3.lab]
+ok: [dse-node-5.lab]
+ok: [dse-node-6.lab]
+
+TASK [Assert the node sees every node Up/Normal] *******************************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert a DSE node below 6.9.7 with internode encryption listens on ssl_storage_port] ***
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+
+TASK [Assert HCD 2.0 listens and logs as its settings say] *********************
+ok: [dse-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-2.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-3.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-5.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-4.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Assert HCD 2.0 is connected with each DSE node on the ports the pair's encryption and the release give] ***
+skipping: [dse-node-1.lab]
+skipping: [dse-node-2.lab]
+skipping: [dse-node-3.lab]
+skipping: [dse-node-4.lab]
+skipping: [dse-node-5.lab]
+skipping: [dse-node-6.lab]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q58-all-tls-none/tls-dse-node-3.lab.txt"
+}
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q58-all-tls-none/tls-dse-node-1.lab.txt"
+}
+ok: [dse-node-4.lab] => {
+    "msg": "dse-node-4.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q58-all-tls-none/tls-dse-node-4.lab.txt"
+}
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q58-all-tls-none/tls-dse-node-2.lab.txt"
+}
+ok: [dse-node-5.lab] => {
+    "msg": "dse-node-5.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q58-all-tls-none/tls-dse-node-5.lab.txt"
+}
+ok: [dse-node-6.lab] => {
+    "msg": "dse-node-6.lab (cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line absent (not expected); captures/q58-all-tls-none/tls-dse-node-6.lab.txt"
+}
+
+TASK [Report the outbound connections of HCD 2.0 since its last start] *********
+ok: [dse-node-1.lab] => {
+    "msg": "dse-node-1.lab outbound since its last start: 34 encrypted, 0 unencrypted; plain to: none; to itself (not counted): 2 encrypted, 0 unencrypted"
+}
+ok: [dse-node-2.lab] => {
+    "msg": "dse-node-2.lab outbound since its last start: 30 encrypted, 0 unencrypted; plain to: none; to itself (not counted): 1 encrypted, 0 unencrypted"
+}
+ok: [dse-node-4.lab] => {
+    "msg": "dse-node-4.lab outbound since its last start: 21 encrypted, 0 unencrypted; plain to: none; to itself (not counted): 2 encrypted, 0 unencrypted"
+}
+ok: [dse-node-3.lab] => {
+    "msg": "dse-node-3.lab outbound since its last start: 26 encrypted, 0 unencrypted; plain to: none; to itself (not counted): 1 encrypted, 0 unencrypted"
+}
+ok: [dse-node-6.lab] => {
+    "msg": "dse-node-6.lab outbound since its last start: 15 encrypted, 0 unencrypted; plain to: none; to itself (not counted): 1 encrypted, 0 unencrypted"
+}
+ok: [dse-node-5.lab] => {
+    "msg": "dse-node-5.lab outbound since its last start: 18 encrypted, 0 unencrypted; plain to: none; to itself (not counted): 1 encrypted, 0 unencrypted"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-1.lab             : ok=20   changed=2    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-2.lab             : ok=18   changed=1    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-3.lab             : ok=18   changed=1    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-4.lab             : ok=18   changed=1    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-5.lab             : ok=18   changed=1    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+dse-node-6.lab             : ok=18   changed=1    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0   
+

@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 to 6 answered (second run of 1 and 2); section 7 not run |
+| Completeness | sections 0 to 7 answered (sections 1 and 2 twice: the first run is the record, the second the result); 0 UNANSWERED |
 
 ---
 
@@ -615,3 +615,96 @@ present (expected), connected from  on 7001` (nothing listed after `from`: no DS
 was unavailable 1 time(s)` (the planned restart): local-quorum writes 9140, cas_writes 2285; quorum writes 4893,
 cas_writes 1224; each-quorum writes 4858, cas_writes 1215. As expected. No request failed outside the planned restart, so
 no kernel log was saved.
+
+## 7. The flag drop and F3 under TLS `all`; the connection lines of every node
+
+`T=all`, `D=all-7-drop`, capture tags `q58-all` and `q58-all-tls-none`. Files: `captures/q58-6926/all-7-drop/` (the copied
+logs stay in the lab's `captures/q58-all-logs/`, not committed).
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 12:02:48 | `MEMORY OK` (available 7135 MB, minimum 2048); `containers: 0`. As expected. |
+| 2 | 2026-10-16 12:02:48 (end 12:18:06) | `recap: 8 host line(s), failed=0, unreachable=0`; six repair lines; eight `RESULT: GREEN` (`canary-dc-preflight.txt`, one after each node, `canary-final.txt`). As expected. |
+| 3 | 2026-10-16 12:21:30 | See below. As expected. |
+| 4 | 2026-10-16 12:21:49 | See below. As expected. |
+| 5 | 2026-10-16 12:24:29 | See below. As expected. |
+
+**Step 2, the repair durations per node** (12 repair commands, one per keyspace, then `system_distributed`; each pair of
+repairs ended with `Repair completed successfully` twice):
+
+| Node | 12 commands completed in | system_distributed in |
+|---|---|---|
+| dse-node-1 (dc1) | 0:00:05.597306 | 0:00:02.619663 |
+| dse-node-2 (dc1) | 0:00:05.424706 | 0:00:03.208130 |
+| dse-node-3 (dc1) | 0:00:05.185966 | 0:00:03.920523 |
+| dse-node-4 (dc2) | 0:00:10.015573 | 0:00:05.165817 |
+| dse-node-5 (dc2) | 0:00:05.484039 | 0:00:04.616331 |
+| dse-node-6 (dc2) | 0:00:04.619063 | 0:00:04.609978 |
+
+**Step 3, the TLS evidence after the flag drop** (recap `failed=0`, 6 host lines). Six lines of the form `dse-node-N.lab
+(cc5): internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000], sees 6 node(s) UN, INFO line
+absent (not expected)`, for N = 1 to 6: listening on `[7000]` only on every node (no `[7000, 7001]`). Six outbound lines
+(since each node's last start), `0 unencrypted` and `plain to: none` on every node:
+
+| Node | outbound encrypted | to itself (not counted) encrypted |
+|---|---|---|
+| dse-node-1 | 34 | 2 |
+| dse-node-2 | 30 | 1 |
+| dse-node-3 | 26 | 1 |
+| dse-node-4 | 21 | 2 |
+| dse-node-5 | 18 | 1 |
+| dse-node-6 | 15 | 1 |
+
+<a> and <s> are above 0 on every node, so with `all` the connection of a node to itself is encrypted too, as the
+questionnaire expects.
+
+**Step 4, the final counts, the canaries, the views.** `verify.yml`: recap `failed=0`, 7 host lines. The three canaries
+stopped (recaps `failed=0`), totals since section 4, all with `write_failures=0`, `read_failures=0`, `wrong_reads=0`,
+`cas_failures=0`, `cas_wrong=0`, `coordinator_unavailable=12`, `RESULT: RED:` with only `coordinator dse-node-1.lab` to
+`dse-node-6.lab was unavailable 2 time(s)` (each node was restarted twice on purpose: the upgrade and the flag drop):
+
+| Canary | writes | reads | cas_writes | serial_reads |
+|---|---|---|---|---|
+| local-quorum | 57657 | 57657 | 14313 | 14412 |
+| quorum | 31060 | 31060 | 7712 | 7764 |
+| each-quorum | 30988 | 30988 | 7698 | 7746 |
+
+Views: six lines `node N (cc5): 6 UN; DN: ` with nothing after `DN:`. Six `oom` lines, 0 kills each. No request failed
+outside the planned restarts, so no kernel log was saved.
+
+**Step 5, the connection lines of every node.** Each node listed only `system.log` (no rotated file, so no line `NOT A ZIP`).
+Six summary lines (`unencrypted 0` everywhere, no `NOT READ`):
+
+| Node | connection lines | inbound | outbound | inbound streaming | unencrypted | LEGACY_MESSAGES |
+|---|---|---|---|---|---|---|
+| 1 | 135 | 57 | 55 | 23 | 0 | 0 |
+| 2 | 143 | 58 | 61 | 24 | 0 | 4 |
+| 3 | 157 | 60 | 58 | 39 | 0 | 2 |
+| 4 | 146 | 62 | 62 | 22 | 0 | 6 |
+| 5 | 183 | 62 | 73 | 48 | 0 | 10 |
+| 6 | 159 | 60 | 68 | 31 | 0 | 8 |
+
+<m> is `0` for node 1 (no DSE node was left when it started HCD 2.0) and above 0 for nodes 2 to 6, as expected. Every
+connection line of every node is encrypted, the node's connection to itself and the streaming ones of the repairs
+included. The kinds seen at version 11 (the pre-4.0 dialect with DSE, `LEGACY_MESSAGES`), per node, all `encrypted`:
+
+| Node | version 11 kinds |
+|---|---|
+| 1 | inbound across LZ4 2; inbound within CRC 2; outbound within CRC 1 |
+| 2 | inbound across LZ4 2; inbound within CRC 1; inbound within UNPROTECTED 4; outbound within CRC 8 |
+| 3 | inbound across LZ4 2; inbound within CRC 2; inbound within UNPROTECTED 2; outbound within CRC 6 |
+| 4 | inbound across LZ4 6; inbound within CRC 3; outbound across LZ4 10 |
+| 5 | inbound across LZ4 6; inbound within UNPROTECTED 4; outbound across LZ4 13; outbound within CRC 8 |
+| 6 | inbound across LZ4 6; inbound within CRC 1; inbound within UNPROTECTED 2; outbound across LZ4 12; outbound within CRC 5 |
+
+All other kinds are version 110 (HCD 2.0 to HCD 2.0): `across` with LZ4 framing, `within` and `self` with CRC framing,
+`streaming` with UNPROTECTED framing (the per-node files are `05-summary-nN.txt` and `conn-nN.txt`).
+
+## End
+
+**The last cluster, left as it is:** the cluster of section 7 (`T=all`, internode encryption `all`, compression `dc`): six
+nodes `dse-node-1` to `dse-node-6` in two data centers, every node on HCD 2.0 (`d603c5fca24`) with
+`internode_compatibility_mode: NONE`, the flag dropped, the repairs of the flag drop done, and the three canaries stopped
+(totals above). The seven VMs run. The earlier clusters (the first run of sections 1 and 2, and the cluster of the
+second run of sections 1 and 2) were destroyed by section 3's step 1; their committed records are
+`none-1-hs-run1`, `none-2-fail-run1`, `none-1-hs` and `none-2-fail`.

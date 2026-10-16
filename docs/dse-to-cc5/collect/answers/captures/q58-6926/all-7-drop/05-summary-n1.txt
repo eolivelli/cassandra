@@ -1,0 +1,12 @@
+inbound across: version 11, framing LZ4, encrypted: 2
+inbound across: version 110, framing LZ4, encrypted: 28
+inbound self: version 110, framing CRC, encrypted: 5
+inbound within: version 11, framing CRC, encrypted: 2
+inbound within: version 110, framing CRC, encrypted: 20
+inbound streaming across: version 110, framing UNPROTECTED, encrypted: 14
+inbound streaming within: version 110, framing UNPROTECTED, encrypted: 9
+outbound across: version 110, framing LZ4, encrypted: 29
+outbound self: version 110, framing CRC, encrypted: 5
+outbound within: version 11, framing CRC, encrypted: 1
+outbound within: version 110, framing CRC, encrypted: 20
+connection lines: 135 (inbound 57, outbound 55, inbound streaming 23); unencrypted 0; LEGACY_MESSAGES 0
