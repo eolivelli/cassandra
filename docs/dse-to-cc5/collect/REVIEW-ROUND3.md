@@ -4870,9 +4870,10 @@ Not corrected, noted here:
    (decision 3bp, pending), its four sub-steps: no check when HCD 2.0 is not on the node; otherwise, before anything is
    copied onto the node, the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time, then the
    preflight check from a scratch copy of the HCD 2.0 tarball (JDK 17 copied as its tarball or unpacked tree if missing,
-   never another node's `<hcd>`), with only its three findings counted and a failed inspection told apart; DSE stopped
-   first if it still runs; an empty marker removed; the drop-in removed, `rolled-back.conf` in place and `hcd` disabled,
-   checked without starting HCD 2.0; the scratch copy removed; DSE's JDK and `JAVA_HOME` checked (and restored); DSE
+   never another node's `<hcd>`), with only its three findings counted and a failed inspection told apart (a wrong
+   commit log or metadata directory included); DSE stopped before any check if it still runs; an empty marker removed;
+   the drop-in removed, `rolled-back.conf` in place and `hcd` disabled, checked without starting HCD 2.0; DSE's drop-in
+   checked gone; the scratch copy removed, the tarball file kept; DSE's JDK and `JAVA_HOME` checked (and restored); DSE
    enabled and started, `UN` awaited; the step 1 snapshot cleared; and `hcd.service` enabled only when HCD 2.0 starts
    (step 4). Also a check of the package mirror from every VM in the upgrade's preflight; with the next lab change.
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
