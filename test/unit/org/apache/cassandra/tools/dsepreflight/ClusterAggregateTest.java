@@ -306,6 +306,109 @@ public class ClusterAggregateTest
                    "internode_encryption all, ssl_storage_port 7443 on 10.0.0.3; internode_encryption none on 10.0.0.1");
     }
 
+    /**
+     * MIXED_STORAGE_PORTS: DSE nodes that differ in storage_port (absent: 7000, the default of both products; read as a
+     * typed YAML loader reads it) block, with the value of each node, with or without internode encryption; a report
+     * whose upgrade_path is null, or that could not read cassandra.yaml, is not compared.
+     */
+    @Test
+    public void storagePortsMustAgree() throws IOException
+    {
+        Path reports = cluster(3);
+        // the default written out on one node and left out on the others is no difference
+        rewrite(reports.resolve("node1.json"), report -> report.upgradePath.settings.put("storage_port", "7000"));
+        Aggregate agreeing = aggregate(reports);
+        assertThat(agreeing.exitCode).as(agreeing.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(agreeing.codes("BLOCKING")).isEmpty();
+
+        rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("storage_port", "7010"));
+        Aggregate differing = aggregate(reports);
+        assertThat(differing.exitCode).as(differing.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(differing.codes("BLOCKING")).containsExactly("MIXED_STORAGE_PORTS");
+        assertThat(differing.messages("MIXED_STORAGE_PORTS"))
+        .isEqualTo("the DSE nodes differ in their storage_port: storage_port 7000 on 10.0.0.1, 10.0.0.2; storage_port 7010 on 10.0.0.3 " +
+                   "(a report without storage_port counts as 7000: its cassandra.yaml sets none, and that is the default of both products)");
+        assertThat(differing.findings().stream().filter(f -> "MIXED_STORAGE_PORTS".equals(f.get("code"))).map(f -> (String) f.get("remedy")))
+        .containsExactly("make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node (this tool " +
+                         "reads cassandra.yaml only, so check DSE's JVM options for a -Dcassandra.storage_port too), and run the tool again " +
+                         "on those nodes; then carry it into HCD 2.0 unchanged: DSE's pre-4.0 messages give their addresses without a port, " +
+                         "the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own storage_port (runbook " +
+                         "section 3b, step 3)");
+
+        // a quoted 07000 (the report's loader keeps it a string) is octal for a typed loader, 3584: not 7000
+        rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("storage_port", "07000"));
+        assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
+        .isEqualTo("the DSE nodes differ in their storage_port: storage_port 3584 on 10.0.0.3; storage_port 7000 on 10.0.0.1, 10.0.0.2 " +
+                   "(a report without storage_port counts as 7000: its cassandra.yaml sets none, and that is the default of both products)");
+
+        // a quoted value with spaces around it is no integer for a typed loader: shown as written
+        rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("storage_port", " 7000 "));
+        assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
+        .isEqualTo("the DSE nodes differ in their storage_port: storage_port \" 7000 \" on 10.0.0.3; storage_port 7000 on 10.0.0.1, 10.0.0.2 " +
+                   "(a report without storage_port counts as 7000: its cassandra.yaml sets none, and that is the default of both products)");
+
+        // the same port other than the default everywhere, written in hexadecimal on one node, and with internode
+        // encryption on every node
+        for (String file : List.of("node1.json", "node2.json", "node3.json"))
+            rewrite(reports.resolve(file), report -> {
+                report.upgradePath.settings.put("server_encryption_options.internode_encryption", "all");
+                report.upgradePath.settings.put("storage_port", "7010");
+            });
+        rewrite(reports.resolve("node2.json"), report -> report.upgradePath.settings.put("storage_port", "0x1B62"));
+        Aggregate sameOtherPort = aggregate(reports);
+        assertThat(sameOtherPort.exitCode).as(sameOtherPort.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(sameOtherPort.codes("BLOCKING")).isEmpty();
+        assertThat(sameOtherPort.codes("WARNING")).doesNotContain("INTERNODE_TLS");
+
+        // one report without the key, the others on 7010: the default differs, and the message says why it is 7000
+        rewrite(reports.resolve("node1.json"), report -> report.upgradePath.settings.remove("storage_port"));
+        Aggregate oneDefault = aggregate(reports);
+        assertThat(oneDefault.exitCode).as(oneDefault.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(oneDefault.codes("BLOCKING")).containsExactly("MIXED_STORAGE_PORTS");
+        assertThat(oneDefault.messages("MIXED_STORAGE_PORTS"))
+        .isEqualTo("the DSE nodes differ in their storage_port: storage_port 7000 on 10.0.0.1; storage_port 7010 on 10.0.0.2, 10.0.0.3 " +
+                   "(a report without storage_port counts as 7000: its cassandra.yaml sets none, and that is the default of both products)");
+
+        // a value that reads as no integer differs from every port, and is shown as written
+        rewrite(reports.resolve("node1.json"), report -> report.upgradePath.settings.put("storage_port", "seven"));
+        assertThat(aggregate(reports).messages("MIXED_STORAGE_PORTS"))
+        .isEqualTo("the DSE nodes differ in their storage_port: storage_port \"seven\" on 10.0.0.1; storage_port 7010 on 10.0.0.2, 10.0.0.3");
+
+        // a report that could not read cassandra.yaml (blocked for that already, with the finding the tool writes) is not
+        // compared: its missing storage_port is not 7000, nor its missing internode_encryption none
+        Path inspected = temporaryFolder.newFolder().toPath().resolve("unread.json");
+        DseNodeFixture unreadable = DseNodeFixture.create(temporaryFolder.newFolder().toPath());
+        Files.delete(unreadable.conf.resolve(NodeLayout.CASSANDRA_YAML));
+        List<Finding> unreadInput = DsePreflightTest.run(inspected, unreadable.args()).report.findings.stream()
+                                                    .filter(f -> f.code.equals("UNREADABLE_INPUT") && f.message.startsWith("cannot read "))
+                                                    .collect(Collectors.toList());
+        assertThat(unreadInput).hasSize(1).allMatch(f -> f.message.startsWith("cannot read cassandra.yaml: ") && f.severity == Finding.Severity.BLOCKING);
+        rewrite(reports.resolve("node1.json"), report -> {
+            report.upgradePath.settings.remove("storage_port");
+            report.upgradePath.settings.remove("server_encryption_options.internode_encryption");
+            report.result = NodeReport.BLOCKED;
+            report.findings.addAll(unreadInput);
+        });
+        Aggregate unread = aggregate(reports);
+        assertThat(unread.exitCode).as(unread.out).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(unread.codes("BLOCKING")).containsExactly("NODE_BLOCKED");
+        assertThat(unread.codes("WARNING")).doesNotContain("INTERNODE_TLS");
+
+        // a report whose upgrade_path is null is not compared either: the two others on 7010 do not block with it, as a
+        // default 7000 would (a report without upgrade_path reads with empty settings instead, compared as the defaults)
+        rewrite(reports.resolve("node1.json"), report -> {
+            report.findings.removeIf(f -> f.code.equals("UNREADABLE_INPUT"));
+            report.result = NodeReport.READY;
+        });
+        Map<String, Object> node1 = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(reports.resolve("node1.json")), new TypeReference<Map<String, Object>>() {});
+        node1.put("upgrade_path", null);
+        Files.write(reports.resolve("node1.json"), JsonUtils.JSON_OBJECT_PRETTY_WRITER.writeValueAsBytes(node1));
+        assertThat(ClusterAggregate.READER.<NodeReport>readValue(Files.readAllBytes(reports.resolve("node1.json"))).upgradePath).isNull();
+        Aggregate withoutSettings = aggregate(reports);
+        assertThat(withoutSettings.exitCode).as(withoutSettings.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(withoutSettings.codes("BLOCKING")).isEmpty();
+    }
+
     @Test
     public void noGrantReadAnywhereWhileDseChecksPermissionsWarns() throws IOException
     {

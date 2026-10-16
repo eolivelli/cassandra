@@ -108,6 +108,11 @@ final class NodeInspector
     static final String UNKNOWN_COMMAND = "Found unexpected parameters";
     /** The default {@code ssl_storage_port} of DSE 6 and of HCD 2.0. */
     static final String DEFAULT_SSL_STORAGE_PORT = "7001";
+    /**
+     * The default {@code storage_port} of DSE 6 and of HCD 2.0; the node report carries {@code storage_port} only when DSE's
+     * {@code cassandra.yaml} sets it.
+     */
+    static final String DEFAULT_STORAGE_PORT = "7000";
 
     private final NodeLayout layout;
     @Nullable
@@ -160,16 +165,16 @@ final class NodeInspector
             snitchNote = " (not used by the snitch " + snitch + ')';
         layout.unreadable.forEach((what, why) -> {
             if (what.equals(NodeLayout.RACKDC) && rackdcUsed)
-                findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the data center and rack are taken from nodes/local",
+                findings.add(warning("UNREADABLE_INPUT", cannotRead(what) + why + "; the data center and rack are taken from nodes/local",
                                      "pass --rackdc <file>: with GossipingPropertyFileSnitch the data center and rack of HCD 2.0 come from it"));
             else if (what.equals(NodeLayout.RACKDC) && ec2)
-                findings.add(warning("UNREADABLE_INPUT", "cannot read " + what + ": " + why + "; the dc_suffix " + snitch + " adds to the data center " +
+                findings.add(warning("UNREADABLE_INPUT", cannotRead(what) + why + "; the dc_suffix " + snitch + " adds to the data center " +
                                                          "is not known",
                                      "pass --rackdc <file>: with " + snitch + " HCD 2.0 needs the dc_suffix of DSE's cassandra-rackdc.properties (EC2_NAMING)"));
             else if (what.equals(NodeLayout.RACKDC))
-                findings.add(info("UNREADABLE_INPUT", "cannot read " + what + ": " + why + snitchNote));
+                findings.add(info("UNREADABLE_INPUT", cannotRead(what) + why + snitchNote));
             else
-                findings.add(blocking("UNREADABLE_INPUT", "cannot read " + what + ": " + why + ", so the checks that depend on it cannot be made",
+                findings.add(blocking("UNREADABLE_INPUT", cannotRead(what) + why + ", so the checks that depend on it cannot be made",
                                       "run the tool as the user DSE runs as (or as root), or point it at the file (--cassandra-yaml, --dse-yaml, --conf-dir, --dse-home)"));
         });
         if (!layout.defaultsAssumed.isEmpty())
@@ -225,6 +230,15 @@ final class NodeInspector
         }
     }
 
+    /**
+     * The start of the message of an {@code UNREADABLE_INPUT} finding for the input {@code what} ({@link NodeLayout}'s
+     * names, such as {@link NodeLayout#CASSANDRA_YAML}), which the aggregate mode reads back ({@code ClusterAggregate}).
+     */
+    static String cannotRead(String what)
+    {
+        return "cannot read " + what + ": ";
+    }
+
     private void recordInputs()
     {
         report.inputs.put("dse_home", layout.dseHome == null ? null : layout.dseHome.toString());
@@ -259,7 +273,7 @@ final class NodeInspector
         }
         catch (RuntimeException e)
         {
-            findings.add(blocking("UNREADABLE_INPUT", "cannot read nodes/local: " + e.getMessage(),
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/local") + e.getMessage(),
                                   "run the tool as the user DSE runs as (or as root); a damaged nodes/local must be repaired on DSE first"));
         }
         try
@@ -268,7 +282,7 @@ final class NodeInspector
         }
         catch (RuntimeException e)
         {
-            findings.add(blocking("UNREADABLE_INPUT", "cannot read nodes/peers: " + e.getMessage() + "; the releases and workloads of the peers cannot be checked",
+            findings.add(blocking("UNREADABLE_INPUT", cannotRead("nodes/peers") + e.getMessage() + "; the releases and workloads of the peers cannot be checked",
                                   "run the tool as the user DSE runs as (or as root)"));
         }
 
