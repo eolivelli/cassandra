@@ -1950,3 +1950,13 @@ The code-only view of the work (fork draft PR #45) was refreshed from `dse-to-cc
 commits, so that the production change can be shown alone: production code, tests (everything under `test/`,
 `test/data/dse-compat` included), then `RUNBOOK.md` and `SECURITY.md`. The first commit builds every non-test artifact
 on its own; `ant jar` needs the second, as this fork's `jar` target also compiles the tests.
+
+## 2026-10-16 — The final deliverable: a short operator runbook and its reference (3bq)
+
+The owner decided that production will not use the lab's ansible files and that the final deliverable is a simpler
+runbook (decision 3bq). `RUNBOOK.md` becomes the short operator runbook, keeping its section numbers, which HCD 2.0's
+own messages cite (58 places in `src/java`); today's text moves to `RUNBOOK-REFERENCE.md` (the lab evidence, the
+rationale, the edge cases), linked from each section. Later lab results go to the reference first, and to the short
+runbook only when a step changes. The split is stage 14b of `plan/stages.md`: after stage 14's code round, before stage
+15, by a worker with a picky review and the owner's approval. The owner also reminded that stage 15's sync with the
+latest `origin/main-5.0` (a merge, decision 3y) comes before any TDE work or TDE lab test.

@@ -1484,6 +1484,22 @@ aggregate) and the lab's (`upgrade-node.yml` installs before the drain, with a r
 `debug.log` copied), with the next rounds; scale stays deferred (decision 3ak). Stage 15 is next. Review in
 `collect/REVIEW-ROUND3.md`, "A58".
 
+### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
+
+Decision 3bq (owner, 2026-10-16). Production will not use the lab's ansible files (decision 3g): the final deliverable
+is a simpler runbook. `RUNBOOK.md` becomes the short operator runbook and keeps the current section numbers (`0`, `1`,
+`3a`, `3b`, `4` and the rest), because HCD 2.0's own messages cite them ("runbook section 0", "section 1", "section 3a",
+"section 3b", "section 4": 58 places in `src/java` on 2026-10-16); today's text moves to `RUNBOOK-REFERENCE.md` (the lab
+evidence, the rationale, the edge cases), linked from each section of the short runbook. Later lab results go to the
+reference first, and to the short runbook only when a step changes.
+
+Timing: after stage 14's code round (the comments on DSE 6.9's flagged handshake in `InboundConnectionInitiator` and
+`DsePeers`, the preflight's `INTERNODE_TLS` text, `storage_port` in `ClusterAggregate`), before stage 15. How: as any
+runbook change, by a worker, with a picky review before it is pushed, and the owner's approval of the short runbook (a
+new decision). Its gate: every step of today's runbook is either in the short runbook or, with its reason, in the
+reference; every section number HCD 2.0 cites exists in the short runbook with the same meaning; no SHA or PR number in
+either file.
+
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
 Owner requirement 2026-10-07, verbatim: "we have fixed all the known TDE issues in HCD 2.0, in branch
@@ -1492,6 +1508,9 @@ related support tasks. now there is a hope that TDE will work smoothly during th
 MultiDC support". So this stage follows stage 14 (several data centers). It lifts decision 3i (encrypted tables out of
 scope) once its gate is met; until then runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` stay as they
 are.
+
+Owner reminder of 2026-10-16: the sync with the latest `origin/main-5.0` (a merge, as decided on 2026-10-07: decision
+3y) comes before any TDE work or TDE lab test; the runbook split of stage 14b comes before this stage.
 
 * **(a) Sync with the latest `origin/main-5.0`.** *A merge (decision 3y, 2026-10-07):* `origin/main-5.0` is merged into
   `dse-to-cc5-integration` (and into the stage branches that need it); the stage branches are not rebased. Count the gap
@@ -2295,6 +2314,14 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    in 8 the refusing replica a target; A57's upgrade steps without M2 and M3; "on DSE 6.9.26". The runbook's Status and
    Version rows say so. The way back is not validated in a lab (the lab's `upgrade-node.yml` gets the same order and
    rescue with its next change).
+3bq. (2026-10-16) **The final deliverable is a short operator runbook, with today's text as its reference** (owner).
+   Production will not use the lab's ansible files; the final deliverable is a simpler runbook. The layout the owner
+   chose: two files, `RUNBOOK.md` the short operator runbook keeping the current section numbers (HCD 2.0's own messages
+   cite "runbook section 0", "1", "3a", "3b" and "4", 58 places in `src/java`), and today's text moved to
+   `RUNBOOK-REFERENCE.md` (the lab evidence, the rationale, the edge cases), linked from each section; later lab results
+   go to the reference first and to the short runbook only when a step changes. The timing the owner chose: after stage
+   14's code round, before stage 15 (stage 14b). The owner also reminded that stage 15's sync with the latest
+   `origin/main-5.0` (a merge, decision 3y) comes before any TDE work or TDE lab test.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
