@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 to 4 answered (second run of 1 and 2); sections 5 to 7 not run |
+| Completeness | sections 0 to 5 answered (second run of 1 and 2); sections 6 and 7 not run |
 
 ---
 
@@ -547,3 +547,38 @@ was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s);
 1 time(s)` (the planned restarts): local-quorum writes 16588, cas_writes 4145; quorum writes 8778, cas_writes 2192;
 each-quorum writes 8671, cas_writes 2169. As expected. No request failed outside the planned restarts, so no kernel log
 was saved.
+
+## 5. `dc1` partly upgraded under TLS `all`: the second data center's upgrade
+
+`T=all`, `D=all-5-dc1`, capture tags `q58-all` and `q58-all-tls-dc1`. Files: `captures/q58-6926/all-5-dc1/`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 11:36:11 | `MEMORY OK` (available 7523 MB, minimum 2048); `containers: 0`. As expected. |
+| 2 | 2026-10-16 11:36:11 (end 11:45:17) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 2 node(s): ['dse-node-2.lab', 'dse-node-3.lab']`; three `RESULT: GREEN` (`canary-preflight.txt`, after `dse-node-2`, after `dse-node-3`). As expected. |
+| 3 | 2026-10-16 11:49:05 | See below. As expected. |
+| 4 | 2026-10-16 11:49:23 | `recap: 1 host line(s), failed=0, unreachable=0`; `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`. As expected. |
+| 5 | 2026-10-16 11:49:53 | Canary lines below; six `oom` lines, 0 kills each. As expected. |
+
+**Step 3, the TLS evidence with `dc1` partly upgraded** (recap `failed=0`, 6 host lines). One DSE line:
+`dse-node-1.lab (dse 6.9.26): internode_encryption all, enable_legacy_ssl_storage_port true, listening on [7000, 7001],
+sees 6 node(s) UN, connected to` .12:7000 .12:7001 .13:7001 .14:7001 .15:7001 .16:7000 .16:7001 (each
+`192.168.57.<n>`). Five `cc5` lines, each `internode_encryption all, legacy_ssl_storage_port_enabled false, listening on
+[7000, 7001], sees 6 node(s) UN, INFO line present (expected), connected from 192.168.57.11 on 7001 and to <list>`:
+
+| Node | to |
+|---|---|
+| dse-node-2 | .11:7000 .13:7000 .14:7000 .15:7000 .16:7000 |
+| dse-node-3 | .11:7000 .12:7000 .14:7000 .15:7000 .16:7000 |
+| dse-node-4 | .11:7000 .12:7000 .13:7000 .15:7000 .16:7000 |
+| dse-node-5 | .11:7000 .12:7000 .13:7000 .14:7000 .16:7000 |
+| dse-node-6 | .11:7000 .12:7000 .13:7000 .14:7000 .15:7000 |
+
+`connected from` is `192.168.57.11` alone for every one of nodes 2 to 6, as expected: the only DSE node left is
+`dse-node-1`, and its pair with `dse-node-2` (same data center, same rack) is encrypted too.
+
+**Step 5, the canaries since section 4** (mark `q58-all-last`), all `failed=0`, `write_failures=0`, `read_failures=0`,
+`wrong_reads=0`, `cas_failures=0`, `cas_wrong=0`, `coordinator_unavailable=2`, `RESULT: RED: coordinator dse-node-2.lab
+was unavailable 1 time(s); coordinator dse-node-3.lab was unavailable 1 time(s)` (the planned restarts): local-quorum
+writes 12628, cas_writes 3155; quorum writes 6723, cas_writes 1681; each-quorum writes 6678, cas_writes 1669. As
+expected. No request failed outside the planned restarts, so no kernel log was saved.
