@@ -4808,10 +4808,10 @@ was changing VPNs on the lab host. The collector stopped as Q58 says; nothing wa
 already drained, stopped and disabled DSE when it installed the JDK, and its rescue does not start DSE again, so the
 failure left the node down with nothing to start (follow-up 4). The runbook had the same order (JDK checked and the
 tarball unpacked in section 3b step 3, after the drain); decision 3bo moves them before the drain and adds the way back
-to DSE; its revision after review (decision 3bp, pending the owner's approval) moves them before section 3a ("Staging,
-before 3a"). Before the return was tried, the lab host was restarted and every VM went down without a drain; on the
-owner's decision the first run was kept as a record and sections 1 and 2 ran again on a new cluster (the "Lab host
-restarted" part of the answer, commit `8a296854c71`).
+to DSE; its revision after review (decision 3bp, approved by the owner) moves them before section 3a ("Staging, before
+3a"). Before the return was tried, the lab host was restarted and every VM went down without a drain; on the owner's
+decision the first run was kept as a record and sections 1 and 2 ran again on a new cluster (the "Lab host restarted"
+part of the answer, commit `8a296854c71`).
 
 ### §6. The host
 
@@ -4867,8 +4867,8 @@ Not corrected, noted here:
    next code round.
 4. **LOW (lab)** — `upgrade-node.yml`: install the JDK and the other packages, and copy and unpack the tarball, before
    the drain (as the runbook now says), and give the playbook's rescue the runbook's way back to DSE in its revised text
-   (decision 3bp, pending), its four sub-steps: no check when HCD 2.0 is not on the node; otherwise, before anything is
-   copied onto the node, the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time, then the
+   (decision 3bp), its four sub-steps: no check when HCD 2.0 is not on the node; otherwise, before anything is copied
+   onto the node, the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time, then the
    preflight check from a scratch copy of the HCD 2.0 tarball (JDK 17 copied as its tarball or unpacked tree if missing,
    never another node's `<hcd>`), with only its three findings counted and a failed inspection told apart (a wrong
    commit log or metadata directory included); DSE stopped before any check if it still runs; an empty marker removed;
@@ -4879,12 +4879,12 @@ Not corrected, noted here:
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
    early sockets could have been settled from HCD 2.0's debug lines; the post-review needed the captures instead).
 6. **LOW (lab host, the owner)** — no VPN or other network change on the lab host while a round runs (§5).
-7. **Runbook (done in the same change; decision 3bo for the changes as first proposed, 3bp, pending the owner's
-   approval, for their text as revised after review)** — section 3's "Staging, before 3a", section 3b's "A failure
-   after the drain, before HCD 2.0 starts", steps 3 and 4 (the unit of HCD 2.0 enabled in step 4), the diagrams;
-   A58's credits in the header's "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in
-   brief", section 0, section 1 (the build requirement, DSE's legacy TLS port, the paragraph on the preflight's text)
-   and appendix C; the Version and Status rows.
+7. **Runbook (done in the same change; decision 3bo for the changes as first proposed, 3bp for their text as revised
+   after review)** — section 3's "Staging, before 3a", section 3b's "A failure after the drain, before HCD 2.0
+   starts", steps 3 and 4 (the unit of HCD 2.0 enabled in step 4), the diagrams; A58's credits in the header's "Build
+   required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 (the build
+   requirement, DSE's legacy TLS port, the paragraph on the preflight's text) and appendix C; the Version and Status
+   rows.
 8. **Stage 14's gate** — complete: the cross-DC handshake captured (the bit set across data centers only, both
    products), a DSE coordinator's write failing at once behind HCD 2.0 forwarders with the new build, and internode TLS
    `all` across data centers through the second data center's upgrade, the last node with DSE's legacy TLS port on and

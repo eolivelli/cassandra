@@ -1478,8 +1478,8 @@ stopped and disabled DSE, and its cluster was lost to a host restart; sections 1
 runbook's two changes after it as first proposed (decision 3bo): JDK 17 and the unpacked HCD 2.0 on the node before the
 drain, a way back to DSE after a failure between the drain and HCD 2.0's first start, and A58's credits in the header,
 section 0, section 1 and appendix C; their text as revised after review (the staging before 3a, the way back judged on
-evidence) waits for the owner's approval (decision 3bp). Left of stage 14: the code follow-ups (comments on DSE 6.9's
-flagged handshake in `InboundConnectionInitiator`, the preflight's `INTERNODE_TLS` text, `storage_port` in its
+evidence) was approved by the owner the same day (decision 3bp). Left of stage 14: the code follow-ups (comments on DSE
+6.9's flagged handshake in `InboundConnectionInitiator`, the preflight's `INTERNODE_TLS` text, `storage_port` in its
 aggregate) and the lab's (`upgrade-node.yml` installs before the drain, with a rescue back to DSE; a mirror check;
 `debug.log` copied), with the next rounds; scale stays deferred (decision 3ak). Stage 15 is next. Review in
 `collect/REVIEW-ROUND3.md`, "A58".
@@ -2260,26 +2260,27 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the first lab round on a build that meets the build requirement) in the header's "Build required", "Scope",
    "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 and appendix C. The runbook's
    Status and Version rows say so. The text was revised after its review (3bp).
-3bp. (2026-10-16) **PENDING the owner's approval: decision 3bo's two changes as revised after their review.** The
-   staging moved to section 3, before 3a ("Staging, before 3a"), with a rule for DSE's JDK (DSE's JDK and `JAVA_HOME`
-   written down first, JDK 17 preferably as an unpacked tarball, a distribution package that takes over the `java`
-   alternative set back, the check that DSE still gets its JDK). The way back, retitled "A failure after the drain,
-   before HCD 2.0 starts" and written as four numbered sub-steps, tied to the drain's UTC time written down at step 2
-   (`date -u '+%Y-%m-%d %H:%M:%S'`, not DSE's `DRAINED` line), so that a node upgraded again after a rollback is judged
-   on this attempt; the checks skipped when HCD 2.0 is not on the node at all (no `<hcd>` directory, whole or partial,
-   and no `hcd.service`; a preflight copy such as `/tmp/hcd` does not count); otherwise judged, before anything is
-   copied onto the node, on the evidence that HCD 2.0 has not started since the drain: as root, no start in
-   `TZ=UTC journalctl -u hcd --since "<drain time>"`, a journal kept only in memory set aside after a reboot; no
-   `system.log*` file in HCD 2.0's existing log directories modified since (`find … -newermt '<drain time> UTC'`),
-   unless its last dated line is older than the drain; the marker absent, without text, or dated before the drain;
-   `dsepreflight` on the stopped node without `NODE_RAN_HCD`, `COMMITLOG`'s replayed segments and `COMMITLOG_VERSION`,
-   run from a scratch directory (the HCD 2.0 tarball file, kept on the node by the staging, unpacked into, for example,
-   `/tmp/hcd-check`, and JDK 17 as its tarball or unpacked tree, copied from the staging host or another node through
-   the jump host if missing; never another node's `<hcd>`, never into `<hcd>` or `CASSANDRA_LOG_DIR`), with its own
-   report file (`/tmp/preflight-wayback-$(hostname).json`), and not counted when it could not inspect the node (exit 2,
-   `cannot list the commit log directory`, `no commit log directory at …`, `NOT_A_DSE_NODE`, an `INSPECTION_ERROR` or
-   `UNREADABLE_INPUT`). DSE stopped before any check if the failure left it running. Then HCD 2.0 refused on the node
-   (`rolled-back.conf` and `systemctl disable hcd`, as section 4 step 4, both checked with `systemctl is-enabled` and
+3bp. (2026-10-16) **Decision 3bo's two changes as revised after their review are approved** (owner, sent the text as it
+   stands after eight review rounds, answering verbatim "I approve it."). The staging moved to section 3, before 3a
+   ("Staging, before 3a"), with a rule for DSE's JDK (DSE's JDK and `JAVA_HOME` written down first, JDK 17 preferably as
+   an unpacked tarball, a distribution package that takes over the `java` alternative set back, the check that DSE still
+   gets its JDK). The way back, retitled "A failure after the drain, before HCD 2.0 starts" and written as four numbered
+   sub-steps, tied to the drain's UTC time written down at step 2 (`date -u '+%Y-%m-%d %H:%M:%S'`, not DSE's `DRAINED`
+   line), so that a node upgraded again after a rollback is judged on this attempt; the checks skipped when HCD 2.0 is
+   not on the node at all (no `<hcd>` directory, whole or partial, and no `hcd.service`; a preflight copy such as
+   `/tmp/hcd` does not count); otherwise judged, before anything is copied onto the node, on the evidence that HCD 2.0
+   has not started since the drain: as root, no start in `TZ=UTC journalctl -u hcd --since "<drain time>"`, a journal
+   kept only in memory set aside after a reboot; no `system.log*` file in HCD 2.0's existing log directories modified
+   since (`find … -newermt '<drain time> UTC'`), unless its last dated line is older than the drain; the marker
+   absent, without text, or dated before the drain; `dsepreflight` on the stopped node without `NODE_RAN_HCD`,
+   `COMMITLOG`'s replayed segments and `COMMITLOG_VERSION`, run from a scratch directory (the HCD 2.0 tarball file, kept
+   on the node by the staging, unpacked into, for example, `/tmp/hcd-check`, and JDK 17 as its tarball or unpacked tree,
+   copied from the staging host or another node through the jump host if missing; never another node's `<hcd>`, never
+   into `<hcd>` or `CASSANDRA_LOG_DIR`), with its own report file (`/tmp/preflight-wayback-$(hostname).json`), and not
+   counted when it could not inspect the node (exit 2, `cannot list the commit log directory`,
+   `no commit log directory at …`, `NOT_A_DSE_NODE`, an `INSPECTION_ERROR` or `UNREADABLE_INPUT`). DSE stopped before
+   any check if the failure left it running. Then HCD 2.0 refused on the node (`rolled-back.conf` and
+   `systemctl disable hcd`, as section 4 step 4, both checked with `systemctl is-enabled` and
    `systemctl show -p RefuseManualStart`, never by starting it); DSE's drop-in checked gone (`RefuseManualStart=no`);
    the scratch copy removed, the tarball file kept; DSE's JDK and `JAVA_HOME` checked before DSE starts and set back if
    needed, the step 1 snapshot cleared so that the attempt adds no second one, section 4's "Time limit" named, and the
@@ -2292,8 +2293,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    validated in two data centers with `dc`, `rack` and `all`. The diagrams and "The procedure in brief" with the way
    back. The wording of A58's credits: all 12 failed writes through HCD 2.0 forwarders that read DSE's padded `FWD_TO`,
    in 8 the refusing replica a target; A57's upgrade steps without M2 and M3; "on DSE 6.9.26". The runbook's Status and
-   Version rows mark this text pending. The way back is not validated in a lab (the lab's `upgrade-node.yml` gets the
-   same order and rescue with its next change).
+   Version rows say so. The way back is not validated in a lab (the lab's `upgrade-node.yml` gets the same order and
+   rescue with its next change).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
