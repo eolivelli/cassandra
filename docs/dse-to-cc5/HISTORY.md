@@ -1919,19 +1919,23 @@ procedure in brief", section 0, section 1 and appendix C.
 
 ## 2026-10-16 — Decision 3bo's changes revised after their review, pending the owner's approval (3bp)
 
-Three review rounds of that text found gaps: the staging came after P0, which already needs it, and a package JDK 17
+Several review rounds of that text found gaps: the staging came after P0, which already needs it, and a package JDK 17
 could become DSE's JDK; the way back's test (`systemctl start hcd` never run) could not tell whether HCD 2.0 had started
-(a reboot starts an enabled unit, a start outside systemd leaves no journal), left HCD 2.0 free to start again on DSE's
-files, kept a second snapshot, and sent a node whose HCD 2.0 had started to section 4, whose steps need a running HCD
-2.0. The revised text (decision 3bp, pending the owner's approval): the staging before 3a with a rule for DSE's JDK; the
-way back judged on the evidence that HCD 2.0 never started (the unit's journal, HCD 2.0's log directories, the upgrade
-marker's text, three preflight findings), ending with HCD 2.0 refused on the node, the step 1 snapshot cleared and
-section 4's "Time limit" named; if HCD 2.0 started, a startup refusal as step 4 says, otherwise the upgrade owner
-decides; every check tied to the drain's UTC time, so that a node upgraded again after a rollback is judged on this
-attempt; DSE's JDK and `JAVA_HOME` checked before DSE starts; a JDK 17 missing at step 3 put there as a tarball only;
-the unit of HCD 2.0 enabled in step 4 instead of step 3; section 3b step 3 saying that internode TLS is validated in two
-data centers with `dc`, `rack` and `all`; the diagrams and "The procedure in brief" with the way back; and the wording
-of A58's credits. The runbook's Status and Version rows mark it pending.
+(a reboot starts an enabled unit, a start outside systemd leaves no journal, a node upgraded again after a rollback
+keeps the earlier upgrade's traces), left HCD 2.0 free to start again on DSE's files, kept a second snapshot, sent a
+node whose HCD 2.0 had started to section 4, whose steps need a running HCD 2.0, and could need a preflight run on a
+node where the staging had failed. The revised text (decision 3bp, pending the owner's approval): the staging before 3a
+with a rule for DSE's JDK; the way back retitled "A failure after the drain, before HCD 2.0 starts" and judged on the
+evidence that HCD 2.0 has not started since the drain, every check tied to the drain's UTC time (written down with
+`date -u '+%Y-%m-%d %H:%M:%S'`): as root, the unit's journal read with `TZ=UTC`, no `system.log*` file in HCD 2.0's log
+directories modified since (`find -newermt`), the upgrade marker absent, without text or dated before the drain, three
+preflight findings, with JDK 17 and HCD 2.0's tools copied from another node if missing, and no check at all when HCD
+2.0 is not on the node; then HCD 2.0 refused on the node, DSE's JDK and `JAVA_HOME` checked before DSE starts, the step
+1 snapshot cleared so that the attempt adds no second one, and section 4's "Time limit" named; if HCD 2.0 started, a
+startup refusal as step 4 says, otherwise the upgrade owner decides; a JDK 17 missing at step 3 put there as a tarball
+only; the unit of HCD 2.0 enabled in step 4 instead of step 3; section 3b step 3 saying that internode TLS is validated
+in two data centers with `dc`, `rack` and `all`; the diagrams and "The procedure in brief" with the way back; and the
+wording of A58's credits. The runbook's Status and Version rows mark it pending.
 
 ## 2026-10-16 — The code-only view in three commits
 
