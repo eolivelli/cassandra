@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 and 1 answered; section 2 stopped at step 2 (first run; host restarted, owner decided to rerun sections 1 and 2); sections 3 to 7 not run |
+| Completeness | sections 0 and 1 answered (section 1 second run); section 2 (second run) not yet run; sections 3 to 7 not run |
 
 ---
 
@@ -241,3 +241,140 @@ for after the review; no `q58-none` or `q58-none-hs` is left). The committed dir
 under `captures/q58-6926/` became `none-1-hs-run1` and `none-2-fail-run1` (`git mv`).
 
 The owner decided to run sections 1 and 2 again from step 1 on a new cluster, then sections 3 to 7.
+
+## 1. Without TLS, `internode_compression: dc`: the comparison on DSE, then the handshakes of `dse-node-5` captured (second run)
+
+New cluster after the host restart. `D=none-1-hs`, capture tags `q58-none` and `q58-none-hs`. Files:
+`captures/q58-6926/none-1-hs/` (the pcap files stay in the lab's `captures/q58-none-hs/`, not committed).
+
+### Step table
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 09:31:17 (destroy, memory; e2e started a few seconds later) | `Lab destroyed.`; `MEMORY OK` (available 21571 MB, minimum 17408); `containers: 0`; e2e: `recap: 7 host line(s), failed=0, unreachable=0`; `SUCCESS — DSE 6.9.26 deployed.` count `1`; `topology two-dc` count `1`; `Internode encryption: none; enable_legacy_ssl_storage_port: unset`. As expected. (The deployment took about 20 minutes: the host was busy with the seven VMs coming up after its restart.) |
+| 2 | 2026-10-16 09:52:02 | Six lines `6 UN; DN: ` with nothing after `DN:`; node 1's status: `dc1` with .11 and .12 in `rack1`, .13 in `rack2`; `dc2` with .14 and .15 in `rack1`, .16 in `rack2`; six `oom` lines with 0 kills; `MEMORY OK` (available 8740 MB, minimum 2048), `containers: 0`; nodes 1 and 4: `internode_compression: dc` and `internode_encryption: none`; max mutation size: nodes 1 to 5 nothing, node 6 `max_mutation_size_in_kb: 1024`. As expected. |
+| 3 | 2026-10-16 09:52:39 (dataset), 09:53:48 (Paxos schema), 09:54:27 (m1-prepare), 09:55:48 (verify) | Four recaps `failed=0` (7, 8, 6, 7 host lines). `PASS  keyspace paxos_local replication` and `PASS  keyspace paxos_serial replication`, both NetworkTopologyStrategy with `dc1: 3`, `dc2: 3`; `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`. 24 count lines: `lab.types_all` 300, `lab.wide` 5000, `lab.wide_by_v` 5000, `lab.ttl_tomb` 147, `lab.lwt` 100, `lab.batched_a` 100, `lab.batched_b` 100, `lab.counters` 100, each through .11, through .14 and at `ALL`, equal within a table. As expected. |
+| 4 | 2026-10-16 09:56:46 (start), 10:00:04 (reports) | Three canary starts `failed=0`: `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; conditional updates at `LOCAL_SERIAL`, `SERIAL`, `SERIAL` (50 keys per lane); three `RESULT: GREEN`. Three `cr` lines, `failed=0`, all failure and wrong counters 0, `RESULT: GREEN` (local-quorum writes 2464, cas_writes 515; quorum writes 1560, cas_writes 339; each-quorum writes 1729, cas_writes 382). As expected. |
+| 5 | 2026-10-16 10:03:19 | See "The comparison". As expected, with the `WriteFailure` result the questionnaire asked to be recorded. |
+| 6 | 2026-10-16 10:07:33 (memory 10:07:25: `MEMORY OK`, `containers: 0`) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. As expected. |
+| 7 | 2026-10-16 10:07:33 (end 10:13:18) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN` from `canary-preflight.txt` and from the gate after `dse-node-5`. As expected. |
+| 8 | 2026-10-16 10:14:26 | Capture stop `failed=0` (4 host lines); blocks below. Known difference from the questionnaire (DSE's words), see below: (report and continue). |
+| 9 | 2026-10-16 10:14:54 | Canary lines below (RED only with `dse-node-5` unavailable once); six `oom` lines with 0 kills. As expected. |
+
+### The comparison (step 5): the failed write with every node on DSE
+
+Playbook recap `failed=0` (3 host lines); count of `Nothing was written` `0`; no `FAIL  precondition` line.
+
+* `check: RESULT: 7 passed, 0 failure(s), 0 known issue(s)`; `FAIL/UNEXPECTED/KNOWN lines: 0`; canary over the check:
+  writes 132, reads 132, all failure and wrong counters 0, `RESULT: GREEN`.
+* `replica refusing the value: dse-node-6.lab(dse) (192.168.57.16) dc2 4.0.0.6926; writes at ALL through dse-node-1.lab
+  dse-node-2.lab dse-node-3.lab; 4 per coordinator, values of 1536 KiB; write timeout 2000 ms`.
+* `== answers: 12 write(s), fastest 30.8 ms, median 55.8 ms, slowest 134.9 ms`.
+* From the replica's file: `maximum mutation size: 1024 (1024 KiB); value written: 1536 KiB`; bytes received per sender:
+  from .11 3186617 bytes (2.0 values), from .12 1605692 (1.0), from .13 1610483 (1.0), from .14 6350797 (4.0), from .15
+  6358656 (4.0); `values received from another data center (the replica the forwarder): 4.1; from its own data center
+  (the replica a target): 8.1`; `== log lines about refused mutations since the writes started: 12`.
+* The 12 `WRITE` lines: all 12 have outcome `WriteFailure` (CQL error code 1500, "Replica(s) failed to execute write"),
+  `failures` 1, the failing endpoint always `/192.168.57.16`, consistency `ALL`, required responses 6, received responses
+  3 (4 writes), 4 (6 writes) or 5 (2 writes). The ids are 1300408300 to 1300408311, four per coordinator. None is a
+  `WriteTimeout`; the slowest answer is 134.9 ms.
+
+So with every node on DSE, a DSE coordinator at `ALL` answers `WriteFailure` at once (well under the 2000 ms timeout),
+whether `dse-node-6` is the forwarder of `dc2` or a target; this agrees with the first run (12 `WriteFailure`, slowest
+184.4 ms; there 6.1 / 6.1 forwarder / target values, here 4.1 / 8.1: which replica forwards depends on the key).
+
+Canaries after step 5 (`cr`, mark `q58-none-hs`), all `failed=0`, all failure and wrong counters 0, `RESULT: GREEN`:
+local-quorum writes 3055, cas_writes 764; quorum writes 1666, cas_writes 417; each-quorum writes 1659, cas_writes 415.
+
+### Step 8: the handshakes of `dse-node-5` (HCD 2.0 after step 7)
+
+Counts of `TLS` lines: 0 in all four files. Words `0x6e0c6e…`: none in any file.
+
+**== node 1 (capture on dse-node-1, dc1)**
+
+| Direction | Word | Reading |
+|---|---|---|
+| .11 -> .15 (three connections) | `0x0600ff04` | version 255, range 0..6, compression bit set [across data centers] |
+| .15 -> .11 | `0x00000b05`, `0x00000b06`, `0x00000b07` (one each) | version 11, no range, compression bit set [across data centers] |
+
+Last lines: `magic lines across data centers: 6, compression bit set in 6; within a data center: 0, compression bit set in 0` and
+`connections: 6`.
+
+**== node 4 (capture on dse-node-4, dc2)**
+
+| Direction | Word | Reading |
+|---|---|---|
+| .14 -> .15 (two connections) | `0x0600ff00` | version 255, range 0..6, compression bit clear [within dc2] |
+| .15 -> .14 | `0x00000b11`, `0x00000b12` (one each) | version 11, no range, compression bit clear [within dc2] |
+
+Last lines: `magic lines across data centers: 0, compression bit set in 0; within a data center: 4, compression bit set in 0` and
+`connections: 4`. (The first run's capture on node 4 also had a third connection `0x00000b13` and a third DSE connection;
+this time the capture saw four connections only.)
+
+**== node 5 (capture on dse-node-5, HCD 2.0)**
+
+| Direction | Words (count) | Reading |
+|---|---|---|
+| .11, .12, .13 -> .15 (DSE, dc1) | `0x0600ff04` (9 connections) | version 255, range 0..6, compression bit set [across data centers] |
+| .14, .16 -> .15 (DSE, dc2) | `0x0600ff00` (5 connections) | version 255, range 0..6, compression bit clear [within dc2] |
+| .15 -> .11, .12, .13 (HCD 2.0 to dc1) | `0x00000b05` (3), `0x00000b06` (3), `0x00000b07` (1) | version 11, no range, compression bit set [across data centers] |
+| .15 -> .14, .16 (HCD 2.0 within dc2) | `0x00000b11` (2), `0x00000b12` (2) | version 11, no range, compression bit clear [within dc2] |
+
+Last lines: `magic lines across data centers: 16, compression bit set in 16; within a data center: 9, compression bit set in 0` and
+`connections: 25`.
+
+**== node 6 (capture on dse-node-6, dc2)**
+
+| Direction | Word | Reading |
+|---|---|---|
+| .16 -> .15 (three connections) | `0x0600ff00` | version 255, range 0..6, compression bit clear [within dc2] |
+| .15 -> .16 | `0x00000b11`, `0x00000b12` (one each) | version 11, no range, compression bit clear [within dc2] |
+
+Last lines: `magic lines across data centers: 0, compression bit set in 0; within a data center: 5, compression bit set in 0` and
+`connections: 5`.
+
+**Differences in step 8 (report and continue).**
+
+1. As in the first run: from `.11`, `.12` and `.13` (DSE) to `.15`, no plain pre-4.0 DSE word (`0x00000b04` or
+   `0x00000c04`) was captured; all 9 connections carry DSE's own first message `0x0600ff04`, with the compression bit
+   **set** across data centers. Within `dc2`, DSE's words are `0x0600ff00` (bit clear).
+2. This run captured no `0x00000b13` (large connection) from `.15` to `.14` or `.16`, and one connection fewer
+   within `dc2`; the first run had one. Counts per word depend on which connections the nodes opened during the capture.
+3. Everything else matched: HCD 2.0's words across data centers `0x00000b05` to `0x00000b07` with the bit set, within
+   `dc2` `0x00000b11` and `0x00000b12` with the bit clear; node 5 across 16, bit set in 16 (HCD 2.0's own lines across:
+   7), within 9, set in 0; node 1 within 0; nodes 4 and 6 across 0; no `TLS` line; no `0x6e0c6e…` word from `.15`.
+
+### Step 8: the connection lines of `dse-node-5`'s log (`08-conn-summary.txt`)
+
+| Kind | Version, framing | unencrypted |
+|---|---|---|
+| inbound across | version 11, framing LZ4 | 6 |
+| inbound self | version 110, framing CRC | 1 |
+| inbound within | version 11, framing UNPROTECTED | 4 |
+| outbound across | version 11, framing LZ4 | 7 |
+| outbound self | version 110, framing CRC | 1 |
+| outbound within | version 11, framing CRC | 4 |
+
+Last line: `connection lines: 23 (inbound 11, outbound 12, inbound streaming 0); unencrypted 23; LEGACY_MESSAGES 10`. Exactly the
+six expected kinds, `unencrypted` equal to the number of lines, `LEGACY_MESSAGES` above 0: as expected (the first run
+had 5 outbound within and 24 lines).
+
+### Step 8: the capture files (kept in the lab's `captures/q58-none-hs/`, not committed)
+
+| File | Size (bytes) | sha256 |
+|---|---|---|
+| `q58-none-hs-dse-node-1.lab.pcap` | 29409955 | `e306c3340418ec22ba539990b001c0928e5bbb2862779406eb7daa54f86a722f` |
+| `q58-none-hs-dse-node-4.lab.pcap` | 28402666 | `0317521ab599d8e93cf0d7314b75c828755844e0015dc1b26f5f483c5cd853e6` |
+| `q58-none-hs-dse-node-5.lab.pcap` | 18299363 | `d20bf6b2813115e1c64ce2430b4a7b70432a06a8b25f8328fc377200de4ac16e` |
+| `q58-none-hs-dse-node-6.lab.pcap` | 27007338 | `4fa690aff23569203f88b79e1056758c83393a95a531cd838dbc38a9fb8b24f7` |
+
+### Step 9: the canaries since step 5
+
+| Canary | Totals |
+|---|---|
+| local-quorum | writes 8717, reads 8717, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 1, cas_writes 2179, serial_reads 2179, cas_failures 0, cas_wrong 0; `RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s)` |
+| quorum | writes 4657, reads 4657, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 1, cas_writes 1162, serial_reads 1163, cas_failures 0, cas_wrong 0; `RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s)` |
+| each-quorum | writes 4637, reads 4637, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 1, cas_writes 1159, serial_reads 1159, cas_failures 0, cas_wrong 0; `RESULT: RED: coordinator dse-node-5.lab was unavailable 1 time(s)` |
+
+`RED` only with `dse-node-5` unavailable (the planned upgrade restart), no wrong read, no wrong CAS result: as expected.
+Six `oom` lines, 0 kills each. No request failed outside the planned restart, so no kernel log was saved.

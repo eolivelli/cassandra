@@ -1,0 +1,6 @@
+node 1: kernel OOM kills 0
+node 2: kernel OOM kills 0
+node 3: kernel OOM kills 0
+node 4: kernel OOM kills 0
+node 5: kernel OOM kills 0
+node 6: kernel OOM kills 0
