@@ -1,0 +1,148 @@
+
+PLAY [Canary report] ***********************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Check the canary instance] ***********************************************
+included: canary for tools-node-1.lab
+
+TASK [canary : Assert the canary instance is known] ****************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Report] ******************************************************************
+included: canary for tools-node-1.lab
+
+TASK [canary : Report the canary] **********************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Read the read-repair statistics of every node] ******************
+ok: [tools-node-1.lab -> dse-node-1.lab(192.168.57.11)] => (item=dse-node-1.lab)
+ok: [tools-node-1.lab -> dse-node-2.lab(192.168.57.12)] => (item=dse-node-2.lab)
+ok: [tools-node-1.lab -> dse-node-3.lab(192.168.57.13)] => (item=dse-node-3.lab)
+ok: [tools-node-1.lab -> dse-node-4.lab(192.168.57.14)] => (item=dse-node-4.lab)
+ok: [tools-node-1.lab -> dse-node-5.lab(192.168.57.15)] => (item=dse-node-5.lab)
+ok: [tools-node-1.lab -> dse-node-6.lab(192.168.57.16)] => (item=dse-node-6.lab)
+
+TASK [canary : Create the capture directory on the controller] *****************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [canary : Save the report on the controller] ******************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [canary : Fetch the status and the events] ********************************
+changed: [tools-node-1.lab] => (item=status.json)
+ok: [tools-node-1.lab] => (item=events.jsonl)
+
+TASK [canary : Report] *********************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "canary run 1a8b31ea, state running, started 2026-10-16T09:57:51Z, last status 2026-10-16T10:34:17Z (4 s ago), counted since mark q58-none-fail (2026-10-16T10:30:49Z)",
+        "consistency EACH_QUORUM, table paxos_serial.canary, keys 500",
+        "data centers dc1, dc2, pairs across data centers",
+        "conditional updates: 50 keys per lane, one round in 5, serial consistency SERIAL",
+        "totals: writes=1464, reads=1464, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=367, serial_reads=367, cas_failures=0, cas_wrong=0",
+        "per coordinator (same window):",
+        "  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 74a42035-c74a-30d6-8a3d-55c199f913b5  writes=244, reads=243, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=61, serial_reads=61, cas_failures=0, cas_wrong=0",
+        "  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 74a42035-c74a-30d6-8a3d-55c199f913b5  writes=244, reads=244, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=61, serial_reads=60, cas_failures=0, cas_wrong=0",
+        "  dse-node-3.lab     dse  4.0.0.6926         up=True  schema 74a42035-c74a-30d6-8a3d-55c199f913b5  writes=244, reads=244, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=61, serial_reads=61, cas_failures=0, cas_wrong=0",
+        "  dse-node-4.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 31e12f21-a94e-3bbe-ac5e-c3e637d329ac  writes=244, reads=244, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=62, serial_reads=61, cas_failures=0, cas_wrong=0",
+        "  dse-node-5.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 31e12f21-a94e-3bbe-ac5e-c3e637d329ac  writes=244, reads=245, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=61, serial_reads=62, cas_failures=0, cas_wrong=0",
+        "  dse-node-6.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 31e12f21-a94e-3bbe-ac5e-c3e637d329ac  writes=244, reads=244, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=61, serial_reads=62, cas_failures=0, cas_wrong=0",
+        "per data center (same window):",
+        "  dc1      dse-node-1.lab,dse-node-2.lab,dse-node-3.lab writes=732, reads=731, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=183, serial_reads=182, cas_failures=0, cas_wrong=0",
+        "  dc2      dse-node-4.lab,dse-node-5.lab,dse-node-6.lab writes=732, reads=733, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=184, serial_reads=185, cas_failures=0, cas_wrong=0",
+        "writer -> reader pairs (whole run):",
+        "  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=475, reads=475, cas_writes=117, serial_reads=122",
+        "  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=474, reads=474, cas_writes=119, serial_reads=119",
+        "  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=476, reads=476, cas_writes=119, serial_reads=119",
+        "  dse:dse-node-1.lab->dse:dse-node-4.lab               writes=351, reads=351, cas_writes=87, serial_reads=87",
+        "  dse:dse-node-1.lab->dse:dse-node-5.lab               writes=125, reads=125, cas_writes=31, serial_reads=31",
+        "  dse:dse-node-1.lab->dse:dse-node-6.lab               writes=271, reads=271, cas_writes=65, serial_reads=65",
+        "  dse:dse-node-1.lab->hcd:dse-node-4.lab               writes=77, reads=77, cas_writes=19, serial_reads=19",
+        "  dse:dse-node-1.lab->hcd:dse-node-5.lab               writes=297, reads=297, cas_writes=74, serial_reads=74",
+        "  dse:dse-node-1.lab->hcd:dse-node-6.lab               writes=156, reads=156, cas_writes=40, serial_reads=40",
+        "  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=474, reads=474, cas_writes=117, serial_reads=117",
+        "  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=475, reads=475, cas_writes=117, serial_reads=128",
+        "  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=475, reads=475, cas_writes=119, serial_reads=119",
+        "  dse:dse-node-2.lab->dse:dse-node-4.lab               writes=351, reads=351, cas_writes=85, serial_reads=85",
+        "  dse:dse-node-2.lab->dse:dse-node-5.lab               writes=125, reads=125, cas_writes=28, serial_reads=28",
+        "  dse:dse-node-2.lab->dse:dse-node-6.lab               writes=271, reads=271, cas_writes=66, serial_reads=66",
+        "  dse:dse-node-2.lab->hcd:dse-node-4.lab               writes=77, reads=77, cas_writes=20, serial_reads=20",
+        "  dse:dse-node-2.lab->hcd:dse-node-5.lab               writes=298, reads=298, cas_writes=74, serial_reads=74",
+        "  dse:dse-node-2.lab->hcd:dse-node-6.lab               writes=157, reads=157, cas_writes=39, serial_reads=39",
+        "  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=476, reads=476, cas_writes=116, serial_reads=116",
+        "  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=474, reads=474, cas_writes=117, serial_reads=117",
+        "  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=475, reads=475, cas_writes=117, serial_reads=127",
+        "  dse:dse-node-3.lab->dse:dse-node-4.lab               writes=350, reads=350, cas_writes=88, serial_reads=88",
+        "  dse:dse-node-3.lab->dse:dse-node-5.lab               writes=125, reads=125, cas_writes=29, serial_reads=29",
+        "  dse:dse-node-3.lab->dse:dse-node-6.lab               writes=271, reads=271, cas_writes=66, serial_reads=66",
+        "  dse:dse-node-3.lab->hcd:dse-node-4.lab               writes=77, reads=77, cas_writes=20, serial_reads=20",
+        "  dse:dse-node-3.lab->hcd:dse-node-5.lab               writes=297, reads=297, cas_writes=74, serial_reads=74",
+        "  dse:dse-node-3.lab->hcd:dse-node-6.lab               writes=158, reads=158, cas_writes=39, serial_reads=39",
+        "  dse:dse-node-4.lab->dse:dse-node-1.lab               writes=351, reads=351, cas_writes=85, serial_reads=85",
+        "  dse:dse-node-4.lab->dse:dse-node-2.lab               writes=350, reads=351, cas_writes=85, serial_reads=85",
+        "  dse:dse-node-4.lab->dse:dse-node-3.lab               writes=350, reads=350, cas_writes=87, serial_reads=87",
+        "  dse:dse-node-4.lab->dse:dse-node-4.lab               writes=351, reads=351, cas_writes=86, serial_reads=95",
+        "  dse:dse-node-4.lab->dse:dse-node-5.lab               writes=126, reads=125, cas_writes=30, serial_reads=30",
+        "  dse:dse-node-4.lab->dse:dse-node-6.lab               writes=269, reads=269, cas_writes=67, serial_reads=67",
+        "  dse:dse-node-4.lab->hcd:dse-node-5.lab               writes=171, reads=171, cas_writes=43, serial_reads=43",
+        "  dse:dse-node-4.lab->hcd:dse-node-6.lab               writes=33, reads=33, cas_writes=8, serial_reads=8",
+        "  dse:dse-node-5.lab->dse:dse-node-1.lab               writes=125, reads=125, cas_writes=29, serial_reads=29",
+        "  dse:dse-node-5.lab->dse:dse-node-2.lab               writes=125, reads=125, cas_writes=30, serial_reads=30",
+        "  dse:dse-node-5.lab->dse:dse-node-3.lab               writes=125, reads=125, cas_writes=30, serial_reads=30",
+        "  dse:dse-node-5.lab->dse:dse-node-4.lab               writes=125, reads=125, cas_writes=29, serial_reads=29",
+        "  dse:dse-node-5.lab->dse:dse-node-5.lab               writes=126, reads=126, cas_writes=31, serial_reads=39",
+        "  dse:dse-node-5.lab->dse:dse-node-6.lab               writes=125, reads=125, cas_writes=31, serial_reads=31",
+        "  dse:dse-node-6.lab->dse:dse-node-1.lab               writes=269, reads=269, cas_writes=68, serial_reads=68",
+        "  dse:dse-node-6.lab->dse:dse-node-2.lab               writes=270, reads=270, cas_writes=65, serial_reads=65",
+        "  dse:dse-node-6.lab->dse:dse-node-3.lab               writes=271, reads=271, cas_writes=66, serial_reads=66",
+        "  dse:dse-node-6.lab->dse:dse-node-4.lab               writes=271, reads=271, cas_writes=65, serial_reads=65",
+        "  dse:dse-node-6.lab->dse:dse-node-5.lab               writes=125, reads=125, cas_writes=30, serial_reads=30",
+        "  dse:dse-node-6.lab->dse:dse-node-6.lab               writes=270, reads=270, cas_writes=69, serial_reads=76",
+        "  dse:dse-node-6.lab->hcd:dse-node-5.lab               writes=92, reads=92, cas_writes=23, serial_reads=23",
+        "  hcd:dse-node-4.lab->dse:dse-node-1.lab               writes=78, reads=78, cas_writes=19, serial_reads=19",
+        "  hcd:dse-node-4.lab->dse:dse-node-2.lab               writes=77, reads=77, cas_writes=19, serial_reads=19",
+        "  hcd:dse-node-4.lab->dse:dse-node-3.lab               writes=77, reads=77, cas_writes=19, serial_reads=19",
+        "  hcd:dse-node-4.lab->hcd:dse-node-4.lab               writes=77, reads=77, cas_writes=19, serial_reads=19",
+        "  hcd:dse-node-4.lab->hcd:dse-node-5.lab               writes=77, reads=77, cas_writes=20, serial_reads=20",
+        "  hcd:dse-node-4.lab->hcd:dse-node-6.lab               writes=77, reads=77, cas_writes=20, serial_reads=20",
+        "  hcd:dse-node-5.lab->dse:dse-node-1.lab               writes=297, reads=297, cas_writes=74, serial_reads=74",
+        "  hcd:dse-node-5.lab->dse:dse-node-2.lab               writes=297, reads=297, cas_writes=73, serial_reads=73",
+        "  hcd:dse-node-5.lab->dse:dse-node-3.lab               writes=295, reads=295, cas_writes=74, serial_reads=74",
+        "  hcd:dse-node-5.lab->dse:dse-node-4.lab               writes=171, reads=171, cas_writes=43, serial_reads=43",
+        "  hcd:dse-node-5.lab->dse:dse-node-6.lab               writes=91, reads=91, cas_writes=23, serial_reads=23",
+        "  hcd:dse-node-5.lab->hcd:dse-node-4.lab               writes=77, reads=77, cas_writes=19, serial_reads=19",
+        "  hcd:dse-node-5.lab->hcd:dse-node-5.lab               writes=296, reads=296, cas_writes=74, serial_reads=74",
+        "  hcd:dse-node-5.lab->hcd:dse-node-6.lab               writes=157, reads=157, cas_writes=40, serial_reads=40",
+        "  hcd:dse-node-6.lab->dse:dse-node-1.lab               writes=158, reads=158, cas_writes=40, serial_reads=40",
+        "  hcd:dse-node-6.lab->dse:dse-node-2.lab               writes=158, reads=158, cas_writes=39, serial_reads=39",
+        "  hcd:dse-node-6.lab->dse:dse-node-3.lab               writes=157, reads=157, cas_writes=39, serial_reads=39",
+        "  hcd:dse-node-6.lab->dse:dse-node-4.lab               writes=32, reads=32, cas_writes=8, serial_reads=8",
+        "  hcd:dse-node-6.lab->hcd:dse-node-4.lab               writes=77, reads=77, cas_writes=19, serial_reads=19",
+        "  hcd:dse-node-6.lab->hcd:dse-node-5.lab               writes=156, reads=156, cas_writes=38, serial_reads=38",
+        "  hcd:dse-node-6.lab->hcd:dse-node-6.lab               writes=156, reads=156, cas_writes=39, serial_reads=39",
+        "DSE schema baseline 74a42035-c74a-30d6-8a3d-55c199f913b5; changed: None",
+        "HCD 2.0 schema versions seen: ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac']",
+        "events logged 9 (dropped 0) in /opt/cluster-tools/canary-each-quorum/run/events.jsonl",
+        "RESULT: GREEN",
+        "marked q58-none-fwd at 2026-10-16T10:34:17Z (run 1a8b31ea, writes 15466, reads 15466)",
+        "marked last-gate at 2026-10-16T10:34:17Z (run 1a8b31ea, writes 15466, reads 15466)",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 328 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0             22         0 Small messages                  n/a         0         278058         0 Gossip messages                 n/a         0           8738         0 ",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 327 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0             35         0 Small messages                  n/a         0         271741         0 Gossip messages                 n/a         0           7885         0 ",
+        "DSE version: 6.9.26ReleaseVersion: 4.0.0.6926: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 314 Mismatch (ReconcileRead): 0 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0             33         0 Small messages                  n/a         0         253794         0 Gossip messages                 n/a         0           7798         0 ",
+        "ReleaseVersion: 5.0.7.0-SNAPSHOT: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 11 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0             18         0 Small messages                  n/a         0          48970         0 Gossip messages                 n/a         0           2185         0 ",
+        "ReleaseVersion: 5.0.7.0-SNAPSHOT: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 21 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0             20         0 Small messages                  n/a         0         167384         0 Gossip messages                 n/a         0           4901         0 ",
+        "ReleaseVersion: 5.0.7.0-SNAPSHOT: Read Repair Statistics: Attempted: 0 Mismatch (Blocking): 14 Mismatch (Background): 0 Pool Name                    Active   Pending      Completed   Dropped Large messages                  n/a         0             11         0 Small messages                  n/a         0          96946         0 Gossip messages                 n/a         0           2813         0 "
+    ]
+}
+
+TASK [canary : Assert the canary is green] *************************************
+skipping: [tools-node-1.lab]
+
+PLAY RECAP *********************************************************************
+tools-node-1.lab           : ok=10   changed=2    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+

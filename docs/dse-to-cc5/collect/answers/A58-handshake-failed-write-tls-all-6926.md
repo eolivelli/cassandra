@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 and 1 answered (section 1 second run); section 2 (second run) not yet run; sections 3 to 7 not run |
+| Completeness | sections 0, 1 and 2 answered (second run of 1 and 2); sections 3 to 7 not run |
 
 ---
 
@@ -378,3 +378,62 @@ had 5 outbound within and 24 lines).
 
 `RED` only with `dse-node-5` unavailable (the planned upgrade restart), no wrong read, no wrong CAS result: as expected.
 Six `oom` lines, 0 kills each. No request failed outside the planned restart, so no kernel log was saved.
+
+## 2. `dc2` on HCD 2.0: the failed write behind HCD 2.0 forwarders (second run)
+
+`D=none-2-fail`, capture tag `q58-none` (the cluster of the second run of section 1). Files:
+`captures/q58-6926/none-2-fail/`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 10:18:16 | `MEMORY OK` (available 7879 MB, minimum 2048); `containers: 0`. Mirror check before the upgrade: `host: 200`. As expected. |
+| 2 | 2026-10-16 10:18:23 (end 10:29:25) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 2 node(s): ['dse-node-6.lab', 'dse-node-4.lab']`; `RESULT: GREEN` from `canary-preflight.txt`, after `dse-node-6` and after `dse-node-4`. The three `cr` lines (mark `q58-none-fail`) are below. As expected. |
+| 3 | 2026-10-16 10:32:06 | `node 4: `, `node 5: ` (nothing after the colon), `node 6: max_mutation_size: 1024KiB`. As expected. |
+| 4 | 2026-10-16 10:32:07 | See "The check". As expected. |
+| 5 | 2026-10-16 10:35:03 | `recap: 1 host line(s), failed=0, unreachable=0`; `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`. As expected. |
+| 6 | 2026-10-16 10:35:45 | Three `failed=0`; totals below; six `oom` lines, 0 kills each. As expected. |
+
+**Step 2 canaries** (`canary_since=q58-none-dc2`), all `failed=0`, `write_failures=0`, `read_failures=0`,
+`wrong_reads=0`, `cas_failures=0`, `cas_wrong=0`, `coordinator_unavailable=2`, `RESULT: RED: coordinator dse-node-4.lab
+was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)` (the planned restarts): local-quorum
+writes 11460, cas_writes 2866; quorum writes 6089, cas_writes 1521; each-quorum writes 5977, cas_writes 1494.
+
+### The check (step 4): the failed write behind HCD 2.0 forwarders
+
+Playbook recap `failed=0` (3 host lines); count of `Nothing was written` `0`; no `FAIL  precondition` line.
+
+* `check: RESULT: 7 passed, 0 failure(s), 0 known issue(s)`; `FAIL/UNEXPECTED/KNOWN lines: 0`; canary over the check:
+  writes 129, reads 129, all failure and wrong counters 0, `RESULT: GREEN`.
+* `replica refusing the value: dse-node-6.lab(hcd) (192.168.57.16) dc2 5.0.7.0-SNAPSHOT; writes at ALL through
+  dse-node-1.lab dse-node-2.lab dse-node-3.lab; 4 per coordinator, values of 1536 KiB; write timeout 2000 ms`.
+* `== answers: 12 write(s), fastest 31.4 ms, median 48.4 ms, slowest 77.6 ms` (below 2000).
+* From the replica's file: `maximum mutation size: 1024KiB (1024 KiB); value written: 1536 KiB`; bytes per sender: from
+  .11 38695 bytes (0.0 values), from .12 3185991 (2.0), from .13 3195798 (2.0), from .14 7940042 (5.0), from .15 4793090
+  (3.0); `values received from another data center (the replica the forwarder): 4.1; from its own data center (the
+  replica a target): 8.1` (both at least 1.0, sum 12.2, inside 12 to 14); `== log lines about refused mutations since
+  the writes started: 12`.
+* The checks: per coordinator (`dse-node-1`, `-2`, `-3`) outcomes `{'WriteFailure': 4}` and the slowest answer 65.6, 77.6
+  and 65.0 ms (before the 2000 ms timeout); rows deleted (read at `ALL` through `dse-node-3`) 0; all PASS.
+* The 12 `WRITE` lines: all 12 have outcome `WriteFailure` (CQL error code 1500), `failures` 1, the failing endpoint
+  always `/192.168.57.16`, consistency `ALL`, received responses 1 to 4. The ids are 1300411200 to 1300411211, four per
+  coordinator. No `WriteTimeout`.
+
+So behind HCD 2.0 forwarders (every forwarder of `dc2` upgraded, `dse-node-6` the refusing replica on HCD 2.0), a DSE
+coordinator at `ALL` answers `WriteFailure` at once, as in the comparison of section 1 (12 `WriteFailure`, slowest 134.9
+ms in the second run, 184.4 ms in the first): HCD 2.0's failure answer reaches the DSE coordinator. The writes
+`dse-node-6` refused as the forwarder never reached `dse-node-4` and `-5`: the DSE coordinators hint them and keep those
+hints (this cluster is not upgraded further).
+
+Canaries after step 4 (`cr`, mark `q58-none-fwd`), all `failed=0`, all failure and wrong counters 0, `RESULT: GREEN`:
+local-quorum writes 2671, cas_writes 668; quorum writes 1440, cas_writes 359; each-quorum writes 1464, cas_writes 367.
+
+### Step 6: the canaries stopped, totals since section 1
+
+| Canary | Totals |
+|---|---|
+| local-quorum | writes 30754, reads 30754, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 3, cas_writes 7588, serial_reads 7688, cas_failures 0, cas_wrong 0; `RESULT: RED: coordinator dse-node-4.lab was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable 1 time(s)` |
+| quorum | writes 16718, reads 16718, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 3, cas_writes 4125, serial_reads 4177, cas_failures 0, cas_wrong 0; same `RESULT: RED` text |
+| each-quorum | writes 16742, reads 16742, write_failures 0, read_failures 0, wrong_reads 0, coordinator_unavailable 3, cas_writes 4136, serial_reads 4186, cas_failures 0, cas_wrong 0; same `RESULT: RED` text |
+
+`RED` only with `coordinator … was unavailable` for `dse-node-4`, `-5` and `-6` (the planned restarts), no wrong read, no
+wrong CAS result: as expected. No request failed outside the planned restarts, so no kernel log was saved.

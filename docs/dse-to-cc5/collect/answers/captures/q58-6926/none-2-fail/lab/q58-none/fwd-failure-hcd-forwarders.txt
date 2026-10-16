@@ -1,0 +1,80 @@
+coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 dse 4.0.0.6926, dse-node-3.lab dc1 dse 4.0.0.6926, dse-node-4.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-5.lab dc2 hcd 5.0.7.0-SNAPSHOT, dse-node-6.lab dc2 hcd 5.0.7.0-SNAPSHOT
+replica refusing the value: dse-node-6.lab(hcd) (192.168.57.16) dc2 5.0.7.0-SNAPSHOT; writes at ALL through dse-node-1.lab dse-node-2.lab dse-node-3.lab; 4 per coordinator, values of 1536 KiB; write timeout 2000 ms
+lab.scratch ids 1300411200 to 1300411211
+WRITE {"coordinator": "dse-node-1.lab", "failures": 1, "id": 1300411200, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 4 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 4, 'failures': 1}", "ms": 65.6, "outcome": "WriteFailure", "received": 4, "required": 6}
+WRITE {"coordinator": "dse-node-1.lab", "failures": 1, "id": 1300411201, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 3 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 3, 'failures': 1}", "ms": 39.0, "outcome": "WriteFailure", "received": 3, "required": 6}
+WRITE {"coordinator": "dse-node-1.lab", "failures": 1, "id": 1300411202, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 4 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 4, 'failures': 1}", "ms": 55.2, "outcome": "WriteFailure", "received": 4, "required": 6}
+WRITE {"coordinator": "dse-node-1.lab", "failures": 1, "id": 1300411203, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 3 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 3, 'failures': 1}", "ms": 36.8, "outcome": "WriteFailure", "received": 3, "required": 6}
+PASS  4 writes of 1536 KiB at ALL via dse-node-1.lab (dc1, dse): outcomes ({'WriteFailure': 4})
+PASS  4 writes of 1536 KiB at ALL via dse-node-1.lab (dc1, dse): the slowest answered (65.6 ms) before the write timeout of 2000 ms (True)
+WRITE {"coordinator": "dse-node-2.lab", "failures": 1, "id": 1300411204, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 3 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 3, 'failures': 1}", "ms": 34.6, "outcome": "WriteFailure", "received": 3, "required": 6}
+WRITE {"coordinator": "dse-node-2.lab", "failures": 1, "id": 1300411205, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 2 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 2, 'failures': 1}", "ms": 37.3, "outcome": "WriteFailure", "received": 2, "required": 6}
+WRITE {"coordinator": "dse-node-2.lab", "failures": 1, "id": 1300411206, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 3 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 3, 'failures': 1}", "ms": 56.6, "outcome": "WriteFailure", "received": 3, "required": 6}
+WRITE {"coordinator": "dse-node-2.lab", "failures": 1, "id": 1300411207, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 2 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 2, 'failures': 1}", "ms": 77.6, "outcome": "WriteFailure", "received": 2, "required": 6}
+PASS  4 writes of 1536 KiB at ALL via dse-node-2.lab (dc1, dse): outcomes ({'WriteFailure': 4})
+PASS  4 writes of 1536 KiB at ALL via dse-node-2.lab (dc1, dse): the slowest answered (77.6 ms) before the write timeout of 2000 ms (True)
+WRITE {"coordinator": "dse-node-3.lab", "failures": 1, "id": 1300411208, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 4 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 4, 'failures': 1}", "ms": 65.0, "outcome": "WriteFailure", "received": 4, "required": 6}
+WRITE {"coordinator": "dse-node-3.lab", "failures": 1, "id": 1300411209, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 4 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 4, 'failures': 1}", "ms": 37.7, "outcome": "WriteFailure", "received": 4, "required": 6}
+WRITE {"coordinator": "dse-node-3.lab", "failures": 1, "id": 1300411210, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 1 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 1, 'failures': 1}", "ms": 48.4, "outcome": "WriteFailure", "received": 1, "required": 6}
+WRITE {"coordinator": "dse-node-3.lab", "failures": 1, "id": 1300411211, "message": "Error from server: code=1500 [Replica(s) failed to execute write] message=\"Operation failed - received 1 responses and 1 failures (UNKNOWN=[/192.168.57.16])\" info={'consistency': 'ALL', 'required_responses': 6, 'received_responses': 1, 'failures': 1}", "ms": 31.4, "outcome": "WriteFailure", "received": 1, "required": 6}
+PASS  4 writes of 1536 KiB at ALL via dse-node-3.lab (dc1, dse): outcomes ({'WriteFailure': 4})
+PASS  4 writes of 1536 KiB at ALL via dse-node-3.lab (dc1, dse): the slowest answered (65.0 ms) before the write timeout of 2000 ms (True)
+== answers: 12 write(s), fastest 31.4 ms, median 48.4 ms, slowest 77.6 ms
+== clean-up, after 5 s (the coordinators' callbacks expire meanwhile)
+PASS  rows deleted (read at ALL via dse-node-3.lab) (0)
+RESULT: 7 passed, 0 failure(s), 0 known issue(s)
+
+== canary over the checks (not judged)
+canary run 55c992a1, state running, started 2026-10-16T09:56:58Z, last status 2026-10-16T10:32:28Z (4 s ago), counted since mark before-fwd-failure-hcd-forwarders (2026-10-16T10:32:18Z)
+consistency LOCAL_QUORUM, table lab.canary, keys 500
+data centers dc1, dc2, pairs and keys per data center
+conditional updates: 50 keys per lane, one round in 5, serial consistency LOCAL_SERIAL
+totals: writes=129, reads=129, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=32, serial_reads=32, cas_failures=0, cas_wrong=0
+per coordinator (same window):
+  dse-node-1.lab     dse  4.0.0.6926         up=True  schema 74a42035-c74a-30d6-8a3d-55c199f913b5  writes=21, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-2.lab     dse  4.0.0.6926         up=True  schema 74a42035-c74a-30d6-8a3d-55c199f913b5  writes=22, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-3.lab     dse  4.0.0.6926         up=True  schema 74a42035-c74a-30d6-8a3d-55c199f913b5  writes=22, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-4.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 31e12f21-a94e-3bbe-ac5e-c3e637d329ac  writes=22, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=6, cas_failures=0, cas_wrong=0
+  dse-node-5.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 31e12f21-a94e-3bbe-ac5e-c3e637d329ac  writes=21, reads=22, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=5, serial_reads=5, cas_failures=0, cas_wrong=0
+  dse-node-6.lab     hcd  5.0.7.0-SNAPSHOT   up=True  schema 31e12f21-a94e-3bbe-ac5e-c3e637d329ac  writes=21, reads=21, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=6, serial_reads=5, cas_failures=0, cas_wrong=0
+per data center (same window):
+  dc1      dse-node-1.lab,dse-node-2.lab,dse-node-3.lab writes=65, reads=65, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=16, serial_reads=16, cas_failures=0, cas_wrong=0
+  dc2      dse-node-4.lab,dse-node-5.lab,dse-node-6.lab writes=64, reads=64, write_failures=0, read_failures=0, wrong_reads=0, coordinator_unavailable=0, cas_writes=16, serial_reads=16, cas_failures=0, cas_wrong=0
+writer -> reader pairs (whole run):
+  dse:dse-node-1.lab->dse:dse-node-1.lab               writes=1638, reads=1638, cas_writes=407, serial_reads=421
+  dse:dse-node-1.lab->dse:dse-node-2.lab               writes=1639, reads=1639, cas_writes=407, serial_reads=407
+  dse:dse-node-1.lab->dse:dse-node-3.lab               writes=1639, reads=1639, cas_writes=402, serial_reads=402
+  dse:dse-node-2.lab->dse:dse-node-1.lab               writes=1640, reads=1640, cas_writes=405, serial_reads=405
+  dse:dse-node-2.lab->dse:dse-node-2.lab               writes=1639, reads=1639, cas_writes=405, serial_reads=420
+  dse:dse-node-2.lab->dse:dse-node-3.lab               writes=1639, reads=1639, cas_writes=406, serial_reads=406
+  dse:dse-node-3.lab->dse:dse-node-1.lab               writes=1640, reads=1640, cas_writes=405, serial_reads=405
+  dse:dse-node-3.lab->dse:dse-node-2.lab               writes=1639, reads=1639, cas_writes=400, serial_reads=400
+  dse:dse-node-3.lab->dse:dse-node-3.lab               writes=1639, reads=1639, cas_writes=402, serial_reads=423
+  dse:dse-node-4.lab->dse:dse-node-4.lab               writes=1443, reads=1443, cas_writes=355, serial_reads=376
+  dse:dse-node-4.lab->dse:dse-node-5.lab               writes=505, reads=504, cas_writes=118, serial_reads=118
+  dse:dse-node-4.lab->dse:dse-node-6.lab               writes=1094, reads=1095, cas_writes=267, serial_reads=267
+  dse:dse-node-4.lab->hcd:dse-node-5.lab               writes=689, reads=689, cas_writes=171, serial_reads=171
+  dse:dse-node-4.lab->hcd:dse-node-6.lab               writes=118, reads=118, cas_writes=29, serial_reads=29
+  dse:dse-node-5.lab->dse:dse-node-4.lab               writes=504, reads=504, cas_writes=123, serial_reads=123
+  dse:dse-node-5.lab->dse:dse-node-5.lab               writes=505, reads=505, cas_writes=120, serial_reads=131
+  dse:dse-node-5.lab->dse:dse-node-6.lab               writes=504, reads=504, cas_writes=124, serial_reads=124
+  dse:dse-node-6.lab->dse:dse-node-4.lab               writes=1094, reads=1094, cas_writes=267, serial_reads=267
+  dse:dse-node-6.lab->dse:dse-node-5.lab               writes=504, reads=504, cas_writes=121, serial_reads=121
+  dse:dse-node-6.lab->dse:dse-node-6.lab               writes=1096, reads=1096, cas_writes=267, serial_reads=285
+  dse:dse-node-6.lab->hcd:dse-node-5.lab               writes=341, reads=341, cas_writes=86, serial_reads=86
+  hcd:dse-node-4.lab->hcd:dse-node-4.lab               writes=209, reads=209, cas_writes=53, serial_reads=53
+  hcd:dse-node-4.lab->hcd:dse-node-5.lab               writes=209, reads=209, cas_writes=52, serial_reads=52
+  hcd:dse-node-4.lab->hcd:dse-node-6.lab               writes=209, reads=209, cas_writes=52, serial_reads=52
+  hcd:dse-node-5.lab->dse:dse-node-4.lab               writes=688, reads=688, cas_writes=173, serial_reads=173
+  hcd:dse-node-5.lab->dse:dse-node-6.lab               writes=341, reads=341, cas_writes=85, serial_reads=85
+  hcd:dse-node-5.lab->hcd:dse-node-4.lab               writes=209, reads=209, cas_writes=52, serial_reads=52
+  hcd:dse-node-5.lab->hcd:dse-node-5.lab               writes=1119, reads=1119, cas_writes=280, serial_reads=280
+  hcd:dse-node-5.lab->hcd:dse-node-6.lab               writes=549, reads=549, cas_writes=136, serial_reads=136
+  hcd:dse-node-6.lab->dse:dse-node-4.lab               writes=119, reads=119, cas_writes=29, serial_reads=29
+  hcd:dse-node-6.lab->hcd:dse-node-4.lab               writes=208, reads=208, cas_writes=52, serial_reads=52
+  hcd:dse-node-6.lab->hcd:dse-node-5.lab               writes=548, reads=548, cas_writes=137, serial_reads=137
+  hcd:dse-node-6.lab->hcd:dse-node-6.lab               writes=548, reads=548, cas_writes=138, serial_reads=138
+DSE schema baseline 74a42035-c74a-30d6-8a3d-55c199f913b5; changed: None
+HCD 2.0 schema versions seen: ['31e12f21-a94e-3bbe-ac5e-c3e637d329ac']
+events logged 9 (dropped 0) in /opt/cluster-tools/canary/run/events.jsonl
+RESULT: GREEN
