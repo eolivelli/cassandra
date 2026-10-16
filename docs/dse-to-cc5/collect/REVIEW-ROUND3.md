@@ -4712,10 +4712,12 @@ DSE 6.9.26, two data centers of three nodes, the first lab round on a build that
   `dse-node-6` refusing mutations above 1024 KiB, 12 writes of 1536 KiB at `ALL` through the DSE coordinators of `dc1`
   all answered `WriteFailure` (`failures` 1, the failing endpoint `/192.168.57.16`), fastest 31.4 ms, median 48.4 ms,
   slowest 77.6 ms against the 2000 ms write timeout (per coordinator 65.6, 77.6 and 65.0 ms); `check: RESULT: 7 passed`,
-  12 refused-mutation lines in the replica's log, no row left. 8 of the 12 values reached `dse-node-6` from the HCD 2.0
-  forwarders `.14` (5) and `.15` (3): in those 8 writes `dse-node-6` was a target behind an HCD 2.0 forwarder, the path
-  of the fix of 2026-10-15 (the forwarder keeps `CAL_BAC`, so the refusing target answers the DSE coordinator at once);
-  in the other 4 (`.12` and `.13`, 2 each) `dse-node-6` was the forwarder and refused before forwarding. The comparison
+  12 refused-mutation lines in the replica's log, no row left. All 12 went through HCD 2.0 forwarders that read DSE's
+  padded `FWD_TO`, so all depended on the fix of 2026-10-15: a refusing node answers only when it has read `CAL_BAC`
+  after the padded list (`InboundSink.fail` sends nothing without `callBackOnFailure()`). In 8 the refusing replica was
+  a target, the values reaching `dse-node-6` from the HCD 2.0 forwarders `.14` (5) and `.15` (3), so the forwarder also
+  passed `CAL_BAC` on; in the other 4 (`.12` and `.13`, 2 each) `dse-node-6` was the forwarder and refused before
+  forwarding (`MutationVerbHandler` checks the size before `forwardToLocalNodes`). The comparison
   with every node on DSE (section 1) gave the same: 12 `WriteFailure`, slowest 134.9 ms in the second run and 184.4 ms
   in the first.
 * **The handshakes of a node's upgrade, captured across data centers** (section 1 step 8, both runs): HCD 2.0's pre-4.0
@@ -4735,14 +4737,14 @@ DSE 6.9.26, two data centers of three nodes, the first lab round on a build that
   encrypted (with `all`, unlike `rack` in A57). Every connection line of every node's log is encrypted: 0 unencrypted of
   923, `LEGACY_MESSAGES` 0, 4, 2, 6, 10 and 8 on nodes 1 to 6, the 30 inbound connections from DSE senders, 9 of them on
   `storage_port` (`->/<ip>:7000-`) and 21 on `ssl_storage_port` (`->/<ip>:7000(/<ip>:7001)-`), all TLSv1.3 (§4). The
-  forwarding check passed 25 of 25 after each upgrade phase (sections 2, 4, 5, 6).
+  forwarding check passed 25 of 25 after each upgrade phase: sections 4, 5 and 6 (and section 2, without TLS).
 
 The three canaries had `wrong_reads=0`, `cas_wrong=0` and every failure counter at 0 in every section of both runs;
 their only `RED` reasons were the coordinators switched on purpose (in sections 4 to 7, each node twice). No OOM kill;
 no request failed, so no kernel log was needed. Answer commits `9b854f2eb9f` ("A58: section 0-build") to `cae05e88275`
 ("A58: final"), and `05e615e0c97` ("A58: section post-review"); lab `174b2c9`. Rules: met (no `.pcap`, log archive or
 password committed; the lab pointer unchanged; the first run moved by plain renames), except the step times that erratum
-6 lists and the claims of errata 3 and 5. None changes the outcome.
+6 lists and the claims that errata 3 and 5 correct. None changes the outcome.
 
 ### §1. DSE's first message: the flagged one, on every connection
 
@@ -4782,15 +4784,16 @@ was needed, while `.15` to `.11` `0x00000b07` opened at 10:12:37). The answer's 
 
 ### §3. The preflight's `SSTABLE_WITHOUT_TOC` on `dse-node-2`
 
-`system_distributed.nodesync_status: 1 (bb-1-bti-Data.db)`, about one minute after the `system_distributed` repair:
+`system_distributed.nodesync_status: 1 (bb-1-bti-Data.db)`, about two minutes after the repairs (from 11:04:55; the
+report's `generated_at` is 11:07:18.748Z):
 most likely a flush caught before its `TOC.txt` was written. Q58 listed it as possible, and the finding says that both
 products write the missing TOC when they open the sstable. Benign; no action.
 
 ### §4. The DSE nodes' connections to the upgraded nodes under `all`
 
 Section 4's TLS evidence shows the DSE nodes reaching the upgraded nodes on `ssl_storage_port` (7001) and also on
-`storage_port`: `.11` to `.16:7000`, `.12` to `.14:7000` and `.16:7000`, `.13` to `.15:7000` and `.16:7000` (5 pairs),
-and in section 5 `.11` to `.12:7000` and `.16:7000`. Section 7 step 5's logs settle A57 §2 for `all`: the 30
+`storage_port`: `.11` to `.16:7000`, `.12` to `.14:7000` and `.16:7000`, `.13` to `.15:7000` and `.16:7000`, and in
+section 5 also `.11` to `.12:7000` (6 distinct pairs). Section 7 step 5's logs settle A57 §2 for `all`: the 30
 `LEGACY_MESSAGES` lines (the inbound connections from DSE senders) are all encrypted, 9 on `storage_port` and 21 on
 `ssl_storage_port`. The other version-11 lines are HCD 2.0 nodes talking at 11 to a peer whose DSE release they still
 held, for example node 1's inbound `/192.168.57.12:7000(…)->/192.168.57.11:7000-URGENT_MESSAGES-… version = 11` at
@@ -4798,16 +4801,16 @@ held, for example node 1's inbound `/192.168.57.12:7000(…)->/192.168.57.11:700
 
 ### §5. The first run, the network and the host restart
 
-The first run of sections 1 and 2 (`none-1-hs-run1`, `none-2-fail-run1`) passed section 1 and stopped at section 2
-step 2: the upgrade of `dse-node-6` failed in "Install the JDK and cqlsh prerequisites" (`Curl error (28)` to
+The first run of sections 1 and 2 (`none-1-hs-run1`, `none-2-fail-run1`) passed section 1 and stopped at section 2 step
+2: the upgrade of `dse-node-6` failed in "Install the JDK and cqlsh prerequisites" (`Curl error (28)` to
 `mirrors.almalinux.org`), at the time of an `AWSVPNClient` segfault in the host's kernel log (08:18:24 UTC): the owner
 was changing VPNs on the lab host. The collector stopped as Q58 says; nothing was restarted. The lab's upgrade had
 already drained, stopped and disabled DSE when it installed the JDK, and its rescue does not start DSE again, so the
 failure left the node down with nothing to start (follow-up 4). The runbook had the same order (JDK checked and the
-tarball unpacked in section 3b step 3, after the drain); decision 3bo moves them before step 0 and adds the way back to
-DSE. Before the return was tried, the lab host was restarted and every VM went down without a drain; on the owner's
-decision the first run was kept as a record and sections 1 and 2 ran again on a new cluster (the "Lab host restarted"
-part of the answer, commit `8a296854c71`).
+tarball unpacked in section 3b step 3, after the drain); decision 3bo moves them before section 3a ("Staging, before
+3a") and adds the way back to DSE. Before the return was tried, the lab host was restarted and every VM went down
+without a drain; on the owner's decision the first run was kept as a record and sections 1 and 2 ran again on a new
+cluster (the "Lab host restarted" part of the answer, commit `8a296854c71`).
 
 ### §6. The host
 
@@ -4825,11 +4828,13 @@ Corrected in the answer file, each place marked *(Corrected at review, 2026-10-1
 2. Section 1 (second run) step 8, difference 2: the garbled "one connection fewer within `dc2`; the first run had one"
    explained, and marked as not a difference (§2).
 3. Section 2 (second run) step 4: "the DSE coordinators hint them and keep those hints" is Q58's expectation, not
-   observed (no hint count was captured); the 8 of 12 values that came through HCD 2.0 forwarders added (the verdict).
-4. Section 4 step 4: the DSE nodes reach the upgraded nodes on `storage_port` too (5 pairs, and 2 in section 5), all
-   encrypted by section 7's logs (§4).
-5. Claims without a file, marked as printed only: the memory lines of section 1 step 6 in both runs (`host-free.txt`
-   still holds step 1's values) and section 2 (second run) step 1's mirror check (no file in `none-2-fail/`).
+   observed (no hint count was captured); the forwarders' part added: all 12 through HCD 2.0 forwarders that read DSE's
+   padded `FWD_TO`, in 8 the refusing replica a target (the verdict).
+4. Section 4 step 4: the DSE nodes reach the upgraded nodes on `storage_port` too (5 pairs there, and in section 5
+   also `.11` to `.12:7000`: 6 distinct pairs), all encrypted by section 7's logs (§4).
+5. A claim without a file, marked as printed only: section 2 (second run) step 1's mirror check (no file in
+   `none-2-fail/`). The memory lines of section 1 step 6 in both runs have their file, `vms/host-free-6.txt` (available
+   8460 MB in the first run, 8118 MB in the second); the answer now names it.
 
 Not corrected, noted here:
 
@@ -4851,8 +4856,10 @@ Not corrected, noted here:
 
 1. **LOW (code)** — `InboundConnectionInitiator`: the javadoc of `initiatePre40` says that DSE gives up the socket of
    its flagged first message and reconnects at 11, and a comment of the pre-4.0 decoding says that in practice it sees
-   only plain requests at 10 or 11; both describe DSE 6.8.65. Say "DSE 6.8.65; DSE 6.9.26 completes the handshake on the
-   same socket (A34, A58)", with the next code round.
+   only plain requests at 10 or 11; and the javadoc of `DsePeers.fromPre40Initiate` says "Not reached with DSE 6.8.65
+   … kept for a DSE version that would send it", while DSE 6.9.26 reaches it on every first contact (A58's
+   `Identified … (DSE-flagged first handshake message)` lines). All describe DSE 6.8.65 only. Say "DSE 6.8.65; DSE
+   6.9.26 completes the handshake on the same socket (A34, A58)", with the next code round.
 2. **LOW (code)** — the preflight's `INTERNODE_TLS` text still says "validated in one data center only" (A57 follow-up
    4; A58 section 3 printed it again). Point it to the runbook's header, with the next code round.
 3. **LOW (code)** — the preflight's aggregate compares `storage_port` across the nodes too (A57 follow-up 9), with the
@@ -4864,13 +4871,14 @@ Not corrected, noted here:
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
    early sockets could have been settled from HCD 2.0's debug lines; the post-review needed the captures instead).
 6. **LOW (lab host, the owner)** — no VPN or other network change on the lab host while a round runs (§5).
-7. **Runbook (done in the same change, decision 3bo)** — section 3b's "Staging, before step 0" and "A failure between
-   the drain and HCD 2.0's first start", step 3 and the diagram of one node; A58's credits in the header's "Build
-   required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 (the build
-   requirement, DSE's legacy TLS port, the paragraph on the preflight's text) and appendix C; the Version and Status
-   rows.
+7. **Runbook (done in the same change, decision 3bo)** — section 3's "Staging, before 3a", section 3b's "A failure
+   between the drain and HCD 2.0's first start" and step 3, the diagram of one node; A58's credits in the header's
+   "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 (the
+   build requirement, DSE's legacy TLS port, the paragraph on the preflight's text) and appendix C; the Version and
+   Status rows.
 8. **Stage 14's gate** — complete: the cross-DC handshake captured (the bit set across data centers only, both
    products), a DSE coordinator's write failing at once behind HCD 2.0 forwarders with the new build, and internode TLS
    `all` across data centers through the second data center's upgrade, the last node with DSE's legacy TLS port on and
-   the flag drop (decision 3bn). What remains of stage 14 are its code follow-ups (1 to 3, A57's 4 and 9) and scale,
+   the flag drop (decision 3bn). What remains of stage 14: its code follow-ups 1 to 3 (2 and 3 are A57's 4 and 9), its
+   lab follow-ups 4 and 5 (`upgrade-node.yml`'s order and rescue with a mirror check, `debug.log` copied), and scale,
    deferred (decision 3ak); stage 15 is next.

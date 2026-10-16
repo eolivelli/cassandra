@@ -113,9 +113,10 @@ Finding 2 (2026-10-15): DSE pads its pre-4.0 `FWD_TO` value, and the header read
 
 Lab. The two-DC capture of DSE's `FWD_TO` (done: A57 section 1, 2026-10-15) and `FWD_FRM` (done: dumped from A57's
 section 1 capture files at its post-review, 2026-10-15), a DSE coordinator's write failing behind an upgraded forwarder
-(done: A58 section 2, 2026-10-16, lab `fwd-failure-check.yml`: 12 of 12 `WriteFailure` at once, 8 of them refused by a
-target behind an HCD 2.0 forwarder), and `EACH_QUORUM` writes through DSE
-coordinators while an upgraded node is the first replica of the other data center (would time out without the fix).
+(done: A58 section 2, 2026-10-16, lab `fwd-failure-check.yml`: 12 of 12 `WriteFailure` at once, all through HCD 2.0
+forwarders that read DSE's padded `FWD_TO`; in 8 the refusing replica was a target, so the forwarder also passed
+`CAL_BAC` on), and `EACH_QUORUM` writes through DSE coordinators while an upgraded node is the first replica of the
+other data center (would time out without the fix).
 
 ### 2.2 Batchlog endpoints
 
@@ -286,13 +287,14 @@ themselves, in the mixed phase and after the flag drop, when every node listened
 message addressed to itself goes over a real connection, and `shouldEncrypt` is false for its own rack). A rollback with
 `rack` across data centers did not run (A51 ran them with `dc`), nor did `all` across data centers on DSE 6.9.
 
-*Update (2026-10-16, A58, `collect/REVIEW-ROUND3.md`):* `all` across two data centers on DSE 6.9.26, the same steps and
-settings as A57: the preflight aggregate `READY`, `dc2` upgraded, then two of `dc1`'s nodes, the last node with the
-legacy port still on, and the flag drop, the forwarding check passed after each upgrade phase. The DSE nodes connected
-to the upgraded nodes' `ssl_storage_port` and also to their `storage_port`; the upgraded nodes' logs show every
-connection encrypted: the 30 inbound connections from DSE senders (9 on `storage_port`, 21 on `ssl_storage_port`), and
-after the flag drop every node listening on `storage_port` only, with every outbound connection encrypted, a node's
-connection to itself included. A rollback with `rack` or `all` across data centers did not run.
+*Update (2026-10-16, A58, `collect/REVIEW-ROUND3.md`):* `all` across two data centers on DSE 6.9.26, the same topology,
+upgrade steps and settings as A57, without M2 and M3: the preflight aggregate `READY`, `dc2` upgraded, then two of
+`dc1`'s nodes, the last node with the legacy port still on, and the flag drop, the forwarding check passed after each
+upgrade phase. The DSE nodes connected to the upgraded nodes' `ssl_storage_port` and also to their `storage_port`; the
+upgraded nodes' logs show every connection encrypted: the 30 inbound connections from DSE senders (9 on `storage_port`,
+21 on `ssl_storage_port`), and after the flag drop every node listening on `storage_port` only, with every outbound
+connection encrypted, a node's connection to itself included. A rollback with `rack` or `all` across data centers did
+not run.
 
 ### 2.10 Hints held per upgraded node; a whole data center upgraded first
 
@@ -493,8 +495,10 @@ skip and size readers read the name length unsigned. The 4.0 path is unchanged. 
 2.0 writes to a DSE forwarder (a 22-byte value, every target with the message's id) matched the capture byte for byte
 and needed no change. Lab check, done with the build of Q58 (A58, 2026-10-16): a DSE coordinator's write failing
 behind HCD 2.0 forwarders, one replica of the forwarder's data center refusing the write by its maximum mutation size,
-at `ALL`: the DSE coordinators answered `WriteFailure` at once, 12 of 12, slowest 77.6 ms, 8 of them refused by a target
-behind an HCD 2.0 forwarder (the path of this fix), as with every node on DSE. DSE's `FWD_FRM`: dumped at A57's post-review and tested (2026-10-15,
+at `ALL`: the DSE coordinators answered `WriteFailure` at once, 12 of 12, slowest 77.6 ms, as with every node on DSE.
+All 12 went through HCD 2.0 forwarders that read DSE's padded `FWD_TO`, so all depended on this fix (a refusing node
+answers only when it has read `CAL_BAC`, `InboundSink.fail`); in 8 the refusing replica was a target, so the forwarder
+also passed `CAL_BAC` on. DSE's `FWD_FRM`: dumped at A57's post-review and tested (2026-10-15,
 `DseForwardFromCaptureTest`).
 
 ## 4. Tests added in this round, and the stage 14 test list
@@ -652,9 +656,9 @@ Tests (each with captures, as Q44), per data center and across data centers:
    DSE held for the upgraded nodes of both data centers, 7576 in all, none dropped, A56 had no upgrade; DSE's own
    deletions of old view entries in the other data center not verified.)
 4. Forwarding: a capture of DSE's `FWD_TO` (done: A57 section 1) and `FWD_FRM` (done: dumped at A57's post-review,
-   2026-10-15) for the golden bytes, a DSE coordinator's write failing behind an upgraded forwarder (done: A58, section 3),
-   DSE forwarding for an upgraded coordinator; `EACH_QUORUM` writes through DSE coordinators while an upgraded node is
-   the first replica of the other data center (item 1).
+   2026-10-15) for the golden bytes, a DSE coordinator's write failing behind an upgraded forwarder (done: A58 section
+   2; see section 3 above), DSE forwarding for an upgraded coordinator; `EACH_QUORUM` writes through DSE coordinators
+   while an upgraded node is the first replica of the other data center (item 1).
 5. The canary per data center at `LOCAL_QUORUM`, and at `QUORUM` and `EACH_QUORUM`, through DSE and upgraded
    coordinators of both data centers: zero failed requests.
 6. Placement: `nodetool getendpoints` through a DSE and an upgraded node for keys of the keyspaces with two and three

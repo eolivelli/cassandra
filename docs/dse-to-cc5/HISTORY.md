@@ -1891,10 +1891,11 @@ counts a node's connection to itself apart in its TLS check (A57 follow-up 1).
 
 ## 2026-10-16 — A58 passes: stage 14's lab gate is complete
 
-A58 ran Q58 on the first build that meets the runbook's build requirement (HCD 2.0 at `d603c5fca24`). With `dc2` on
-HCD 2.0 and one of its nodes refusing large mutations, writes at `ALL` through the DSE coordinators of `dc1` failed at
-once with `WriteFailure` (12 of 12, slowest 77.6 ms against the 2 s timeout), 8 of them refused by a target behind an
-HCD 2.0 forwarder: the fix of 2026-10-15 checked in a lab; with every node on DSE the result was the same. The
+A58 ran Q58 on the first build that meets the runbook's build requirement (HCD 2.0 at `d603c5fca24`). With `dc2` on HCD
+2.0 and one of its nodes refusing large mutations, writes at `ALL` through the DSE coordinators of `dc1` failed at once
+with `WriteFailure` (12 of 12, slowest 77.6 ms against the 2 s timeout), all through HCD 2.0 forwarders that read DSE's
+padded `FWD_TO`, in 8 of them with the refusing replica a target, so the forwarder also passed DSE's request for a
+failure answer on: the fix of 2026-10-15 checked in a lab; with every node on DSE the result was the same. The
 handshakes of a node's upgrade were captured across data centers: HCD 2.0's first message carries the compression bit
 across data centers only, and DSE opened every connection with its own flagged first message (bit set across data
 centers), never a plain pre-4.0 word, as A34 implies; Q58 had expected one (an erratum). Four early DSE sockets per run
@@ -1905,15 +1906,22 @@ encrypted, the DSE nodes' to the upgraded nodes' `storage_port` and a node's to 
 failed request. The first run of sections 1 and 2 stopped on a network failure in the lab's upgrade (VPN changes on the
 lab host), which had already drained, stopped and disabled DSE, and its cluster was lost to a host restart; the
 collector ran sections 1 and 2 again. With A58 stage 14's lab gate is complete (decision 3bn's `all` included); its code
-follow-ups and scale (deferred, decision 3ak) remain, then stage 15. Review in `collect/REVIEW-ROUND3.md`, "A58".
+and lab follow-ups and scale (deferred, decision 3ak) remain, then stage 15. Review in `collect/REVIEW-ROUND3.md`,
+"A58".
 
-## 2026-10-16 — The owner approves section 3b's staging before the drain and A58's credits (3bo)
+## 2026-10-16 — The owner approves the staging of HCD 2.0 before the drain and A58's credits (3bo)
 
-The owner answered "yes" to two runbook changes after A58's review (decision 3bo). Section 3b now puts JDK 17 and the
-unpacked HCD 2.0 on the node before step 0, while DSE still runs, so nothing is installed between the drain and HCD
-2.0's start, and adds the way back to DSE after a failure in that interval (the drop-in removed, DSE enabled and started,
-then the upgrade again from section 3a; once HCD 2.0 has been started, section 4 instead); not validated in a lab. A58
-is credited in the header's "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief",
-section 0, section 1 and appendix C. The runbook's Status and Version rows say so. The code-only view of the work
-(fork draft PR #45) was refreshed the same day from `dse-to-cc5-integration` and is now three commits: production code,
-tests, then `RUNBOOK.md` and `SECURITY.md`.
+The owner answered "yes" to two runbook changes after A58's review (decision 3bo). Section 3 now puts JDK 17 (leaving
+DSE's JDK as it is) and the unpacked HCD 2.0 on the node before 3a, while DSE still runs, so nothing is installed
+between the drain and HCD 2.0's start, and section 3b adds the way back to DSE after a failure in that interval, when
+the unit's journal, HCD 2.0's log directory and the upgrade marker show that HCD 2.0 never started (the drop-in
+removed, DSE enabled and started, then the upgrade again from section 3a; if HCD 2.0 started, DSE never starts); not
+validated in a lab. A58 is credited in the header's "Build required", "Scope", "Validated" and "Not validated" rows,
+"The procedure in brief", section 0, section 1 and appendix C. The runbook's Status and Version rows say so.
+
+## 2026-10-16 — The code-only view in three commits
+
+The code-only view of the work (fork draft PR #45) was refreshed from `dse-to-cc5-integration` and split into three
+commits, so that the production change can be shown alone: production code, tests (everything under `test/`,
+`test/data/dse-compat` included), then `RUNBOOK.md` and `SECURITY.md`. The first commit builds every non-test artifact
+on its own; `ant jar` needs the second, as this fork's `jar` target also compiles the tests.
