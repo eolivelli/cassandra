@@ -5,15 +5,15 @@ DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 Status (2026-10-16): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
-3bl, 3bm, 3bo and 3q; first version delivered on 2026-10-06, stage 12). The product code is on the stacked stage
-branches (stages 0–10 and 12b delivered, and stage 14's code rounds), merged in the umbrella branch
-`dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11
-gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is complete with A58: the
-cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders, and internode TLS
-`all` across data centers to the flag drop (decision 3bn), on the first build that meets the runbook's build
-requirement; the owner approved the runbook's two changes after it as first proposed (decision 3bo: JDK 17 and HCD 2.0
-put on the node before the drain, a way back to DSE after a failure before HCD 2.0's first start, A58's credits), and
-their text as revised after review (section 3's staging before 3a, the way back judged on evidence) waits for the
+3bl, 3bm, 3bo and 3q; its 2026-10-16 revision pending, 3bp; first version delivered on 2026-10-06, stage 12). The
+product code is on the stacked stage branches (stages 0–10 and 12b delivered, and stage 14's code rounds), merged in
+the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the
+collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is
+complete with A58: the cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders,
+and internode TLS `all` across data centers to the flag drop (decision 3bn), on the first build that meets the runbook's
+build requirement; the owner approved the runbook's two changes after it as first proposed (decision 3bo: JDK 17 and HCD
+2.0 put on the node before the drain, a way back to DSE after a failure before HCD 2.0's first start, A58's credits),
+and their text as revised after review (section 3's staging before 3a, the way back judged on evidence) waits for the
 owner's approval (decision 3bp). Left of stage 14: its code follow-ups (the preflight's `INTERNODE_TLS` text and
 `storage_port` in its aggregate, comments on DSE 6.9's handshake), its lab follow-ups (`upgrade-node.yml` installing
 before the drain with a rescue back to DSE and a mirror check, `debug.log` copied) and scale, deferred (decision 3ak);
