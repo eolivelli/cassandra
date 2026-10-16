@@ -1,0 +1,8 @@
+coordinators: dse-node-1.lab dc1 dse 4.0.0.6926, dse-node-2.lab dc1 dse 4.0.0.6926, dse-node-3.lab dc1 dse 4.0.0.6926, dse-node-4.lab dc2 dse 4.0.0.6926, dse-node-5.lab dc2 dse 4.0.0.6926, dse-node-6.lab dc2 dse 4.0.0.6926
+target dse-node-5.lab (dc2, dse); step schema
+PASS  keyspace paxos_local replication ({'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'})
+PASS  keyspace paxos_serial replication ({'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3', 'dc2': '3'})
+RESULT: 2 passed, 0 failure(s), 0 known issue(s)
+
+== canary over the checks (not judged)
+canary not running

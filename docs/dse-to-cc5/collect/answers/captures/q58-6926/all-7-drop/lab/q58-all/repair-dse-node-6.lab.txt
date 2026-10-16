@@ -1,0 +1,81 @@
+nodetool repair -full -pr on dse-node-6.lab (dc2): start 2026-10-16 12:17:41.458190, end 2026-10-16 12:17:46.077253 (node clock), duration 0:00:04.619063, rc 0
+repair commands completed (one per keyspace, as polled by nodetool, not from the lossy notifications): 12; keyspaces with one replica skipped: 0
+--- stdout ---
+[2026-10-16 12:17:43,544] Starting repair command #1 (96d51570-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace paxos_serial with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:43,895] Repair session 96e62c70-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:43,934] Repair completed successfully
+[2026-10-16 12:17:43,949] Repair command #1 finished in 0 seconds
+[2026-10-16 12:17:43,958] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:43,958] Repair completed successfully
+[2026-10-16 12:17:43,979] Starting repair command #2 (971d9020-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace system_auth with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:44,249] Repair session 97222400-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:44,254] Repair completed successfully
+[2026-10-16 12:17:44,256] Repair command #2 finished in 0 seconds
+[2026-10-16 12:17:44,258] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:44,259] Repair completed successfully
+[2026-10-16 12:17:44,274] Starting repair command #3 (974b2fd0-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace dse_system with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:44,367] Repair session 974d79c0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:44,374] Repair completed successfully
+[2026-10-16 12:17:44,375] Repair command #3 finished in 0 seconds
+[2026-10-16 12:17:44,377] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:44,377] Repair completed successfully
+[2026-10-16 12:17:44,467] Repair session 975eb7d0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:44,481] Repair completed successfully
+[2026-10-16 12:17:44,484] Repair command #4 finished in 0 seconds
+[2026-10-16 12:17:44,486] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:44,486] Repair completed successfully
+[2026-10-16 12:17:44,495] Starting repair command #5 (976d0fb0-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace solr_admin with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:44,574] Repair session 976f59a0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:44,579] Repair completed successfully
+[2026-10-16 12:17:44,580] Repair command #5 finished in 0 seconds
+[2026-10-16 12:17:44,582] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:44,582] Repair completed successfully
+[2026-10-16 12:17:44,587] Starting repair command #6 (977b6790-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace dse_insights with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:44,759] Repair session 977e9be0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:44,772] Repair completed successfully
+[2026-10-16 12:17:44,774] Repair command #6 finished in 0 seconds
+[2026-10-16 12:17:44,776] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:44,776] Repair completed successfully
+[2026-10-16 12:17:44,897] Repair session 979aaf60-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:44,919] Repair completed successfully
+[2026-10-16 12:17:44,925] Repair command #7 finished in 0 seconds
+[2026-10-16 12:17:44,930] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:44,930] Repair completed successfully
+[2026-10-16 12:17:45,568] Repair session 97b403c0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:45,584] Repair completed successfully
+[2026-10-16 12:17:45,586] Repair command #8 finished in 0 seconds
+[2026-10-16 12:17:45,595] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:45,595] Repair completed successfully
+[2026-10-16 12:17:45,603] Starting repair command #9 (98166f10-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace dse_perf with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:45,679] Repair session 98197c50-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:45,700] Repair completed successfully
+[2026-10-16 12:17:45,703] Repair command #9 finished in 0 seconds
+[2026-10-16 12:17:45,718] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:45,718] Repair completed successfully
+[2026-10-16 12:17:45,734] Starting repair command #10 (9829a8f0-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace system_traces with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:45,808] Repair session 982ba4c0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:45,811] Repair completed successfully
+[2026-10-16 12:17:45,813] Repair command #10 finished in 0 seconds
+[2026-10-16 12:17:45,815] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:45,815] Repair completed successfully
+[2026-10-16 12:17:45,823] Starting repair command #11 (98376490-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace dse_security with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:45,946] Repair session 9839ae80-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:45,963] Repair completed successfully
+[2026-10-16 12:17:45,965] Repair command #11 finished in 0 seconds
+[2026-10-16 12:17:45,968] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:45,968] Repair completed successfully
+[2026-10-16 12:17:45,976] Starting repair command #12 (984f5960-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace paxos_local with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:46,047] Repair session 985091e0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:46,050] Repair completed successfully
+[2026-10-16 12:17:46,051] Repair command #12 finished in 0 seconds
+[2026-10-16 12:17:46,052] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:46,052] Repair completed successfully
+nodetool repair -full -pr system_distributed on dse-node-6.lab (dc2): start 2026-10-16 12:17:46.470698, end 2026-10-16 12:17:51.080676 (node clock), duration 0:00:04.609978, rc 0
+repair commands completed (one per keyspace, as polled by nodetool, not from the lossy notifications): 1; keyspaces with one replica skipped: 0
+--- stdout ---
+[2026-10-16 12:17:48,664] Starting repair command #13 (99e19220-c95b-11f1-8925-19a4a66fdc4d), repairing keyspace system_distributed with repair options (parallelism: parallel, primary range: true, incremental: false, job threads: 1, ColumnFamilies: [], dataCenters: [], hosts: [], previewKind: NONE, # of ranges: 8, push repair: false, pull repair: false, force repair: false, optimise streams: false, ignore unreplicated keyspaces: false, repairPaxos: true, paxosOnly: false, offline service: false)
+[2026-10-16 12:17:50,706] Repair session 99e2f1b0-c95b-11f1-8925-19a4a66fdc4d for range [(-6552730296987142988,-6048650143337887440], (1613800409803981098,1840778636560070467], (-2868355912945695311,-2448436791999392868], (-1450801666843940678,-981415714538888671], (2736371633883115332,3165340930081300713], (6309940544693055146,6518193623812664930], (-5499439265936282529,-4807867378387071301], (3780290102001446457,4370429079251679156]] finished (progress: 57%)
+[2026-10-16 12:17:50,729] Repair completed successfully
+[2026-10-16 12:17:50,729] Repair command #13 finished in 2 seconds
+[2026-10-16 12:17:50,734] condition satisfied queried for parent session status and discovered repair completed.
+[2026-10-16 12:17:50,734] Repair completed successfully

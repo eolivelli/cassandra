@@ -1,0 +1,2 @@
+node 1: internode_compression: dc   internode_encryption: none
+node 4: internode_compression: dc   internode_encryption: none

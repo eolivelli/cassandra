@@ -1,0 +1,6 @@
+node 1: system.log
+node 2: system.log
+node 3: system.log
+node 4: system.log
+node 5: system.log
+node 6: system.log

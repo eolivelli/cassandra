@@ -1,0 +1,17 @@
+== dse-node-6.lab (dc2, cc5) 2026-10-16T10:32:40Z
+maximum mutation size: 1024KiB (1024 KiB); value written: 1536 KiB
+== bytes the replica 192.168.57.16 (dc2) received on its internode connections during the writes: 27 socket(s) before, 29 after, 2 opened and 0 closed meanwhile (the bytes of a closed one are not counted)
+from 192.168.57.11 (dc1): 38695 bytes, 0.0 value(s) of 1536 KiB
+from 192.168.57.12 (dc1): 3185991 bytes, 2.0 value(s) of 1536 KiB
+from 192.168.57.13 (dc1): 3195798 bytes, 2.0 value(s) of 1536 KiB
+from 192.168.57.14 (dc2): 7940042 bytes, 5.0 value(s) of 1536 KiB
+from 192.168.57.15 (dc2): 4793090 bytes, 3.0 value(s) of 1536 KiB
+to itself (not counted): 0 bytes
+values received from another data center (the replica the forwarder): 4.1; from its own data center (the replica a target): 8.1
+== system.log lines: 3450
+== log lines about refused mutations since the writes started: 12
+org.apache.cassandra.db.MutationExceededMaxSizeException: Rejected an oversized mutation (1572928/1048576) for keyspace: lab. Top keys are: scratch.1300411200
+org.apache.cassandra.db.MutationExceededMaxSizeException: Rejected an oversized mutation (1572928/1048576) for keyspace: lab. Top keys are: scratch.1300411201
+org.apache.cassandra.db.MutationExceededMaxSizeException: Rejected an oversized mutation (1572928/1048576) for keyspace: lab. Top keys are: scratch.1300411202
+org.apache.cassandra.db.MutationExceededMaxSizeException: Rejected an oversized mutation (1572928/1048576) for keyspace: lab. Top keys are: scratch.1300411203
+org.apache.cassandra.db.MutationExceededMaxSizeException: Rejected an oversized mutation (1572928/1048576) for keyspace: lab. Top keys are: scratch.1300411204

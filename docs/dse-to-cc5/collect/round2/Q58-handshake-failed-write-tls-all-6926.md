@@ -23,7 +23,10 @@ to 7; it can run over several sessions.
   compression bit set across data centers and clear within one, as its code says; DSE's plain pre-4.0 words with the
   bit set across data centers, expected by the 3.0 header layout (bit 2 is its compression flag) and to be seen (A51's
   DSE words, all within one data center, have it clear); DSE's own first message (`0x0600ff…`) recorded with no
-  expectation on the bit.
+  expectation on the bit. *(Erratum at review, 2026-10-16: the plain DSE word was not to be expected on a first
+  contact: DSE 6.9.26 completes its flagged handshake on the same socket (A34, Q34.07), so it opens every connection to
+  an upgraded node with `0x0600ff…`; A58 saw only those, with the compression bit set across data centers. See
+  `collect/REVIEW-ROUND3.md`, A58.)*
 * **A DSE coordinator's write failing behind an HCD 2.0 forwarder** (sections 1 and 2; owed with the next build since
   the fix of 2026-10-15): `dse-node-6` alone refuses mutations above 1024 KiB (`LAB_MAX_MUTATION_NODE`, DSE's
   `max_mutation_size_in_kb`, then HCD 2.0's `max_mutation_size`); every other node keeps the default, 16 MiB. The lab's
@@ -329,6 +332,8 @@ only: no repair and no preflight, and section 3 destroys it.** *If the session s
      data centers is captured yet); DSE's own first message (`0x0600ff…`, version 255): recorded, no expectation on the
      bit; from `.14` and `.16` (DSE) to `.15`: each `compression bit clear [within dc2]` (A51: `0x00000b00`,
      `0x00000c00`, `0x0600ff00`);
+     *(Erratum at review, 2026-10-16: no plain DSE word is expected here; DSE 6.9.26 completes the handshake of
+     its flagged first message on the same socket, A34 Q34.07; see the erratum in "What it is for" above.)*
    * the line before the last: node 5, `magic lines across data centers: <a>, compression bit set in <s>; within a data
      center: <w>, compression bit set in 0` with <a> and <w> above 0 and <s> at least the number of its lines across
      data centers that are not `0x0600ff…` words; node 1, the same with <w> `0`; nodes 4 and 6, the same with <a> `0`;

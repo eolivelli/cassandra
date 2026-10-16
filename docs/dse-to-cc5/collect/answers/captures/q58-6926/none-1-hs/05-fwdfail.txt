@@ -1,0 +1,153 @@
+
+PLAY [Check the arguments] *****************************************************
+
+TASK [Assert a capture tag and a node of the inventory are given] **************
+ok: [localhost] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [The replica that refuses the value, before the writes] *******************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-6.lab]
+
+TASK [Find the product and the nodetool] ***************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/node-facts.yml for dse-node-6.lab
+
+TASK [Gather service facts] ****************************************************
+ok: [dse-node-6.lab]
+
+TASK [Record the product this node runs] ***************************************
+ok: [dse-node-6.lab]
+
+TASK [Pick the nodetool of that product] ***************************************
+ok: [dse-node-6.lab]
+
+TASK [Read the cassandra.yaml the node runs with] ******************************
+ok: [dse-node-6.lab]
+
+TASK [Read the maximum mutation size and the internode ports] ******************
+ok: [dse-node-6.lab]
+
+TASK [Compute the maximum in KiB] **********************************************
+ok: [dse-node-6.lab]
+
+TASK [Assert the node refuses the value and takes the deletes] *****************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Read the bytes received on each internode connection, and the length of system.log] ***
+ok: [dse-node-6.lab]
+
+PLAY [The writes] **************************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [tools-node-1.lab]
+
+TASK [Run the checks] **********************************************************
+included: /home/eolivelli/dev/cassandra/docs/dse-to-cc5/lab/ansible/playbooks/tasks/mixed-check.yml for tools-node-1.lab
+
+TASK [Install the canary configuration (coordinators, credentials)] ************
+included: canary for tools-node-1.lab
+
+TASK [canary : Create the canary directories] **********************************
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary)
+ok: [tools-node-1.lab] => (item=/opt/cluster-tools/canary/run)
+
+TASK [canary : Install the canary client] **************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Write the canary configuration (it holds the CQL credentials)] ***
+ok: [tools-node-1.lab]
+
+TASK [canary : Install the canary service] *************************************
+ok: [tools-node-1.lab]
+
+TASK [canary : Reload systemd] *************************************************
+skipping: [tools-node-1.lab]
+
+TASK [Copy the check scripts] **************************************************
+ok: [tools-node-1.lab] => (item=labcql.py)
+changed: [tools-node-1.lab] => (item=fwd_failure_checks.py)
+
+TASK [Mark the canary before the checks] ***************************************
+changed: [tools-node-1.lab]
+
+TASK [Run fwd_failure_checks.py] ***********************************************
+changed: [tools-node-1.lab]
+
+TASK [Report the canary over the checks] ***************************************
+ok: [tools-node-1.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [tools-node-1.lab -> localhost]
+
+TASK [Save the output on the controller] ***************************************
+changed: [tools-node-1.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [tools-node-1.lab] => {
+    "msg": [
+        "== answers: 12 write(s), fastest 30.8 ms, median 55.8 ms, slowest 134.9 ms",
+        "== clean-up, after 5 s (the coordinators' callbacks expire meanwhile)",
+        "RESULT: 7 passed, 0 failure(s), 0 known issue(s)"
+    ]
+}
+
+TASK [Assert every check passed] ***********************************************
+ok: [tools-node-1.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY [The replica that refuses the value, after the writes] ********************
+
+TASK [Gathering Facts] *********************************************************
+ok: [dse-node-6.lab]
+
+TASK [Read the bytes received on each internode connection, and the log lines about refused mutations] ***
+ok: [dse-node-6.lab]
+
+TASK [Create the capture directory on the controller] **************************
+ok: [dse-node-6.lab -> localhost]
+
+TASK [Save the ss outputs on the controller] ***********************************
+changed: [dse-node-6.lab -> localhost] => (item=before)
+changed: [dse-node-6.lab -> localhost] => (item=after)
+
+TASK [Count the bytes received per sender] *************************************
+ok: [dse-node-6.lab -> localhost]
+
+TASK [Save the replica's report on the controller] *****************************
+changed: [dse-node-6.lab -> localhost]
+
+TASK [Report] ******************************************************************
+ok: [dse-node-6.lab] => {
+    "msg": [
+        "maximum mutation size of dse-node-6.lab (dse): 1024 KiB",
+        "== bytes the replica 192.168.57.16 (dc2) received on its internode connections during the writes: 30 socket(s) before, 30 after, 0 opened and 0 closed meanwhile (the bytes of a closed one are not counted)",
+        "from 192.168.57.11 (dc1): 3186617 bytes, 2.0 value(s) of 1536 KiB",
+        "from 192.168.57.12 (dc1): 1605692 bytes, 1.0 value(s) of 1536 KiB",
+        "from 192.168.57.13 (dc1): 1610483 bytes, 1.0 value(s) of 1536 KiB",
+        "from 192.168.57.14 (dc2): 6350797 bytes, 4.0 value(s) of 1536 KiB",
+        "from 192.168.57.15 (dc2): 6358656 bytes, 4.0 value(s) of 1536 KiB",
+        "to itself (not counted): 0 bytes",
+        "values received from another data center (the replica the forwarder): 4.1; from its own data center (the replica a target): 8.1",
+        "== log lines about refused mutations since the writes started: 12"
+    ]
+}
+
+TASK [Assert every write failed as expected] ***********************************
+ok: [dse-node-6.lab] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+PLAY RECAP *********************************************************************
+dse-node-6.lab             : ok=18   changed=2    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+localhost                  : ok=1    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+tools-node-1.lab           : ok=15   changed=4    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+
