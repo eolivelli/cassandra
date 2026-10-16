@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 to 3 answered (second run of 1 and 2); sections 4 to 7 not run |
+| Completeness | sections 0 to 4 answered (second run of 1 and 2); sections 5 to 7 not run |
 
 ---
 
@@ -507,3 +507,43 @@ Six `oom` lines, 0 kills each.
 
 (each `192.168.57.<n>`; the evidence files are `captures/q58-all-tls-dse/tls-dse-node-N.lab.txt`, committed under
 `captures/q58-6926/all-3-fresh/lab/`.)
+
+## 4. The canaries; `dc2` upgraded under TLS `all`
+
+`T=all`, `D=all-4-dc2`, capture tags `q58-all` and `q58-all-tls-dc2`. Files: `captures/q58-6926/all-4-dc2/`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 11:09:51 | `MEMORY OK` (available 8008 MB, minimum 2048); `containers: 0`. As expected. |
+| 2 | 2026-10-16 11:09:51 | Three canary starts `failed=0`: `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; conditional updates at `LOCAL_SERIAL`, `SERIAL`, `SERIAL`; three `RESULT: GREEN`. After 120 s the three `cr` lines, `failed=0`, all failure and wrong counters 0, `RESULT: GREEN` (local-quorum writes 2496, cas_writes 526; quorum writes 1516, cas_writes 329; each-quorum writes 1619, cas_writes 354). As expected. |
+| 3 | 2026-10-16 11:15:33 (end 11:30:44) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 3 node(s): ['dse-node-5.lab', 'dse-node-6.lab', 'dse-node-4.lab']`; four `RESULT: GREEN` (`canary-preflight.txt` and after `dse-node-5`, `-6`, `-4`). As expected. |
+| 4 | 2026-10-16 11:33:15 | See below. As expected. |
+| 5 | 2026-10-16 11:33:41 | `recap: 1 host line(s), failed=0, unreachable=0`; `RESULT: 25 passed, 0 failure(s), 0 known issue(s)`. As expected. |
+| 6 | 2026-10-16 11:34:10 | Canary lines below; six `oom` lines, 0 kills each. As expected. |
+
+**Step 4, the TLS evidence with `dc2` upgraded** (recap `failed=0`, 6 host lines). Three DSE lines, each `internode_encryption
+all, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN`:
+
+| Node | connected to |
+|---|---|
+| dse-node-1 | .12:7000 .13:7000 .14:7001 .15:7001 .16:7000 .16:7001 |
+| dse-node-2 | .11:7000 .13:7000 .14:7000 .14:7001 .15:7001 .16:7000 .16:7001 |
+| dse-node-3 | .11:7000 .12:7000 .14:7001 .15:7000 .15:7001 .16:7000 .16:7001 |
+
+(each `192.168.57.<n>`; the DSE nodes reach the upgraded nodes on 7001, DSE's legacy TLS port; the lists include
+connections to ports 7000 and 7001 of the same node in some cases.) Three `cc5` lines, each `internode_encryption all,
+legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO line present (expected),
+connected from 192.168.57.11 192.168.57.12 192.168.57.13 on 7001 and to <list>`:
+
+| Node | to |
+|---|---|
+| dse-node-4 | .11:7000 .12:7000 .13:7000 .15:7000 .16:7000 |
+| dse-node-5 | .11:7000 .12:7000 .13:7000 .14:7000 .16:7000 |
+| dse-node-6 | .11:7000 .12:7000 .13:7000 .14:7000 .15:7000 |
+
+**Step 6, the canaries since step 2** (mark `q58-all-dc1`), all `failed=0`, `write_failures=0`, `read_failures=0`,
+`wrong_reads=0`, `cas_failures=0`, `cas_wrong=0`, `coordinator_unavailable=3`, `RESULT: RED: coordinator dse-node-4.lab
+was unavailable 1 time(s); coordinator dse-node-5.lab was unavailable 1 time(s); coordinator dse-node-6.lab was unavailable
+1 time(s)` (the planned restarts): local-quorum writes 16588, cas_writes 4145; quorum writes 8778, cas_writes 2192;
+each-quorum writes 8671, cas_writes 2169. As expected. No request failed outside the planned restarts, so no kernel log
+was saved.
