@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 and 1 answered; section 2 stopped at step 2 (upgrade of dse-node-6 failed); sections 3 to 7 not run |
+| Completeness | sections 0 and 1 answered; section 2 stopped at step 2 (first run; host restarted, owner decided to rerun sections 1 and 2); sections 3 to 7 not run |
 
 ---
 
@@ -35,10 +35,10 @@ Build commit `d603c5fca245c6f0ddb3a85e0b0bbc6fdbb122eb`; only code change since 
 `src/java/org/apache/cassandra/net/Message.java` (72 insertions, 3 deletions). Q55's tarball kept as
 `artifacts/cc5-q55-fa15ef2ba82.tar.gz`. Files: `captures/q58-6926/0-build/`.
 
-## 1. Without TLS, `internode_compression: dc`: the comparison on DSE, then the handshakes of `dse-node-5` captured
+## 1. Without TLS, `internode_compression: dc`: the comparison on DSE, then the handshakes of `dse-node-5` captured (first run)
 
-`D=none-1-hs`, capture tags `q58-none` and `q58-none-hs`. Files: `captures/q58-6926/none-1-hs/` (the pcap files stay in
-the lab's `captures/q58-none-hs/`, not committed).
+`D=none-1-hs`, capture tags `q58-none` and `q58-none-hs`. Files: `captures/q58-6926/none-1-hs-run1/` (the pcap files stay in
+the lab's `captures/q58-none-hs-run1/`, not committed).
 
 ### Step table
 
@@ -157,7 +157,7 @@ Last lines: `magic lines across data centers: 0, compression bit set in 0; withi
 Last line: `connection lines: 24 (inbound 11, outbound 13, inbound streaming 0); unencrypted 24; LEGACY_MESSAGES 10`. Exactly the
 six expected kinds, `unencrypted` equal to the number of lines (24), `LEGACY_MESSAGES` above 0: as expected.
 
-### Step 8: the capture files (kept in the lab's `captures/q58-none-hs/`, not committed)
+### Step 8: the capture files (kept in the lab's `captures/q58-none-hs-run1/`, not committed)
 
 | File | Size (bytes) | sha256 |
 |---|---|---|
@@ -179,9 +179,9 @@ Six `oom` lines, 0 kills each.
 
 No request failed outside the planned restart, so no kernel log was saved for this section.
 
-## 2. `dc2` on HCD 2.0: the failed write behind HCD 2.0 forwarders — STOPPED at step 2
+## 2. `dc2` on HCD 2.0: the failed write behind HCD 2.0 forwarders — STOPPED at step 2 (first run)
 
-`D=none-2-fail`, capture tag `q58-none`. Files: `captures/q58-6926/none-2-fail/`.
+`D=none-2-fail`, capture tag `q58-none`. Files: `captures/q58-6926/none-2-fail-run1/`.
 
 | Step | UTC | Result |
 |---|---|---|
@@ -221,3 +221,23 @@ Six `oom` lines, 0 kills each. `kl none-2-fail` (from 08:16:33 to 08:28:18 UTC):
 
 Nothing was destroyed, restarted, upgraded again or replaced after the failure, and the upgrade playbook was not run a
 second time. The next step is the project owner's decision.
+
+## Lab host restarted
+
+The lab host was restarted after the stop of section 2 (the VMs went down without a drain); the cluster of the first run
+of sections 1 and 2 can no longer be trusted. The earlier network failure came from VPN changes on the host, which are
+now off.
+
+**Step 1 of the new session** (UTC `2026-10-16 09:30:24`, `D=none-run1`, files in `captures/q58-6926/none-run1/`): the
+pull gave `5cf5b29367` (A58: section none-2-fail), `lab 174b2c9`, the branch line without `[ahead N]`. The VMs of
+`virsh -c qemu:///system list --all`: `dselab_dse-node-1` to `dselab_dse-node-6` and `dselab_tools-node-1`, all
+`shut off` (the user session lists none). Memory: total 31510, used 10880, free 9947, available 20630 MB; swap used 0;
+`containers: 0 (docker processes), 0 (podman processes)`; `MEMORY OK` (minimum 17408); `containers: 0`. Mirror check
+`https://mirrors.almalinux.org/mirrorlist/9/appstream`: `host: 200`. As expected.
+
+**The moves** (UTC `2026-10-16 09:30:39`): the lab's `captures/q58-none` became `captures/q58-none-run1` and
+`captures/q58-none-hs` became `captures/q58-none-hs-run1` (the latter holds the 4 `.pcap` files of the first run, kept
+for after the review; no `q58-none` or `q58-none-hs` is left). The committed directories `none-1-hs` and `none-2-fail`
+under `captures/q58-6926/` became `none-1-hs-run1` and `none-2-fail-run1` (`git mv`).
+
+The owner decided to run sections 1 and 2 again from step 1 on a new cluster, then sections 3 to 7.
