@@ -2271,22 +2271,27 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    copied onto the node, on the evidence that HCD 2.0 has not started since the drain: as root, no start in
    `TZ=UTC journalctl -u hcd --since "<drain time>"`, a journal kept only in memory set aside after a reboot; no
    `system.log*` file in HCD 2.0's existing log directories modified since (`find … -newermt '<drain time> UTC'`),
-   unless its last lines are dated before the drain; the marker absent, without text, or dated before the drain;
+   unless its last dated line is older than the drain; the marker absent, without text, or dated before the drain;
    `dsepreflight` on the stopped node without `NODE_RAN_HCD`, `COMMITLOG`'s replayed segments and `COMMITLOG_VERSION`,
-   run from a scratch directory (the HCD 2.0 tarball file unpacked into, for example, `/tmp/hcd-check`, and JDK 17 as
-   its tarball or unpacked tree, copied from another node or the staging host if missing; never another node's `<hcd>`,
-   never into `<hcd>` or `CASSANDRA_LOG_DIR`). Then HCD 2.0 refused on the node (`rolled-back.conf` and
-   `systemctl disable hcd`, as section 4 step 4), DSE's JDK and `JAVA_HOME` checked before DSE starts and set back if
-   needed, the step 1 snapshot cleared so that the attempt adds no second one, section 4's "Time limit" named, and the
-   node upgraded again from the staging; if HCD 2.0 started, DSE never starts: a startup refusal as step 4 says,
-   otherwise the upgrade owner decides. The unit of HCD 2.0 enabled in step 4 (`systemctl enable --now hcd`) instead of
-   step 3, so a reboot cannot start it on an unfinished configuration; step 3 puts a missing HCD 2.0 or JDK 17 there
-   from the same tarball files only. Section 3b step 3 says that internode TLS is validated in two data centers with
-   `dc`, `rack` and `all`. The diagrams and "The procedure in brief" with the way back. The wording of A58's credits:
-   all 12 failed writes through HCD 2.0 forwarders that read DSE's padded `FWD_TO`, in 8 the refusing replica a target;
-   A57's upgrade steps without M2 and M3; "on DSE 6.9.26". The runbook's Status and Version rows mark this text pending.
-   The way back is not validated in a lab (the lab's `upgrade-node.yml` gets the same order and rescue with its next
-   change).
+   run from a scratch directory (the HCD 2.0 tarball file, kept on the node by the staging, unpacked into, for example,
+   `/tmp/hcd-check`, and JDK 17 as its tarball or unpacked tree, copied from the staging host or another node through
+   the jump host if missing; never another node's `<hcd>`, never into `<hcd>` or `CASSANDRA_LOG_DIR`), with its own
+   report file, and not counted when it could not inspect the node (exit 2, `cannot list the commit log directory`, an
+   `INSPECTION_ERROR` or `UNREADABLE_INPUT`). Then DSE stopped first if the failure left it running; HCD 2.0 refused on
+   the node (`rolled-back.conf` and `systemctl disable hcd`, as section 4 step 4, both checked with
+   `systemctl is-enabled` and `systemctl show -p RefuseManualStart`, never by starting it); the scratch copy removed;
+   DSE's JDK and `JAVA_HOME` checked before DSE starts and set back if needed, the step 1 snapshot cleared so that the
+   attempt adds no second one, section 4's "Time limit" named, and the node upgraded again from the staging; if HCD 2.0
+   started, DSE never starts: a startup refusal as step 4 says, otherwise the upgrade owner decides. The unit of HCD 2.0
+   enabled in step 4 (`systemctl enable --now hcd`) instead of step 3, so a reboot cannot start it on an unfinished
+   configuration; step 3 puts a missing HCD 2.0 or JDK 17 there from the same tarball files only, gives HCD 2.0 a log
+   directory of its own, and checks the DSE drop-in with `systemctl show -p RefuseManualStart dse` instead of starting
+   DSE, as section 4 step 4 now checks `rolled-back.conf`; the staging keeps the tarball file on the node until it is
+   upgraded. Section 3b step 3 says that internode TLS is validated in two data centers with `dc`, `rack` and `all`. The
+   diagrams and "The procedure in brief" with the way back. The wording of A58's credits: all 12 failed writes through
+   HCD 2.0 forwarders that read DSE's padded `FWD_TO`, in 8 the refusing replica a target; A57's upgrade steps without
+   M2 and M3; "on DSE 6.9.26". The runbook's Status and Version rows mark this text pending. The way back is not
+   validated in a lab (the lab's `upgrade-node.yml` gets the same order and rescue with its next change).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
