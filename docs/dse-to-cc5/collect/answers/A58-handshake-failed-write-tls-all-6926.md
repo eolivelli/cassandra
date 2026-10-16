@@ -49,7 +49,7 @@ the lab's `captures/q58-none-hs-run1/`, not committed).
 | 3 | 2026-10-16 07:46:58 (dataset), 07:48:13 (Paxos schema), 07:48:54 (m1-prepare), 07:50:25 (verify) | Four recaps `failed=0` (7, 8, 6 and 7 host lines). `PASS  keyspace paxos_local replication` and `PASS  keyspace paxos_serial replication`, both NetworkTopologyStrategy with `dc1: 3`, `dc2: 3`; `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`. 24 count lines: `lab.types_all` 300, `lab.wide` 5000, `lab.wide_by_v` 5000, `lab.ttl_tomb` 147, `lab.lwt` 100, `lab.batched_a` 100, `lab.batched_b` 100, `lab.counters` 100, each through .11, through .14 and at `ALL`, the same number in the three lines of a table. As expected. |
 | 4 | 2026-10-16 07:52:26 (start), 07:55:47 (reports) | Three canary starts `failed=0`: `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; conditional updates at `LOCAL_SERIAL`, `SERIAL`, `SERIAL` (50 keys per lane); three `RESULT: GREEN`. After 120 s the three `cr` lines, all `failed=0`, wrong_reads 0, cas_wrong 0, write_failures 0, read_failures 0, cas_failures 0, `RESULT: GREEN` (local-quorum: writes 2421, cas_writes 505; quorum: writes 1511, cas_writes 327; each-quorum: writes 1648, cas_writes 361). As expected. |
 | 5 | 2026-10-16 07:58:31 | See "The comparison" below. As expected, with the `WriteFailure` result the questionnaire asked to be recorded. |
-| 6 | 2026-10-16 08:02:46 (memory 08:02:39: `MEMORY OK`, `containers: 0`; *(Corrected at review, 2026-10-16: printed only: `host-free.txt` of this section still holds step 1's values)*) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. Time of capture `2026-10-16 08:02:46`. As expected. |
+| 6 | 2026-10-16 08:02:46 (memory 08:02:39: `MEMORY OK`, `containers: 0`; *(Corrected at review, 2026-10-16: file `vms/host-free-6.txt`, available 8460 MB)*) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. Time of capture `2026-10-16 08:02:46`. As expected. |
 | 7 | 2026-10-16 08:02:50 (end 08:08:12) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN` from `canary-preflight.txt` and from the gate after `dse-node-5`. As expected. |
 | 8 | 2026-10-16 08:11:29 | Capture stop `failed=0` (4 host lines); the blocks below. The DSE plain pre-4.0 word is not among them: see "Differences in step 8". |
 | 9 | 2026-10-16 08:12:06 | Canary lines below (RED only with `dse-node-5` unavailable once); six `oom` lines with 0 kills. As expected. |
@@ -256,7 +256,7 @@ New cluster after the host restart. `D=none-1-hs`, capture tags `q58-none` and `
 | 3 | 2026-10-16 09:52:39 (dataset), 09:53:48 (Paxos schema), 09:54:27 (m1-prepare), 09:55:48 (verify) | Four recaps `failed=0` (7, 8, 6, 7 host lines). `PASS  keyspace paxos_local replication` and `PASS  keyspace paxos_serial replication`, both NetworkTopologyStrategy with `dc1: 3`, `dc2: 3`; `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`. 24 count lines: `lab.types_all` 300, `lab.wide` 5000, `lab.wide_by_v` 5000, `lab.ttl_tomb` 147, `lab.lwt` 100, `lab.batched_a` 100, `lab.batched_b` 100, `lab.counters` 100, each through .11, through .14 and at `ALL`, equal within a table. As expected. |
 | 4 | 2026-10-16 09:56:46 (start), 10:00:04 (reports) | Three canary starts `failed=0`: `consistency LOCAL_QUORUM, table lab.canary, keys 500`; `consistency QUORUM, table paxos_serial.canary, keys 500`; `consistency EACH_QUORUM, table paxos_serial.canary, keys 500`; conditional updates at `LOCAL_SERIAL`, `SERIAL`, `SERIAL` (50 keys per lane); three `RESULT: GREEN`. Three `cr` lines, `failed=0`, all failure and wrong counters 0, `RESULT: GREEN` (local-quorum writes 2464, cas_writes 515; quorum writes 1560, cas_writes 339; each-quorum writes 1729, cas_writes 382). As expected. |
 | 5 | 2026-10-16 10:03:19 | See "The comparison". As expected, with the `WriteFailure` result the questionnaire asked to be recorded. |
-| 6 | 2026-10-16 10:07:33 (memory 10:07:25: `MEMORY OK`, `containers: 0`; *(Corrected at review, 2026-10-16: printed only: `host-free.txt` of this section still holds step 1's values, available 21571 MB)*) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. As expected. |
+| 6 | 2026-10-16 10:07:33 (memory 10:07:25: `MEMORY OK`, `containers: 0`; *(Corrected at review, 2026-10-16: file `vms/host-free-6.txt`, available 8118 MB)*) | Capture start on `dse-node-1`, `-4`, `-5`, `-6`: `recap: 4 host line(s), failed=0, unreachable=0`. As expected. |
 | 7 | 2026-10-16 10:07:33 (end 10:13:18) | `recap: 7 host line(s), failed=0, unreachable=0`; `Upgraded 1 node(s): ['dse-node-5.lab']`; `RESULT: GREEN` from `canary-preflight.txt` and from the gate after `dse-node-5`. As expected. |
 | 8 | 2026-10-16 10:14:26 | Capture stop `failed=0` (4 host lines); blocks below. Known difference from the questionnaire (DSE's words), see below: (report and continue). |
 | 9 | 2026-10-16 10:14:54 | Canary lines below (RED only with `dse-node-5` unavailable once); six `oom` lines with 0 kills. As expected. |
@@ -428,11 +428,12 @@ coordinator at `ALL` answers `WriteFailure` at once, as in the comparison of sec
 ms in the second run, 184.4 ms in the first): HCD 2.0's failure answer reaches the DSE coordinator. The writes
 `dse-node-6` refused as the forwarder never reached `dse-node-4` and `-5`: the DSE coordinators hint them and keep those
 hints (this cluster is not upgraded further). *(Corrected at review, 2026-10-16: the hints are Q58's expectation, not
-observed: no hint count was captured. Observed, from the replica's file: 8 of the 12 values reached `dse-node-6` from
-the HCD 2.0 forwarders `.14` (5) and `.15` (3), so in 8 writes `dse-node-6` was a target behind an HCD 2.0 forwarder,
-the path of the fix of 2026-10-15 (the forwarder keeps `CAL_BAC`, so the refusing target answers the DSE coordinator);
-the other 4 came straight from `.12` and `.13` (2 each), with `dse-node-6` the forwarder; `.11` sent no value, 38695
-bytes.)*
+observed: no hint count was captured. Observed, from the replica's file: all 12 writes went through HCD 2.0 forwarders
+that read DSE's padded `FWD_TO`, the fix of 2026-10-15 (a refusing node answers only when it has read DSE's request for
+a failure answer, `CAL_BAC`, after the padded list); in 8 the refusing replica was a target, the values reaching
+`dse-node-6` from the forwarders `.14` (5) and `.15` (3), so the forwarder also passed `CAL_BAC` on; in the other 4
+`dse-node-6` was the forwarder and refused before forwarding, the values coming straight from `.12` and `.13` (2 each);
+`.11` sent no value, 38695 bytes.)*
 
 Canaries after step 4 (`cr`, mark `q58-none-fwd`), all `failed=0`, all failure and wrong counters 0, `RESULT: GREEN`:
 local-quorum writes 2671, cas_writes 668; quorum writes 1440, cas_writes 359; each-quorum writes 1464, cas_writes 367.
@@ -543,7 +544,7 @@ all, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node
 (each `192.168.57.<n>`; the DSE nodes reach the upgraded nodes on 7001, DSE's legacy TLS port; the lists include
 connections to ports 7000 and 7001 of the same node in some cases. *(Corrected at review, 2026-10-16: the DSE nodes also
 reach the upgraded nodes on `storage_port`: `.11` to `.16:7000`, `.12` to `.14:7000` and `.16:7000`, `.13` to `.15:7000`
-and `.16:7000`, 5 such pairs here and 2 in section 5 (`.11` to `.12:7000` and `.16:7000`); all encrypted, as section 7
+and `.16:7000` here, and in section 5 also `.11` to `.12:7000` (6 distinct pairs); all encrypted, as section 7
 step 5 shows: the 30 `LEGACY_MESSAGES` lines of the six nodes are `encrypted`, 9 of them on `storage_port`
 (`->/<ip>:7000-`) and 21 on `ssl_storage_port` (`->/<ip>:7000(/<ip>:7001)-`).)*) Three `cc5` lines, each
 `internode_encryption all, legacy_ssl_storage_port_enabled false, listening on [7000, 7001], sees 6 node(s) UN, INFO
