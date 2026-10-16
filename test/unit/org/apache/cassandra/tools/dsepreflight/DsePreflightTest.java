@@ -83,9 +83,10 @@ public class DsePreflightTest
     private static final List<String> RESOURCE_KEY = List.of("resource");
     private static final String SIMPLE_STRATEGY = "org.apache.cassandra.locator.SimpleStrategy";
     /** The end of every INTERNODE_TLS message: where internode TLS with DSE is validated. */
-    private static final String TLS_VALIDATED = "internode TLS between DSE and HCD 2.0 is validated in one data center only, on DSE 6.9.26 " +
-                                                "(all, rack and dc with one upgraded node, rack with two) and DSE 6.8.65 (all, one upgraded " +
-                                                "node); runbook section 0 lists what is not validated";
+    private static final String TLS_VALIDATED = "internode TLS between DSE and HCD 2.0 is validated on DSE 6.9.26 with all, " +
+                                                "rack and dc, in one data center and between two, and on DSE 6.8.65 with all in " +
+                                                "one data center only; the runbook's header (its Validated and Not validated " +
+                                                "rows) and section 0 give the details and what is not validated";
     /** What every INTERNODE_TLS remedy says of HCD 2.0, up to the keys of the fixture's server_encryption_options. */
     private static final String TLS_CARRY = "; on HCD 2.0, carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0";
 
