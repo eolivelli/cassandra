@@ -1295,8 +1295,8 @@ public class DsePreflightTest
     }
 
     /**
-     * INTERNODE_TLS: whenever DSE encrypts internode traffic, a warning that it is not validated, with the settings to
-     * carry and no change asked of either legacy port setting; nothing with internode_encryption none (the lab node).
+     * INTERNODE_TLS: whenever DSE encrypts internode traffic, a warning with what the lab validated and the settings to
+     * carry, and no change asked of either legacy port setting; nothing with internode_encryption none (the lab node).
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -1317,7 +1317,9 @@ public class DsePreflightTest
         assertThat(allRun.findings("INTERNODE_TLS")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.WARNING);
         assertThat(allRun.messages("INTERNODE_TLS"))
         .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options): internode TLS between DSE and HCD 2.0 is " +
-                   "not validated in the lab in this version (runbook section 0)");
+                   "validated on DSE 6.9.26 with all, rack and dc, in one data center and between two, and on DSE 6.8.65 with all in one " +
+                   "data center only; the runbook's header (its Validated and Not validated rows) and section 0 give the details and what " +
+                   "is not validated");
         assertThat(allRun.findings("INTERNODE_TLS").get(0).remedy)
         .isEqualTo("carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
                    "(internode_encryption: all, optional, require_client_auth, require_endpoint_verification, keystore, keystore_password, " +
@@ -1333,7 +1335,7 @@ public class DsePreflightTest
                                                       .containsEntry("server_encryption_options.legacy_ssl_storage_port_enabled",
                                                                      "false (in DSE_6 mode HCD 2.0 listens on ssl_storage_port for DSE without it)");
         assertThat(allRun.report.upgradePath.runbookSteps)
-        .contains("Section 3b, step 3 (internode TLS, not validated): carry the keys of server_encryption_options HCD 2.0 accepts and " +
+        .contains("Section 3b, step 3 (internode TLS): carry the keys of server_encryption_options HCD 2.0 accepts and " +
                   "ssl_storage_port, leave legacy_ssl_storage_port_enabled false (see INTERNODE_TLS)");
 
         // DSE 6.9.7+ with its legacy port enabled, DSE's store types, absolute paths, and no ssl_storage_port in DSE's
