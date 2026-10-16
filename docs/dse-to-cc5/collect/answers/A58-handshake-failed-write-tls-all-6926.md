@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0 and 1 answered (in progress) |
+| Completeness | sections 0 and 1 answered; section 2 stopped at step 2 (upgrade of dse-node-6 failed); sections 3 to 7 not run |
 
 ---
 
@@ -178,3 +178,46 @@ six expected kinds, `unencrypted` equal to the number of lines (24), `LEGACY_MES
 Six `oom` lines, 0 kills each.
 
 No request failed outside the planned restart, so no kernel log was saved for this section.
+
+## 2. `dc2` on HCD 2.0: the failed write behind HCD 2.0 forwarders — STOPPED at step 2
+
+`D=none-2-fail`, capture tag `q58-none`. Files: `captures/q58-6926/none-2-fail/`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 08:16:33 | `MEMORY OK` (available 7467 MB, minimum 2048); `containers: 0`. As expected. |
+| 2 | 2026-10-16 08:16:33 | **Differs.** `recap: 7 host line(s), FAILED or UNREACHABLE: localhost`; no `Upgraded` line. See below. |
+| 3 to 6 | not run | Stopped. |
+
+**What happened at step 2.** The upgrade playbook began with `dse-node-6` (the first node of its plan). The playbook's
+preflight canary (`canary-preflight.txt`) printed `RESULT: GREEN`. The upgrade of `dse-node-6` then failed in the role
+task "Install the JDK and cqlsh prerequisites" (`roles/cc5/tasks/java.yml`, line 2): the VM's package manager could not
+download from the AlmaLinux mirror list `https://mirrors.almalinux.org/mirrorlist/9/appstream`:
+`Curl error (28): Timeout was reached … Failed to connect to mirrors.almalinux.org port 443: Connection timed out`
+(`upgrade-node.yml failed on dse-node-6.lab (rc 2)`). The playbook's rescue gave client traffic back to DSE, then its
+"stop" task failed with the same message; recap: `dse-node-1` to `-6` each `failed=0, unreachable=0`, `localhost`
+`ok=36 changed=5 failed=1 rescued=1`. The text of the failure is in `02-upgrade.txt`. At the time the host's kernel log
+shows only a segfault of `AWSVPNClient` (08:18:24 UTC, in `libgtk-3`); I did not look further into whether this
+relates to the VMs' route to the internet, as the questionnaire says not to improvise.
+
+**State after the stop** (read only, after the playbook returned): `views`: nodes 1 to 5 each see `5 UN` and
+`DN: 192.168.57.16`; `dse-node-6` is down (`systemctl is-active dse` and `cc5` on it both `inactive`; `/opt` on it has
+`dse` and `dse-6.9.26`, no `cc5` directory); `dse-node-5` is on HCD 2.0 (section 1). The directory `/opt/cc5` is absent
+on `dse-node-6`, so the node was not switched to HCD 2.0.
+
+**The canary block run by my script after the playbook** (`cr` with `canary_since=q58-none-dc2`, mark `q58-none-fail`):
+all three `failed=0`, `wrong_reads=0`, `cas_wrong=0`, `write_failures=0`, `read_failures=0`, `cas_failures=0`, each
+`RESULT: RED: coordinator dse-node-6.lab was unavailable 1 time(s)`:
+
+| Canary | writes | reads | cas_writes | serial_reads | coordinator_unavailable |
+|---|---|---|---|---|---|
+| local-quorum | 10431 | 10431 | 2605 | 2606 | 1 |
+| quorum | 5545 | 5545 | 1387 | 1387 | 1 |
+| each-quorum | 5527 | 5527 | 1383 | 1383 | 1 |
+
+Six `oom` lines, 0 kills each. `kl none-2-fail` (from 08:16:33 to 08:28:18 UTC): 3 lines in `host-kernel.txt`, the
+`AWSVPNClient` segfault above, no OOM kill and no `systemd-oomd` entry. The canaries are still running in the cluster
+(not stopped: step 6 was not reached).
+
+Nothing was destroyed, restarted, upgraded again or replaced after the failure, and the upgrade playbook was not run a
+second time. The next step is the project owner's decision.

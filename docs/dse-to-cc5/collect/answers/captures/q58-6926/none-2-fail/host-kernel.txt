@@ -1,0 +1,3 @@
+Oct 16 08:18:24 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: AWSVPNClient[1504905]: segfault at 0 ip 00007ed018c3be2c sp 00007fffb3b07600 error 4 in libgtk-3.so.0.2420.32[3be2c,7ed018c00000+3d8000] likely on CPU 10 (core 28, socket 0)
+Oct 16 08:18:24 li-befea34c-1f39-11b2-a85c-d67711a1a08d.ibm.com kernel: Code: 0a ee fc ff 45 31 c9 45 31 c0 4c 89 e9 48 8d 15 ca ba ff ff 48 8d 35 60 3a 41 00 48 89 df e8 6b 15 fd ff 49 8b 3c 24 48 89 de <48> 8b 07 ff 90 a0 00 00 00 49 8b 3c 24 48 8d 15 40 18 39 00 48 8b
+-- No entries --
