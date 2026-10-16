@@ -8,7 +8,7 @@
 | Comparison baseline | n/a (lab run) |
 | Collector | collector |
 | Date | 2026-10-16 |
-| Completeness | sections 0, 1 and 2 answered (second run of 1 and 2); sections 3 to 7 not run |
+| Completeness | sections 0 to 3 answered (second run of 1 and 2); sections 4 to 7 not run |
 
 ---
 
@@ -437,3 +437,73 @@ local-quorum writes 2671, cas_writes 668; quorum writes 1440, cas_writes 359; ea
 
 `RED` only with `coordinator … was unavailable` for `dse-node-4`, `-5` and `-6` (the planned restarts), no wrong read, no
 wrong CAS result: as expected. No request failed outside the planned restarts, so no kernel log was saved.
+
+## 3. A new cluster with internode TLS `all`, the data set, the preflight
+
+New terminal setting `T=all` (`settings: internode_encryption all, internode_compression dc, enable_legacy_ssl_storage_port
+true, small maximum mutation size on no node`; `lab 174b2c9`). `D=all-3-fresh`, capture tags `q58-all-preflight` and
+`q58-all-tls-dse`. Files: `captures/q58-6926/all-3-fresh/`.
+
+| Step | UTC | Result |
+|---|---|---|
+| 1 | 2026-10-16 10:38:37 | `Lab destroyed.` (section 2's cluster); `MEMORY OK` (available 21329 MB, minimum 17408); `containers: 0`; e2e: `recap: 7 host line(s), failed=0, unreachable=0`; `SUCCESS — DSE 6.9.26 deployed.` count `1`; `topology two-dc` count `1`; `Internode encryption: all; enable_legacy_ssl_storage_port: true`. As expected. |
+| 2 | 2026-10-16 10:59:54 | See below. As expected. |
+| 3 | 2026-10-16 11:00:28 (dataset), 11:01:39 (Paxos schema), 11:02:20 (m1-prepare), 11:03:51 (verify) | Four recaps `failed=0` (7, 8, 6, 7 host lines); both Paxos keyspaces `PASS` with NetworkTopologyStrategy `dc1: 3`, `dc2: 3` and `RESULT: 2 passed, 0 failure(s), 0 known issue(s)`; the 24 count lines as in section 1 (`types_all` 300, `wide` and `wide_by_v` 5000, `ttl_tomb` 147, `lwt`, `batched_a`, `batched_b`, `counters` 100, each three times with the same number). As expected. |
+| 4 | 2026-10-16 11:04:55 (repair), 11:06:02 (preflight) | See below. As expected. |
+| 5 | 2026-10-16 11:07:42 | See below. As expected. |
+
+**Step 2.** Six lines `6 UN; DN: ` with nothing after `DN:`; six `oom` lines with 0 kills; `MEMORY OK` (available 8317 MB,
+minimum 2048), `containers: 0`. Node 1's `server_encryption_options` (passwords filtered out): `enable_legacy_ssl_storage_port:
+true`, `internode_encryption: all`, `keystore` and `truststore` the two `.p12` files (`node-keystore.p12`,
+`node-truststore.p12`, type `PKCS12`), `require_client_auth: true`, `require_endpoint_verification: true`. Two `LISTEN`
+lines: `192.168.57.11:7001` and `192.168.57.11:7000`. Six lines `node N: ` with nothing after the colon (no maximum
+mutation size).
+
+**Step 4, the full repair** (both runs per node: `repair`, `system_distributed`; playbook recap `failed=0`, 6 host lines):
+
+| Node | repair | system_distributed |
+|---|---|---|
+| dse-node-1 (dc1) | 0:00:04.344946 | 0:00:03.417527 |
+| dse-node-2 (dc1) | 0:00:03.520012 | 0:00:03.265014 |
+| dse-node-3 (dc1) | 0:00:03.972916 | 0:00:03.019695 |
+| dse-node-4 (dc2) | 0:00:03.219664 | 0:00:03.068220 |
+| dse-node-5 (dc2) | 0:00:03.833541 | 0:00:03.624981 |
+| dse-node-6 (dc2) | 0:00:04.253253 | 0:00:02.867324 |
+
+**Step 4, the preflight** (recap `failed=0`, 7 host lines). Six node lines, each `exit=0`:
+
+| Node | Result |
+|---|---|
+| dse-node-1 (dc1/rack1) | `Result: READY (0 blocking, 3 warnings, 4 notes)` |
+| dse-node-2 (dc1/rack1) | `Result: READY (0 blocking, 4 warnings, 4 notes)` |
+| dse-node-3 (dc1/rack2) | `Result: READY (0 blocking, 3 warnings, 4 notes)` |
+| dse-node-4 (dc2/rack1) | `Result: READY (0 blocking, 3 warnings, 4 notes)` |
+| dse-node-5 (dc2/rack1) | `Result: READY (0 blocking, 3 warnings, 4 notes)` |
+| dse-node-6 (dc2/rack2) | `Result: READY (0 blocking, 3 warnings, 4 notes)` |
+
+Aggregate: `Reports read: 6, in 2 data centers`; `Result: READY`. `nodes with INTERNODE_TLS: 6`. The findings in the six
+reports: `AUTH_CONFIG_CHANGE`, `INTERNODE_TLS` and `PROXY_GRANT` on all six (the warnings), `SSTABLE_WITHOUT_TOC` on one
+node (`dse-node-2`, the 4th warning there: "possible" in the questionnaire), and the four notes `VIEWS_HANDLED`,
+`AUTH_REPLICA`, `SSTABLES_ONLY`, `LIVE_COMMAND_UNKNOWN` on all six. No other warning. The first `INTERNODE_TLS` lines of node
+1 (as printed): "DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options) on DSE 6.9.26, with
+enable_legacy_ssl_storage_port: true, as required (runbook section 1); internode TLS between DSE and HCD 2.0 is validated
+in one data center only, on DSE 6.9.26 (all, rack and dc with one upgraded node, rack with two) and DSE 6.8.65 (all, one
+upgraded node); runbook section 0 lists what is not validated", and the action line "Section 3b, step 3 (internode TLS):
+carry the keys of server_encryption_options HCD 2.0 accepts and ssl_storage_port, leave legacy_ssl_storage_port_enabled
+false (see INTERNODE_TLS)". The finding still says "validated in one data center only" (A57 follow-up 4, a later build).
+Six `oom` lines, 0 kills each.
+
+**Step 5, the TLS evidence, every node on DSE** (recap `failed=0`, 6 host lines). Every line reads
+`internode_encryption all, enable_legacy_ssl_storage_port true, listening on [7000, 7001], sees 6 node(s) UN`:
+
+| Node | connected to (port 7000) |
+|---|---|
+| dse-node-1 | .12 .13 .14 .15 .16 |
+| dse-node-2 | .11 .13 .14 .15 .16 |
+| dse-node-3 | .11 .12 .14 .15 .16 |
+| dse-node-4 | .11 .12 .13 .15 .16 |
+| dse-node-5 | .11 .12 .13 .14 .16 |
+| dse-node-6 | .11 .12 .13 .14 .15 |
+
+(each `192.168.57.<n>`; the evidence files are `captures/q58-all-tls-dse/tls-dse-node-N.lab.txt`, committed under
+`captures/q58-6926/all-3-fresh/lab/`.)

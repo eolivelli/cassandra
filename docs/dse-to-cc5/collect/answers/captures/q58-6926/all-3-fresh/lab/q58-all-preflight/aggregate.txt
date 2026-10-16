@@ -1,0 +1,20 @@
+DSE 6 preflight inspection, cluster aggregate (dsepreflight 5.0.7.0-SNAPSHOT)
+Reports read: 6, in 2 data centers
+  Data center dc1:
+    192.168.57.11 (dse-node-1.lab.json), rack rack1: READY, 0 blocking, 3 warnings
+    192.168.57.12 (dse-node-2.lab.json), rack rack1: READY, 0 blocking, 4 warnings
+    192.168.57.13 (dse-node-3.lab.json), rack rack2: READY, 0 blocking, 3 warnings
+  Data center dc2:
+    192.168.57.14 (dse-node-4.lab.json), rack rack1: READY, 0 blocking, 3 warnings
+    192.168.57.15 (dse-node-5.lab.json), rack rack1: READY, 0 blocking, 3 warnings
+    192.168.57.16 (dse-node-6.lab.json), rack rack2: READY, 0 blocking, 3 warnings
+
+Result: READY
+
+Warnings of the node reports, by code:
+  AUTH_CONFIG_CHANGE: 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16
+  INTERNODE_TLS: 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16
+  PROXY_GRANT: 192.168.57.11, 192.168.57.12, 192.168.57.13, 192.168.57.14, 192.168.57.15, 192.168.57.16
+  SSTABLE_WITHOUT_TOC: 192.168.57.12
+
+exit=0
