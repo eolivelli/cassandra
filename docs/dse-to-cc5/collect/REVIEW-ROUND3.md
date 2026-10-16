@@ -4808,10 +4808,10 @@ was changing VPNs on the lab host. The collector stopped as Q58 says; nothing wa
 already drained, stopped and disabled DSE when it installed the JDK, and its rescue does not start DSE again, so the
 failure left the node down with nothing to start (follow-up 4). The runbook had the same order (JDK checked and the
 tarball unpacked in section 3b step 3, after the drain); decision 3bo moves them before the drain and adds the way back
-to DSE, and its revision after review, pending the owner's approval (decision 3bp), before section 3a ("Staging, before
-3a"). Before the return was tried, the lab host was restarted and every VM went down without a drain; on the owner's
-decision the first run was kept as a record and sections 1 and 2 ran again on a new cluster (the "Lab host restarted"
-part of the answer, commit `8a296854c71`).
+to DSE; its revision after review (decision 3bp, pending the owner's approval) moves them before section 3a ("Staging,
+before 3a"). Before the return was tried, the lab host was restarted and every VM went down without a drain; on the
+owner's decision the first run was kept as a record and sections 1 and 2 ran again on a new cluster (the "Lab host
+restarted" part of the answer, commit `8a296854c71`).
 
 ### §6. The host
 
@@ -4866,8 +4866,10 @@ Not corrected, noted here:
 3. **LOW (code)** — the preflight's aggregate compares `storage_port` across the nodes too (A57 follow-up 9), with the
    next code round.
 4. **LOW (lab)** — `upgrade-node.yml`: install the JDK and the other packages, and copy and unpack the tarball, before
-   the drain (as the runbook now says, decision 3bo), and give the playbook's rescue the runbook's way back to DSE when
-   the failure comes before HCD 2.0's first start (remove the drop-in, enable and start DSE, wait for `UN`); a check of
+   the drain (as the runbook now says), and give the playbook's rescue the runbook's way back to DSE in its revised text
+   (decision 3bp, pending): the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time; the
+   drop-in removed and `rolled-back.conf` in place for HCD 2.0; DSE's JDK checked; DSE enabled and started, `UN`
+   awaited; the step 1 snapshot cleared; and `hcd.service` enabled only when HCD 2.0 starts (step 4). Also a check of
    the package mirror from every VM in the upgrade's preflight; with the next lab change.
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
    early sockets could have been settled from HCD 2.0's debug lines; the post-review needed the captures instead).
