@@ -429,11 +429,11 @@ ms in the second run, 184.4 ms in the first): HCD 2.0's failure answer reaches t
 `dse-node-6` refused as the forwarder never reached `dse-node-4` and `-5`: the DSE coordinators hint them and keep those
 hints (this cluster is not upgraded further). *(Corrected at review, 2026-10-16: the hints are Q58's expectation, not
 observed: no hint count was captured. Observed, from the replica's file: all 12 writes went through HCD 2.0 forwarders
-that read DSE's padded `FWD_TO`, the fix of 2026-10-15 (a refusing node answers only when it has read DSE's request for
-a failure answer, `CAL_BAC`, after the padded list); in 8 the refusing replica was a target, the values reaching
-`dse-node-6` from the forwarders `.14` (5) and `.15` (3), so the forwarder also passed `CAL_BAC` on; in the other 4
-`dse-node-6` was the forwarder and refused before forwarding, the values coming straight from `.12` and `.13` (2 each);
-`.11` sent no value, 38695 bytes.)*
+that read DSE's padded `FWD_TO` as the fix of 2026-10-15 does (a refusing node answers only when it has read DSE's
+request for a failure answer, `CAL_BAC`, after the padded list); in 8 the refusing replica was a target, the values
+reaching `dse-node-6` from the forwarders `.14` (5) and `.15` (3), so the forwarder also passed `CAL_BAC` on; in the
+other 4 `dse-node-6` was the forwarder and refused before forwarding, the values coming straight from `.12` and `.13` (2
+each); `.11` sent no value, 38695 bytes.)*
 
 Canaries after step 4 (`cr`, mark `q58-none-fwd`), all `failed=0`, all failure and wrong counters 0, `RESULT: GREEN`:
 local-quorum writes 2671, cas_writes 668; quorum writes 1440, cas_writes 359; each-quorum writes 1464, cas_writes 367.

@@ -11,12 +11,14 @@ branches (stages 0–10 and 12b delivered, and stage 14's code rounds), merged i
 gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is complete with A58: the
 cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders, and internode TLS
 `all` across data centers to the flag drop (decision 3bn), on the first build that meets the runbook's build
-requirement; the owner approved the runbook's changes after it (decision 3bo: section 3b's staging before the drain and
-its way back to DSE after a failure before HCD 2.0's first start, A58's credits). Left of stage 14: its code follow-ups
-(the preflight's `INTERNODE_TLS` text and `storage_port` in its aggregate, comments on DSE 6.9's handshake), its lab
-follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to DSE and a mirror check, `debug.log`
-copied) and scale, deferred (decision 3ak); stage 15 is next. This branch holds the documents, questionnaires, answers
-and lab automation; `HISTORY.md` has the details.
+requirement; the owner approved the runbook's two changes after it as first proposed (decision 3bo: JDK 17 and HCD 2.0
+put on the node before the drain, a way back to DSE after a failure before HCD 2.0's first start, A58's credits), and
+their text as revised after review (section 3's staging before 3a, the way back judged on evidence) waits for the
+owner's approval (decision 3bp). Left of stage 14: its code follow-ups (the preflight's `INTERNODE_TLS` text and
+`storage_port` in its aggregate, comments on DSE 6.9's handshake), its lab follow-ups (`upgrade-node.yml` installing
+before the drain with a rescue back to DSE and a mirror check, `debug.log` copied) and scale, deferred (decision 3ak);
+stage 15 is next. This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the
+details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

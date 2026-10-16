@@ -1906,18 +1906,29 @@ encrypted, the DSE nodes' to the upgraded nodes' `storage_port` and a node's to 
 failed request. The first run of sections 1 and 2 stopped on a network failure in the lab's upgrade (VPN changes on the
 lab host), which had already drained, stopped and disabled DSE, and its cluster was lost to a host restart; the
 collector ran sections 1 and 2 again. With A58 stage 14's lab gate is complete (decision 3bn's `all` included); its code
-and lab follow-ups and scale (deferred, decision 3ak) remain, then stage 15. Review in `collect/REVIEW-ROUND3.md`,
-"A58".
+and lab follow-ups and scale (deferred, decision 3ak) remain, then stage 15. Review: `collect/REVIEW-ROUND3.md`, "A58".
 
 ## 2026-10-16 — The owner approves the staging of HCD 2.0 before the drain and A58's credits (3bo)
 
-The owner answered "yes" to two runbook changes after A58's review (decision 3bo). Section 3 now puts JDK 17 (leaving
-DSE's JDK as it is) and the unpacked HCD 2.0 on the node before 3a, while DSE still runs, so nothing is installed
-between the drain and HCD 2.0's start, and section 3b adds the way back to DSE after a failure in that interval, when
-the unit's journal, HCD 2.0's log directory and the upgrade marker show that HCD 2.0 never started (the drop-in
-removed, DSE enabled and started, then the upgrade again from section 3a; if HCD 2.0 started, DSE never starts); not
-validated in a lab. A58 is credited in the header's "Build required", "Scope", "Validated" and "Not validated" rows,
-"The procedure in brief", section 0, section 1 and appendix C. The runbook's Status and Version rows say so.
+The owner answered "yes" to two runbook changes after A58's review, as first proposed (decision 3bo): section 3b put
+JDK 17 and the unpacked HCD 2.0 on the node before step 0, while DSE still runs, so nothing is installed between the
+drain and HCD 2.0's start, and added the way back to DSE after a failure in that interval, before `systemctl start hcd`
+was ever run (the drop-in removed, DSE enabled and started, then the upgrade again from section 3a; once it had run,
+section 4); A58 is credited in the header's "Build required", "Scope", "Validated" and "Not validated" rows, "The
+procedure in brief", section 0, section 1 and appendix C.
+
+## 2026-10-16 — Decision 3bo's changes revised after their review, pending the owner's approval (3bp)
+
+Two review rounds of that text found gaps: the staging came after P0 and the batches check, which already need it, and
+a package JDK 17 could become DSE's JDK; the way back's test (`systemctl start hcd` never run) could not tell whether
+HCD 2.0 had started (a reboot starts an enabled unit, a start outside systemd leaves no journal), left HCD 2.0 free to
+start again on DSE's files, kept a second snapshot, and sent a node whose HCD 2.0 had started to section 4, whose
+steps need a running HCD 2.0. The revised text (decision 3bp, pending the owner's approval): the staging before 3a with
+a rule for DSE's JDK; the way back judged on the evidence that HCD 2.0 never started (the unit's journal, HCD 2.0's log
+directories, the upgrade marker's text, three preflight findings), ending with HCD 2.0 refused on the node, the step 1
+snapshot cleared and section 4's "Time limit" named; if HCD 2.0 started, a startup refusal as step 4 says, otherwise
+the upgrade owner decides; the unit of HCD 2.0 enabled in step 4 instead of step 3; the diagrams and "The procedure in
+brief" with the way back; and the wording of A58's credits. The runbook's Status and Version rows mark it pending.
 
 ## 2026-10-16 — The code-only view in three commits
 

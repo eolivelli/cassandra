@@ -1475,13 +1475,14 @@ every node encrypted, the 30 from DSE senders (9 on `storage_port`) and a node's
 forwarding check passed after each upgrade phase; the canaries had no wrong read and no failure. The first run of
 sections 1 and 2 stopped on a network failure (VPN changes on the lab host) in the lab's upgrade, after it had drained,
 stopped and disabled DSE, and its cluster was lost to a host restart; sections 1 and 2 ran again. The owner approved the
-runbook's changes after it (decision 3bo): section 3 puts JDK 17 and the unpacked HCD 2.0 on the node before 3a, section
-3b adds the way back to DSE after a failure between the drain and HCD 2.0's first start, and A58 is credited in the
-header, section 0, section 1 and appendix C. Left of stage 14: the code follow-ups (comments on DSE 6.9's flagged
-handshake in `InboundConnectionInitiator`, the preflight's `INTERNODE_TLS` text, `storage_port` in its aggregate) and
-the lab's (`upgrade-node.yml` installs before the drain, with a rescue back to DSE; a mirror check; `debug.log` copied),
-with the next rounds; scale stays deferred (decision 3ak). Stage 15 is next. Review in `collect/REVIEW-ROUND3.md`,
-"A58".
+runbook's two changes after it as first proposed (decision 3bo): JDK 17 and the unpacked HCD 2.0 on the node before the
+drain, a way back to DSE after a failure between the drain and HCD 2.0's first start, and A58's credits in the header,
+section 0, section 1 and appendix C; their text as revised after review (the staging before 3a, the way back judged on
+evidence) waits for the owner's approval (decision 3bp). Left of stage 14: the code follow-ups (comments on DSE 6.9's
+flagged handshake in `InboundConnectionInitiator`, the preflight's `INTERNODE_TLS` text, `storage_port` in its
+aggregate) and the lab's (`upgrade-node.yml` installs before the drain, with a rescue back to DSE; a mirror check;
+`debug.log` copied), with the next rounds; scale stays deferred (decision 3ak). Stage 15 is next. Review in
+`collect/REVIEW-ROUND3.md`, "A58".
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -2246,21 +2247,34 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    2026-10-08) named internode TLS `dc`, then `rack`; the lists of what remains have carried `all` on DSE 6.9 since
    2026-10-10, and Q57 ran it only if time allowed (it did not, A57). The gate's TLS item is now `dc` (met, A51), `rack`
    (met, A57) and `all` across data centers, through the second data center's upgrade and the flag drop.
-3bo. (2026-10-16) **HCD 2.0 is staged before the drain and section 3b has a way back to DSE; A58 is credited** (owner,
-   answering verbatim "yes" to two runbook changes after A58's review). The changes: section 3's "Staging, before 3a"
-   (JDK 17, leaving DSE's JDK as it is, and the unpacked HCD 2.0 on the node while DSE still runs, so nothing is
-   installed between the drain and HCD 2.0's start; section 3b step 3 no longer installs them) and section 3b's "A
-   failure between the drain and HCD 2.0's first start" (when the unit's journal, HCD 2.0's log directory and the
-   upgrade marker show that HCD 2.0 never started: the drop-in removed, DSE enabled and started, the node `UN` with its
-   client port open, the step 1 snapshot cleared, then the upgrade again from section 3a; if HCD 2.0 started, DSE never
-   starts: a startup refusal as step 4 says, otherwise the upgrade owner decides), with the diagram of one node and "The
-   procedure in brief"; A58's credits (internode TLS `all` across two data centers on DSE 6.9.26 through the second data
-   center's upgrade, the last node with DSE's legacy TLS port on and the flag drop; the DSE nodes' connections to the
-   upgraded nodes' `storage_port`, and a node's connection to itself, encrypted under `all`; a DSE coordinator's write
-   failing at once behind an upgraded forwarder; the first lab round on a build that meets the build requirement) in the
-   header's "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0,
-   section 1 and appendix C. The runbook's Status and Version rows say so. The way back to DSE is not validated in a lab
-   (the lab's `upgrade-node.yml` gets the same order and rescue with its next change).
+3bo. (2026-10-16) **HCD 2.0 put on the node before the drain, a way back to DSE before its first start, and A58's
+   credits, as first proposed** (owner, answering verbatim "yes" to two runbook changes after A58's review). The
+   changes as proposed then: section 3b's "Staging, before step 0" (JDK 17 and the unpacked HCD 2.0 on the node while
+   DSE still runs, so nothing is installed between the drain and HCD 2.0's start; step 3 no longer installs them) and
+   "A failure between the drain and HCD 2.0's first start" (before `systemctl start hcd` was ever run: the drop-in
+   removed, DSE enabled and started, the node `UN` with its client port open, then the upgrade again from section 3a;
+   once it had run, section 4 instead), with the diagram of one node and "The procedure in brief"; A58's credits
+   (internode TLS `all` across two data centers on DSE 6.9.26 through the second data center's upgrade, the last node
+   with DSE's legacy TLS port on and the flag drop; the DSE nodes' connections to the upgraded nodes' `storage_port`,
+   and a node's connection to itself, encrypted under `all`; a DSE coordinator's write failing at once behind upgraded
+   forwarders; the first lab round on a build that meets the build requirement) in the header's "Build required",
+   "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 and appendix C. The
+   runbook's Status and Version rows say so. The text was revised after its review (3bp).
+3bp. (2026-10-16) **PENDING the owner's approval: decision 3bo's two changes as revised after their review.** The
+   staging moved to section 3, before 3a ("Staging, before 3a"), with a rule for DSE's JDK (DSE's JDK written down
+   first, JDK 17 preferably as an unpacked tarball, a distribution package that takes over the `java` alternative set
+   back, the check that DSE still gets its JDK). The way back judged on the evidence that HCD 2.0 never started (no
+   start in the unit's journal and no `system.log` in HCD 2.0's log directories; the upgrade marker absent or without
+   text; `dsepreflight` on the stopped node without `NODE_RAN_HCD`, `COMMITLOG`'s replayed segments and
+   `COMMITLOG_VERSION`), ending with HCD 2.0 refused on the node (`rolled-back.conf`, as section 4 step 4), the step 1
+   snapshot cleared and section 4's "Time limit" named, the node then upgraded again from the staging; if HCD 2.0
+   started, DSE never starts: a startup refusal as step 4 says, otherwise the upgrade owner decides. The unit of HCD
+   2.0 enabled in step 4 (`systemctl enable --now hcd`) instead of step 3, so a reboot cannot start it on an unfinished
+   configuration. The diagrams and "The procedure in brief" with the way back. The wording of A58's credits: all 12
+   failed writes through HCD 2.0 forwarders that read DSE's padded `FWD_TO`, in 8 the refusing replica a target; A57's
+   upgrade steps without M2 and M3; "on DSE 6.9.26". The runbook's Status and Version rows mark this text pending. The
+   way back is not validated in a lab (the lab's `upgrade-node.yml` gets the same order and rescue with its next
+   change).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
