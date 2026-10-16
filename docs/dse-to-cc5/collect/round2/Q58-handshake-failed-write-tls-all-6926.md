@@ -16,16 +16,17 @@ to 7; it can run over several sessions.
   forwarder used to drop the `CAL_BAC` param after it). Its only code change since Q55's build (`fa15ef2ba82`) is that
   fix, in one file; the rest are tests and documents.
 * **The handshake across data centers, captured** (section 1): a cluster without internode TLS and with
-  `internode_compression: dc`. The capture runs on `dse-node-1`, `dse-node-4`, `dse-node-5` and `dse-node-6` from before
-  `dse-node-5` is upgraded, so the connections the upgraded node opens and the ones the DSE nodes open to it, in both
-  directions across data centers and within `dc2`, open under capture (A57 section 1 started its capture after the
-  upgrades and saw none open; A51 captured inside `dc2` only). Expected: HCD 2.0's pre-4.0 first message with the
-  compression bit set across data centers and clear within one, as its code says; DSE's plain pre-4.0 words with the bit
-  set across data centers, expected by the 3.0 header layout (bit 2 is its compression flag) and to be seen (A51's DSE
-  words, all within one data center, have it clear); DSE's own first message (`0x0600ff…`) recorded with no expectation
-  on the bit. *(Erratum at review, 2026-10-16: the plain DSE word was not to be expected on a first contact: DSE 6.9.26
-  completes its flagged handshake on the same socket (A34, Q34.07), so a first contact uses `0x0600ff…`; A58 saw only
-  those, with the compression bit set across data centers. See `collect/REVIEW-ROUND3.md`, A58.)*
+  `internode_compression: dc`. The capture runs on `dse-node-1`, `dse-node-4`, `dse-node-5` and `dse-node-6` from
+  before `dse-node-5` is upgraded, so the connections the upgraded node opens and the ones the DSE nodes open to it,
+  in both directions across data centers and within `dc2`, open under capture (A57 section 1 started its capture after
+  the upgrades and saw none open; A51 captured inside `dc2` only). Expected: HCD 2.0's pre-4.0 first message with the
+  compression bit set across data centers and clear within one, as its code says; DSE's plain pre-4.0 words with the
+  bit set across data centers, expected by the 3.0 header layout (bit 2 is its compression flag) and to be seen (A51's
+  DSE words, all within one data center, have it clear); DSE's own first message (`0x0600ff…`) recorded with no
+  expectation on the bit. *(Erratum at review, 2026-10-16: the plain DSE word was not to be expected on a first
+  contact: DSE 6.9.26 completes its flagged handshake on the same socket (A34, Q34.07), so a first contact uses
+  `0x0600ff…`; A58 saw only those, with the compression bit set across data centers. See `collect/REVIEW-ROUND3.md`,
+  A58.)*
 * **A DSE coordinator's write failing behind an HCD 2.0 forwarder** (sections 1 and 2; owed with the next build since
   the fix of 2026-10-15): `dse-node-6` alone refuses mutations above 1024 KiB (`LAB_MAX_MUTATION_NODE`, DSE's
   `max_mutation_size_in_kb`, then HCD 2.0's `max_mutation_size`); every other node keeps the default, 16 MiB. The lab's

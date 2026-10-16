@@ -493,13 +493,12 @@ pre-4.0 param is read within its declared length and what its serializer leaves 
 past the declared length, a value cut short and a negative length fail the message with an error naming the param; the
 skip and size readers read the name length unsigned. The 4.0 path is unchanged. The `FWD_TO` value and the params HCD
 2.0 writes to a DSE forwarder (a 22-byte value, every target with the message's id) matched the capture byte for byte
-and needed no change. Lab check, done with the build of Q58 (A58, 2026-10-16): a DSE coordinator's write failing
-behind HCD 2.0 forwarders, one replica of the forwarder's data center refusing the write by its maximum mutation size,
-at `ALL`: the DSE coordinators answered `WriteFailure` at once, 12 of 12, slowest 77.6 ms, as with every node on DSE.
-All 12 went through HCD 2.0 forwarders that read DSE's padded `FWD_TO`, so all depended on this fix (a refusing node
-answers only when it has read `CAL_BAC`, `InboundSink.fail`); in 8 the refusing replica was a target, so the forwarder
-also passed `CAL_BAC` on. DSE's `FWD_FRM`: dumped at A57's post-review and tested (2026-10-15,
-`DseForwardFromCaptureTest`).
+and needed no change. Lab check, done with the build of Q58 (A58, 2026-10-16): a DSE coordinator's write failing behind
+HCD 2.0 forwarders, one replica of the forwarder's data center refusing the write by its maximum mutation size, at
+`ALL`: the DSE coordinators answered `WriteFailure` at once, 12 of 12, slowest 77.6 ms, as with every node on DSE. All
+12 went through HCD 2.0 forwarders that read DSE's padded `FWD_TO`, so all depended on this fix (a refusing node answers
+only when it has read `CAL_BAC`, `InboundSink.fail`); in 8 the refusing replica was a target, so the forwarder also
+passed `CAL_BAC` on. DSE's `FWD_FRM`: dumped at A57's post-review and tested (2026-10-15, `DseForwardFromCaptureTest`).
 
 ## 4. Tests added in this round, and the stage 14 test list
 

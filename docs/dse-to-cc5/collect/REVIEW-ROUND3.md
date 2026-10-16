@@ -4744,7 +4744,7 @@ their only `RED` reasons were the coordinators switched on purpose (in sections 
 no request failed, so no kernel log was needed. Answer commits `9b854f2eb9f` ("A58: section 0-build") to `cae05e88275`
 ("A58: final"), and `05e615e0c97` ("A58: section post-review"); lab `174b2c9`. Rules: met (no `.pcap`, log archive or
 password committed; the lab pointer unchanged; the first run moved by plain renames), except the step times that erratum
-6 lists and the claims that errata 3 and 5 correct. None changes the outcome.
+6 lists and the claims errata 3 and 5 correct or mark. None changes the outcome.
 
 ### §1. DSE's first message: the flagged one, on every connection
 
@@ -4784,10 +4784,10 @@ was needed, while `.15` to `.11` `0x00000b07` opened at 10:12:37). The answer's 
 
 ### §3. The preflight's `SSTABLE_WITHOUT_TOC` on `dse-node-2`
 
-`system_distributed.nodesync_status: 1 (bb-1-bti-Data.db)`, about two minutes after the repairs (from 11:04:55; the
-report's `generated_at` is 11:07:18.748Z):
-most likely a flush caught before its `TOC.txt` was written. Q58 listed it as possible, and the finding says that both
-products write the missing TOC when they open the sstable. Benign; no action.
+`system_distributed.nodesync_status: 1 (bb-1-bti-Data.db)`, about two and a half minutes after the repairs began
+(11:04:55; the report's `generated_at` is 11:07:18.748Z): most likely a flush caught before its `TOC.txt` was written.
+Q58 listed it as possible, and the finding says that both products write the missing TOC when they open the sstable.
+Benign; no action.
 
 ### §4. The DSE nodes' connections to the upgraded nodes under `all`
 
@@ -4807,10 +4807,11 @@ The first run of sections 1 and 2 (`none-1-hs-run1`, `none-2-fail-run1`) passed 
 was changing VPNs on the lab host. The collector stopped as Q58 says; nothing was restarted. The lab's upgrade had
 already drained, stopped and disabled DSE when it installed the JDK, and its rescue does not start DSE again, so the
 failure left the node down with nothing to start (follow-up 4). The runbook had the same order (JDK checked and the
-tarball unpacked in section 3b step 3, after the drain); decision 3bo moves them before section 3a ("Staging, before
-3a") and adds the way back to DSE. Before the return was tried, the lab host was restarted and every VM went down
-without a drain; on the owner's decision the first run was kept as a record and sections 1 and 2 ran again on a new
-cluster (the "Lab host restarted" part of the answer, commit `8a296854c71`).
+tarball unpacked in section 3b step 3, after the drain); decision 3bo moves them before the drain and adds the way back
+to DSE, and its revision after review, pending the owner's approval (decision 3bp), before section 3a ("Staging, before
+3a"). Before the return was tried, the lab host was restarted and every VM went down without a drain; on the owner's
+decision the first run was kept as a record and sections 1 and 2 ran again on a new cluster (the "Lab host restarted"
+part of the answer, commit `8a296854c71`).
 
 ### §6. The host
 
@@ -4871,11 +4872,12 @@ Not corrected, noted here:
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
    early sockets could have been settled from HCD 2.0's debug lines; the post-review needed the captures instead).
 6. **LOW (lab host, the owner)** — no VPN or other network change on the lab host while a round runs (§5).
-7. **Runbook (done in the same change, decision 3bo)** — section 3's "Staging, before 3a", section 3b's "A failure
-   between the drain and HCD 2.0's first start" and step 3, the diagram of one node; A58's credits in the header's
-   "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in brief", section 0, section 1 (the
-   build requirement, DSE's legacy TLS port, the paragraph on the preflight's text) and appendix C; the Version and
-   Status rows.
+7. **Runbook (done in the same change; decision 3bo for the changes as first proposed, 3bp, pending the owner's
+   approval, for their text as revised after review)** — section 3's "Staging, before 3a", section 3b's "A failure
+   between the drain and HCD 2.0's first start", steps 3 and 4 (the unit of HCD 2.0 enabled in step 4), the diagrams;
+   A58's credits in the header's "Build required", "Scope", "Validated" and "Not validated" rows, "The procedure in
+   brief", section 0, section 1 (the build requirement, DSE's legacy TLS port, the paragraph on the preflight's text)
+   and appendix C; the Version and Status rows.
 8. **Stage 14's gate** — complete: the cross-DC handshake captured (the bit set across data centers only, both
    products), a DSE coordinator's write failing at once behind HCD 2.0 forwarders with the new build, and internode TLS
    `all` across data centers through the second data center's upgrade, the last node with DSE's legacy TLS port on and
