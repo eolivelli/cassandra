@@ -4867,12 +4867,13 @@ Not corrected, noted here:
    next code round.
 4. **LOW (lab)** — `upgrade-node.yml`: install the JDK and the other packages, and copy and unpack the tarball, before
    the drain (as the runbook now says), and give the playbook's rescue the runbook's way back to DSE in its revised text
-   (decision 3bp, pending): no check when HCD 2.0 is not on the node; otherwise the checks that HCD 2.0 has not started
-   since the drain, tied to the drain's UTC time, with only the three preflight findings counted and JDK 17 and HCD
-   2.0's tools copied from another node if missing; an empty marker removed; the drop-in removed and `rolled-back.conf`
-   in place for HCD 2.0; DSE's JDK and `JAVA_HOME` checked (and restored); DSE enabled and started, `UN` awaited; the
-   step 1 snapshot cleared; and `hcd.service` enabled only when HCD 2.0 starts (step 4). Also a check of the package
-   mirror from every VM in the upgrade's preflight; with the next lab change.
+   (decision 3bp, pending), its four sub-steps: no check when HCD 2.0 is not on the node; otherwise, before anything is
+   copied onto the node, the checks that HCD 2.0 has not started since the drain, tied to the drain's UTC time, then the
+   preflight check from a scratch copy of the HCD 2.0 tarball (JDK 17 copied as a tarball tree if missing, never another
+   node's `<hcd>`), with only its three findings counted; an empty marker removed; the drop-in removed,
+   `rolled-back.conf` in place and `hcd` disabled; DSE's JDK and `JAVA_HOME` checked (and restored); DSE enabled and
+   started, `UN` awaited; the step 1 snapshot cleared; and `hcd.service` enabled only when HCD 2.0 starts (step 4). Also
+   a check of the package mirror from every VM in the upgrade's preflight; with the next lab change.
 5. **LOW (lab)** — copy every upgraded node's `debug.log` with its `system.log` before a cluster is destroyed (A58's
    early sockets could have been settled from HCD 2.0's debug lines; the post-review needed the captures instead).
 6. **LOW (lab host, the owner)** — no VPN or other network change on the lab host while a round runs (§5).
