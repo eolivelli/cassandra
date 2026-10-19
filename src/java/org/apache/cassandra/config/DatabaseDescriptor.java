@@ -1733,13 +1733,14 @@ public class DatabaseDescriptor
      * Reads {@code internode_compatibility_mode} (the {@code cassandra.internode_compatibility_mode} property wins
      * over the yaml) and, for {@link InternodeCompatibilityMode#DSE_6}, checks (and for the sstable settings
      * forces) the settings a DSE peer needs to read what this node writes: {@code storage_compatibility_mode: HCD_1},
-     * the {@code bti} sstable format at trie version {@code bb}, numeric sstable generations and
-     * {@code paxos_variant: v1}. Must run before the sstable formats are loaded, because the trie version is read
-     * once when {@code BtiFormat} initialises.
+     * the {@code bti} sstable format at trie version {@code bb}, numeric sstable generations, the default compression
+     * selector, {@code flush_compression} {@code fast} or {@code table} and {@code paxos_variant: v1}. Must run before
+     * the sstable formats are loaded, because the trie version is read once when {@code BtiFormat} initialises.
      * <p>
      * Tools and clients do not speak the internode protocol, so for them the mode stays {@code NONE}; they still
-     * inherit its on-disk half (trie version {@code bb}, numeric generations), because what an offline tool such
-     * as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node writes.
+     * inherit its on-disk half (trie version {@code bb}, numeric generations, the compressor checks), because what an
+     * offline tool such as {@code sstablescrub} writes during the upgrade must stay readable by DSE like what the node
+     * writes.
      */
     @VisibleForTesting
     static void applyInternodeCompatibilityMode(Config conf)
@@ -1823,7 +1824,12 @@ public class DatabaseDescriptor
             throw new IllegalArgumentException(dse6PaxosVariantRefusal(variant));
     }
 
-    /** The on-disk half of DSE_6: the bti format at trie version bb, numeric sstable generations. */
+    /**
+     * The on-disk half of DSE_6: the bti format at trie version bb, numeric sstable generations, and, for what is
+     * flushed and compacted, compressors DSE 6 is known to read (the default compression selector, and
+     * {@code flush_compression} {@code fast} or {@code table}: {@code adaptive} would flush with
+     * {@code AdaptiveCompressor}, {@code none} with {@code NoopCompressor}).
+     */
     private static void applyDse6SSTableOutput(Config conf)
     {
         String selectedFormat = conf == null || conf.sstable == null || StringUtils.isBlank(conf.sstable.selected_format)
@@ -1831,6 +1837,25 @@ public class DatabaseDescriptor
         if (!BtiFormat.NAME.equals(selectedFormat))
             throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires sstable.selected_format %s, found %s: " +
                                                            "DSE 6 only reads its own trie format", BtiFormat.NAME, selectedFormat), false);
+
+        // the compressor of what this node flushes and compacts must stay one DSE 6 reads, as the tables' own are
+        String compressionSelector = CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getString();
+        if (!compressionSelector.isEmpty() && !CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getDefaultValue().equals(compressionSelector))
+            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires the default compression selector, but %s=%s: " +
+                                                           "that class chooses the compressor of new tables, flushes and compactions, which DSE 6 " +
+                                                           "is not known to read; remove -D%s from the JVM options (conf/jvm-server.options or " +
+                                                           "JVM_EXTRA_OPTS for the node, conf/jvm-clients.options or JVM_OPTS for a tool), then " +
+                                                           "restart the node or run the tool again",
+                                                           CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getKey(), compressionSelector,
+                                                           CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS.getKey()), false);
+        Config.FlushCompression flushCompression = conf == null ? null : conf.flush_compression;
+        if (flushCompression == Config.FlushCompression.adaptive || flushCompression == Config.FlushCompression.none)
+            throw new ConfigurationException(String.format("internode_compatibility_mode DSE_6 requires flush_compression fast or table, found %s: " +
+                                                           "flushes would write sstables compressed with %s, which DSE 6 is not known to read; " +
+                                                           "set flush_compression: fast in conf/cassandra.yaml, then restart the node or run the tool again",
+                                                           flushCompression,
+                                                           flushCompression == Config.FlushCompression.adaptive ? "AdaptiveCompressor" : "NoopCompressor"),
+                                             false);
 
         if (conf != null && conf.uuid_sstable_identifiers_enabled)
         {
