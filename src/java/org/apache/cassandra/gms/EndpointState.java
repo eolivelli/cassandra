@@ -45,6 +45,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.IndexStatusFormat;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -581,18 +582,57 @@ class EndpointStateSerializer implements IVersionedSerializer<EndpointState>
     /**
      * The states written to a peer at a pre-4.0 messaging version: at DSE's ordinals to a peer identified as a DSE 6
      * node ({@link DseGossipStates#toDse}); with this software's ordinals to any other (HCD 1.2 at the dialect), only the
-     * release version cut as {@link #filterValue} does. At 4.0 and later, the states as they are.
+     * release version cut as {@link #filterValue} does and the index status in the legacy format, as to HCD 1.2 at 4.0
+     * and later. At 4.0 and later, the states as they are, but the index status in the legacy format below
+     * {@link MessagingService#VERSION_DS_20} ({@link #withLegacyIndexStatus}).
      */
     @VisibleForTesting
     static Set<Map.Entry<ApplicationState, VersionedValue>> filterOutgoingStates(Set<Map.Entry<ApplicationState, VersionedValue>> states, int version, boolean dseOrdinals)
     {
         if (version >= MessagingService.VERSION_40)
-            return states;
+            return version < MessagingService.VERSION_DS_20 ? withLegacyIndexStatus(states) : states;
         if (dseOrdinals)
             return DseGossipStates.toDse(states).entrySet();
         Map<ApplicationState, VersionedValue> filtered = new EnumMap<>(ApplicationState.class);
         for (Map.Entry<ApplicationState, VersionedValue> state : states)
             filtered.put(state.getKey(), filterValue(state.getKey(), state.getValue(), version));
-        return filtered.entrySet();
+        return withLegacyIndexStatus(filtered.entrySet());
+    }
+
+    /**
+     * Peers older than {@link MessagingService#VERSION_DS_20} (HCD 1.2) can only parse the legacy index status
+     * format ("keyspace.index" -> status name), so the compact format is rewritten for them. The version of the
+     * value is kept: both formats carry the same statuses, so whichever reaches a node first is equally valid.
+     * <p>
+     * This includes {@link MessagingService#VERSION_40} and {@link MessagingService#VERSION_50}: the latter is also
+     * used by Apache Cassandra 5.0.3+, which parses the compact format, but it has the same value as the HCD 1.2
+     * VERSION_41, which HCD 1.2 nodes use when their current messaging version is lowered with
+     * {@code -Dds.current_messaging_version}. The legacy format is
+     * understood by every version that knows INDEX_STATUS, so it is the safe choice when the peer is ambiguous.
+     * <p>
+     * Below 4.0 (DSE 6 compatibility mode only) it applies to a peer not identified as a DSE 6 node: HCD 1.2 at the
+     * dialect, started with {@code -Dds.current_messaging_version=11}, which then reads the states with its own
+     * ordinals, INDEX_STATUS at 20 on both sides.
+     */
+    private static Set<Map.Entry<ApplicationState, VersionedValue>> withLegacyIndexStatus(Set<Map.Entry<ApplicationState, VersionedValue>> states)
+    {
+        for (Map.Entry<ApplicationState, VersionedValue> state : states)
+        {
+            if (state.getKey() != ApplicationState.INDEX_STATUS)
+                continue;
+
+            // there is at most one INDEX_STATUS entry, so we are done whether or not it needs rewriting
+            VersionedValue vv = state.getValue();
+            String legacy = IndexStatusFormat.toLegacySerializedFormat(vv.value);
+            if (legacy.equals(vv.value))
+                return states;
+
+            Set<Map.Entry<ApplicationState, VersionedValue>> filteredStates = new HashSet<>(states);
+            filteredStates.remove(state);
+            filteredStates.add(new AbstractMap.SimpleImmutableEntry<>(ApplicationState.INDEX_STATUS,
+                                                                      VersionedValue.unsafeMakeVersionedValue(legacy, vv.version)));
+            return filteredStates;
+        }
+        return states;
     }
 }

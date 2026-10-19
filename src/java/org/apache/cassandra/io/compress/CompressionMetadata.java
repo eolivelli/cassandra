@@ -138,12 +138,6 @@ public class CompressionMetadata extends WrappedSharedCloseable
      * Length of the compressed file in bytes. This refers to the partial file length if zero copy metadata is present.
      */
     public final long compressedFileLength;
-    
-    /**
-     * If true, the actual file size should be used instead of compressedFileLength when reading.
-     * This is used for encryption-only files where the final size isn't known at write time.
-     */
-    public final boolean useActualFileSize;
 
     /**
      * Offsets of consecutive chunks in the (compressed) data file. The length of this array is equal to the number of
@@ -172,41 +166,34 @@ public class CompressionMetadata extends WrappedSharedCloseable
     }
 
     /**
-     * Create a CompressionMetadata for encryption-only (no compression) files.
+     * Create a CompressionMetadata for encryption-only (no compression) files, i.e. files written by
+     * {@link EncryptedSequentialWriter}, which carries nothing but the compression parameters (and thus the
+     * encryptor).
+     * <p>
+     * The returned instance has no chunk offsets ({@link #hasOffsets()} and {@link #isEncryptionOnly()} return
+     * respectively {@code false} and {@code true}), and its {@link #dataLength} and {@link #compressedFileLength}
+     * are {@code -1}: every accessor that needs the chunk offsets ({@link #chunkFor(long)},
+     * {@link #getTotalSizeForSections(Collection)}, {@link #getChunksForSections(Collection)}) throws
+     * {@link IllegalStateException}. The instance is only valid together with
+     * {@link org.apache.cassandra.io.util.FileHandle.Builder#encryptionOnly()}, which reads the file through an
+     * {@link org.apache.cassandra.io.util.EncryptedChunkReader} and takes the lengths from the file itself.
+     * It allocates no off-heap memory.
+     *
      * @param compressionParams The compression parameters containing the encryptor
      * @return A CompressionMetadata instance suitable for encryption-only files
      */
     public static CompressionMetadata encryptedOnly(CompressionParams compressionParams)
     {
-        // For encryption-only files, we create a CompressionMetadata that doesn't limit the file size
-        // We'll create dummy chunk offsets that allow the reader to work with large files
-        int maxChunks = 1000; // Support files up to ~4MB
-        ChunkOffsetMemory offsets = new ChunkOffsetMemory(maxChunks + 1);
-        NATIVE_MEMORY_USAGE.addAndGet(offsets.memoryUsed());
-        
-        // Set chunk offsets - each chunk is CHUNK_SIZE + 4 bytes apart
-        long offset = 0;
-        for (int i = 0; i <= maxChunks; i++) {
-            offsets.set(i, offset);
-            offset += EncryptedSequentialWriter.CHUNK_SIZE + 4;
-        }
-        
         int chunkLength = EncryptedSequentialWriter.CHUNK_SIZE;
         int chunkLengthBits = Integer.numberOfTrailingZeros(chunkLength);
-        
-        // Set large values for data and compressed lengths to avoid limiting the reader
-        long dataLength = (long) maxChunks * chunkLength;
-        // Use a reasonable default compressed length (will be ignored due to useActualFileSize flag)
-        long compressedLength = dataLength;
-        
+
         return new CompressionMetadata(null, // chunksIndexFile
                 compressionParams,
-                offsets,
-                dataLength,
-                compressedLength,
+                                       (CompressionChunkOffsets) null,
+                -1L,
+                -1L,
                 chunkLengthBits,
-                0, // startChunkIndex
-                true); // useActualFileSize = true for encryption-only files
+                0);
     }
 
     /**
@@ -299,6 +286,12 @@ public class CompressionMetadata extends WrappedSharedCloseable
             parameters = readParams(stream, hasMaxCompressedSize);
             int chunkLength = parameters.chunkLength();
 
+            if (compressedLength < 0)
+            {
+                // This is a request to only read the encryption configuration. Do not read the chunk offsets.
+                return encryptedOnly(parameters);
+            }
+
             assert Integer.bitCount(chunkLength) == 1;
             int chunkLengthBits = Integer.numberOfTrailingZeros(chunkLength);
             long readDataLength = stream.readLong();
@@ -367,28 +360,7 @@ public class CompressionMetadata extends WrappedSharedCloseable
              dataLength,
              compressedFileLength,
              chunkLengthBits,
-             startChunkIndex,
-             false);
-    }
-
-    // Constructor with explicit useActualFileSize flag
-    private CompressionMetadata(File chunksIndexFile,
-                                CompressionParams parameters,
-                                ChunkOffsetMemory chunkOffsets,
-                                long dataLength,
-                                long compressedFileLength,
-                                int chunkLengthBits,
-                                int startChunkIndex,
-                                boolean useActualFileSize)
-    {
-        this(chunksIndexFile,
-             parameters,
-             new LegacyChunkOffsets(chunkOffsets, compressedFileLength),
-             dataLength,
-             compressedFileLength,
-             chunkLengthBits,
-             startChunkIndex,
-             useActualFileSize);
+             startChunkIndex);
     }
 
     private CompressionMetadata(File chunksIndexFile,
@@ -399,26 +371,7 @@ public class CompressionMetadata extends WrappedSharedCloseable
                                 int chunkLengthBits,
                                 int startChunkIndex)
     {
-        this(chunksIndexFile,
-             parameters,
-             chunkOffsets,
-             dataLength,
-             compressedFileLength,
-             chunkLengthBits,
-             startChunkIndex,
-             false);
-    }
-
-    private CompressionMetadata(File chunksIndexFile,
-                                CompressionParams parameters,
-                                CompressionChunkOffsets chunkOffsets,
-                                long dataLength,
-                                long compressedFileLength,
-                                int chunkLengthBits,
-                                int startChunkIndex,
-                                boolean useActualFileSize)
-    {
-        super(chunkOffsets);
+        super(chunkOffsets != null ? new AutoCloseable[] {chunkOffsets} : new AutoCloseable[] {});
         this.chunksIndexFile = chunksIndexFile;
         this.parameters = parameters;
         this.dataLength = dataLength;
@@ -426,7 +379,6 @@ public class CompressionMetadata extends WrappedSharedCloseable
         this.chunkOffsets = chunkOffsets;
         this.chunkLengthBits = chunkLengthBits;
         this.startChunkIndex = startChunkIndex;
-        this.useActualFileSize = useActualFileSize;
     }
 
     private CompressionMetadata(CompressionMetadata copy)
@@ -439,7 +391,6 @@ public class CompressionMetadata extends WrappedSharedCloseable
         this.chunkOffsets = copy.chunkOffsets;
         this.chunkLengthBits = copy.chunkLengthBits;
         this.startChunkIndex = copy.startChunkIndex;
-        this.useActualFileSize = copy.useActualFileSize;
     }
 
     public static long nativeMemoryAllocated()
@@ -471,9 +422,29 @@ public class CompressionMetadata extends WrappedSharedCloseable
         return chunkOffsets != null ? chunkOffsets.offHeapMemoryUsed() : 0;
     }
 
+    /**
+     * @return {@code true} if this metadata has at least one chunk offset; {@code false} for an
+     * {@link #encryptedOnly(CompressionParams) encryption-only} instance, which has none, and for the metadata of an
+     * empty compressed file
+     */
     public boolean hasOffsets()
     {
         return chunkOffsets != null && chunkOffsets.size() > 0;
+    }
+
+    /**
+     * @return {@code true} if this is an {@link #encryptedOnly(CompressionParams) encryption-only} instance, which
+     * carries only the compression parameters: no chunk offsets and no lengths
+     */
+    public boolean isEncryptionOnly()
+    {
+        return chunkOffsets == null;
+    }
+
+    private void checkOffsets()
+    {
+        if (chunkOffsets == null)
+            throw new IllegalStateException("encryption-only compression metadata has no chunk offsets");
     }
 
     @Override
@@ -500,6 +471,7 @@ public class CompressionMetadata extends WrappedSharedCloseable
      */
     public Chunk chunkFor(long uncompressedDataPosition)
     {
+        checkOffsets();
         int chunkIdx = chunkIndex(uncompressedDataPosition);
         return chunk(chunkIdx);
     }
@@ -546,6 +518,9 @@ public class CompressionMetadata extends WrappedSharedCloseable
      */
     public long getDataOffsetForChunkOffset(long chunkOffset)
     {
+        if (!hasOffsets())
+            return chunkOffset;
+
         int l = 0;
         int h = chunkOffsets.size() - 1;
         int idx;
@@ -573,6 +548,8 @@ public class CompressionMetadata extends WrappedSharedCloseable
      */
     public long getTotalSizeForSections(Collection<SSTableReader.PartitionPositionBounds> sections)
     {
+        checkOffsets();
+
         long size = 0;
         int lastIncludedChunkIdx = -1;
         for (SSTableReader.PartitionPositionBounds section : sections)
@@ -599,6 +576,8 @@ public class CompressionMetadata extends WrappedSharedCloseable
      */
     public Chunk[] getChunksForSections(Collection<SSTableReader.PartitionPositionBounds> sections)
     {
+        checkOffsets();
+
         // use SortedSet to eliminate duplicates and sort by chunk offset
         SortedSet<Chunk> offsets = new TreeSet<>((o1, o2) -> Longs.compare(o1.offset, o2.offset));
 
@@ -655,7 +634,7 @@ public class CompressionMetadata extends WrappedSharedCloseable
         {
             try
             {
-                out.writeUTF(parameters.getSstableCompressor().getClass().getSimpleName());
+                out.writeUTF(CompressionParams.prepareCompressorName(parameters.getSstableCompressor().getClass()));
                 out.writeInt(parameters.getOtherOptions().size());
                 for (Map.Entry<String, String> entry : parameters.getOtherOptions().entrySet())
                 {
