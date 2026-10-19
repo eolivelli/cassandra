@@ -32,10 +32,12 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.schema.DefaultCompressionSelector;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -208,6 +210,109 @@ public class InternodeCompatibilityModeTest
             .isInstanceOf(ConfigurationException.class)
             .hasMessage("internode_compatibility_mode DSE_6 requires trie index format version bb, but " +
                         "cassandra.trie_index_format_version=cc: DSE 6 cannot read newer trie indexes");
+        }
+    }
+
+    /**
+     * The refusal of a custom compression selector, also asserted for tools by
+     * {@link InternodeCompatibilityModeToolTest}.
+     */
+    static String compressionSelectorRefusal(String selectorClass)
+    {
+        return "internode_compatibility_mode DSE_6 requires the default compression selector, but " +
+               "cassandra.sstable.compression.selector.class=" + selectorClass + ": that class chooses the compressor of new " +
+               "tables, flushes and compactions, which DSE 6 is not known to read; remove " +
+               "-Dcassandra.sstable.compression.selector.class from the JVM options (conf/jvm-server.options or " +
+               "JVM_EXTRA_OPTS for the node, conf/jvm-clients.options or JVM_OPTS for a tool), then restart the node or " +
+               "run the tool again";
+    }
+
+    /**
+     * The refusal of a flush compression other than fast and table, also asserted for tools by
+     * {@link InternodeCompatibilityModeToolTest}.
+     */
+    static String flushCompressionRefusal(Config.FlushCompression flushCompression, String compressor)
+    {
+        return "internode_compatibility_mode DSE_6 requires flush_compression fast or table, found " + flushCompression + ": " +
+               "flushes would write sstables compressed with " + compressor + ", which DSE 6 is not known to read; " +
+               "set flush_compression: fast in conf/cassandra.yaml, then restart the node or run the tool again";
+    }
+
+    @Test
+    public void dse6RefusesACustomCompressionSelector()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        try (WithProperties properties = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, "org.example.CustomSelector"))
+        {
+            Config config = dse6Config();
+            config.uuid_sstable_identifiers_enabled = true;
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage(compressionSelectorRefusal("org.example.CustomSelector"));
+            // refused before anything is set or forced
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(internodeModeBefore);
+            assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
+            assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
+
+            // NONE does not care
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            DatabaseDescriptor.applyInternodeCompatibilityMode(new Config());
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
+        }
+    }
+
+    @Test
+    public void dse6AcceptsTheDefaultCompressionSelector()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        for (String selector : new String[]{ "", DefaultCompressionSelector.class.getName() })
+        {
+            try (WithProperties properties = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, selector))
+            {
+                DatabaseDescriptor.applyInternodeCompatibilityMode(dse6Config());
+                assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.DSE_6);
+            }
+        }
+    }
+
+    @Test
+    public void dse6RefusesAdaptiveAndNoFlushCompression()
+    {
+        Map<Config.FlushCompression, String> refused = Map.of(Config.FlushCompression.adaptive, "AdaptiveCompressor",
+                                                              Config.FlushCompression.none, "NoopCompressor");
+        for (Map.Entry<Config.FlushCompression, String> flushCompression : refused.entrySet())
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            Config config = dse6Config();
+            config.flush_compression = flushCompression.getKey();
+            config.uuid_sstable_identifiers_enabled = true;
+            assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage(flushCompressionRefusal(flushCompression.getKey(), flushCompression.getValue()));
+            // refused before anything is set or forced
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(internodeModeBefore);
+            assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
+            assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
+
+            // NONE does not care
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            config.internode_compatibility_mode = InternodeCompatibilityMode.NONE;
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
+        }
+    }
+
+    @Test
+    public void dse6AcceptsFastAndTableFlushCompression()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+        Config.FlushCompression[] accepted = { null, Config.FlushCompression.fast, Config.FlushCompression.table };
+        for (Config.FlushCompression flushCompression : accepted)
+        {
+            Config config = dse6Config();
+            config.flush_compression = flushCompression;
+            DatabaseDescriptor.applyInternodeCompatibilityMode(config);
+            assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.DSE_6);
         }
     }
 

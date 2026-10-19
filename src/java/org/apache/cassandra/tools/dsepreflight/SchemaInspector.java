@@ -356,7 +356,7 @@ final class SchemaInspector
                 {
                     unloadableTables.add(name + ": flags " + e.getMessage());
                 }
-                TableParams params = checkTableParams(name, row, tiered, encrypted, unloadableClasses, unloadableTables);
+                TableParams params = checkTableParams(keyspace.getKey(), entry.getKey(), row, tiered, encrypted, unloadableClasses, unloadableTables);
                 TableMetadata metadata = build(keyspace.getKey(), entry.getKey(), row, flags, params, typesByKeyspace, false, unloadableTables);
                 if (metadata != null)
                     built.put(name, metadata);
@@ -398,8 +398,9 @@ final class SchemaInspector
      * compression classes are checked first, so that the finding names them. Null when they cannot be loaded.
      */
     @Nullable
-    private TableParams checkTableParams(String name, UntypedResultSet.Row row, List<String> tiered, List<String> encrypted, List<String> unloadableClasses, List<String> unloadableTables)
+    private TableParams checkTableParams(String keyspaceName, String tableName, UntypedResultSet.Row row, List<String> tiered, List<String> encrypted, List<String> unloadableClasses, List<String> unloadableTables)
     {
+        String name = keyspaceName + '.' + tableName;
         boolean classesLoad = true;
         Map<String, String> compaction = row.has("compaction") ? row.getFrozenTextMap("compaction") : Map.of();
         Map<String, String> compression = row.has("compression") ? row.getFrozenTextMap("compression") : Map.of();
@@ -414,7 +415,7 @@ final class SchemaInspector
         {
             try
             {
-                CompressionParams.fromMap(compression);
+                CompressionParams.fromStoredMap(compression, keyspaceName, tableName);
             }
             catch (RuntimeException e)
             {
@@ -443,7 +444,7 @@ final class SchemaInspector
             return null;
         try
         {
-            return SchemaKeyspace.createTableParamsFromRow(row);
+            return SchemaKeyspace.createTableParamsFromRow(row, keyspaceName, tableName);
         }
         catch (RuntimeException e)
         {
@@ -559,7 +560,7 @@ final class SchemaInspector
             {
                 String name = keyspace.getKey() + '.' + entry.getKey();
                 UntypedResultSet.Row row = entry.getValue();
-                TableParams params = checkTableParams(name, row, viewsTiered, viewsEncrypted, unloadable, unloadable);
+                TableParams params = checkTableParams(keyspace.getKey(), entry.getKey(), row, viewsTiered, viewsEncrypted, unloadable, unloadable);
                 TableMetadata view = build(keyspace.getKey(), entry.getKey(), row, Set.of(), params, typesByKeyspace, true, unloadable);
                 TableMetadata base = built.get(keyspace.getKey() + '.' + row.getString("base_table_name"));
                 if (view == null)
