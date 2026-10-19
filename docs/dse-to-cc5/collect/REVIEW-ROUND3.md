@@ -5106,6 +5106,30 @@ change.*
   "Not validated" entry. Not covered: a root or systemd installation, a cluster of several nodes, a start that writes
   two lines with a `-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.*
 
+**Runbook follow-ups of the review of stage 15 (a) (R7, R8).** *Proposed on 2026-10-19, for the owner's approval;
+not made in `RUNBOOK.md`.*
+
+* **R7 (proposed 2026-10-19, for the owner's approval).** The build requirement after stage 15 (a): the header's "Build
+  required" row and section 1's "Build requirement" name the whole work as of 2026-10-19 after stage 15 (a), whose last
+  code changes are the sync with `origin/main-5.0` (merged up to CNDB-18499), the default memtable of
+  `conf/cassandra.yaml` pinned to `TrieMemtableStage2`, and the two refusals of R8; the credits that name the required
+  build say that the lab rounds so far ran an earlier one, and that the M1 re-run on DSE 6.8.65 is the first lab run
+  with the synced build (stage 15 (a)). Section 3b's carry-over needs no change for the memtable: the operator starts
+  from HCD 2.0's shipped `conf/cassandra.yaml`, whose default memtable HCD 2.0's docker images and tarball already pin
+  to `TrieMemtableStage2`, and carries no memtable setting from DSE. No SHA or PR number goes into the runbook. Found at
+  the review of stage 15 (a).
+* **R8 (proposed 2026-10-19, for the owner's approval).** Appendix A.1 (configuration of the mode, refused at startup),
+  next to the `sstable.selected_format` refusal: add the two texts of stage 15 (a), each with its remedy, as the node
+  and the tools print them: "internode_compatibility_mode DSE_6 requires the default compression selector, but
+  cassandra.sstable.compression.selector.class=<class>: that class chooses the compressor of new tables, flushes and
+  compactions, which DSE 6 is not known to read; remove -Dcassandra.sstable.compression.selector.class from the JVM
+  options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, conf/jvm-clients.options or JVM_OPTS for a tool),
+  then restart the node or run the tool again" and "internode_compatibility_mode DSE_6 requires flush_compression fast
+  or table, found <adaptive|none>: flushes would write sstables compressed with <AdaptiveCompressor|NoopCompressor>,
+  which DSE 6 is not known to read; set flush_compression: fast in conf/cassandra.yaml, then restart the node or run the
+  tool again"; and in section 3b, next to the keys the operator edits, that `flush_compression` must stay unset, `fast`
+  or `table`. Found at the review of stage 15 (a).
+
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
 3bz (owner: "run locally everything that does not require inspecting DSE code; if something is easier to answer from
