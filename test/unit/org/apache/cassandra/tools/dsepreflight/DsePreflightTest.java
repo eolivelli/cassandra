@@ -51,9 +51,11 @@ import org.apache.cassandra.config.YamlConfigurationLoader;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
@@ -415,6 +417,26 @@ public class DsePreflightTest
                                                     .contains("lab.wide.wide_custom (com.example.NoSuchIndex)");
         assertThat(run.findings("UNLOADABLE_CLASS").get(0).remedy).contains("SizeTieredCompactionStrategy or LeveledCompactionStrategy")
                                                                   .doesNotContain("Unified");
+    }
+
+    /**
+     * A non-finite {@code min_compress_ratio}, which older releases accepted and stored: the schema load of HCD 2.0
+     * keeps it ({@link CompressionParams#fromStoredMap}), so the tool does not flag the table, although the parse of a
+     * new definition refuses it.
+     */
+    @Test
+    public void aStoredNonFiniteMinCompressRatioDoesNotBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        for (String ratio : new String[]{ "NaN", "Infinity" })
+        {
+            Map<String, String> compression = Map.of("class", "org.apache.cassandra.io.compress.LZ4Compressor", "chunk_length_in_kb", "64",
+                                                     "min_compress_ratio", ratio);
+            addTable(node, "lab", "ratio_" + ratio.toLowerCase(), stcs(), compression, Set.of("compound"), Map.of());
+            assertThatThrownBy(() -> CompressionParams.fromMap(compression)).isInstanceOf(ConfigurationException.class)
+                                                                            .hasMessage("Invalid value for min_compress_ratio: " + ratio);
+        }
+        assertReady(run(node));
     }
 
     @Test

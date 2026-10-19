@@ -24,11 +24,14 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Offline tools (sstablescrub, sstableupgrade, sstablesplit, ...) reading a cassandra.yaml that says
@@ -73,6 +76,31 @@ public class InternodeCompatibilityModeToolTest
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
+
+            // the compressor checks are part of the on-disk half: a tool refuses what the daemon refuses
+            for (Config.FlushCompression refused : new Config.FlushCompression[]{ Config.FlushCompression.adaptive, Config.FlushCompression.none })
+            {
+                Config config = new Config();
+                config.internode_compatibility_mode = InternodeCompatibilityMode.DSE_6;
+                config.flush_compression = refused;
+                config.uuid_sstable_identifiers_enabled = true;
+                String compressor = refused == Config.FlushCompression.adaptive ? "AdaptiveCompressor" : "NoopCompressor";
+                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(config))
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage(InternodeCompatibilityModeTest.flushCompressionRefusal(refused, compressor));
+                // refused before the uuid setting is forced
+                assertThat(config.uuid_sstable_identifiers_enabled).isTrue();
+            }
+            try (WithProperties selector = new WithProperties().set(SSTABLE_COMPRESSION_SELECTOR_CLASS, "org.example.CustomSelector"))
+            {
+                Config dse6 = new Config();
+                dse6.internode_compatibility_mode = InternodeCompatibilityMode.DSE_6;
+                dse6.uuid_sstable_identifiers_enabled = true;
+                assertThatThrownBy(() -> DatabaseDescriptor.applyInternodeCompatibilityMode(dse6))
+                .isInstanceOf(ConfigurationException.class)
+                .hasMessage(InternodeCompatibilityModeTest.compressionSelectorRefusal("org.example.CustomSelector"));
+                assertThat(dse6.uuid_sstable_identifiers_enabled).isTrue();
+            }
         }
     }
 }

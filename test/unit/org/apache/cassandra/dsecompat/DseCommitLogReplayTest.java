@@ -41,6 +41,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
@@ -56,6 +57,7 @@ import org.apache.cassandra.db.commitlog.CommitLogReplayer;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -546,10 +548,17 @@ public class DseCommitLogReplayTest extends CQLTester
                    row(100, "ck2", "val200", 20000L, 1000));
     }
 
+    /**
+     * The schema the fixture segment was written with, created before its replay: in {@code DSE_6} mode the schema is
+     * frozen ({@code DseUpgradeGuards}), so the schema changes are allowed for the duration.
+     */
     private void createFixtureSchema(DseVersion version) throws Throwable
     {
-        for (String statement : DseFixtures.fixtureSchema(version))
-            execute(statement);
+        try (WithProperties allowDdl = new WithProperties().set(CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL, true))
+        {
+            for (String statement : DseFixtures.fixtureSchema(version))
+                execute(statement);
+        }
     }
 
     private static Map<String, Integer> knownTables6926()

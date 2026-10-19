@@ -683,7 +683,8 @@ commitlog_segment_size: 32MiB
 commitlog_disk_access_mode: legacy
 
 # Compression to apply to SSTables as they flush for compressed tables.
-# Note that tables without compression enabled do not respect this flag.
+# Note that tables without compression enabled, or whose compression includes
+# an encryption component, do not respect this flag.
 #
 # As high ratio compressors like LZ4HC, Zstd, and Deflate can potentially
 # block flushes for too long, the default is to flush with a known fast
@@ -799,8 +800,10 @@ memtable:
       class_name: TrieMemtableStage3
     trie:
       class_name: TrieMemtable
+    # The default is pinned to TrieMemtableStage2, as HCD 2.0's docker images
+    # and tarball do, because the latest TrieMemtable has known bugs.
     default:
-      inherits: skiplist
+      inherits: trie_stage2
 
 # Total permitted memory to use for memtables. Cassandra will stop
 # accepting writes when the limit is exceeded until a flush completes,
