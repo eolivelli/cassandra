@@ -1558,6 +1558,15 @@ DSE's code) and 3bw (the runbook changes R1 to R5 approved and made). Left of st
 above), A58 follow-up 10's DSE-source part (Q59.2, Q59.3) and follow-up 13 (Q59), follow-ups 14 to 19, the runbook
 follow-up R6 (proposed), the line in section 1 item 0 (decision 3bs), and scale, deferred (decision 3ak). Next: stage
 14b (the runbook split), then stage 15.
+*Update (2026-10-19, L02; decisions 3bx to 3cb):* **A.11's check by hand is confirmed and was run on a development
+machine (L02); R6 is closed.** The owner confirmed A.11's check by hand as written beyond R4's words (decision 3bx) and,
+for R6, asked for the check to be tried rather than listed as not validated ("try it", decision 3by): L02 ran it on a
+development machine on DSE 6.9.26 and DSE 6.8.65 (checks (1) and (2), the rotated archives, DSE 6.8.65 under `all`
+listening on `ssl_storage_port` only, and under `dc` and `rack` writing `ssl_storage_port`'s line then
+`storage_port`'s), and A.11 credits it. Decision 3bz settles the lab's role (local runs for whatever does
+not need DSE's code, the collector for source questions, the collector's lab for several hosts, the ansible upgrade and
+captures); 3ca keeps two settings (`compat-mode-design.md` §1); 3cb sets the default memtable to `trie_stage2` at stage
+15's merge. Left of stage 14: as above, without R6. Next: stage 14b, then stage 15.
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
 
@@ -1592,8 +1601,9 @@ Owner reminder of 2026-10-16: the sync with the latest `origin/main-5.0` (a merg
 3y) comes before any TDE work or TDE lab test; the runbook split of stage 14b comes before this stage.
 
 *Note (2026-10-19, decision 3bv):* the collector now reads DSE's source only, and runtime questions are answered on a
-development machine of the owner's team (DSE 6.9.26, and DSE 6.8.65 on the same machine). (b)'s "the labs' DSE
-installations" and (f)'s DSE 6.9.26 run by the collector are left as written, for the owner to decide under 3bv.
+development machine of the owner's team (DSE 6.9.26, and DSE 6.8.65 on the same machine). *Decided the same day
+(decision 3bz):* (b) and (f) run locally, on the owner's team's machines, on DSE 6.8.65 and DSE 6.9.26; the collector
+answers only what is easier to read in DSE's code, in a source questionnaire.
 
 * **(a) Sync with the latest `origin/main-5.0`.** *A merge (decision 3y, 2026-10-07):* `origin/main-5.0` is merged into
   `dse-to-cc5-integration` (and into the stage branches that need it); the stage branches are not rebased. Count the gap
@@ -1605,9 +1615,14 @@ installations" and (f)'s DSE 6.9.26 run by the collector are left as written, fo
   requirement (§1) and its header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42)
   were taken with a build before the sync; the collector does not re-run them with the synced build (decision 3y). No
   lab run on DSE 6.8.66, the 6.8 release the runbook now requires (decision 3w), is planned: 6.8.65 is enough for the
-  first version (decision 3z). KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative
-  on its own branch, decision 3x); it is not implemented in this project.
-* **(b) Collection (the collector, simple form like Q46/Q47; DSE source and the labs' DSE installations):**
+  first version (decision 3z). KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative on its own
+  branch, decision 3x); it is not implemented in this project. *Decided 2026-10-19 (decision 3cb):* the merge sets the
+  default memtable in `conf/cassandra.yaml` to `TrieMemtableStage2`, which HCD 2.0's docker images and tarball pin (the
+  owner reports bugs in the latest `TrieMemtable`): `memtable: configurations: default: inherits: trie_stage2`, where
+  `origin/main-5.0` has `inherits: skiplist`. The change applies with `NONE` too; the M1 re-run after the sync is the
+  first lab run with it, and an in-JVM `DSE_6` run with it is added to the suites above.
+* **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
+  form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
     `cassandra.yaml`, A09 Q09.02 in `dse.yaml`: to confirm which file holds it; the key file line, A16 Q16.05 and
     A17); which file holds `transparent_data_encryption_options`, or both, and with what meaning (A16 Q16.05:
@@ -1651,13 +1666,14 @@ installations" and (f)'s DSE 6.9.26 run by the collector are left as written, fo
 * **(e) Runbook:** the steps for keys (copy or keep the key files, permissions, the `cassandra.yaml` settings HCD 2.0
   needs for them, in the preflight's "Settings to carry"), §0's TDE limitation and the header's scope restated, §4
   with encrypted files.
-* **(f) Lab:** encrypted tables (and commit log encryption) on DSE 6.8.65 (this machine) and DSE 6.9.26 (the
-  collector): M1–M5 with encrypted tables, the rollback included (encrypted sstables written by HCD 2.0 read by DSE),
-  and the flag drop. Possible tooling: a separate private repository, `cassandra-tde-testing`, a TDE benchmark project
-  that already installs DSE 6.8.65 with encryption.
+* **(f) Lab:** encrypted tables (and commit log encryption) on DSE 6.8.65 and DSE 6.9.26, both run locally on the
+  owner's team's machines, in its own lab as DSE 6.8.65's M1–M5 ran (decision 3bz), not by the collector: M1–M5 with
+  encrypted tables, the rollback included (encrypted sstables written by HCD 2.0 read by DSE), and the flag drop.
+  Possible tooling: a separate private repository, `cassandra-tde-testing`, a TDE benchmark project that already
+  installs DSE 6.8.65 with encryption.
 
-Duration: one collector round for (b); 6 to 10 engineer-days for (a) and (c) to (e), to refine after the sync and the
-collection, plus the lab rounds.
+Duration: the local runs for (b), with a source questionnaire to the collector if needed; 6 to 10 engineer-days for (a)
+and (c) to (e), to refine after the sync and the collection, plus the lab rounds.
 Gate: the sync green (suites and M1 as in (a)); the TDE tests of (c) green; M1–M5 and the rollback green with
 encrypted tables on 6.8.65 and 6.9.26; the owner lifts decision 3i.
 
@@ -1676,17 +1692,17 @@ S0 fixtures ──┬── S1 flag ── S2 checks ── S6 handshake ── 
         └── S15 sync with origin/main-5.0, then TDE in the upgrade (after S14, owner 2026-10-07)
 ```
 
-Sequential path: S0 → S1 → S2 → S5 → S6 → S7 → S8 → S9 → S11 → S12 ≈ 33 engineer-days on this machine, plus S12b (4
-to 6 days, delivered) before S12: that is the first version, for one data center. Then S14 (10 to 14 engineer-days
-after S12, plus the two-DC lab rounds) and S13 by the collector in the private repository (the one-DC specification
-after S12, the two-DC scenario after S14's gate). Then S15 (owner, 2026-10-07: after S14): the sync with the latest
-`origin/main-5.0`, then TDE (6 to 10 engineer-days plus a collector round and the TDE lab rounds). S3, S4, S10 (≈ 6
-days) interleave while waiting for reviews or the collector's lab runs. Total ≈ 50 engineer-days with S12b and S14,
-≈ 58 with S15, plus the collector's rounds.
-The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playbook run), S8 (M1 on 6.9.26), S11 (M2–M5
-on 6.9.26: Q39–Q41, then Q42 with M4 and the replica placement and seed checks the first version needs), S12b (the
-6.9.26 run), S14 (Q43 now, the two-DC lab after S12), S15 (the TDE collection and the 6.9.26 TDE lab) and S13; each
-is a Q/A round like Q30/Q31.
+Sequential path: S0 → S1 → S2 → S5 → S6 → S7 → S8 → S9 → S11 → S12 ≈ 33 engineer-days on this machine, plus S12b (4 to 6
+days, delivered) before S12: that is the first version, for one data center. Then S14 (10 to 14 engineer-days after S12,
+plus the two-DC lab rounds) and S13 by the collector in the private repository (the one-DC specification after S12, the
+two-DC scenario after S14's gate). Then S15 (owner, 2026-10-07: after S14): the sync with the latest `origin/main-5.0`,
+then TDE (6 to 10 engineer-days plus the local TDE runs and lab rounds, decision 3bz, and a source questionnaire to the
+collector if needed). S3, S4, S10 (≈ 6 days) interleave while waiting for reviews or the collector's lab runs. Total ≈
+50 engineer-days with S12b and S14, ≈ 58 with S15, plus the collector's rounds.
+The collector is needed at S0 (6.9.26 commit log and hints fixtures, one playbook run), S8 (M1 on 6.9.26), S11 (M2–M5 on
+6.9.26: Q39–Q41, then Q42 with M4 and the replica placement and seed checks the first version needs), S12b (the 6.9.26
+run), S14 (Q43 now, the two-DC lab after S12), S15 (a source questionnaire only if needed, decision 3bz: the TDE
+collection and lab run locally) and S13; each is a Q/A round like Q30/Q31.
 
 ## 4. Test plan summary
 
@@ -2455,11 +2471,11 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    run is written down under `collect/local/` (`L01` the first), with what it covers and what not. The collector's
    questionnaires from Q59 on are source questions on `bdp/`, with no lab work. *Our extension, not in the owner's
    words:* DSE 6.8.65 (`DSE version: 6.8.65` in its log) was run on the same machine with the same steps (L01).
-   *Proposed, awaiting the owner's confirmation:* that DSE 6.8.65's runtime questions are answered the same way, on that
-   machine; whether the collector's lab still serves what a development machine cannot run (several hosts, the ansible
-   upgrade, captures); and how stage 15's collection (b) and lab (f), which plan the collector's DSE installations and a
-   DSE 6.9.26 lab run by the collector, follow this decision (left for the owner). The runbook cites L01 as runs on a
-   development machine, not as the collector's lab (decision 3bw).
+   *Proposed (decided by the owner on 2026-10-19: decision 3bz):* that DSE 6.8.65's runtime questions are answered the
+   same way, on that machine; whether the collector's lab still serves what a development machine cannot run (several
+   hosts, the ansible upgrade, captures); and how stage 15's collection (b) and lab (f), which plan the collector's DSE
+   installations and a DSE 6.9.26 lab run by the collector, follow this decision (then left for the owner). The runbook
+   cites L01 as runs on a development machine, not as the collector's lab (decision 3bw).
 3bw. (2026-10-19) **The runbook changes R1 to R5 are approved** (owner, verbatim: "yes, approved all of them";
    `collect/REVIEW-ROUND3.md`, A58, the runbook follow-ups of the docs review of 2026-10-19). In `RUNBOOK.md`: appendix
    A.11's notes that DSE's reading of a port is not verified now say it is verified on DSE 6.9.26 and DSE 6.8.65, citing
@@ -2470,13 +2486,51 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the rotated archives in order when needed, and, when a start wrote two lines (DSE 6.9.26 with its legacy TLS port on,
    A52's captures of `system.log`), the one whose port is not `ssl_storage_port`, and (1) alone when internode TLS is on
    and every line gives `ssl_storage_port` (R4); with DSE 6.8 under `internode_encryption: all`, which listens on
-   `ssl_storage_port` only (A45), the JVM options check alone (written beyond R4's words, for the owner to confirm); the
-   build requirement is the whole work as of 2026-10-19, after stage 14's second code round, in the header's "Build
-   required" row, section 1's "Build requirement" and the credits that name it (A58 ran a build that met it as of
-   2026-10-15), the qualifiers "later than the required build" removed, and A.11's check by hand kept for the JVM
-   options and the port in use only, since the required build compares `storage_port` (R5, decision 3bu); the header's
-   "Not validated" row lists the preflight aggregate's blocking `MIXED_STORAGE_PORTS` (unit tests only; no lab run has
-   seen it block). The Version and Status rows say so.
+   `ssl_storage_port` only (A45), the JVM options check alone (written beyond R4's words, for the owner to confirm;
+   confirmed: decision 3bx); the build requirement is the whole work as of 2026-10-19, after stage 14's second code
+   round, in the header's "Build required" row, section 1's "Build requirement" and the credits that name it (A58 ran a
+   build that met it as of 2026-10-15), the qualifiers "later than the required build" removed, and A.11's check by hand
+   kept for the JVM options and the port in use only, since the required build compares `storage_port` (R5, decision
+   3bu); the header's "Not validated" row lists the preflight aggregate's blocking `MIXED_STORAGE_PORTS` (unit tests
+   only; no lab run has seen it block). The Version and Status rows say so.
+3bx. (2026-10-19) **A.11's check by hand, as written beyond R4's words, is confirmed** (owner, verbatim: "yes
+   confirmed", answering the point that asked for this confirmation): check (2)'s reading of the rotated archives
+   (`system.log.<n>.zip`, newest first), the comparison of the line whose port is not `ssl_storage_port`, and, on DSE
+   6.8 under `internode_encryption: all`, the JVM options check (1) alone. The runbook's Version and Status rows say it
+   was confirmed by the upgrade owner on 2026-10-19.
+3by. (2026-10-19) **A.11's check by hand is run, not listed as not validated** (owner, verbatim: "try it", answering the
+   runbook follow-up R6, a "Not validated" entry for that check). It ran the same day on a development machine,
+   `collect/local/L02-a11-check-by-hand.md` (DSE 6.9.26 and DSE 6.8.65, one node, started as the user who runs DSE):
+   check (1), as that user rather than as root, check (2), and the rotated archives on DSE 6.9.26, as A.11 writes them;
+   DSE 6.8.65 under `all` listening on `ssl_storage_port` only even with a `-Dcassandra.storage_port` that (1) found
+   (A45's reading, now seen at runtime); and DSE 6.8.65 under `dc` and `rack` writing two lines at one start,
+   `ssl_storage_port`'s then `storage_port`'s, which A.11 called not verified. A.11 credits L02 and states that fact;
+   the header's "Not validated" row gains no entry; R6 is closed. These changes record the run the owner asked for ("try
+   it") and are approved by the upgrade owner the same day. Not covered by L02: a root or systemd installation, a
+   cluster of several nodes, a start that writes two lines with a `-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.
+3bz. (2026-10-19) **The owner's team runs locally whatever does not need DSE's code; the collector reads DSE's code
+   only** (owner, verbatim: "run locally everything that does not require inspecting DSE code; if something is easier to
+   answer from code, ask the collector (source only); choose the fast path", answering decision 3bv's proposals). So DSE
+   6.9.26 and DSE 6.8.65 runtime questions are answered on the owner's team's machines (L01, L02), and a question easier
+   to answer from DSE's code goes to the collector as a source questionnaire, whichever is faster. The collector's lab
+   keeps only what the owner's team's machines cannot do: several hosts, the ansible upgrade, packet captures; the
+   owner's team's own lab, which ran M1–M5 on DSE 6.8.65, is local and counts as such. Stage 15's TDE collection and
+   lab, (b) and (f), run locally, DSE 6.9.26 included (stage 15's text says so). Decision 3bv's proposals are closed.
+3ca. (2026-10-19) **Two settings stay: `internode_compatibility_mode: DSE_6` with `storage_compatibility_mode: HCD_1`**
+   (owner, verbatim: "let's keep two settings", after the owner asked whether a new `StorageCompatibilityMode` value
+   would do instead). The rationale is `plan/compat-mode-design.md` §1's: the storage mode governs what a node writes to
+   disk and has its own lifecycle (`HCD_1` → `UPGRADING` → `NONE`), the new mode governs who a node can talk to, and
+   `DSE_6` requires `HCD_1`. `plan/compat-mode-design.md` is the current design for §1 and §2, in force, and says so in
+   its header (its §3 superseded by `RUNBOOK.md`).
+3cb. (2026-10-19) **Stage 15's merge sets the default memtable to `trie_stage2`** (owner; no verbatim words recorded).
+   The owner reports bugs in the latest `TrieMemtable`; HCD 2.0's docker images and tarball pin `TrieMemtableStage2`.
+   This tree defines `trie_stage2` (`class_name: TrieMemtableStage2`) in `conf/cassandra.yaml` but selects `skiplist` by
+   default, and so does `origin/main-5.0` (`memtable: configurations: default: inherits: skiplist`). The merge of stage
+   15 (a) sets `default: inherits: trie_stage2` in `conf/cassandra.yaml`; nothing changes before that merge. The change
+   is deliberate and product-wide: it applies with `internode_compatibility_mode: NONE` too, not only in `DSE_6` mode.
+   Every lab round so far, ours on DSE 6.8.65 and the collector's on DSE 6.9.26, ran a build whose `conf/cassandra.yaml`
+   selects `skiplist`, and the unit and in-JVM suites use `test/conf`; so the M1 re-run after the sync is the first lab
+   run with `trie_stage2`, and (a) adds an in-JVM `DSE_6` run with it.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
