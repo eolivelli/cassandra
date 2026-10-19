@@ -307,7 +307,7 @@ public class InboundConnectionInitiator
                 if (isAbandonedByDse())
                 {
                     logger.debug("peer {} did not send the third message of the pre-4.0 handshake (requested version {}, answered {}) " +
-                                 "within {} ms of the connection (on {}): expected from a DSE 6 node, which gives up {} " +
+                                 "within {} ms of the connection (on {}): expected from a DSE 6.8.65 node, which gives up {} " +
                                  "and reconnects at {} on a new one; closing the socket",
                                  remote, initiate.requestMessagingVersion, DseCompat.DSE_DIALECT, HandshakeProtocol.TIMEOUT_MILLIS,
                                  settings.bindAddress, abandonedSocketDescription(), DseCompat.DSE_DIALECT);
@@ -351,7 +351,7 @@ public class InboundConnectionInitiator
                    && !pre40ConfirmStarted;
         }
 
-        /** What a DSE 6 node gives up in the case {@link #isAbandonedByDse} recognises, for the debug lines. */
+        /** What a DSE 6.8.65 node gives up in the case {@link #isAbandonedByDse} recognises, for the debug lines. */
         private String abandonedSocketDescription()
         {
             return initiate.requestMessagingVersion == DseCompat.DSE_VERSION_BYTE
@@ -378,7 +378,7 @@ public class InboundConnectionInitiator
             if (isAbandonedByDse() && handshakeTimeout != null && handshakeTimeout.cancel(true))
             {
                 logger.debug("the connection from peer {} (on {}) closed without the third message of the pre-4.0 handshake " +
-                             "(requested version {}, answered {}): expected from a DSE 6 node, which gives up {} " +
+                             "(requested version {}, answered {}): expected from a DSE 6.8.65 node, which gives up {} " +
                              "and reconnects at {} on a new one; handshake timeout cancelled",
                              ctx.channel().remoteAddress(), settings.bindAddress, initiate.requestMessagingVersion, DseCompat.DSE_DIALECT,
                              abandonedSocketDescription(), DseCompat.DSE_DIALECT);

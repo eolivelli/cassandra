@@ -220,8 +220,9 @@ class InboundSockets
         InboundConnectionSettings       settings = template.withDefaults();
         InboundConnectionSettings legacySettings = template.withLegacySslStoragePortDefaults();
 
-        // DSE 6 compatibility mode: DSE 6 nodes dial an upgraded node's ssl_storage_port for every connection they
-        // encrypt, whatever legacy_ssl_storage_port_enabled says (forDse is always false in mode NONE)
+        // DSE 6 compatibility mode: DSE 6 nodes dial an upgraded node's ssl_storage_port for the connections they
+        // encrypt (DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE
+        // 6.9.7's for the node), whatever legacy_ssl_storage_port_enabled says (forDse is always false in mode NONE)
         boolean forDse = DseTlsPorts.listensOnSslStoragePortForDse(settings.encryption);
         if (settings.encryption.legacy_ssl_storage_port_enabled || forDse)
         {
