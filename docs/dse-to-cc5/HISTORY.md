@@ -2060,3 +2060,39 @@ differs cannot join (`Unable to gossip with any peers`), and two nodes with the 
 results and for what a run cannot show (start scripts, where DSE publishes its port, its YAML library), for A53
 follow-up 3, and for A58 follow-up 13 (the writers of DSE's versions map). Next: stage 14b (the runbook split), then
 stage 15.
+
+## 2026-10-19 — A.11's check by hand run on a development machine (L02); decisions 3bx to 3cb
+
+The owner answered the open points of the day. A.11's check by hand as written beyond R4's words (the rotated
+`system.log.<n>.zip` archives, the line whose port is not `ssl_storage_port`, the JVM options alone on DSE 6.8 under
+`all`): "yes confirmed" (3bx); `RUNBOOK.md`'s Version and Status rows now say it was confirmed by the upgrade owner on
+2026-10-19. R6, a "Not validated" entry for that check: "try it" (3by). So it ran the same day on a development machine,
+`collect/local/L02-a11-check-by-hand.md`: one node on DSE 6.9.26 and on DSE 6.8.65, JDK 11, started as the user who runs
+DSE (not root, not a systemd install), with a keystore and a truststore made with `keytool`. Check (1) printed
+`cassandra.storage_port=7010` when the option was given and nothing otherwise; check (2) gave one `Starting Messaging
+Service on` line without internode TLS and on DSE 6.9.26 under `all` with its legacy TLS port off, and two,
+`ssl_storage_port`'s then `storage_port`'s, on DSE 6.9.26 with the legacy TLS port on (`all`, `dc`, `rack`) and on DSE
+6.8.65 under `dc` and `rack`, which A.11 called not verified; DSE 6.8.65 under `all` listened on `ssl_storage_port` only
+and wrote its line only, even with `-Dcassandra.storage_port=7010`, which only check (1) saw (A45's reading, now seen at
+runtime). With the system log's `maxFileSize` lowered to 40KB, two starts: `system.log` had no such line,
+`system.log.1.zip` the latest start's, `system.log.2.zip` the first's. DSE 6.9.26's line says `encryption: enabled
+(jdk)` even without internode TLS, so its field is not a sign of internode TLS; the runbook does not ask operators to
+read it. `RUNBOOK.md` appendix A.11 now credits L02 for checks (1) and (2) (check (1) as the user who runs DSE, not as
+root), the archives (DSE 6.9.26) and DSE 6.8 under `all`, and states the two lines of DSE 6.8 under `dc` or `rack`
+(asked for by the owner, "try it", and approved by the upgrade owner the same day: 3by); no "Not validated" entry; R6 is
+closed. Not covered: a root or systemd installation, a cluster of several nodes, a start that writes two lines with a
+`-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.
+
+The lab's role, decision 3bv's proposals: "run locally everything that does not require inspecting DSE code; if
+something is easier to answer from code, ask the collector (source only); choose the fast path" (3bz). The collector's
+lab keeps only what the owner's team's machines cannot do: several hosts, the ansible upgrade, packet captures; stage
+15's TDE collection and lab, (b) and (f), run locally. The two settings, `internode_compatibility_mode: DSE_6` with
+`storage_compatibility_mode: HCD_1`, stay rather than a new `StorageCompatibilityMode` value: "let's keep two settings"
+(3ca, the rationale in `plan/compat-mode-design.md` §1, whose header now says it is the current design for §1 and §2, in
+force, its Q01–Q05 answered in round 1 and its §3 superseded by `RUNBOOK.md`). Stage 15 (a), decision 3cb: the owner
+reports bugs in the latest `TrieMemtable`, and HCD 2.0's docker images and tarball pin `TrieMemtableStage2`, so the
+merge of the latest `origin/main-5.0` sets `memtable: configurations: default: inherits: trie_stage2` in
+`conf/cassandra.yaml`, where `origin/main-5.0` and this tree inherit `skiplist`; `conf/cassandra.yaml` is not changed
+before that merge. The change applies with `NONE` too: the M1 re-run after the sync is the first lab run with it, with
+an in-JVM `DSE_6` run added. Still open: A58 follow-up 18 (whether the tool reads DSE's JVM options), unchanged. Next:
+stage 14b (the runbook split), then stage 15.

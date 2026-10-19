@@ -4928,6 +4928,10 @@ Not corrected, noted here:
    of stage 14: follow-ups 4, 5, 10's DSE-source part and 13 (asked in Q59), 14 to 19 below, the runbook follow-up R6
    below (proposed), and scale; the runbook follow-ups R1 to R5 were approved by the owner the same day (decision 3bw)
    and are done in `RUNBOOK.md`; stage 14b is next, then stage 15.*
+   *2026-10-19, later: the owner confirmed the text of R4 written beyond its words (decision 3bx) and had A.11's check
+   by hand tried instead of R6 (decision 3by): L02 ran it, R6 is closed. What remains of stage 14: the lab follow-ups 4
+   and 5, 10's DSE-source part and 13 (Q59), 14 to 19, the line in section 1 item 0 (decision 3bs), and scale; stage 14b
+   is next, then stage 15.*
 9. **LOW (code, log text)** — the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up (the
    handshake timeout and `channelInactive`) still say "expected from a DSE 6 node, which gives up … and reconnects at 11
    on a new one" (asserted by `DseHandshakeTest`); that describes DSE 6.8.65 only, as DSE 6.9.26 completes the handshake
@@ -5040,6 +5044,8 @@ Not corrected, noted here:
     `Starting Messaging Service on <x>:<port>` of `system.log` gives the port in use, and the process command line shows
     a `-Dcassandra.storage_port` (not captured in L01). Today `MIXED_STORAGE_PORTS`'s remedy and appendix A.11 ask the
     operator to check the JVM options. Found at the docs review of 2026-10-19.
+    *2026-10-19, later: still open, unchanged. L02 ran A.11's check by hand, `/proc/<pid>/cmdline` included, which
+    showed the option on both releases; the owner's call on the tool is still to come.*
 19. **LOW (code, remedy text)** — the remedy of `MIXED_STORAGE_PORTS` (`ClusterAggregate`, in the required build)
     says "check DSE's JVM options for a -Dcassandra.storage_port too", which reads as a precaution; the runbook now
     makes that check a requirement (R3, decision 3bw): DSE honours the option over `cassandra.yaml`. Say "required:
@@ -5072,7 +5078,11 @@ change.*
   number and order of the lines, and if internode TLS is on and every line of the last start gives `ssl_storage_port`,
   (1) is the only check. Written beyond R4's words, for the owner to confirm: DSE 6.8 with `internode_encryption: all`
   listens on `ssl_storage_port` only (A45 item 5), so there the JVM options check (1) is the only one; with `dc` or
-  `rack` the lines DSE 6.8 writes are not verified.*
+  `rack` the lines DSE 6.8 writes are not verified.* *Confirmed by the owner on 2026-10-19 ("yes confirmed", decision
+  3bx): the rotated archives, the line whose port is not `ssl_storage_port`, and the JVM options alone on DSE 6.8 under
+  `all`. The same day L02 (`collect/local/L02-a11-check-by-hand.md`) saw DSE 6.8.65 under `all` listen on
+  `ssl_storage_port` only, with or without `-Dcassandra.storage_port`, and under `dc` and `rack` write two lines,
+  `ssl_storage_port`'s then `storage_port`'s; A.11 now says so (decision 3by).*
 * **R5.** The build requirement of decision 3bu: the header's "Build required" row and section 1's "Build
   requirement" name the whole work as of `dse-to-cc5-integration` at the merge of stage 14's second code round
   (2026-10-19), with A.11's check by hand kept for the JVM options; the line in section 1 item 0 that decision 3bs left
@@ -5082,8 +5092,23 @@ change.*
   A.11's check by hand kept for the JVM options and the port DSE listens on only; "Not validated" lists "the preflight
   aggregate's blocking `MIXED_STORAGE_PORTS` (unit tests only; no lab run has seen it block)"; the Version and Status
   rows also record decisions 3bt and 3bu. The line in section 1 item 0 stays open (decision 3bs).*
-* **R6 (proposed, awaiting the owner's approval).** The header's "Not validated" row: add A.11's check by hand of the
-  JVM options and of the port DSE listens on, now required, which has run in no lab: L01 did not capture the process
-  command line, and read the `Starting Messaging Service on` line without internode TLS only; the search of the rotated
-  archives has not run either; nor is it known which lines DSE 6.8 with `dc` or `rack` writes, and in which order (asked
-  in Q59.2). Found at the review of the runbook text of 2026-10-19.
+* **R6 (proposed; closed 2026-10-19, not made: decision 3by).** The header's "Not validated" row: add A.11's check by
+  hand of the JVM options and of the port DSE listens on, now required, which has run in no lab: L01 did not capture the
+  process command line, and read the `Starting Messaging Service on` line without internode TLS only; the search of the
+  rotated archives has not run either; nor is it known which lines DSE 6.8 with `dc` or `rack` writes, and in which
+  order (asked in Q59.2). Found at the review of the runbook text of 2026-10-19.
+  *Closed: the owner answered "try it" (decision 3by), so the check ran on a development machine instead, L02
+  (`collect/local/L02-a11-check-by-hand.md`, DSE 6.9.26 and DSE 6.8.65, one node, started as the user who runs DSE):
+  check (1), run as that user rather than as root, read `/proc/<pid>/cmdline` and printed the option when given, check
+  (2) read the `Starting Messaging Service on` lines with and without internode TLS, the archives were read newest first
+  on DSE 6.9.26 (`system.log.1.zip` the latest start), and DSE 6.8.65 with `dc` or `rack` wrote `ssl_storage_port`'s
+  line then `storage_port`'s (the runtime part of Q59.2's question; its code part stays asked). A.11 credits L02; no
+  "Not validated" entry. Not covered: a root or systemd installation, a cluster of several nodes, a start that writes
+  two lines with a `-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.*
+
+**Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
+collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
+3bz (owner: "run locally everything that does not require inspecting DSE code; if something is easier to answer from
+code, ask the collector (source only); choose the fast path"): runtime questions on both releases are answered locally,
+source questions go to the collector, the collector's lab keeps only several hosts, the ansible upgrade and packet
+captures (what the owner's team's machines cannot do), and stage 15's (b) and (f) run locally.*

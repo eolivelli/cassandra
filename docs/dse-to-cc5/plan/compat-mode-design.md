@@ -1,6 +1,11 @@
 # Design: the DSE 6 internode compatibility mode
 
-Status: draft, to be frozen after Q01–Q05 answers. Names below are proposals.
+Status: the current design, in force for the setting and its runtime effects (§1, §2). Q01–Q05 were answered in
+collection round 1 (A01–A05, received and reviewed on 2026-09-24, `collect/REVIEW-ROUND1.md`), and on 2026-10-19 the
+owner kept the two settings of §1, `internode_compatibility_mode: DSE_6` together with `storage_compatibility_mode:
+HCD_1`, rather than a new `storage_compatibility_mode` value (decision 3ca of `plan/stages.md`). The procedure of §3
+(lifecycle, rollback) is superseded by `RUNBOOK.md`, which covers DSE 6.8 and 6.9; where a later decision of
+`plan/stages.md` or the runbook differs from any other detail below, the later text holds.
 
 ## 1. The setting
 
