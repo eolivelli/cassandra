@@ -54,9 +54,9 @@ closes, so each of those closed sockets still logged `ERROR Timeout handshaking 
 In `DSE_6` mode, when the msg1 requested 12 or 255, we answered 11 and no byte arrived after msg1:
 if the socket closes, the close cancels our handshake timeout with a DEBUG line (`the connection from
 peer … (on …) closed without the third message of the pre-4.0 handshake (requested version …,
-answered 11): expected from a DSE 6 node, …; handshake timeout cancelled`); if it stays open, the
+answered 11): expected from a DSE 6.8.65 node, …; handshake timeout cancelled`); if it stays open, the
 timeout logs a DEBUG line (`peer … did not send the third message of the pre-4.0 handshake (requested
-version …, answered 11) within … ms of the connection (on …): expected from a DSE 6 node, …; closing
+version …, answered 11) within … ms of the connection (on …): expected from a DSE 6.8.65 node, …; closing
 the socket`) and closes it. Every other timeout, including one after a request at 10 or 11 or after
 a partial msg3 (even if the peer closed the socket since), and every timeout in `NONE` mode, keeps
 the upstream `ERROR Timeout handshaking with …`, also on a socket the peer closed.
