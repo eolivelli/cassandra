@@ -1567,8 +1567,16 @@ listening on `ssl_storage_port` only, and under `dc` and `rack` writing `ssl_sto
 not need DSE's code, the collector for source questions, the collector's lab for several hosts, the ansible upgrade and
 captures); 3ca keeps two settings (`compat-mode-design.md` §1); 3cb sets the default memtable to `trie_stage2` at stage
 15's merge. Left of stage 14: as above, without R6. Next: stage 14b, then stage 15.
+*Update (2026-10-19, stage 15 (a), decision 3cb):* the owner approved the merge with the pin on 2026-10-19 ("yes, let's
+do the merge and pin trie_stage2 in the default cassandra.yaml"), while stage 14b, planned before stage 15, was still to
+do: `origin/main-5.0` is merged into the code line and the default memtable of `conf/cassandra.yaml` is `trie_stage2`
+(stage 15 (a), "Done"). Next: stage 14b, then what is left of stage 15 (a) (the M1 re-run and the other items listed
+there) and stage 15's TDE work, which still follow 14b.
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
+
+*Note (2026-10-19):* stage 15 (a)'s merge and memtable pin went ahead of this stage, as the owner approved them that day
+(decision 3cb); the rest of stage 15 still follows it.
 
 Decision 3bq (owner, 2026-10-16). Production will not use the lab's ansible files (decision 3g): the final deliverable
 is a simpler runbook. `RUNBOOK.md` becomes the short operator runbook and keeps the current section numbers (`0`, `1`,
@@ -1598,7 +1606,9 @@ scope) once its gate is met; until then runbook §0 and the preflight's `TDE_TAB
 are.
 
 Owner reminder of 2026-10-16: the sync with the latest `origin/main-5.0` (a merge, as decided on 2026-10-07: decision
-3y) comes before any TDE work or TDE lab test; the runbook split of stage 14b comes before this stage.
+3y) comes before any TDE work or TDE lab test; the runbook split of stage 14b comes before this stage. *Note
+(2026-10-19):* (a)'s merge and memtable pin went ahead of 14b, approved by the owner that day (decision 3cb); the rest
+of this stage still follows 14b.
 
 *Note (2026-10-19, decision 3bv):* the collector now reads DSE's source only, and runtime questions are answered on a
 development machine of the owner's team (DSE 6.9.26, and DSE 6.8.65 on the same machine). *Decided the same day
@@ -1621,6 +1631,54 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   owner reports bugs in the latest `TrieMemtable`): `memtable: configurations: default: inherits: trie_stage2`, where
   `origin/main-5.0` has `inherits: skiplist`. The change applies with `NONE` too; the M1 re-run after the sync is the
   first lab run with it, and an in-JVM `DSE_6` run with it is added to the suites above.
+  *Done 2026-10-19 (the merge and the pin; approved by the owner the same day, decision 3cb):* fork PR #60, branch
+  `dse-to-cc5-sync-main-5.0` from `dse-to-cc5-s14-multidc`: the merge `bf6201f3f26` of `origin/main-5.0` up to
+  "CNDB-18499: Fix AbstractCommitLogSegmentManager interrupting discardAvailableSegment (#2683)", its tip as fetched on
+  2026-10-19 (27 commits; KMIP is not on it yet, decision 3x), then three commits: the pin (`f514b9219ef`),
+  `DseCommitLogReplayTest` creating its fixture schema with DDL allowed (`cc1b5756e77`) and a compressor guard
+  (`715bca21f59`); merged into `dse-to-cc5-s14-multidc` as `404f4949ffa` and into `dse-to-cc5-integration` as
+  `6dfc4718991`; five review rounds, the last one clean but for two message-wrap nits, fixed. Two conflicts:
+  `EndpointState` keeps the `DSE_6` gossip translation below 4.0 (DSE ordinals to a peer identified as DSE, this
+  software's to any other) and adds HCD-623's legacy index status for peers at 4.0 or later but below `VERSION_DS_20`,
+  and below 4.0 for a peer not identified as DSE (HCD 1.2 at the dialect); `SchemaKeyspace`'s `createTableParamsFromRow`
+  takes `origin/main-5.0`'s keyspace and table arguments (`CompressionParams.fromStoredMap`) and stays public for the
+  preflight, whose `SchemaInspector` now checks compression options with the same lenient parse (a stored non-finite
+  `min_compress_ratio` is not flagged). The pin is guarded by `DefaultMemtableConfigurationTest`; the in-JVM `DSE_6` run
+  is `MixedModeReadWriteTest.readsAndWritesAcrossVersionsWithTrieMemtableStage2`. `DseCommitLogReplayTest`'s seven
+  `DSE_6` cases were written at stage 10 without stage 9's schema freeze: the class's `DSE_6` cases failed on the
+  integration line from the merges of 2026-09-26, and those added on 2026-09-28 from when they reached it. The
+  compressor guard, found in review: in `DSE_6` the node, and a tool reading a `DSE_6` yaml, refuse a custom
+  `-Dcassandra.sstable.compression.selector.class` (CNDB-18110) and `flush_compression` `adaptive` or `none`, with which
+  flushes write some tables with `AdaptiveCompressor` (tables whose compressor is not a fast one) or `NoopCompressor`
+  (compressed, unencrypted tables), compressors DSE 6 is not known to read. Tests on JDK 17: the unit classes the DSE
+  work added or changed, the whole `gms` package and the overlapping `origin/main-5.0` ones (92 classes, 1037 tests),
+  then the `schema`, `config` and `tools.dsepreflight` packages, the 27 DSE in-JVM classes, `GossipTest`,
+  `MessageForwardingTest` and `NativeMixedVersionTest`: green, but for `DseCommitLogReplayTest` before its fix, two
+  classes that met a port held by another process (green on a re-run) and `Dse6RollbackArtefactsTest` (below); the
+  in-JVM upgrade tests of the resolved code (`MixedModeIndexV40Test`, `IndexUnknownIgnoreTest`,
+  `MixedModeMessageForwardTest`, `Pre40MessageFilterTest`) need an upstream 4.1 dtest jar this machine does not have. On
+  the integration merge: `DsePreflightTest` (81), `ClusterAggregateTest` (27), `DsePreflightToolTest` (2),
+  `PaxosRollbackTest` (23), `InternodeCompatibilityModeTest` (21), `InternodeCompatibilityModeToolTest` (1),
+  `DseCommitLogReplayTest` (16), `DseGossipTest` (16), `EndpointStateIndexStatusTest` (10), `DseHandshakeTest` (40),
+  `DefaultMemtableConfigurationTest` (1), `SchemaKeyspaceTest` (11), `Dse6StartupChecksTest` (31), and the in-JVM
+  `Dse6ModeSmokeTest` (2) and `MixedModeReadWriteTest` (2): green. *Left of (a):* the M1 re-run on 6.8.65 with the
+  synced build; the runbook's build requirement (§1) and "Build required" row re-dated to it, and the two refusal texts
+  of the compressor guard added to the runbook (runbook changes proposed to the owner as R7 and R8 in
+  `collect/REVIEW-ROUND3.md`); the wording of the comment above the pin ("because the latest TrieMemtable has known
+  bugs"), which follows the owner's words and for which the review suggested a neutral one (a question for the owner);
+  whether `conf/cassandra_latest.yaml`, which keeps `inherits: trie`, should be pinned too (a question for the owner;
+  decision 3cb names `conf/cassandra.yaml` only); `Dse6RollbackArtefactsTest`, which fails intermittently, on
+  `dse-to-cc5-sync-main-5.0` (2 runs in 4) and on `dse-to-cc5-s14-multidc` alone (3 in 5): the in-JVM stop leaves a
+  compaction transaction log of `system_schema.tables` with the compaction's inputs, which tidiers on the scheduled
+  executors delete once the readers are released, and `StorageService.drain` also ends by shutting those executors down
+  at once; to find out whether a drain and stop can leave such a log, and what DSE 6 does with a log this software
+  wrote, then add it to the rollback's delete list or show that only the in-JVM stop leaves it; the four in-JVM upgrade
+  tests above, to run where an upstream 4.1 dtest jar exists (one built for the purpose, or CI), or to be accepted unrun
+  by the owner. *Exceptions to §1's "no stage merges with failing tests":* `DseCommitLogReplayTest`'s `DSE_6` cases
+  failed on the integration line from 2026-09-26 (those added on 2026-09-28 from when they reached it) to this stage,
+  unnoticed, and PR #60 merged with `Dse6RollbackArtefactsTest` failing intermittently, pre-existing; proposed, for the
+  owner: every merge into `dse-to-cc5-integration` runs the DSE unit classes and the 27 DSE in-JVM classes, and the
+  rollback test's follow-up is settled before the next code merge.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -2522,15 +2580,23 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    disk and has its own lifecycle (`HCD_1` → `UPGRADING` → `NONE`), the new mode governs who a node can talk to, and
    `DSE_6` requires `HCD_1`. `plan/compat-mode-design.md` is the current design for §1 and §2, in force, and says so in
    its header (its §3 superseded by `RUNBOOK.md`).
-3cb. (2026-10-19) **Stage 15's merge sets the default memtable to `trie_stage2`** (owner; no verbatim words recorded).
-   The owner reports bugs in the latest `TrieMemtable`; HCD 2.0's docker images and tarball pin `TrieMemtableStage2`.
-   This tree defines `trie_stage2` (`class_name: TrieMemtableStage2`) in `conf/cassandra.yaml` but selects `skiplist` by
-   default, and so does `origin/main-5.0` (`memtable: configurations: default: inherits: skiplist`). The merge of stage
-   15 (a) sets `default: inherits: trie_stage2` in `conf/cassandra.yaml`; nothing changes before that merge. The change
-   is deliberate and product-wide: it applies with `internode_compatibility_mode: NONE` too, not only in `DSE_6` mode.
-   Every lab round so far, ours on DSE 6.8.65 and the collector's on DSE 6.9.26, ran a build whose `conf/cassandra.yaml`
-   selects `skiplist`, and the unit and in-JVM suites use `test/conf`; so the M1 re-run after the sync is the first lab
-   run with `trie_stage2`, and (a) adds an in-JVM `DSE_6` run with it.
+3cb. (2026-10-19) **Stage 15's merge sets the default memtable to `trie_stage2`** (owner), verbatim: "There are some
+   bugs in the latest TrieMemtable implementation so you have to pin it to TrieMemTableStage2 (this is already done in
+   HCD 2.0 docker images and tarball, but we cannot have them here. you can simply update the default cassandra.yaml
+   with the pin.)"; and, approving the merge with the pin the same day: "yes, let's do the merge and pin trie_stage2 in
+   the default cassandra.yaml". HCD 2.0's docker images and tarball pin `TrieMemtableStage2`. When the decision was
+   taken, this tree defined `trie_stage2` (`class_name: TrieMemtableStage2`) in `conf/cassandra.yaml` but selected
+   `skiplist` by default, and so did `origin/main-5.0` (`memtable: configurations: default: inherits: skiplist`). The
+   merge of stage 15 (a) sets `default: inherits: trie_stage2` in `conf/cassandra.yaml`; nothing changed before that
+   merge. The change is deliberate and product-wide: it applies with `internode_compatibility_mode: NONE` too, not only
+   in `DSE_6` mode. Every lab round so far, ours on DSE 6.8.65 and the collector's on DSE 6.9.26, ran a build whose
+   `conf/cassandra.yaml` selected `skiplist`, and the unit suites use `test/conf`; so the M1 re-run after the sync is
+   the first lab run with `trie_stage2`, and (a) adds an in-JVM `DSE_6` run with it. *Done 2026-10-19 (stage 15 (a)):*
+   the pin is in `conf/cassandra.yaml`, guarded by `DefaultMemtableConfigurationTest`; the in-JVM `DSE_6` run is
+   `MixedModeReadWriteTest.readsAndWritesAcrossVersionsWithTrieMemtableStage2` (the in-JVM instances do not read
+   `test/conf`; with no memtable section they take the code default, `TrieMemtable`, which is also what the unit suites
+   get, as `test/conf` defines no `default`; the message of `f514b9219ef` says the in-JVM suites read
+   `test/conf/cassandra.yaml`, which they do not).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

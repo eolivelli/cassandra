@@ -2096,3 +2096,61 @@ merge of the latest `origin/main-5.0` sets `memtable: configurations: default: i
 before that merge. The change applies with `NONE` too: the M1 re-run after the sync is the first lab run with it, with
 an in-JVM `DSE_6` run added. Still open: A58 follow-up 18 (whether the tool reads DSE's JVM options), unchanged. Next:
 stage 14b (the runbook split), then stage 15.
+
+## 2026-10-19 — Stage 15 (a): the sync with origin/main-5.0 and the default memtable pinned (3cb)
+
+The owner, earlier in the day: "There are some bugs in the latest TrieMemtable implementation so you have to pin it to
+TrieMemTableStage2 (this is already done in HCD 2.0 docker images and tarball, but we cannot have them here. you can
+simply update the default cassandra.yaml with the pin.)"; then, approving the merge with the pin, which went ahead of
+stage 14b: "yes, let's do the merge and pin trie_stage2 in the default cassandra.yaml" (decision 3cb now quotes both).
+
+Fork PR #60 (branch `dse-to-cc5-sync-main-5.0` from `dse-to-cc5-s14-multidc`), merged into `dse-to-cc5-s14-multidc` as
+`404f4949ffa` and into `dse-to-cc5-integration` as `6dfc4718991`, after five review rounds, the last one clean but for
+two message-wrap nits, fixed. The merge `bf6201f3f26` brings `origin/main-5.0` up to "CNDB-18499: Fix
+AbstractCommitLogSegmentManager interrupting discardAvailableSegment (#2683)", its tip as fetched that day: 27 commits,
+among them HCD-621 (GossipShutdown), HCD-623 (index status to HCD 1.2), HCD-622, CNDB-19706/HCD-617 (scrub of pre-5.0
+sstables); the TDE work of DSP-25176, HCD-601, HCD-612 and HCD-619; HCD-534/HCD-584 (memtable pool);
+CNDB-18719/CNDB-18840 (repair abort session); CNDB-18110 (compression params selection); and lz4-java 1.11.4 (HCD-613);
+KMIP is not on `origin/main-5.0` yet (decision 3x). Two conflicts: `EndpointState.filterOutgoingStates` keeps the
+`DSE_6` gossip translation below 4.0 and adds HCD-623's legacy index status for peers at 4.0 or later but below
+`VERSION_DS_20`, and below 4.0 for a peer not identified as DSE (HCD 1.2 at the dialect, which reads INDEX_STATUS at
+ordinal 20 as this software does); `SchemaKeyspace.createTableParamsFromRow` takes the keyspace and table arguments of
+`origin/main-5.0` (`CompressionParams.fromStoredMap`) and stays public for the preflight, whose `SchemaInspector` now
+parses compression options as leniently as the schema load (a stored non-finite `min_compress_ratio` is not flagged). On
+top: `f514b9219ef`, `memtable: configurations: default: inherits: trie_stage2` in `conf/cassandra.yaml` with a comment,
+guarded by `DefaultMemtableConfigurationTest`, and the in-JVM `DSE_6` run of decision 3cb,
+`MixedModeReadWriteTest.readsAndWritesAcrossVersionsWithTrieMemtableStage2`, which gives the upgraded nodes the memtable
+section of `conf/cassandra.yaml` and checks that all 11 tables created on HCD 1.2 have a `TrieMemtableStage2` memtable
+(the in-JVM default is `TrieMemtable`); `cc1b5756e77`, `DseCommitLogReplayTest` creating its fixture schema with DDL
+allowed, its seven `DSE_6` cases, written at stage 10 without stage 9's freeze, having failed on the integration line
+from the merges of 2026-09-26 (those added on 2026-09-28 from when they reached it); `715bca21f59`, found in review: in
+`DSE_6` the node, and a tool reading a `DSE_6` yaml, refuse a custom `-Dcassandra.sstable.compression.selector.class`
+(CNDB-18110) and `flush_compression` `adaptive` or `none`, with which flushes write some tables with
+`AdaptiveCompressor` (tables whose compressor is not a fast one) or `NoopCompressor` (compressed, unencrypted tables),
+compressors DSE 6 is not known to read (both gaps predate the merge; stage 14's builds also accepted
+`-Dcassandra.default_sstable_compression=adaptive`, default `fast`, which when set made `AdaptiveCompressor` the default
+of new tables and flushes; the merge removed that property). `conf/cassandra_latest.yaml` keeps `inherits: trie`;
+`test/conf` is unchanged.
+
+Tests on JDK 17: 92 unit classes after the merge (the DSE work's, the `gms` package and the overlapping
+`origin/main-5.0` ones; 1037 tests), then the `schema`, `config` and `tools.dsepreflight` packages, the 27 DSE in-JVM
+classes, `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`: green, but for `DseCommitLogReplayTest`
+before its fix, two classes that met a port held by another process (green on a re-run) and `Dse6RollbackArtefactsTest`,
+which fails intermittently on `dse-to-cc5-sync-main-5.0` (2 runs in 4) and on `dse-to-cc5-s14-multidc` alone (3 in 5):
+the in-JVM stop leaves a compaction transaction log of `system_schema.tables` with the compaction's inputs, deleted by
+tidiers on the scheduled executors, which `StorageService.drain` also shuts down at once (a stage 15 follow-up: can a
+drain and stop leave such a log, and what does DSE 6 do with it). The in-JVM upgrade tests of the resolved code need an
+upstream 4.1 dtest jar this machine does not have. On the integration merge: `DsePreflightTest` (81),
+`ClusterAggregateTest` (27), `DsePreflightToolTest` (2), `PaxosRollbackTest` (23), `InternodeCompatibilityModeTest`
+(21), `InternodeCompatibilityModeToolTest` (1), `DseCommitLogReplayTest` (16), `DseGossipTest` (16),
+`EndpointStateIndexStatusTest` (10), `DseHandshakeTest` (40), `DefaultMemtableConfigurationTest` (1),
+`SchemaKeyspaceTest` (11), `Dse6StartupChecksTest` (31), and the in-JVM `Dse6ModeSmokeTest` (2) and
+`MixedModeReadWriteTest` (2), green. Left of stage 15 (a): the M1 re-run on 6.8.65 with the synced build, the first lab
+run with `TrieMemtableStage2`; the runbook's build requirement and "Build required" row re-dated to it, and the two new
+refusal texts added to the runbook (proposed to the owner as R7 and R8 in `collect/REVIEW-ROUND3.md`); the wording of
+the comment above the pin ("because the latest TrieMemtable has known bugs"), which follows the owner's words and for
+which the review suggested a neutral one (a question for the owner); whether `conf/cassandra_latest.yaml` is pinned too
+(a question for the owner); the `Dse6RollbackArtefactsTest` follow-up; the four in-JVM upgrade tests, to run where an
+upstream 4.1 dtest jar exists or to be accepted unrun by the owner. Two exceptions to the plan's rule that no stage
+merges with failing tests are recorded in stage 15 (a), with a proposed corrective step. Next: stage 14b, then the rest
+of stage 15.
