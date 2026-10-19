@@ -4,27 +4,31 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
-Status (2026-10-16): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
-3bl, 3bm, 3bo, 3bp, 3bs and 3q; the runbook split decided by 3bq; first version delivered on 2026-10-06, stage 12). The
-product code is on the stacked stage branches (stages 0–10 and 12b delivered, and stage 14's code rounds), merged in the
-umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the
-collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is
-complete with A58: the cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders,
-and internode TLS `all` across data centers to the flag drop (decision 3bn), on the first build that meets the runbook's
-build requirement; the owner approved the runbook's two changes after it as first proposed (decision 3bo: JDK 17 and HCD
-2.0 put on the node before the drain, a way back to DSE after a failure before HCD 2.0's first start, A58's credits),
-and their text as revised after review (section 3's staging before 3a, the way back judged on evidence) was approved too
-(decision 3bp). Stage 14's code round is done (2026-10-16): the comments on DSE 6.9's handshake, the preflight's
-`INTERNODE_TLS` text, and the aggregate's `MIXED_STORAGE_PORTS`, blocking (decision 3br), with the runbook's corrections
-after it (decision 3bs). Left of stage 14: a debug log text of the handshake, a remedy text of the aggregate, an
-intermittent test, an answer that leaves out a writer of DSE's versions map, two collector questions
-(`-Dcassandra.storage_port` among them), the owner's confirmation of the runbook text written beyond decision 3bs's
-corrections and the owner's choice on the build requirement's wording, stage 14's lab follow-ups (`upgrade-node.yml`
-installing before the drain with a rescue back to DSE and a mirror check, `debug.log` copied) and scale, deferred
-(decision 3ak). Next, the runbook split (stage 14b, decision 3bq): `RUNBOOK.md` becomes a short operator runbook with
-the same section numbers, today's text `RUNBOOK-REFERENCE.md`, as production will not use the lab's ansible files; then
-stage 15, whose sync with the latest `origin/main-5.0` comes before any TDE work. This branch holds the documents,
-questionnaires, answers and lab automation; `HISTORY.md` has the details.
+Status (2026-10-19): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
+3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw and 3q; the runbook split decided by 3bq; first version delivered on 2026-10-06,
+stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, and stage 14's code
+rounds), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE
+6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several data
+centers) is complete with A58: the cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0
+forwarders, and internode TLS `all` across data centers to the flag drop (decision 3bn), on the first build that met the
+runbook's build requirement as of 2026-10-15; the owner approved the runbook's changes after it (decisions 3bo and 3bp).
+Stage 14's first code round (2026-10-16) brought the comments on DSE 6.9's handshake, the preflight's `INTERNODE_TLS`
+text and the aggregate's `MIXED_STORAGE_PORTS`, blocking (decision 3br), with the runbook's corrections after it
+(decision 3bs, the text written beyond them confirmed by 3bt); its second (2026-10-19, fork PR #57) the aggregate's
+`INTERNODE_TLS` remedy for DSE 6.9.7 and later, the debug lines naming DSE 6.8.65, and two test races fixed. Since
+2026-10-19 runtime questions on DSE 6.9 are answered on a development machine of the owner's team (decision 3bv: DSE
+6.9.26; DSE 6.8.65 too, our extension, proposed): the first runs, `collect/local/L01-dse-storage-port.md`, verified that
+DSE honours `-Dcassandra.storage_port` and reads `07000` as octal, as `MIXED_STORAGE_PORTS` assumes; the collector reads
+DSE's code only (Q59). The same day the owner approved five runbook changes (decision 3bw): the build requirement raised
+to the whole work as of 2026-10-19 (decision 3bu), DSE's reading of the port verified, the check of DSE's JVM options
+required, A.11's check of the port DSE listens on, and `MIXED_STORAGE_PORTS` in "Not validated". Left of stage 14: the
+line in section 1 item 0 (decision 3bs), the code follow-ups A58 14 to 19, the runbook follow-up R6 (proposed), the
+answers of Q59 (A53 follow-up 3, A58 follow-up 10's DSE-source part and follow-up 13), stage 14's lab follow-ups
+(`upgrade-node.yml` installing before the drain with a rescue back to DSE and a mirror check, `debug.log` copied) and
+scale, deferred (decision 3ak). Next, the runbook split (stage 14b, decision 3bq): `RUNBOOK.md` becomes a short operator
+runbook with the same section numbers, today's text `RUNBOOK-REFERENCE.md`, as production will not use the lab's ansible
+files; then stage 15, whose sync with the latest `origin/main-5.0` comes before any TDE work. This branch holds the
+documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
@@ -56,14 +60,16 @@ cluster is restarted once more without the flag.
 DSE source code is not available to the people working in this repository. A separate
 collector, who can read the private DSE code base but **must not share code**, fills in the
 facts we cannot derive from this tree. The questionnaires in `collect/` are written for that
-collector.
+collector. Since 2026-10-19 (decision 3bv) the collector reads DSE's code only, and the
+questions a running DSE 6.9 node can answer are answered on a development machine of the owner's
+team (DSE 6.8.65 too, our extension, proposed), each run written down under `collect/local/`.
 
 ## Layout
 
 | Path | What it is | Audience |
 |---|---|---|
 | `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, scheme permissions, DSE-only permissions) and the fail-fast rule. | everyone |
-| `RUNBOOK.md` | The operator runbook, version 1.1 (one or more data centers, not for production): security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
+| `RUNBOOK.md` | The operator runbook, version 1.2 (one or more data centers, not for production): security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
 | `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
 | `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
 | `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
@@ -72,6 +78,7 @@ collector.
 | `collect/ANSWER-TEMPLATE.md` | The answer skeleton. One copy per questionnaire. | collector |
 | `collect/Q01` … `collect/Q11` | The questionnaires, one topic each, questions numbered `Qnn.mm`. | collector |
 | `collect/answers/` | The collector's answers (`A01` onward) and their captures. | everyone |
+| `collect/local/` | The runs made on a development machine of the owner's team (`L01` onward, decision 3bv): what ran, the log lines, what is not covered. | everyone |
 | `collect/REVIEW-ROUND1.md` | Our review of round 1: confirmed, contradicted, unanswered items. Read before trusting an answer. | everyone |
 | `collect/round2/` | Round-2 questionnaires (`Q12` onward): contradictions, byte-level gaps, lab milestones. | collector |
 | `plan/stages.md` | The staged plan: stages 0–15, order, test plan, the owner's decisions. | engineers |

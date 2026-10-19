@@ -4102,7 +4102,8 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
 3. **LOW (facts, the collector, source only)** — which listener closes the pool towards a peer at its generation change
    with a dead state (A52, 20:48:29.0); what stored a version below `DSE_697` for node 5 on node 1 between 20:48:28.2
    and 20:48:30.0, and for node 3 on node 5 after node 5's start in the first rollback (20:08:02.678); what sets the
-   11 s between two echo attempts.
+   11 s between two echo attempts. *(2026-10-19: asked in Q59.5, the second question split in two: (i) node 5 on node
+   1, (ii) node 3 on node 5.)*
 4. **LOW (lab)** — a rollback round where T2 waits for the rolled-back node's reset instead of restarting (Q51's `dc`
    setup, the legacy port off), with each node's `system.log` and `debug.log`.
 
@@ -4922,11 +4923,19 @@ Not corrected, noted here:
    13, the owner's confirmation of the runbook text written beyond decision 3bs's corrections and the owner's choice on
    the build requirement's wording (decision 3bs), and scale; stage 14b (the runbook split, decision 3bq) is next, then
    stage 15.*
+   *2026-10-19: the owner confirmed that text (decision 3bt) and asked for the build requirement to be raised (3bu);
+   follow-ups 9, 11 and 12 and the javadoc part of 10 are done (stage 14's second code round, fork PR #57). What remains
+   of stage 14: follow-ups 4, 5, 10's DSE-source part and 13 (asked in Q59), 14 to 19 below, the runbook follow-up R6
+   below (proposed), and scale; the runbook follow-ups R1 to R5 were approved by the owner the same day (decision 3bw)
+   and are done in `RUNBOOK.md`; stage 14b is next, then stage 15.*
 9. **LOW (code, log text)** — the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up (the
    handshake timeout and `channelInactive`) still say "expected from a DSE 6 node, which gives up … and reconnects at 11
    on a new one" (asserted by `DseHandshakeTest`); that describes DSE 6.8.65 only, as DSE 6.9.26 completes the handshake
    on the same socket (follow-up 1). Name DSE 6.8.65 in them, with the test, in a later code round. Found by stage 14's
    code follow-ups (2026-10-16), which left log texts out of their scope.
+   *Done 2026-10-19 (stage 14's second code round, fork PR #57, `6f64f34cb5e`; integration `ae9f3927593`): both lines
+   now say "expected from a DSE 6.8.65 node, which gives up … and reconnects at 11 on a new one", with
+   `DseHandshakeTest`.*
 10. **Collector question (a later questionnaire)** — does DSE honour `-Dcassandra.storage_port` (a JVM option that
     overrides `storage_port` of `cassandra.yaml`)? Not verified. The preflight reads `cassandra.yaml` only, so
     `MIXED_STORAGE_PORTS`'s remedy (A57 follow-up 9, decision 3br) and runbook appendix A.11 tell the operator to check
@@ -4934,6 +4943,13 @@ Not corrected, noted here:
     options too. In the same questionnaire: does DSE's YAML loader read a quoted `07000` as octal, 3584, and `0x1B62` as
     7010, as `MIXED_STORAGE_PORTS` assumes? Until it is answered, the javadoc of `ClusterAggregate.portNumber` ("a typed
     YAML loader, such as DSE's and HCD 2.0's") should say "HCD 2.0's; DSE's assumed", with the next code round.
+    *The javadoc part done 2026-10-19 (fork PR #57, `6f64f34cb5e`): `ClusterAggregate.portNumber` now says "a typed YAML
+    loader, HCD 2.0's (DSE's assumed, not verified)". The runtime part answered the same day by local runs on DSE 6.9.26
+    and DSE 6.8.65, `collect/local/L01-dse-storage-port.md` (decision 3bv): both honour `-Dcassandra.storage_port` over
+    the file, their `Node configuration:` line printing the file's value, and read `07000` as 3584 and `0x1B62` as 7010,
+    quoted or not; so the check of DSE's JVM options is needed (R3 below). The DSE-source part (the code behind it) is
+    asked in Q59.2 and Q59.3. The javadoc, verified now, changes again: follow-up 14. Whether the tool should read DSE's
+    JVM options: follow-up 18.*
 11. **LOW (code, remedy text)** — the remedy of the aggregate's `INTERNODE_TLS` says "HCD 2.0 uses its own
     ssl_storage_port for every DSE node, and DSE does the same" (`ClusterAggregate`); the first half is wrong for DSE
     6.9.7 and later: HCD 2.0 dials a DSE 6.9.7+ node on `storage_port` (`OutboundConnectionSettings`, runbook section
@@ -4946,10 +4962,24 @@ Not corrected, noted here:
     and for one of unknown version when legacy_ssl_storage_port_enabled is on, and DSE its own towards the upgraded
     nodes: DSE 6.8 always, DSE 6.9.7+ once it has their version", in a later code round. Who writes DSE's versions map
     is follow-up 13. Found at the review of the docs of stage 14's code follow-ups (2026-10-16).
+    *Done 2026-10-19 (fork PR #57, `6f64f34cb5e`; integration `ae9f3927593`): the remedy now reads "…for the
+    connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and on one of
+    unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded nodes (inferred from
+    DSE's code, read for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a
+    messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a handshake)"; the comment of
+    `InboundSockets.addBindings` and the javadoc of `DseTlsPorts` were corrected likewise. Left as they are: follow-ups
+    15 to 17.*
 12. **LOW (test)** — `DseHandshakeTest.knownDsePeerIsFirstSentThePre40MessageNeverTheProbe` failed once (`expected:<1L>
     but was:<0L>`) on JDK 17, in an intermediate run of the code follow-ups on a comments-only commit, and passed in
     every other run of the branch and of the integration merge: intermittent, not explained. Run the class repeatedly to
     find whether it is timing-dependent, with the next code round.
+    *Done 2026-10-19 (fork PR #57, `6f64f34cb5e`): a race of the test, not a product bug. The test read the
+    connection counter before the event loop completed the connection (a 200 ms delay injected before the count
+    reproduced the failure every time). A second race, found while reproducing it, failed
+    `onlyOneConnectionTypeProbesADseNode` 3 times in 30 runs of the class with a `TimeoutException` from
+    `OutboundConnection.close`: the fake DSE node closed an established socket, so the connection reconnected into a
+    socket that no longer accepted. Both fixed; no failure since (30 runs of the class after the fix and 20 after each
+    round of review fixes, more than 100 in all).*
 13. **LOW (answers, then runbook text) — A53 leaves out the gossip writer of DSE's versions map.** A53 Q53.2 lists two
     writers, the inbound and the outbound handshake; A45 Q45.2 item 3, A19 Q19.04 (e) and Q19.06 item 2, and A48 Q48.3.1
     rows 2 and 4 also name `StorageService.updateNetVersion`, on a peer's gossiped `NET_VERSION` (A45:
@@ -4983,4 +5013,77 @@ Not corrected, noted here:
     review §3 clause if (c) and that condition say so, and, with the owner's approval, the runbook's T2 explanation
     (T2's steps go by what the operator sees, so they are not expected to change). Runbook section 0's "from a handshake
     or from gossip" agrees with the answers above and A02 Q02.08. Found at the review of the docs of stage 14's code
-    follow-ups (2026-10-16).
+    follow-ups (2026-10-16). *(2026-10-19: asked in Q59.4, with A53 follow-up 3 in Q59.5.)*
+14. **LOW (code, javadoc)** — the javadoc of `ClusterAggregate.portNumber` says "a typed YAML loader, HCD 2.0's (DSE's
+    assumed, not verified)" (follow-up 10). L01 verified DSE's reading on DSE 6.9.26 and DSE 6.8.65 (`07000` and
+    `'07000'` are 3584, `0x1B62` and `'0x1B62'` 7010, `"7020"` 7020). Say "HCD 2.0's and DSE's (6.9.26 and 6.8.65,
+    L01)", in a later code round. Found at the docs review of 2026-10-19.
+15. **LOW (code, log text)** — the INFO line of `InboundSockets.addBindings`, "DSE 6 nodes connect to this node on
+    ssl_storage_port whenever internode_encryption (<x>) encrypts the connection", overstates DSE 6.9.7 and later,
+    which dial an upgraded node's `ssl_storage_port` only once they have stored a version below `DSE_697` for it
+    (follow-up 11). Left as it is by stage 14's second code round on purpose: change it together with
+    `DseTlsPortsTest` and `Dse6InternodeTlsPortTest`, which assert it, the runbook's quotes of it and the lab's checks
+    of it, in a later round. Found by stage 14's second code round (2026-10-19).
+16. **LOW (code and texts, the owner's call)** — "dials each one (or "each DSE node") on the port its release listens
+    on" (the node report's `INTERNODE_TLS` in `NodeInspector`, the comments of `conf/*.yaml`, `RUNBOOK.md` around lines
+    318 and 439, `plan/stages.md`, `plan/wp2-handshake-design.md`, `plan/stage14-multidc-audit.md`) holds only when the
+    peer's release is known (from gossip or the imported peers); with an unknown release HCD 2.0 dials as follow-up 11's
+    remedy says. Whether and how to qualify it is the owner's call; left as it is by stage 14's second code round. Found
+    by stage 14's second code round (2026-10-19).
+17. **LOW (code, remedy text)** — the remedy's "(inferred from DSE's code, read for 6.8.65 and 6.9.26 only)" (follow-up
+    11) also covers DSE 6.9.0 to 6.9.6, whose port code was not read: A46 Q46.2 only searched their sources. Say so in
+    the remedy, or have the collector read their port code, in a later round. Found by stage 14's second code round
+    (2026-10-19).
+18. **LOW (code, the owner's call)** — whether the preflight should read DSE's JVM options too. L01: DSE 6.9.26 and DSE
+    6.8.65 honour `-Dcassandra.storage_port` over `storage_port` of `cassandra.yaml`, and their `Node configuration:`
+    line prints the file's value, so a tool that reads `cassandra.yaml` only can miss a node's port; the INFO line
+    `Starting Messaging Service on <x>:<port>` of `system.log` gives the port in use, and the process command line shows
+    a `-Dcassandra.storage_port` (not captured in L01). Today `MIXED_STORAGE_PORTS`'s remedy and appendix A.11 ask the
+    operator to check the JVM options. Found at the docs review of 2026-10-19.
+19. **LOW (code, remedy text)** — the remedy of `MIXED_STORAGE_PORTS` (`ClusterAggregate`, in the required build)
+    says "check DSE's JVM options for a -Dcassandra.storage_port too", which reads as a precaution; the runbook now
+    makes that check a requirement (R3, decision 3bw): DSE honours the option over `cassandra.yaml`. Say "required:
+    DSE honours it over cassandra.yaml", with `DsePreflightTest` and `ClusterAggregateTest`, in a later code round.
+    Found at the review of the runbook text of 2026-10-19.
+
+**Runbook follow-ups of the docs review of 2026-10-19 (R1 to R5).** *Approved by the owner on 2026-10-19 ("yes,
+approved all of them", decision 3bw) and done in `RUNBOOK.md` the same day; the line numbers below are those before the
+change.*
+
+* **R1.** Appendix A.11, `MIXED_STORAGE_PORTS` (`RUNBOOK.md` line 2220 on 2026-10-19): "(HCD 2.0's; DSE's is not
+  verified)" becomes "(HCD 2.0's and DSE's (6.9.26 and 6.8.65, L01))".
+  *As done: "(HCD 2.0's and DSE's: verified on DSE 6.9.26 and DSE 6.8.65 by L01, runs on a development machine,
+  `collect/local/L01-dse-storage-port.md`)", with `0x1B62`, 7010, added to the example.*
+* **R2.** A.11's check by hand (line 2232): "DSE's reading is not verified" changes the same way. *Done by R5: the
+  check by hand of the `cassandra.yaml` values, which held that note, is gone, since the required build compares
+  `storage_port`; A.11's note on the tool's reading (R1) says it is verified.*
+* **R3.** A.11's remedy (line 2222): "check DSE's JVM options for a `-Dcassandra.storage_port` too" is now a
+  requirement, not a precaution: DSE honours the option over the file, and its `Node configuration:` line prints the
+  file's value (L01); appendix B's row says the same.
+  *As done: "check DSE's JVM options for a `-Dcassandra.storage_port`, which must be absent or give that same port
+  (required, not a precaution: …)", in A.11's remedy and appendix B's row, with the reason above.*
+* **R4.** A.11's check by hand (lines 2230 to 2235): add the port DSE actually listens on, read from the INFO line
+  `Starting Messaging Service on <address>:<port>` of DSE's `system.log`, which catches any override, not only
+  `-Dcassandra.storage_port`. *As done (after the review of the runbook text): the line of DSE's last start, from the
+  rotated archives in order, `system.log.1.zip` first, when `system.log` no longer has it; one line without internode
+  TLS (L01) and on DSE 6.9.26 with TLS and its legacy TLS port off (A52,
+  `answers/captures/q52-6926/system-node5.txt:2639`); two with the legacy TLS port on, `ssl_storage_port`'s then
+  `storage_port`'s (`system-node5.txt:366,368`); the line whose port is not `ssl_storage_port` is compared, whatever the
+  number and order of the lines, and if internode TLS is on and every line of the last start gives `ssl_storage_port`,
+  (1) is the only check. Written beyond R4's words, for the owner to confirm: DSE 6.8 with `internode_encryption: all`
+  listens on `ssl_storage_port` only (A45 item 5), so there the JVM options check (1) is the only one; with `dc` or
+  `rack` the lines DSE 6.8 writes are not verified.*
+* **R5.** The build requirement of decision 3bu: the header's "Build required" row and section 1's "Build
+  requirement" name the whole work as of `dse-to-cc5-integration` at the merge of stage 14's second code round
+  (2026-10-19), with A.11's check by hand kept for the JVM options; the line in section 1 item 0 that decision 3bs left
+  open; and the header's "Not validated" row, expanded as the owner asked ("please expand"). *As done: the build
+  requirement is the whole work as of 2026-10-19, after stage 14's second code round, in the header, section 1 and the
+  credits that name it (A58's build met it as of 2026-10-15), the "later than the required build" qualifiers gone, and
+  A.11's check by hand kept for the JVM options and the port DSE listens on only; "Not validated" lists "the preflight
+  aggregate's blocking `MIXED_STORAGE_PORTS` (unit tests only; no lab run has seen it block)"; the Version and Status
+  rows also record decisions 3bt and 3bu. The line in section 1 item 0 stays open (decision 3bs).*
+* **R6 (proposed, awaiting the owner's approval).** The header's "Not validated" row: add A.11's check by hand of the
+  JVM options and of the port DSE listens on, now required, which has run in no lab: L01 did not capture the process
+  command line, and read the `Starting Messaging Service on` line without internode TLS only; the search of the rotated
+  archives has not run either; nor is it known which lines DSE 6.8 with `dc` or `rack` writes, and in which order (asked
+  in Q59.2). Found at the review of the runbook text of 2026-10-19.

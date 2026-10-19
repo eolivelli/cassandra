@@ -268,7 +268,20 @@ From stage 14 `5bc6377a852` to `464fa04ba51` (fork PR #56, branch `dse-to-cc5-s1
   only.
 * Operator texts: the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up ("expected from a DSE 6
   node, which gives up … and reconnects at 11 on a new one", asserted by `DseHandshakeTest`) describe DSE 6.8.65 only
-  and can be corrected before removal; `MIXED_STORAGE_PORTS`'s remedy cites "runbook section 3b, step 3", and the node
-  report's `INTERNODE_TLS` "the runbook's header (its Validated and Not validated rows) and section 0"; on the stage 14
-  branch its `runbook_steps` label changed from `Section 3b, step 3 (internode TLS, not validated)` to `Section 3b, step
-  3 (internode TLS)`, stage 12b's label.
+  (corrected on 2026-10-19, addendum below); `MIXED_STORAGE_PORTS`'s remedy cites "runbook section 3b, step 3", and the
+  node report's `INTERNODE_TLS` "the runbook's header (its Validated and Not validated rows) and section 0"; on the
+  stage 14 branch its `runbook_steps` label changed from `Section 3b, step 3 (internode TLS, not validated)` to `Section
+  3b, step 3 (internode TLS)`, stage 12b's label.
+
+## Addendum (2026-10-19): stage 14's second code round
+
+Stage 14 `6f64f34cb5e` (fork PR #57, branch `dse-to-cc5-s14-followups2`; merged into `dse-to-cc5-s14-multidc` as
+`b21129662f0`, umbrella `ae9f3927593`). No new call site and no new file.
+* Operator texts: the two debug lines of `net/InboundConnectionInitiator.java` for a socket DSE gave up now say
+  "expected from a DSE 6.8.65 node, which gives up … and reconnects at 11 on a new one"; the remedy of the aggregate's
+  `INTERNODE_TLS` in `tools/dsepreflight/ClusterAggregate.java` gives the port each product dials with TLS by release.
+* Comments only: `net/InboundSockets.java` (`addBindings`), `net/DseTlsPorts.java` (class javadoc),
+  `tools/dsepreflight/ClusterAggregate.java` (`portNumber`); they go with the code they describe.
+* Existing tests: `net/DseHandshakeTest.java` (the asserted debug texts, and two test races fixed: a counter read
+  before the connection completed, a fake DSE node that closed an established socket),
+  `tools/dsepreflight/ClusterAggregateTest.java` (the remedy text).

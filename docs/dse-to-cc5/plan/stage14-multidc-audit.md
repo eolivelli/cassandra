@@ -436,12 +436,14 @@ replaced at the same address shows in both findings. Runbook appendix A.11 has a
 `MIXED_STORAGE_PORTS`, blocking (decision 3br), when the DSE nodes differ in `storage_port`, across every report
 whatever its data center: a report without the key counts as 7000; a value is read as a typed YAML loader reads a port
 (`07000`, quoted or not, is octal, 3584; a value that is no integer is shown as written and differs from every port; HCD
-2.0's loader reads it so, DSE's is not verified); a report whose `upgrade_path` is null, or whose `cassandra.yaml` the
-tool could not read, is compared neither on `storage_port` nor on the internode TLS settings (before, the second counted
-as `internode_encryption: none`). The remedy: the same `storage_port` in the `cassandra.yaml` of every DSE node, DSE's
-JVM options checked for `-Dcassandra.storage_port` (the tool reads `cassandra.yaml` only; whether DSE honours that
-property is not verified), carried into HCD 2.0 unchanged. Tests: `ClusterAggregateTest.storagePortsMustAgree`. Runbook
-appendices A.11 and B list it (decision 3bs).
+2.0's loader reads it so, DSE's is not verified (*verified on 2026-10-19 on DSE 6.9.26 and 6.8.65,
+`collect/local/L01-dse-storage-port.md`*)); a report whose `upgrade_path` is null, or whose `cassandra.yaml` the tool
+could not read, is compared neither on `storage_port` nor on the internode TLS settings (before, the second counted as
+`internode_encryption: none`). The remedy: the same `storage_port` in the `cassandra.yaml` of every DSE node, DSE's JVM
+options checked for `-Dcassandra.storage_port` (the tool reads `cassandra.yaml` only; whether DSE honours that property
+is not verified (*verified on 2026-10-19: DSE 6.9.26 and 6.8.65 honour it over the file, L01*)),
+carried into HCD 2.0 unchanged. Tests: `ClusterAggregateTest.storagePortsMustAgree`. Runbook appendices A.11 and B list
+it (decision 3bs).
 
 ### 2.16 `system_distributed`, repair history, `system_auth`
 
