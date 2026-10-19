@@ -285,8 +285,12 @@ final class ClusterAggregate
                                   "aggregate with the build that wrote the reports, or run the tool of this build on every node again"));
         if (internodeTls.size() > 1)
             findings.add(Finding.warning("INTERNODE_TLS", "the DSE nodes differ in their internode TLS settings: " + groups(internodeTls),
-                                         "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: HCD 2.0 uses " +
-                                         "its own ssl_storage_port for every DSE node, and DSE does the same"));
+                                         "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the " +
+                                         "connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and " +
+                                         "on one of unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the " +
+                                         "upgraded nodes (inferred from DSE's code, read for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before " +
+                                         "6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from " +
+                                         "gossip, 11 from a handshake)"));
         if (storagePorts.size() > 1)
             findings.add(blocking("MIXED_STORAGE_PORTS", "the DSE nodes differ in their storage_port: " + groups(storagePorts) +
                                                          (storagePortDefaulted ? " (a report without storage_port counts as " + NodeInspector.DEFAULT_STORAGE_PORT + ": its " +
@@ -379,10 +383,10 @@ final class ClusterAggregate
 
     /**
      * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as the
-     * number a typed YAML loader, such as DSE's and HCD 2.0's, reads into an {@code int} setting (YAML 1.1: {@code 07000}
-     * is octal, 3584, quoted or not; the loader of the node report already read an unquoted one so); a value that such a
-     * loader does not read as an integer, a quoted one with spaces around it included, is given as written, in double
-     * quotes, and so differs from every port.
+     * number a typed YAML loader, HCD 2.0's (DSE's assumed, not verified), reads into an {@code int} setting (YAML 1.1:
+     * {@code 07000} is octal, 3584, quoted or not; the loader of the node report already read an unquoted one so); a
+     * value that such a loader does not read as an integer, a quoted one with spaces around it included, is given as
+     * written, in double quotes, and so differs from every port.
      */
     private static String portNumber(String setting)
     {

@@ -266,7 +266,8 @@ public class ClusterAggregateTest
 
     /**
      * INTERNODE_TLS: DSE nodes that differ in internode_encryption (absent: none; case ignored) or, with encryption, in
-     * ssl_storage_port (absent: 7001) are named; without encryption the port is not compared.
+     * ssl_storage_port (absent: 7001) are named, with a remedy that says which port each product dials; without encryption
+     * the port is not compared.
      */
     @Test
     public void internodeTlsSettingsMustAgree() throws IOException
@@ -304,6 +305,12 @@ public class ClusterAggregateTest
         assertThat(differing.messages("INTERNODE_TLS"))
         .isEqualTo("the DSE nodes differ in their internode TLS settings: internode_encryption all, ssl_storage_port 7001 on 10.0.0.2; " +
                    "internode_encryption all, ssl_storage_port 7443 on 10.0.0.3; internode_encryption none on 10.0.0.1");
+        assertThat(differing.findings().stream().filter(f -> "INTERNODE_TLS".equals(f.get("code"))).map(f -> (String) f.get("remedy")))
+        .containsExactly("give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the connections " +
+                         "they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and on one of unknown version " +
+                         "when legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded nodes (inferred from DSE's code, read " +
+                         "for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging " +
+                         "version below DSE 6.9.7's for them (12 from gossip, 11 from a handshake)");
     }
 
     /**

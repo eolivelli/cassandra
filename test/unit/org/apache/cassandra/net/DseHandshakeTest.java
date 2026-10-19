@@ -806,6 +806,13 @@ public class DseHandshakeTest
      * A pre-4.0 first message answered with its own version is followed by our third message, which is recorded. DSE
      * reads only the 8 bytes of magic and flags as the first message; here the rest of a 4.0-style one (address and
      * CRC, which DSE would take for a third message) is read too, so the test can assert the whole message.
+     * <p>
+     * A socket whose handshake completed stays open until {@link #close}, as an established connection to DSE does, and
+     * the server socket stops listening once the last connection is accepted. Closing the established socket at once
+     * would race with the message the test enqueued: if the socket closed before the message reached it, the
+     * connection would reconnect into a server socket that still listens but accepts no more (the TCP connection
+     * completes in its backlog), and that handshake would wait for an answer that never comes, longer than the test's
+     * 30 s wait for {@code OutboundConnection.close}.
      */
     private static final class FakeDse implements AutoCloseable
     {
@@ -814,10 +821,18 @@ public class DseHandshakeTest
         final List<byte[]> firstMessages = new CopyOnWriteArrayList<>();
         final List<Integer> answers = new CopyOnWriteArrayList<>();
         final List<byte[]> thirdMessages = new CopyOnWriteArrayList<>();
+        /** The sockets whose handshake completed, closed by {@link #close}. */
+        final List<Socket> established = new CopyOnWriteArrayList<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final Thread thread;
         /** Run once the first connection's first message is read, before it is answered; null for nothing. */
         volatile Runnable beforeFirstAnswer;
+        /**
+         * Set by {@link #close} before it closes the server socket: any exception the thread raises from then on (the
+         * accept that closing ends, a read reaching its timeout) is not recorded; {@code close} reports a thread that did
+         * not stop instead.
+         */
+        volatile boolean closed;
 
         FakeDse(int connections) throws IOException
         {
@@ -834,16 +849,29 @@ public class DseHandshakeTest
                 {
                     for (int i = 0; i < connections; i++)
                     {
-                        try (Socket socket = server.accept())
+                        Socket socket = server.accept();
+                        boolean served = false;
+                        boolean kept = false;
+                        try
                         {
-                            serve(socket);
+                            if (i == connections - 1)
+                                server.close();
+                            kept = serve(socket);
+                            served = true;
+                        }
+                        finally
+                        {
+                            if (kept)
+                                established.add(socket);
+                            else
+                                closeUnkept(socket, served);
                         }
                     }
                 }
                 catch (Throwable t)
                 {
-                    if (!server.isClosed())
-                        failure.set(t);
+                    if (!closed)
+                        failure.compareAndSet(null, t);
                 }
             }, "fake-dse");
             thread.start();
@@ -852,6 +880,23 @@ public class DseHandshakeTest
         InetAddressAndPort endpoint()
         {
             return InetAddressAndPort.getByAddressOverrideDefaults(server.getInetAddress(), server.getLocalPort());
+        }
+
+        /**
+         * Closes a socket that is not kept. A failure to close is recorded when the socket was served, and ignored when
+         * serving it failed, so that it never hides that failure.
+         */
+        private void closeUnkept(Socket socket, boolean served)
+        {
+            try
+            {
+                socket.close();
+            }
+            catch (IOException e)
+            {
+                if (served)
+                    failure.compareAndSet(null, e);
+            }
         }
 
         static int a19Answer(int flags)
@@ -867,7 +912,8 @@ public class DseHandshakeTest
             return DSE_697_HANDSHAKE_VERSION;       // oss(13..254): no exact match, overridden with the local version
         }
 
-        private void serve(Socket socket) throws IOException
+        /** @return whether the handshake completed, so that the socket stays open as an established connection */
+        private boolean serve(Socket socket) throws IOException
         {
             socket.setSoTimeout(10_000);
             DataInputStream in = new DataInputStream(socket.getInputStream());
@@ -893,12 +939,12 @@ public class DseHandshakeTest
                 hook.run();
             answers.add(answer);
             if (answer < 0)
-                return;
+                return false;
             new DataOutputStream(socket.getOutputStream()).writeInt(answer);
             socket.getOutputStream().flush();
 
             if (fortyStyle)
-                return; // DSE reads our address and CRC as a third message, fails and closes
+                return false; // DSE reads our address and CRC as a third message, fails and closes
 
             if (answer == ((flags >>> 8) & 0xFF))
             {
@@ -909,6 +955,7 @@ public class DseHandshakeTest
                 byte[] address = new byte[size];
                 in.readFully(address);
                 thirdMessages.add(concat(concat(version, new byte[]{ (byte) size }), address));
+                return true;
             }
             else
             {
@@ -920,6 +967,7 @@ public class DseHandshakeTest
                 catch (SocketTimeoutException | EOFException ignore)
                 {
                 }
+                return false;
             }
         }
 
@@ -927,7 +975,26 @@ public class DseHandshakeTest
         public void close() throws Exception
         {
             thread.join(15_000);
+            // read before the server socket is closed, which would end an accept still waiting for a connection
+            boolean stopped = !thread.isAlive();
+            closed = true;
             server.close();
+            // a thread still serving may add a socket after the loop below, closed by nobody: a second join narrows that
+            // window, and the assertion fails the test anyway
+            if (!stopped)
+                thread.join(15_000);
+            for (Socket socket : established)
+            {
+                try
+                {
+                    socket.close();
+                }
+                catch (IOException e)
+                {
+                    failure.compareAndSet(null, e);
+                }
+            }
+            assertThat(stopped).as("the fake DSE node served its connections within 15 s").isTrue();
             assertThat(failure.get()).isNull();
         }
     }
@@ -1098,7 +1165,8 @@ public class DseHandshakeTest
                     assertThat(dse.thirdMessages).hasSize(1);
                     assertThat(dse.thirdMessages.get(0)).containsExactly(concat(new byte[]{ 0, 0, 0, 11, 4 }, address));
                     assertThat(captured.msg3[4]).as(version + ": address size in DSE's third message").isEqualTo((byte) address.length);
-                    assertThat(outbound.successfulConnections()).isEqualTo(1);
+                    // our third message is flushed before the event loop completes the connection: the count may lag
+                    Util.spinAssertEquals(1L, outbound::successfulConnections, 10);
                     assertThat(outbound.messagingVersion()).isEqualTo(DseCompat.DSE_DIALECT);
                 }
                 finally
@@ -1139,7 +1207,7 @@ public class DseHandshakeTest
                                                                                                 outbound.settings().from));
                     assertThat(dse.firstMessages.get(1)).containsExactly(0xCA, 0x55, 0x2D, 0xFA, 0x00, 0x00, 0x0B, SMALL_CRC_FLAGS);
                     assertThat(dse.answers).containsExactly(DSE_697_HANDSHAKE_VERSION, DseCompat.DSE_DIALECT);
-                    assertThat(outbound.successfulConnections()).isEqualTo(1);
+                    Util.spinAssertEquals(1L, outbound::successfulConnections, 10);
                     assertThat(outbound.connectionAttempts()).isEqualTo(2);
                     assertThat(MessagingService.instance().versions.getRaw(endpoint)).isEqualTo(DseCompat.DSE_DIALECT);
                 }
@@ -1384,7 +1452,7 @@ public class DseHandshakeTest
         assertThat(timedOut.log).extracting(ILoggingEvent::getFormattedMessage).noneMatch(m -> m.contains("third message"));
     }
 
-    /** What a DSE 6 node gives up, in the debug lines: a socket answered below 12, or the one of its own first message. */
+    /** What a DSE 6.8.65 node gives up, in the debug lines: a socket answered below 12, or the one of its own first message. */
     private static String givesUp(int requested)
     {
         return requested == DseCompat.DSE_VERSION_BYTE
@@ -1408,10 +1476,10 @@ public class DseHandshakeTest
         String expected = timedOut.peerClosed
                           ? "the connection from peer " + ABANDONING_PEER + " (on " + inboundSettings().bindAddress + ") closed without " +
                             "the third message of the pre-4.0 handshake (requested version " + requested + ", answered 11): expected from a " +
-                            "DSE 6 node, which gives up " + givesUp(requested) + " and reconnects at 11 on a new one; handshake timeout cancelled"
+                            "DSE 6.8.65 node, which gives up " + givesUp(requested) + " and reconnects at 11 on a new one; handshake timeout cancelled"
                           : "peer " + ABANDONING_PEER + " did not send the third message of the pre-4.0 handshake " +
                             "(requested version " + requested + ", answered 11) within " + HandshakeProtocol.TIMEOUT_MILLIS + " ms of the " +
-                            "connection (on " + inboundSettings().bindAddress + "): expected from a DSE 6 node, which gives up " +
+                            "connection (on " + inboundSettings().bindAddress + "): expected from a DSE 6.8.65 node, which gives up " +
                             givesUp(requested) + " and reconnects at 11 on a new one; closing the socket";
         assertThat(timedOut.at(Level.DEBUG)).extracting(ILoggingEvent::getFormattedMessage)
                                             .filteredOn(m -> m.contains("third message"))
