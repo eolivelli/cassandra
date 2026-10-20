@@ -112,7 +112,8 @@ access controls and the `nodetool` outputs are in the JSON only.
   `uuid_sstable_identifiers_enabled: false`, the SAI pin line for `jvm-server.options`), and those taken from DSE's
   files: cluster name, tokens, partitioner, snitch and `cassandra-rackdc.properties`, seeds, addresses, ports,
   directories, internode compression and encryption, client encryption, and the security classes.
-- `runbook_steps`: the runbook steps that apply to this node, each with what the tool found for it.
+- `runbook_steps`: the runbook steps that apply to this node, each with what the tool found for it (with internode TLS
+  on DSE 6.9.7 and later, a step for DSE's legacy TLS port).
 
 ## 3. Node mode: every finding
 
@@ -218,14 +219,38 @@ node would fail to load shows here first.
 
 | Code | Severity | What it checks | What the operator does |
 |---|---|---|---|
-| `INTERNODE_TLS` | warning | DSE encrypts internode traffic (`server_encryption_options.internode_encryption` other than `none`). The message says what the lab validated (runbook header and section 0) | In HCD 2.0's `cassandra.yaml` (section 3b step 3): carry the keys of `server_encryption_options` under the names HCD 2.0 accepts. Leave out the keys it does not have: DSE's `keystore_type` and `truststore_type` become one `store_type`, and the remedy says which. Leave out the keys DSE's file sets to no value, where HCD 2.0 refuses that. Give `keystore` and `truststore` absolute paths. Carry `ssl_storage_port`, and check by hand that DSE's JVM options set no other `-Dcassandra.ssl_storage_port` (appendix A.11). Keep `legacy_ssl_storage_port_enabled: false`; do not carry `enable_legacy_ssl_storage_port` |
+| `INTERNODE_TLS` | blocking or warning, by DSE release and DSE's `enable_legacy_ssl_storage_port` (table below) | DSE encrypts internode traffic (`server_encryption_options.internode_encryption` other than `none`). The message also says what the lab validated (runbook header and section 0) | By case, in the table below; in every case, the HCD 2.0 settings listed after it |
 
-The tool described here only warns `INTERNODE_TLS`, and its remedy says that nothing changes on DSE. The runbook's
-section 1 ("Build requirement" and "Internode TLS on DSE 6.9"), section 3a (P3), appendix A.11 and appendix B
-describe an earlier rule of the tool, which blocked on DSE 6.9.7 and later unless DSE's
-`enable_legacy_ssl_storage_port` was true. The runbook's requirement still stands: on DSE 6.9 with internode TLS, set
-that key to `true` on every DSE node and check it by hand (`grep` and `ss -tln`, section 1 "Internode TLS on DSE
-6.9").
+The cases of `INTERNODE_TLS`. The release is the one `nodes/local` records. DSE reads the key as true when it is
+`true`, `yes` or `on`, in any case, quoted or not; a quoted value with spaces is not true.
+
+| DSE release | DSE's `enable_legacy_ssl_storage_port` | Severity | What the operator does |
+|---|---|---|---|
+| 6.9.7 and later | not true: absent, empty, `false` or anything else | blocking | Set `enable_legacy_ssl_storage_port: true` on every DSE node: change the key's line under `server_encryption_options`, or add it. Restart each DSE node whose file did not set it, one at a time, as "Stopping a node" says, with P1 between nodes; check with `ss -tln` that DSE listens on `ssl_storage_port`. Before the first upgrade, do it at the restarts of step 2b of the order of work, or in a rolling restart of its own. Once the upgrade has started (`UPGRADED_PEERS`), report to the upgrade owner first (section 3b step 3). Then run the tool again (section 1, "Internode TLS on DSE 6.9") |
+| 6.9.7 and later | true | warning | Keep it on every DSE node, and check with `ss -tln` that DSE was restarted since it was set |
+| 6.8 | (DSE 6.8 has no such key) | warning | No TLS change on DSE: DSE 6.8 always listens with TLS on `ssl_storage_port`. Remove the key's line if DSE's file has it: DSE refuses a key it does not have |
+| 6.9.0 to 6.9.6 | (these releases have no such key) | warning | After DSE's own upgrade to the required release, set the key to `true` on every DSE node before the first upgrade. Until then, remove the key's line if DSE's file has it |
+| unknown (no `nodes/local`, not 6.8 or 6.9, or a build number the tool cannot read) | any | warning | The remedy gives both rules: the key set to `true` (or kept) if the node runs DSE 6.9.7 or later, and, when DSE's file has the key, its line removed if the node runs DSE 6.8 or 6.9.0 to 6.9.6 |
+
+Why the key matters: without it, a node rolled back to DSE listens with TLS on `storage_port` only, while the other
+DSE nodes go on dialing its `ssl_storage_port` and can see it `DN`.
+
+In every case, in HCD 2.0's `cassandra.yaml` (section 3b step 3):
+
+- Carry the keys of `server_encryption_options` under the names HCD 2.0 accepts.
+- Leave out the keys it does not have: DSE's `keystore_type` and `truststore_type` become one `store_type`, and the
+  remedy says which.
+- Leave out the keys DSE's file sets to no value, where HCD 2.0 refuses that.
+- Give `keystore` and `truststore` absolute paths.
+- Carry `ssl_storage_port`, and check by hand that DSE's JVM options set no other `-Dcassandra.ssl_storage_port`
+  (appendix A.11).
+- Keep `legacy_ssl_storage_port_enabled: false`, and do not carry `enable_legacy_ssl_storage_port`, its old name in
+  HCD 2.0.
+
+The tool reads `enable_legacy_ssl_storage_port` in DSE's file, not what the running DSE uses, and only on the node it
+inspects. On DSE 6.9.7 and later with internode TLS, the node report's `runbook_steps` adds a step `Section 1,
+internode TLS on DSE 6.9`, and the aggregate is `READY` only if every node passes (`NODE_BLOCKED` names the blocked
+ones). Keep the runbook's check by hand as a cross-check (section 1, "Internode TLS on DSE 6.9"; section 3a, P3).
 
 Whether the nodes agree on `storage_port` and on their TLS settings is checked by the aggregate (section 4 below).
 
@@ -362,7 +387,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | Not checked | Where the runbook covers it |
 |---|---|
 | DSE's JVM options: a `-Dcassandra.storage_port` or `-Dcassandra.ssl_storage_port` that overrides `cassandra.yaml`; and the port DSE actually listens on (`Starting Messaging Service on` in `system.log`) | Appendix A.11, checks (1) and (2) |
-| DSE's `enable_legacy_ssl_storage_port` and the ports DSE listens on with internode TLS (`ss -tln`) | Section 1, "Internode TLS on DSE 6.9"; section 3a, P3 |
+| With internode TLS on DSE 6.9.7 and later: that the running DSE uses `enable_legacy_ssl_storage_port` (it was restarted since it was set, and `ss -tln` lists both ports); in the mixed phase, the key on the DSE nodes other than the next one | Section 1, "Internode TLS on DSE 6.9"; section 3a, P3 |
 | That every node runs the required DSE patch release (the tool checks 6.8 or 6.9, and one release across nodes) | Section 1, "Required DSE release"; section 3a, P3 |
 | `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` | Section 1, "Required DSE release" |
 | The seed lists, with several data centers | Section 1, order of work step 4b; section 3, "Seeds" |
