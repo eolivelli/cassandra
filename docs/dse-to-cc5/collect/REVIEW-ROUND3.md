@@ -4940,6 +4940,10 @@ Not corrected, noted here:
    *2026-10-20, later: A59 answers 10's DSE-source part and 13 (closed once "A59: review fixes" is checked) and its
    addendum closes 17 (A59 review below); stage 14b's lanes run in parallel with the code round (decision 3cl), and
    stage 15's TDE work is parked (3ck).*
+   *2026-10-20, later still: follow-ups 14, 15, 17 and 19 are done (stage 15 (a)'s code round, fork PRs #61 to #63);
+   what remains of stage 14: follow-ups 4, 5, 16 and 18, and 10's DSE-source part and 13 until A59's review fixes are
+   checked; the line in section 1 item 0 (decision 3bs), and scale; next: the M1 re-run on DSE 6.8.65 with the synced
+   build, with stage 14b's lanes in parallel.*
 9. **LOW (code, log text)** — the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up (the
    handshake timeout and `channelInactive`) still say "expected from a DSE 6 node, which gives up … and reconnects at 11
    on a new one" (asserted by `DseHandshakeTest`); that describes DSE 6.8.65 only, as DSE 6.9.26 completes the handshake
@@ -5034,6 +5038,12 @@ Not corrected, noted here:
     `'07000'` are 3584, `0x1B62` and `'0x1B62'` 7010, `"7020"` 7020). Say "HCD 2.0's and DSE's (6.9.26 and 6.8.65,
     L01)", in a later code round. Found at the docs review of 2026-10-19.
     *2026-10-20: in stage 15 (a)'s next code round.*
+    *Done 2026-10-20 (stage 15 (a)'s code round, fork PR #61, `0cb78ffa490`, then fork PR #62, `1a43e4e7cc6`, with A59;
+    integration `ced86e1222a`): the javadoc now says "a typed YAML loader, HCD 2.0's and DSE's (SnakeYAML's integer
+    construct, 2.0 in DSE and 2.4 here, the same code, which DSE applies to a quoted value too: L01, A59 Q59.3)", with
+    `0x1B62`, and names two known differences, values DSE reads as integers and the tool does not: a leading underscore
+    (`_7000`) and a base-60 group above 59 (`1:6940`), which can only make `MIXED_STORAGE_PORTS` block a cluster
+    needlessly.*
 15. **LOW (code, log text)** — the INFO line of `InboundSockets.addBindings`, "DSE 6 nodes connect to this node on
     ssl_storage_port whenever internode_encryption (<x>) encrypts the connection", overstates DSE 6.9.7 and later,
     which dial an upgraded node's `ssl_storage_port` only once they have stored a version below `DSE_697` for it
@@ -5041,6 +5051,12 @@ Not corrected, noted here:
     `DseTlsPortsTest` and `Dse6InternodeTlsPortTest`, which assert it, the runbook's quotes of it and the lab's checks
     of it, in a later round. Found by stage 14's second code round (2026-10-19).
     *2026-10-20: in stage 15 (a)'s next code round.*
+    *Done 2026-10-20 (stage 15 (a)'s code round, fork PR #61, `0cb78ffa490`; integration `ced86e1222a`): the line now
+    ends "because DSE 6 nodes connect to this node on ssl_storage_port for the connections internode_encryption (<x>)
+    encrypts: DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's
+    for this node", with `DseTlsPortsTest` and `Dse6InternodeTlsPortTest` (whose pattern now covers the whole line); the
+    lab (its README and `internode-tls-check.yml`, at the pinned revision) matches only the line's unchanged start; the
+    runbook's two quotes of it: R9 below (proposed). Follow-up 17: done in fork PR #63 (below).*
 16. **LOW (code and texts, the owner's call)** — "dials each one (or "each DSE node") on the port its release listens
     on" (the node report's `INTERNODE_TLS` in `NodeInspector`, the comments of `conf/*.yaml`, `RUNBOOK.md` around lines
     318 and 439, `plan/stages.md`, `plan/wp2-handshake-design.md`, `plan/stage14-multidc-audit.md`) holds only when the
@@ -5052,6 +5068,11 @@ Not corrected, noted here:
     the remedy, or have the collector read their port code, in a later round. Found by stage 14's second code round
     (2026-10-19). *Closed 2026-10-20 by A59's addendum (A59 review below): they dial `ssl_storage_port` on every
     encrypted connection, as DSE 6.8.65 does; the remedy's words change in stage 15 (a)'s code round.*
+    *Done 2026-10-20 (stage 15 (a)'s code round, fork PR #63, `2c3cbc0734b`; integration `ced86e1222a`): A59's addendum
+    read DSE 6.9.0 to 6.9.6's port code (as DSE 6.8.65, they dial `ssl_storage_port` on every encrypted connection;
+    6.9.7 is the first release with the choice by version); the remedy now says "(read in DSE's code for 6.8.65, 6.9.0
+    to 6.9.6, the port choice of 6.9.7, and 6.9.26; the other releases inferred from them)", with
+    `ClusterAggregateTest`, and the javadoc of `DseTlsPorts` says what was read.*
 18. **LOW (code, the owner's call)** — whether the preflight should read DSE's JVM options too. L01: DSE 6.9.26 and DSE
     6.8.65 honour `-Dcassandra.storage_port` over `storage_port` of `cassandra.yaml`, and their `Node configuration:`
     line prints the file's value, so a tool that reads `cassandra.yaml` only can miss a node's port; the INFO line
@@ -5066,6 +5087,17 @@ Not corrected, noted here:
     DSE honours it over cassandra.yaml", with `DsePreflightTest` and `ClusterAggregateTest`, in a later code round.
     Found at the review of the runbook text of 2026-10-19.
     *2026-10-20: in stage 15 (a)'s next code round.*
+    *Done 2026-10-20 (stage 15 (a)'s code round, fork PR #61, `0cb78ffa490`; integration `ced86e1222a`): the remedy now
+    reads "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node, and
+    check DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port (required: DSE
+    honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook appendix A.11),
+    and run the tool again on those nodes; then carry that storage_port into HCD 2.0 unchanged: …" (the rest unchanged),
+    with `ClusterAggregateTest`; the runbook's appendix A.11 and B paraphrase it and already say the check is required,
+    so they need no change. Then R-e (fork PR #63, `bd9d2bb1ead`) added `-Dcassandra.ssl_storage_port` to it (A59
+    Q59.2), "and, with internode encryption, for a -Dcassandra.ssl_storage_port, which must be absent or give the
+    ssl_storage_port of the node's cassandra.yaml, the port HCD 2.0 carries (required: DSE honours both over
+    cassandra.yaml, and this tool reads cassandra.yaml only; check them by hand: runbook appendix A.11)", for R-e's docs
+    part to quote.*
 
 **Runbook follow-ups of the docs review of 2026-10-19 (R1 to R5).** *Approved by the owner on 2026-10-19 ("yes,
 approved all of them", decision 3bw) and done in `RUNBOOK.md` the same day; the line numbers below are those before the
@@ -5176,6 +5208,74 @@ list the synced build, which no lab has run before the M1 re-run on DSE 6.8.65 (
 asked the same day to wait for the performance tests running on this work's development machine to end before any build,
 test or local DSE node runs.*
 
+*2026-10-20, later: the two open questions answered by the owner: the comment above the pin is worded "pinned to
+TrieMemtableStage2, as HCD 2.0's packages are" ("okay", decision 3cm; done in stage 15 (a)'s code round, `c49cf47945b`,
+with the same comment in `conf/cassandra_latest.yaml`), and the runbook's "Not validated" row does not list the synced
+build ("no need to add it", decision 3cn).*
+
+**Stage 15 (a)'s code round (2026-10-20, fork PRs #61, #62 and #63).** *Closed by it, with A58 follow-up 17 (#63) and
+the code part of the runbook change R-e approved by the owner the same day (#63, `bd9d2bb1ead`: the preflight asks to
+check DSE's JVM options for `-Dcassandra.ssl_storage_port` too, A59 Q59.2):* decision 3cf (`conf/cassandra_latest.yaml`
+pinned to `trie_stage2`, `98dbf2f0ef5`); decision 3cg (upstream Cassandra 4.0.21 and 4.1.12 dtest jars built locally;
+the four in-JVM upgrade tests green on JDK 11, see stage 15 (a)); A58 follow-ups 14, 15 and 19 above (`0cb78ffa490`);
+and the `Dse6RollbackArtefactsTest` follow-up of stage 15 (a): the test's failures came from the in-JVM stop, which
+cleared the lookup of `SSTableReader.GlobalTidy` while the tidies of a compaction started by the stop's own flush were
+still running (`c079d5560b1`), and the question it raised, what DSE 6 does with a transaction log this software leaves,
+was run locally as L03 (`collect/local/L03-dse-transaction-logs.md`): DSE ignored the log as this software named it,
+refused to start on a type it does not know and on a remove record that leaves out a stats file written after the other
+files, and completed the log as this software now writes it in `DSE_6` (`86abd26f366`). The round had 14 review rounds
+(8 on #61, 2 on #62, 4 on #63): the stats file, a blocker of the second, was confirmed by L03 before it was fixed, and
+DSE 6.8 on JDK 8 was run after the fifth, and again after the sixth to record each start's JVM line (the second run's
+output replaced the first's; L03 records the second). The change of `86abd26f366` goes beyond the follow-up's two
+outcomes as planned (the rollback's delete list, or a proof that only the in-JVM stop leaves a log); it was made under
+the brief of the code round ("fix the test, or the product code if a drain really can leave an unfinished compaction
+transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), "Left of (a)").
+
+**Runbook follow-ups of stage 15 (a)'s code round (R9, R10).** *Proposed on 2026-10-20, for the owner; not made.*
+
+* **R9.** The INFO line of the extra TLS listener, quoted in section 3b step 4 (the paragraph "With internode TLS …
+  expect at start the INFO") and in appendix A.9 (its INFO bullet): the quote ends "because DSE 6 nodes connect to this
+  node on ssl_storage_port for the connections internode_encryption (<mode>) encrypts: DSE 6.8 and 6.9 before 6.9.7
+  always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for this node", in place of "because DSE
+  6 nodes connect to this node on ssl_storage_port whenever internode_encryption (<mode>) encrypts the connection"; each
+  quote adds "(a build from before 2026-10-20 ends the line `…whenever internode_encryption (<mode>) encrypts the
+  connection`)", as the build requirement still accepts such a build (A59 Q59.2 confirms the new text: with no version
+  stored, DSE 6.9.7+ dials `storage_port`). Section 1's mention quotes only the line's start
+  and stays as it is; appendix A.11's and appendix B's paraphrases of `MIXED_STORAGE_PORTS`'s remedy already say that
+  the check of DSE's JVM options is required, and stay as they are. The Version and Status rows record it. Found by
+  stage 15 (a)'s code round (A58 follow-up 15).
+* **R10.** Transaction logs at the rollback (L03): (1) the header's "Build required" row and section 1's "Build
+  requirement" name the whole work as of 2026-10-20, after stage 15 (a)'s code round, whose change for the rollback is
+  that HCD 2.0 in `DSE_6`, the node and the offline tools, writes transaction logs that DSE completes at its start
+  (named `bb_txn_<type>_<id>.log`, their remove records with the update time DSE checks); no lab round has run it; with
+  that build requirement, R9's note on the older ending of the INFO line can go; (2) section 4, where it lists what DSE
+  keeps (the `bb` sstables, DSE's own hints, `nodes/local` and `nodes/peers`): also "the transaction logs
+  `bb_txn_<type>_<id>.log` that a drain or a crash left in the table directories, which DSE completes at its start
+  (L03)"; and, before DSE starts, `find <DSE's data directories> -name 'bti-*_txn_*.log' -not -path '<the quarantine
+  directory>/*'` must print nothing (the exclusion matters when the quarantine is inside a data directory): such a log
+  comes from a build before 2026-10-20, which DSE ignores, loading the sstables the transaction made obsolete next to
+  its new ones; if one is printed, stop and report before starting DSE (or, if the owner prefers a remedy by hand,
+  complete it as DSE would: when its last line starts with `COMMIT:`, delete the files of each sstable a `REMOVE:` line
+  names, then the log; otherwise the files of each sstable an `ADD:` line names, then the log); (3) section 6, a new
+  entry for DSE's start after a rollback: "`Unexpected files detected for sstable [<name>]: last update time [...]
+  should have been [...]`, then `Cannot remove temporary or obsoleted files for <ks>.<table> due to a problem with
+  transaction log files`": the stats file of an sstable a log of HCD 2.0 made obsolete was written again after the log
+  (L03 saw DSE refuse such a log; a level or `repairedAt` change racing with the drain can do it, the reason
+  CASSANDRA-18119 left the stats file out of HCD 2.0's records outside `DSE_6`); report it, and complete the log by hand
+  as in (2) only with the owner's go-ahead; the same lines can appear at HCD 2.0's own start after the flag drop, for a
+  log written in `DSE_6`: then F2's "If the start fails" applies (restore `cassandra.yaml` and the JVM options, recreate
+  the marker and start with `DSE_6`), and the start in `DSE_6` accepts and completes the log; then drop the flag on that
+  node again (the flag drop is a rolling restart, during which nodes with and without the flag coexist); (4) section 3b:
+  the offline sstable tools on an upgraded node run with HCD 2.0's `cassandra.yaml` of the `DSE_6` mode, as their logs
+  are then named for DSE too; (5) appendix A.9 or the flag drop: after the flag drop HCD 2.0 can log, once per remove
+  record left from the `DSE_6` period whose sstable's stats file is newer than its other files, the WARN `Found a legacy
+  log record … with updateTime based on the stats file, ignoring to allow startup to continue`: expected; (6) DSE 6.8 on
+  a JDK 8 build older than the fix of JDK-8177809 (its file times in whole seconds) would refuse the records HCD 2.0
+  writes (inferred from DSE's compiled code read locally, a departure from decision 3bz recorded in L03, for the
+  collector to confirm from DSE's source; L03 ran DSE 6.8.65 on 1.8.0_504, which completed them): section 0 or 1 could
+  require a recent JDK 8 build, or JDK 11, for DSE 6.8 at a rollback; (7) the Version and Status rows record it. Found
+  by stage 15 (a)'s code round (L03 and the reviews of the round).
+
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
 3bz (owner: "run locally everything that does not require inspecting DSE code; if something is easier to answer from
@@ -5267,4 +5367,6 @@ timeout plus the 1 s gossip interval), as Q59.5 states them.
   `echo_attempts_before_reset` 10)".*
 * **R-e.** Appendix A.11, check (1): DSE also honours `-Dcassandra.ssl_storage_port` over the yaml; the grep becomes
   `cassandra\.(ssl_)?storage_port=`, each value absent or equal to the yaml's, with matching words in the preflight's
-  remedy texts. *Pending: lands with stage 15 (a)'s code round, whose final preflight texts it quotes.*
+  remedy texts. *Code part done 2026-10-20 (stage 15 (a)'s code round, fork PR #63, `bd9d2bb1ead`; integration
+  `ced86e1222a`); docs part pending (`RUNBOOK.md` untouched by that round): appendix A.11's check (1), and the runbook's
+  quotes of the new remedy texts.*
