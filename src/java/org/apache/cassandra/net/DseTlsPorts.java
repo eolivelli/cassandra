@@ -50,12 +50,14 @@ import org.apache.cassandra.utils.CassandraVersion;
  *       A53 Q53.3 for 12); with none stored, or with the {@code DSE_697} entry of the node's DSE life (kept when the
  *       node is marked dead, A59 Q59.4), it dials {@code storage_port} (A45 Q45.2 rows (a) and (d), A53 Q53.2).</li>
  *   <li>DSE 6.8 has the port rule of Apache Cassandra 3.11 and no {@code enable_legacy_ssl_storage_port} (A45 Q45.1
- *       item 5, A46 Q46.1, both checked on the 6.8.65 binary in the A46 review §1; the other 6.8 releases wait for Q47):
- *       it listens with TLS on {@code ssl_storage_port} whenever {@code internode_encryption} is not {@code none} (and
- *       in plain on {@code storage_port} unless it is {@code all}), and connects with TLS to {@code ssl_storage_port}
- *       only. DSE 6.9.0 to 6.9.6 have the same model: their sources name neither the setting nor the version constant
- *       that 6.9.7+ compares the versions of its peers with ({@code DSE_697}; A46 Q46.2; their port code was not read).
- *       The lab check is Q44.</li>
+ *       item 5, A46 Q46.1, both checked on the 6.8.65 binary in the A46 review §1; the other 6.8 releases do not name
+ *       the setting, by A47's scan): it listens with TLS on {@code ssl_storage_port} whenever
+ *       {@code internode_encryption} is not {@code none} (and in plain on {@code storage_port} unless it is
+ *       {@code all}), and connects with TLS to {@code ssl_storage_port} only. DSE 6.9.0 to 6.9.6 have the same model,
+ *       read in their code (A59's addendum, A46 Q46.2): they dial {@code ssl_storage_port} on every encrypted
+ *       connection, whatever the peer's version, have neither the setting nor {@code DSE_697}, and under {@code all}
+ *       listen on {@code ssl_storage_port} only; 6.9.7 is the first release with the choice by version. The lab check
+ *       is Q44.</li>
  * </ul>
  * Hence the two rules of this class, both for DSE 6 compatibility mode only:
  * <ul>
