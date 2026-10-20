@@ -1075,473 +1075,256 @@ setting, or on DSE 6.8, report it.
 
 Details: [reference, section 6](RUNBOOK-REFERENCE.md#s6).
 
-## Appendix A. Error and refusal texts
+## <a id="a"></a>Appendix A. Error and refusal texts
 
-The refusals of stages 1, 2 and 9 and the texts an operator acts on, quoted from the HCD 2.0 source of a build that
-meets the build requirement of section 1. `<…>` marks a value the node fills in; `…` marks a part left out here;
-square brackets around a `<…>` placeholder alone are printed by the node (a list), other square brackets mark a part
-present only in some cases. "Refused at startup" texts end the start: the node logs them at ERROR and exits. Most
-texts name their own remedy; the remedies below say what to do in this procedure. Left out: DEBUG and INFO lines that
-need no action, the WARNs that confirm an override set on purpose (each override names itself in its WARN), and the
-WARNs of rare file-system failures (a file that cannot be moved, deleted or listed: they name the file and what to
-do). Override properties go into `conf/jvm-server.options` (or `JVM_EXTRA_OPTS`) as `-D<property>=true` and none is
-used without the upgrade owner's decision; each logs a WARN at every start, except `allow_ddl` (no log line),
-`ignore_dse_peers` (a WARN only when the marker or the record of DSE peers is present),
-`dse_restrictions_local_check_only` (a WARN only when the cluster-wide read fails) and `ignore_dse_restrictions` (a
-WARN only when it drops something or a read fails).
+The texts an operator acts on, from the required build: look a text up by its first words. `<…>` marks a value the node
+fills in, `…` a part left out here. "Refused at startup" texts end the start: the node logs them at ERROR and exits.
+Most texts name their own remedy; the remedies below say what to do in this procedure. Override properties go into
+`conf/jvm-server.options` (or `JVM_EXTRA_OPTS`) as `-D<property>=true`, and none is used without the upgrade owner's
+decision; each logs a WARN at every start (except `allow_ddl`, and `ignore_dse_peers`,
+`dse_restrictions_local_check_only` and `ignore_dse_restrictions` only when they act).
 
-### A.1 Configuration of the mode (stage 1), refused at startup
+### <a id="a1"></a>A.1 Configuration of the mode, refused at startup
 
-* `internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found <mode>: DSE 6 cannot read data
-  written in a newer storage format` — set `storage_compatibility_mode: HCD_1` (section 3b step 3).
-* `internode_compatibility_mode DSE_6 requires paxos_variant v1, found <variant>: DSE 6 has no Paxos v2`, and, for
-  `v1_without_linearizable_reads_or_rejected_writes`, `…: with it SERIAL and LOCAL_SERIAL reads propose nothing, which
-  breaks the linearizability of LWTs against the DSE nodes` — set `paxos_variant: v1` (section 6).
-* `internode_compatibility_mode DSE_6 requires sstable.selected_format bti, found <format>: DSE 6 only reads its own
-  trie format` — set `sstable: selected_format: bti`.
+* `internode_compatibility_mode DSE_6 requires storage_compatibility_mode HCD_1, found <mode>…` — set
+  `storage_compatibility_mode: HCD_1` (section 3b step 3).
+* `internode_compatibility_mode DSE_6 requires paxos_variant v1, found <variant>…` — set `paxos_variant: v1` (section
+  6).
+* `internode_compatibility_mode DSE_6 requires sstable.selected_format bti, found <format>…` — set
+  `sstable: selected_format: bti`.
 * `internode_compatibility_mode DSE_6 requires the default compression selector, but
-  cassandra.sstable.compression.selector.class=<class>: that class chooses the compressor of new tables, flushes and
-  compactions, which DSE 6 is not known to read; remove -Dcassandra.sstable.compression.selector.class from the JVM
-  options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, conf/jvm-clients.options or JVM_OPTS for a tool),
-  then restart the node or run the tool again` — remove the property where the text says.
-* `internode_compatibility_mode DSE_6 requires flush_compression fast or table, found <value>: flushes would write
-  sstables compressed with <compressor>, which DSE 6 is not known to read; set flush_compression: fast in
-  conf/cassandra.yaml, then restart the node or run the tool again` — set `flush_compression: fast`, or remove the line
-  (section 3b step 3); `<compressor>` is `AdaptiveCompressor` for `adaptive` and `NoopCompressor` for `none`.
+  cassandra.sstable.compression.selector.class=<class>…` — remove that property where the text says.
+* `internode_compatibility_mode DSE_6 requires flush_compression fast or table, found <value>…` — set
+  `flush_compression: fast`, or remove the line (section 3b step 3).
 * `internode_compatibility_mode DSE_6 requires trie index format version bb, but
-  cassandra.trie_index_format_version=<value>: DSE 6 cannot read newer trie indexes` — set
-  `-Dcassandra.trie_index_format_version=bb`, or remove the property.
-* `internode_compatibility_mode DSE_6 requires trie index format version bb, but the format was already initialised
-  with <version>; start with -Dcassandra.trie_index_format_version=bb` — add that property and start again.
-* `internode_compatibility_mode: unknown value <value>, expected NONE or DSE_6` — the system property
-  `cassandra.internode_compatibility_mode` has a wrong value: fix or remove it.
-* `cassandra.internode_compatibility_mode.dse_version is '<value>': it must be the DSE version 6.8.0 or 6.8.1, which
-  this node gossips to DSE nodes so that they do not send it the range reads of a storage-attached index query with a
-  verb only DSE nodes understand, or 'none'` — remove the property (default 6.8.1) or set `none` (section 3b step 6b).
+  cassandra.trie_index_format_version=<value>…` or `… but the format was already initialised with <version>…` — set
+  `-Dcassandra.trie_index_format_version=bb` (or remove a wrong value) and start again.
+* `internode_compatibility_mode: unknown value <value>, expected NONE or DSE_6` — fix or remove the system property
+  `cassandra.internode_compatibility_mode`.
+* `cassandra.internode_compatibility_mode.dse_version is '<value>'…` — remove the property (default 6.8.1) or set `none`
+  (section 3b step 6b).
 
-Expected at every start in `DSE_6` (WARN): `Running in internode_compatibility_mode DSE_6: the node writes trie bb
-sstables with numeric generations and requires paxos_variant v1; it speaks with DSE 6 peers the pre-4.0 internode
-dialect DSE uses with non-DSE peers, until the flag is dropped` (builds before 2026-10-07 end it with `the internode
-behaviour of the mode is enabled by the following stages of the upgrade support`, an outdated clause). With
-`uuid_sstable_identifiers_enabled: true` (WARN): `internode_compatibility_mode DSE_6 forces
-uuid_sstable_identifiers_enabled off: DSE 6 only parses numeric sstable generations` — set it to `false`. With
-`dse_version=none` (WARN): `This node gossips no DSE version to DSE nodes
-(cassandra.internode_compatibility_mode.dse_version=none): DSE nodes that stored one for it when it ran DSE send it
-the range reads of storage-attached index queries with a verb it cannot receive, unless they run with
--Ddse.disable_endpoint_group_range_reads=true` — expected only with the fallback of section 3b step 6b.
+Expected at every start in `DSE_6` (WARN): `Running in internode_compatibility_mode DSE_6: …`. With
+`uuid_sstable_identifiers_enabled: true`:
+`internode_compatibility_mode DSE_6 forces uuid_sstable_identifiers_enabled off…` — set it to `false`. With
+`dse_version=none`: `This node gossips no DSE version to DSE nodes…` — expected only with the fallback of section 3b
+step 6b.
 
-### A.2 Startup checks (stage 2), refused at startup
+### <a id="a2"></a>A.2 Startup checks, refused at startup
 
-* `cannot enter DSE_6 compatibility mode: the node already ran without it, these files could not be read by DSE 6
-  after a rollback: <files>. Restore the node from its pre-upgrade snapshot. Deleting these files instead loses this
-  node's copy of their data: do it only if that data is replicated on other nodes, and repair the node once the
-  compatibility mode is dropped` — the node ran HCD 2.0 without `DSE_6` (it wrote trie sstables newer than `bb`, big
-  sstables newer than `me`, UUID-named sstables or a commit log segment of HCD 2.0's own version). Roll it back
-  (section 4, from the snapshot of section 3b step 1) and upgrade it again with the configuration of section 3b
-  step 3. No override.
-* `internode_compatibility_mode is NONE but <evidence>: DSE 6 peers may still be in the cluster. Set
-  internode_compatibility_mode: DSE_6, or <remedy>, or start with
-  -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true` — `<evidence>` is `the DSE 6 upgrade marker
-  <metadata_directory>/dse-upgrade-in-progress is present` and/or `the record of DSE 6 peers
-  <metadata_directory>/dse-peers-seen listing [<peers>] is present` (or `cannot be read (…)`). A node started with
-  `NONE` before the flag drop, or a flag drop with a file left. Before the flag drop: set `DSE_6` back. At the flag
-  drop: check F1, then delete the files as F2 says; the record empties itself once the node has seen every listed peer
-  at messaging version 4.0 or later. The override is for a lost marker only.
-* `Unable to read the record of DSE 6 peers <metadata_directory>/dse-peers-seen` — make the file readable by the
-  user HCD 2.0 runs as.
+* `cannot enter DSE_6 compatibility mode: the node already ran without it…` — the node ran HCD 2.0 without `DSE_6`: roll
+  it back (section 4, from the snapshot of section 3b step 1) and upgrade it again with section 3b step 3. No override.
+* `internode_compatibility_mode is NONE but <evidence>: DSE 6 peers may still be in the cluster…` (the marker
+  `dse-upgrade-in-progress` or the record `dse-peers-seen` is present, or cannot be read) — before the flag drop, set
+  `DSE_6` back; at the flag drop, check F1 and delete the files as F2 says. The override `ignore_dse_peers` is for a
+  lost marker only.
+* `Unable to read the record of DSE 6 peers <metadata_directory>/dse-peers-seen` — make the file readable by HCD 2.0's
+  user.
 
-Logged (not refusals): INFO `Wrote the DSE 6 upgrade marker <path>` at the first `DSE_6` start; ERROR `Unable to write
-the DSE 6 upgrade marker <path>: unless the file exists, a later start with internode_compatibility_mode NONE will not
-be refused while DSE 6 peers may remain; create it by hand` — create the empty file by hand. With the override, WARN
-`<…> but ignored (cassandra.internode_compatibility_mode.ignore_dse_peers=true); DSE 6 peers, if any, will be
-unreachable`. With an EC2 snitch on the standard names, WARN `DSE 6 compatibility mode: <Ec2Snitch or
-Ec2MultiRegionSnitch> names this node's data center <dc> and rack <rack> with ec2_naming_scheme=standard, the default;
-DSE 6 always used the legacy EC2 names (data center us-east and rack 1a for the zone us-east-1a), so the data center
-and rack checks refuse the start of a node that ran DSE, unless cassandra.ignore_dc and cassandra.ignore_rack are set.
-Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in cassandra-rackdc.properties (see the DSE 6 upgrade runbook,
-section 1 item 0)`, followed by the upstream refusal of the changed data center or rack — set what it says (section 1
-item 0) and start again; do not use `ignore_dc` or `ignore_rack`.
+Logged: ERROR `Unable to write the DSE 6 upgrade marker <path>…` — create the empty file by hand. With an EC2 snitch on
+the standard names, WARN `DSE 6 compatibility mode: <Ec2Snitch or Ec2MultiRegionSnitch> names this node's data center
+<dc> and rack <rack> with ec2_naming_scheme=standard…`, then the refusal of the changed data center or rack — set
+`ec2_naming_scheme=legacy` and DSE's `dc_suffix` (section 1 item 0) and start again; do not use `ignore_dc` or
+`ignore_rack`.
 
-### A.3 DSE access controls (stage 9, `SECURITY.md`), refused at startup
+### <a id="a3"></a>A.3 DSE access controls, refused at startup
 
 * `internode_compatibility_mode DSE_6 refused: DSE access controls that this software does not enforce would grant
-  access if ignored (found by <source>): <what>. Roll this node back to DSE (the rollback procedure of the runbook),
-  remove them there (<remedies>) and upgrade it again; or start with
-  -Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true to drop them knowingly` — `<source>` is
-  `this node's replica` (first pass), `a LOCAL_QUORUM read` (second pass, after joining) or `this node's replica
-  only: the cluster-wide read failed (…)` (with `dse_restrictions_local_check_only`); `<what>` lists `RESTRICT
-  [<entries>]`, `row-level grants [<entries>]` and `row-level restricted tables in the schema [<ks>.<table> (tenant
-  column <column>)]`; `<remedies>` are `UNRESTRICT the roles`, `REVOKE the row-level grants` and `UNRESTRICT ROWS ON
-  <ks>.<table>` (the first 20 tables named). When the rows come from this node's replica it adds `The replica may also
-  hold partitions this node no longer owns: if the rows listed from system_auth.role_permissions are stale, run
-  nodetool cleanup system_auth on DSE.` Remedy: section 4, then the statements on DSE, then section 3 again.
-* `internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions on this node (<error>), so
-  the DSE access controls this software does not enforce cannot be checked` — the node's own `system_auth` cannot be
-  read: check its data directories (section 3b step 3).
-* `internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at <level> (<error>)[ after
-  <n> attempts in <s> s], so the DSE access controls this software does not enforce cannot be checked across the
-  cluster; make the replicas of system_auth reachable, or start with
-  -Dcassandra.internode_compatibility_mode.dse_restrictions_local_check_only=true to rely on the check of this node's
-  replica alone` — not enough `system_auth` replicas up within the wait (WARN `The startup check of the DSE access
-  controls could not read system_auth.role_permissions at <level> (attempt <n>: …); retrying in 5 s, …` before it).
-  Start the other nodes, or use the property once (section 3, "Starting an upgraded node while other replicas are
-  down").
+  access if ignored…` — roll the node back (section 4), remove them on DSE ("Security first"), then section 3 again. If
+  the text says the rows come from this node's replica and they are stale, run `nodetool cleanup system_auth` on DSE.
+* `internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions on this node…` — check the
+  node's data directories (section 3b step 3).
+* `internode_compatibility_mode DSE_6 refused: unable to read system_auth.role_permissions at <level>…` — not enough
+  `system_auth` replicas up within the wait: start the other nodes, or use `dse_restrictions_local_check_only` once
+  (section 3b, "Starting an upgraded node while other replicas are down").
 * `internode_compatibility_mode DSE_6 refused: invalid value '<value>' for
-  cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds: a number of seconds is expected` — fix
-  the property.
+  cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds…` — fix the property.
 
-Logged: ERROR every 10 minutes from the periodic check, `The periodic check (<source>) found DSE access controls this
-node does not enforce: <what>; <…>do not run GRANT, REVOKE, RESTRICT, UNRESTRICT, RESTRICT ROWS or UNRESTRICT ROWS on
-DSE nodes during the upgrade<…>` — someone changed access controls on DSE during the upgrade: report it; the node
-refuses its next start. WARN `DSE access controls that this software does not enforce are ignored
-(cassandra.internode_compatibility_mode.ignore_dse_restrictions=true) and access opens up accordingly (<source>):
-<what>` with the override. WARN `Found <n> grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions
-(<source>), written by DataStax Enterprise: …` and `DSE AUTHORIZE FOR delegation in system_auth.role_permissions is
-not enforced by this software and is dropped …` (`SECURITY.md` section 2).
+Logged: ERROR every 10 minutes, `The periodic check (<source>) found DSE access controls this node does not enforce…` —
+someone changed access controls on DSE during the upgrade: report it (the node refuses its next start). WARN
+`Found <n> grant(s) of UPDATE or TRUNCATE alone in system_auth.role_permissions…` and
+`DSE AUTHORIZE FOR delegation in system_auth.role_permissions is not enforced…` ("Security first", rule 2). In `DSE_6`
+mode `UNMASK` and `SELECT_MASKED` cannot be granted until the flag drop (A.7).
 
-### A.4 DSE features outside DSE core (stage 9, decision 3j), refused at startup
+### <a id="a4"></a>A.4 DSE features outside DSE core, refused at startup
 
-* `internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software does not support; only
-  DSE core (the Cassandra workload) can be upgraded. <feature>: <traces>[; …]. Roll this node back to DSE (the
-  rollback procedure of the runbook), remove them there (<remedies>) and upgrade it again (see the DSE 6 upgrade
-  runbook)` — `<feature>` is `DSE workloads other than Cassandra`, `DSE Search`, `DSE Graph`, `DSE Analytics, DSEFS
-  and CFS` or `DSE Advanced Replication`; the traces are workloads of `this node (nodes/local)` or of a `peer <ip>
-  (nodes/peers)`, keyspaces, `index <ks>.<table>.<index> (<class>)` and `directory <path>` (a `solr.data` directory).
-  With traces in `nodes/peers` it adds `An entry of nodes/peers is stale when that node has since been restarted as a
-  Cassandra-only node or has left the cluster: if every entry listed from nodes/peers is stale, start with
-  -Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true instead (…)`. Remedy: section 1 item 1b and
-  appendix B, after a rollback (section 4).
-* The same prefix with `cannot check for traces of DSE features that this software does not support; …` and `Make
-  <nodes/local|nodes/peers|nodes/local and nodes/peers> readable: the files DSE wrote in the metadata directory, left
-  in place in DSE_6 mode (restore them from the pre-upgrade snapshot if they are damaged)[;
-  -Dcassandra.internode_compatibility_mode.ignore_dse_peer_workloads=true leaves nodes/peers unchecked]` — DSE's node
-  files cannot be read: fix their permissions or restore them.
-* `internode_compatibility_mode DSE_6 refused: the schema contains the DSE Search index <ks>.<table>.<index>
-  (<class>); DSE Search is not supported by this software. Roll this node back to DSE (the rollback procedure of the
-  runbook), drop the search index there (DROP SEARCH INDEX ON <ks>.<table>) and upgrade it again` — as above.
+* `internode_compatibility_mode DSE_6 refused: found traces of DSE features that this software does not support…` — roll
+  the node back (section 4), remove them (section 1 item 1b, appendix B) and upgrade it again. If every trace listed is
+  a stale `nodes/peers` entry, start with `ignore_dse_peer_workloads` instead (section 1 item 1b).
+* `internode_compatibility_mode DSE_6 refused: cannot check for traces of DSE features…` — make DSE's `nodes/local` and
+  `nodes/peers` readable, or restore them from the snapshot.
+* `internode_compatibility_mode DSE_6 refused: the schema contains the DSE Search index <ks>.<table>.<index>…` — as the
+  first item.
 
-Logged when the check passes (INFO): `DSE 6 compatibility mode: no trace of DSE Search, Graph, Analytics, DSEFS, CFS
-or Advanced Replication found`. In `NONE` mode (after the flag drop), refused at startup:
-`internode_compatibility_mode NONE refused: the schema still contains the DSE-only index <ks>.<table>.<index>
-(<class>). DSE Search and the other DSE features outside DSE core are not supported by this software, and a cluster
-using them cannot be upgraded: the index must be dropped on DSE before the upgrade (the runbook's preflight and the
-DSE_6 startup checks refuse it)` — a search index that escaped the checks: report it.
+After the flag drop, `internode_compatibility_mode NONE refused: the schema still contains the DSE-only index…` — report
+it.
 
-### A.5 SAI version pin (stage 9, decision 3h), refused at startup
+### <a id="a5"></a>A.5 SAI version pin, refused at startup
 
-* `internode_compatibility_mode DSE_6 refused: the SAI on-disk version is not pinned (cassandra.sai.latest.version is
-  not set, so this node writes version ec) but <the cluster|this node> ran DSE <6.8|6.9> (<releases>), which writes
-  SAI version <aa|ca>. Add -Dcassandra.sai.latest.version=<aa|ca> to conf/jvm-server.options (or JVM_EXTRA_OPTS) and
-  restart; …` — add the pin (section 2).
-* `internode_compatibility_mode DSE_6 refused: cassandra.sai.latest.version is <value> but <the cluster|this node> ran
-  DSE <…> (<releases>), which writes SAI version <aa|ca>. Set -Dcassandra.sai.latest.version=<aa|ca> in
-  conf/jvm-server.options (or JVM_EXTRA_OPTS) and restart; …` — correct the pin.
-* `internode_compatibility_mode DSE_6 refused: <the SAI on-disk version is not pinned (…)|cassandra.sai.latest.version
-  is <value> but only aa (DSE 6.8) or ca (DSE 6.9) can be pinned> and the DSE release the cluster ran cannot be
-  determined (<reason>). <Add|Set> -Dcassandra.sai.latest.version=aa for DSE 6.8 or -Dcassandra.sai.latest.version=ca
-  for DSE 6.9 <to|in> conf/jvm-server.options (or JVM_EXTRA_OPTS), matching the DSE release of the cluster, and
-  restart; …` — set the pin of the cluster's release (section 2 table).
-* `internode_compatibility_mode DSE_6 refused: cassandra.sai.version.selector.class is <class>: that class, not
-  cassandra.sai.latest.version, chooses the SAI on-disk version this node writes, so the version cannot be pinned.
-  Remove -Dcassandra.sai.version.selector.class from conf/jvm-server.options (or JVM_EXTRA_OPTS) and restart; …`.
-* `internode_compatibility_mode DSE_6 refused: the DSE releases stored for this node and its saved peers are not all
-  of one DSE version (<groups>), so the SAI on-disk version to pin cannot be chosen. The upgrade requires one DSE
-  release across the cluster: …` — bring every node to one DSE release first (P3). A stale peer row: the text names
-  the one-start override `-Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true`.
-* `internode_compatibility_mode DSE_6 refused: the DSE release stored for this node or its saved peers, from which
-  the SAI on-disk version to pin is chosen, cannot be read (<error>)…` — DSE's node files cannot be read.
+* `internode_compatibility_mode DSE_6 refused: the SAI on-disk version is not pinned…` — add the pin (section 2).
+* `internode_compatibility_mode DSE_6 refused: cassandra.sai.latest.version is <value> but…` — correct the pin; when the
+  DSE release cannot be determined, set the pin of the cluster's release (section 2 table).
+* `internode_compatibility_mode DSE_6 refused: cassandra.sai.version.selector.class is <class>…` — remove that property.
+* `internode_compatibility_mode DSE_6 refused: the DSE releases stored for this node and its saved peers are not all of
+  one DSE version…` — one DSE release first (P3); for a stale peer row, the text names the one-start override.
+* `internode_compatibility_mode DSE_6 refused: the DSE release stored for this node or its saved peers, … cannot be
+  read…` — DSE's node files cannot be read: fix their permissions or restore them.
 
-Every SAI text ends with `; -Dcassandra.internode_compatibility_mode.ignore_sai_version_pin=true starts the node
-despite this check (with a warning), for a node that will not be rolled back to DSE` (except the mixed-release text,
-which explains the override itself). Logged when the check passes (INFO): `DSE 6 compatibility mode: SAI on-disk
-version pinned to <aa|ca> (cassandra.sai.latest.version), <derived from DSE <…> (<releases>)|set explicitly; …>`.
+### <a id="a6"></a>A.6 Security settings that need tables DSE lacks, refused at startup
 
-### A.6 Security settings that need tables DSE lacks (stage 9), refused at startup
+* `internode_compatibility_mode DSE_6 refused: <setting> reads <tables>, which DSE 6 does not have…` — during the
+  upgrade use `AllowAllNetworkAuthorizer`, `AllowAllCIDRAuthorizer` or `PasswordAuthenticator`, as the text names.
 
-* `internode_compatibility_mode DSE_6 refused: <setting> reads <tables>, which DSE 6 does not have: …; use <class>
-  until then[. …]` — `<setting>`
-  is `network_authorizer <class>` (use `AllowAllNetworkAuthorizer`), `cidr_authorizer <class>` (use
-  `AllowAllCIDRAuthorizer`) or `authenticator <mutual TLS class>` (use `PasswordAuthenticator`): their tables are
-  created only after the flag drop (`network_permissions`) or with the 5.0 storage mode (`cidr_permissions`,
-  `cidr_groups`, `identity_to_role`). Use the named class during the upgrade.
+### <a id="a7"></a>A.7 Operations refused during the upgrade
 
-### A.7 Operations refused during the upgrade (stage 9)
-
-`<operation> is refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: DSE_6[, DSE 6 peers:
-[<peers>]]); finish the upgrade of every node and drop the mode first` on an upgraded node, and `<operation> is
-refused while the DSE 6 upgrade is in progress (internode_compatibility_mode: NONE, but DSE 6 peers are in the
-cluster: [<peers>]); finish upgrading (or remove) the DSE 6 nodes first` on a node in `NONE` that still sees DSE
-nodes. The operations: `repair`, `decommission`, `move`, `removenode`, `removenode force`, `rebuild`, `bootstrap
-resume`, `upgradesstables`, `recompress_sstables`, `import`, `refresh`, `assassinate`, `resetlocalschema` and
-`changing paxos_variant to <variant>`; each refusal is counted under that name in `nodetool compatstatus` (`Requests
-refused (upgrade)`). Remedy: wait for the flag drop (section 1 item 5).
-
-At startup, a new or replacing node is refused: `bootstrapping a new node (bootstrap state <state>) is refused while
-the DSE 6 upgrade is in progress (…)` or `replacing a node is refused while …` (in `DSE_6`), and `bootstrapping a new
-node is refused while the DSE 6 upgrade is in progress (DSE 6 nodes in gossip: [<peers>]); finish upgrading (or
-remove) the DSE 6 nodes first` (or `replacing a node …`) for a node without the mode. Remedy: no topology change until
+`<operation> is refused while the DSE 6 upgrade is in progress…` (`repair`, `decommission`, `move`, `removenode`,
+`removenode force`, `rebuild`, `bootstrap resume`, `upgradesstables`, `recompress_sstables`, `import`, `refresh`,
+`assassinate`, `resetlocalschema`, `changing paxos_variant to <variant>`; counted in `nodetool compatstatus`), and at
+startup `bootstrapping a new node … is refused…` or `replacing a node is refused…` — wait for the flag drop (section 1
+item 5). `repair is refused during the DSE 6 upgrade…` — run repair after the flag drop.
+`schema changes are frozen during the DSE 6 upgrade…` — run the DDL after the flag drop; do not use `allow_ddl`.
+`<permissions> cannot be granted with internode_compatibility_mode DSE_6…` (an explicit `GRANT UNMASK` or
+`SELECT_MASKED`) and the client warning `<permissions> not granted to role '<role>' on <resource>…` (a `GRANT ALL`) —
+grants are not part of this procedure ("Security first", rule 4). `the partition denylist is unavailable…` — available
 after the flag drop.
 
-Repair messages: `repair is refused during the DSE 6 upgrade: repair messages cannot be exchanged with a peer speaking
-the pre-4.0 dialect (DSE 6); run repair after the flag is dropped`.
+### <a id="a8"></a>A.8 Reads
 
-Schema changes, to the client: `schema changes are frozen during the DSE 6 upgrade; run them after the flag is
-dropped (or start the node with -Dcassandra.internode_compatibility_mode.allow_ddl=true)` — run the DDL after the
-flag drop; a statement that changes nothing (`CREATE … IF NOT EXISTS` of an existing object) runs. Do not use
-`allow_ddl` (section 0).
+`DSE 6 compatibility mode: <feature> is not available while the upgrade from DSE 6 is in progress…` (an index hint,
+`OR`, a row-filter expression, a map entry compared with an operator, some operators, `GROUP BY` with a selector
+function) — change the query or wait for the flag drop.
 
-Grants, to the client: `<permissions> cannot be granted with internode_compatibility_mode DSE_6: DataStax Enterprise,
-which reads the same system_auth.role_permissions, does not have <it|them>. Grant <it|them> once the upgrade is
-complete (internode_compatibility_mode NONE on every node)` (an explicit `GRANT UNMASK` or `SELECT_MASKED`), and the
-client warning `<permissions> not granted to role '<role>' on <resource>: with internode_compatibility_mode DSE_6 only
-the permissions DataStax Enterprise also has are written. Grant <it|them> once the upgrade is complete
-(internode_compatibility_mode NONE on every node)` (a `GRANT ALL`). Grants are not part of this procedure ("Security
-first", rule 4).
+### <a id="a9"></a>A.9 Gossip, schema and messaging, logged
 
-Partition denylist: `the partition denylist is unavailable: table system_distributed.partition_denylist is missing in
-internode_compatibility_mode DSE_6 (DSE 6 does not have it): the replicated system keyspaces keep DSE 6's definitions
-during the upgrade, and this software creates its own tables in them at the first start with
-internode_compatibility_mode NONE` — available after the flag drop.
+* WARN every 10 minutes `DSE 6 upgrade in progress (internode_compatibility_mode: DSE_6): <n> peer(s)…`; once no DSE
+  peer is left, `… no peer speaks the pre-4.0 dialect any more and none is on record…` — the cue for section 5.
+* INFO `Answering with no schema the schema pulls of peers…` — expected (section 3b, "Expected load").
+* WARN `Ignoring the schema pushes of peers…` — a schema change was made on DSE: section 0.
+* INFO `DSE 6 compatibility mode: also listening for TLS-only internode connections on …` — expected with internode TLS
+  (section 3b step 4).
+* WARN `DSE 6 compatibility mode: not sending <verb> to <ip>…`, or
+  `<connection> not sending <verb>: the verb does not exist…` — report any not explained by an operator action.
+* WARN `Cannot find index type <class> of index <index>; running in internode_compatibility_mode DSE_6…` — an index
+  appendix B should have removed: report it.
+* The refusals `materialized view data with a DSE hidden column…` and
+  `read of a materialized view filtering on a DSE hidden column` — a view section 1 item 2 should have dropped: report
+  it.
 
-### A.8 Reads (stage 7)
+### <a id="a10"></a>A.10 Commit log, hints, Paxos and batchlog
 
-To the client: `DSE 6 compatibility mode: <feature> is not available while the upgrade from DSE 6 is in progress; run
-the query once internode_compatibility_mode is NONE on every node`, where `<feature>` is `an index hint`, `a
-disjunction (OR) in the WHERE clause`, `a row-filter expression of kind <n>`, `a user-defined row-filter expression`,
-`a map entry compared with <operator>`, `the <operator> operator` or `GROUP BY with a selector function`; counted as
-`read with <feature>`. These features did not exist on DSE: change the query or wait for the flag drop.
+* WARN `Commit log segment <file> was written by DataStax Enterprise 6 and read at the start…` — expected once per DSE
+  segment at the first start; nothing to do.
+* `Unable to verify commit log segments on disk: cannot list <directory>` (refused at startup) — make the commit log
+  directory readable by HCD 2.0's user.
+* WARN `DSE 6 compatibility mode: unable to convert the hints file <file>…` — fix the reason (disk space, permissions)
+  and restart the node; P7 fails while the file is there.
+* WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node <node>…` — section 3b, "Hints to DSE nodes".
+* `Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>…` — section 6.
+* ERROR `Batch <id> of system.batches, … cannot be decoded…` and WARN `<k> batches of system.batches cannot be decoded…`
+  — section 6.
+* WARN `Skipped batch replay of <id> (stored by DSE 6 …)` — a batch for a DSE-only table: its writes are dropped,
+  nothing to do.
 
-### A.9 Gossip, schema and messaging (stages 7 to 9), logged
+### <a id="a11"></a>A.11 The preflight tool (`dsepreflight`)
 
-* WARN every 10 minutes: `DSE 6 upgrade in progress (internode_compatibility_mode: DSE_6): <n> peer(s) speaking the
-  pre-4.0 dialect or on record as DSE 6 peers: [<peers>]; requests refused so far: <n>[ {<reason>=<count>, …}]`;
-  once no DSE peer is left: `… no peer speaks the pre-4.0 dialect any more and none is on record; once every node runs
-  this software, drop the mode and delete the upgrade marker` — the cue for section 5.
-* INFO (at most every 10 minutes): `Answering with no schema the schema pulls of peers that do not speak this node's
-  messaging version, DSE 6 nodes in the first place (for example <ip>): in internode_compatibility_mode DSE_6 the
-  schema is frozen and this node's schema must not reach the DSE 6 nodes` — expected (section 3, "Expected load").
-* WARN (at most every 10 minutes): `Ignoring the schema pushes of peers that do not speak this node's messaging
-  version, DSE 6 nodes in the first place (for example <ip>): in internode_compatibility_mode DSE_6 the schema is
-  frozen, and a schema change made on a DSE 6 node during the upgrade does not reach this node` — a schema change was
-  made on DSE: section 0.
-* INFO at start, with internode encryption on, `legacy_ssl_storage_port_enabled: false` and `ssl_storage_port` other
-  than `storage_port` (one line per listening address): `DSE 6 compatibility mode: also listening for TLS-only
-  internode connections on /<address>:<port> (ssl_storage_port) although legacy_ssl_storage_port_enabled is false,
-  because DSE 6 nodes connect to this node on ssl_storage_port whenever internode_encryption (<mode>) encrypts the
-  connection` — expected (section 0, section 3b step 4).
-* WARN (at most every minute): `DSE 6 compatibility mode: not sending <verb> to <ip>: the verb does not exist in the
-  pre-4.0 dialect that peer speaks`, counted as `verb <verb> to a DSE 6 peer` — a request type DSE cannot receive
-  (for example Paxos v2 or repair): it fails at once instead of timing out; `<connection> not sending <verb>: the verb
-  does not exist in the pre-4.0 dialect this peer speaks (DSE 6 compatibility mode)` for one queued before the peer's
-  version was known. Report any that is not explained by an operator action.
-* WARN `Cannot find index type <class> of index <index>; running in internode_compatibility_mode DSE_6, so it is
-  loaded as a no-op index (drop it before switching internode_compatibility_mode back to NONE; a node in NONE mode
-  refuses to load it)` — an index class section 1 (appendix B, `UNLOADABLE_CLASS`) should have removed: report it.
-* Materialized views: `materialized view data with a DSE hidden column this software does not reproduce` and `read of
-  a materialized view filtering on a DSE hidden column` (counted refusals; the messages from DSE are refused rather
-  than return wrong view rows) — a view section 1 item 2 should have dropped: report it.
+Node mode (section 1 item 0, P0): exit 0 ready (warnings included), 1 a blocking finding, 2 not inspected. Every finding
+has a stable code, a message and a remedy ("What to do"): do what it says; appendix B lists the blocking codes.
+`EC2_NAMING` (a warning) asks for `ec2_naming_scheme=legacy` and DSE's `dc_suffix` in HCD 2.0 (section 1 item 0).
+`INTERNODE_TLS` (DSE encrypts internode traffic) asks to carry the keys of `server_encryption_options` HCD 2.0 accepts
+and `ssl_storage_port`, keeping `legacy_ssl_storage_port_enabled: false` (section 3b step 3); on DSE 6.9.7 and later it
+blocks when DSE's `enable_legacy_ssl_storage_port` is not set to a value DSE reads as true, its remedy starting `set
+enable_legacy_ssl_storage_port: true on every DSE node (required, runbook section 1, "Internode TLS on DSE 6.9")`
+*(blocking: not validated, unit tests only)*; on DSE 6.8 or 6.9.0 to 6.9.6, a warning (remove the key from DSE's file if
+it is there); for a release whose ports the tool does not know, a warning naming the requirement on 6.9.7 and later. The
+node report lists the runbook steps that apply (`runbook_steps`).
 
-### A.10 Commit log, hints, Paxos and batchlog (stages 7 and 10)
+Aggregate mode (`--aggregate <directory>`): exit 1 unless every report is ready (`NODE_BLOCKED`), with one DSE release
+(`MIXED_RELEASES`), one schema version (`SCHEMA_DISAGREEMENT`), one tool build (`MIXED_TOOL_BUILDS`), a report for every
+DSE node of every `nodes/peers` (`MISSING_REPORT`), one report per node (`DUPLICATE_REPORT`) and readable reports
+(`UNREADABLE_REPORT`); `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It lists the nodes by data center and rack,
+and warns `TOPOLOGY_MISMATCH` when a node is recorded with more than one data center or rack: check that node's snitch
+settings and `nodetool status` on the nodes that record it otherwise, then run the tool again on them. It warns
+`INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or, with encryption, in `ssl_storage_port` (remedy
+starting `give every DSE node the same internode_encryption and ssl_storage_port before the upgrade`): make them equal
+on DSE. It blocks `MIXED_STORAGE_PORTS` (`the DSE nodes differ in their storage_port: …`) *(not validated, unit tests
+only)*: make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with, the same on every node, check
+DSE's JVM options as below, run the tool again on those nodes, and carry that `storage_port` into HCD 2.0 unchanged.
 
-* WARN, once per DSE commit log segment at the first `DSE_6` start (expected): `Commit log segment <file> was written
-  by DataStax Enterprise 6 and read at the start (replayed, or skipped as empty); its mutations of tables unknown to
-  this software (DSE-only tables, listed by the "Skipped ... mutations from unknown" lines above), if any, were
-  skipped. Renamed to <file>.replayed so that it is not replayed again. …` — nothing to do; the `.replayed` files are
-  removed at the rollback (section 4) or the flag drop (F2).
-* `Unable to verify commit log segments on disk: cannot list <directory>` (refused at startup, stage 2) — make the
-  commit log directory readable by the user HCD 2.0 runs as.
+The tool reads `cassandra.yaml` only. So, before the first upgrade, on every DSE node while DSE runs, check by hand: (1)
+DSE's command line: as root, take the pid listening on DSE's client port
+(`ss -Htlnp 'sport = :<native_transport_port>'`, 9042 by default), then
+`tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE 'cassandra\.(ssl_)?storage_port=[^ ]*'` prints nothing, or only values
+equal to the file's: each `cassandra.storage_port=` value equal to the `storage_port` of its `cassandra.yaml` (7000 if
+it sets none) and, with internode encryption, each `cassandra.ssl_storage_port=` value equal to its `ssl_storage_port`
+(7001 if it sets none), the same on every DSE node (DSE honours both options over the file) *(as root, and the
+`ssl_storage_port` part: not validated)*; (2) the port DSE listens on:
+`grep 'Starting Messaging Service on' <DSE's log directory>/system.log` (if it prints nothing, the rotated archives,
+newest first: `unzip -p <DSE's log directory>/system.log.1.zip | grep 'Starting Messaging Service on'`, then
+`system.log.2.zip` and so on, stopping at the first that prints a line; if none does, (1) is the only check; the
+archives were read on DSE 6.9 only *(on DSE 6.8: not validated)*). grep prints every start's lines, the last start's
+last. In the last start's lines, whatever their number and order, compare the port of the line that is not the file's
+`ssl_storage_port` with the `storage_port` the tool compared, the same on every DSE node; a line with neither of the
+file's ports means an option overrides one. If internode TLS is on and every line of the last start gives the file's
+`ssl_storage_port` (DSE 6.8 with `internode_encryption: all`), (1) is the only check. If the port differs, or (1) finds
+another value, apply the `MIXED_STORAGE_PORTS` remedy above before the upgrade.
 
-* WARN `DSE 6 compatibility mode: unable to convert the hints file <file> written by DataStax Enterprise 6<…>, left in
-  place with its companion files: <reason>. The conversion is tried again at the next start of this node; until then
-  its hints are delivered only if this node is rolled back to DSE, and otherwise a repair of the affected tables once
-  internode_compatibility_mode is dropped restores them.` — fix the reason (disk space, permissions) and restart the
-  node; P7 fails while the file is there.
-* WARN `DSE 6 compatibility mode: hints not acknowledged by DSE 6 node <node>: <n> in file <file>; the file stays and
-  is sent again from that page. …` — section 3, "Hints to DSE nodes".
-* `Cannot decode system.paxos.<column> of table <id>, row_key 0x<key>: it was stored with messaging version <n>, which
-  is not a DSE 6 version (256, 512, 768, 1024, 1280 or 1536). Lightweight transactions and Paxos repair of that
-  partition fail until the row expires, with the TTL DSE gave it from the table's gc_grace_seconds, or a superuser
-  deletes it from system.paxos on each replica` — section 6.
-* ERROR `Batch <id> of system.batches, <stored with messaging version <n>|stored without a messaging version>, cannot
-  be decoded: <reason>. It is kept in the batchlog and not replayed; the other batches are replayed as usual. …` and
-  WARN every 10 minutes `<k> batches of system.batches cannot be decoded and are kept in the batchlog, not replayed:
-  <ids>. See the error logged for each when it was first met` — section 6.
-* WARN `Skipped batch replay of <id> (stored by DSE 6 with messaging version <n>; its mutations, none of which is
-  replayed, write to <tables>, the first table of each mutation) due to <reason>` — a DSE batch for a table this
-  software does not have (a DSE-only table): its writes are dropped, as for a dropped table.
+Rollback mode (`--paxos-rollback`, section 4 steps 5 and 6): exit 0 with `READS_LISTED`, `NOTHING_TO_READ` or
+`NO_READ_NEEDED`; exit 1 with `NEEDS_ATTENTION` (section 4 step 5); exit 2 for a usage error or an inspection failure.
+Its cqlsh files start with `-- INCOMPLETE:` or `-- NOTE:` after an exit 1, and mark reads to check with `-- CHECK`.
 
-### A.11 The preflight tool (`dsepreflight`)
+Details: [reference, appendix A](RUNBOOK-REFERENCE.md#a).
 
-Node mode (section 1 item 0, P0): exit 0 = ready (warnings included), 1 = at least one blocking finding, 2 = the node
-could not be inspected. Every finding has a stable code, a message and a remedy; the blocking codes and what they ask
-are in appendix B, the security ones in "Security first". In node mode two findings ask for settings in HCD 2.0 (and
-`INTERNODE_TLS` on DSE 6.9.7 and later for one DSE setting, section 1): `EC2_NAMING` (a warning:
-`ec2_naming_scheme=legacy` and DSE's `dc_suffix`, section 1 item 0) and `INTERNODE_TLS` (DSE encrypts internode traffic:
-carry the keys of `server_encryption_options` HCD 2.0 accepts and `ssl_storage_port`, keep
-`legacy_ssl_storage_port_enabled: false`, sections 0 and 3b step 3; in builds with stage 15 (a)'s code round of
-2026-10-20, newer than the build requirement, the remedy adds after `carry ssl_storage_port: <port>`: `(check DSE's JVM
-options for a -Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port (required: DSE
-honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook appendix A.11))`,
-check (1) below (unit tests only); the required build does not ask it, and check (1) covers it either way).
-*(2026-10-08, builds with stage 12b's code round of that date, decision 3am; the blocking finding has run in unit tests
-only, not in a lab)* `INTERNODE_TLS` blocks on DSE 6.9.7 and later (the release `nodes/local` records) when DSE's
-`cassandra.yaml` does not set `server_encryption_options.enable_legacy_ssl_storage_port` to a value DSE reads as true
-(`false`, empty, absent, or anything else): its remedy starts `set enable_legacy_ssl_storage_port: true on every DSE
-node (required, runbook section 1, "Internode TLS on DSE 6.9")`, then says to change the key's line or add it, and how
-the DSE nodes that did not set it to `true` take it (a restart of each, one at a time, as "Stopping a node" says, with
-P1 between them and `ss -tln` after each, before the first upgrade: at the restarts of step 2b of the order of work if
-they are still to come, otherwise in a rolling restart of its own; once `UPGRADED_PEERS` shows the mixed phase, after
-reporting to the upgrade owner, section 3b step 3), then the settings to carry; the node's `runbook_steps` add `Section
-1, internode TLS on DSE 6.9: …`. The tool reads the key as DSE does (`true`, `yes` or `on`, in any case, quoted or not;
-a quoted value with spaces is not true). With the key set to a value DSE reads as true it is a warning (`keep
-enable_legacy_ssl_storage_port: true on every DSE node …`, and check with `ss -tln` that DSE was restarted since). On
-DSE 6.8, which does not have the key, a warning that DSE needs no TLS change; on DSE 6.9.0 to 6.9.6 (no key either), a
-warning that the release predates the key and the required 6.9 release and that the key is required after DSE's own
-upgrade to it (on both, if DSE's file has the key, to remove it: DSE refuses a `cassandra.yaml` key it does not have);
-for a release whose ports the tool does not know, a warning naming the requirement on 6.9.7 and later; each with the
-settings to carry. An earlier build only warns, calls internode TLS not validated and says to change nothing on DSE:
-section 1 overrules it, and its check by hand is then the only check of the key. The node report also lists the runbook
-steps that apply (`runbook_steps`). Aggregate mode (`--aggregate <directory>`) exits 1 unless every report is ready
-(`NODE_BLOCKED` names each node with a blocking finding and its codes, `INTERNODE_TLS` included), with one DSE release
-(`MIXED_RELEASES`), one schema version (`SCHEMA_DISAGREEMENT`), one tool build (`MIXED_TOOL_BUILDS`) and a report for
-every DSE node of every `nodes/peers` (`MISSING_REPORT`); `UPGRADED_PEERS` notes the nodes already on HCD 2.0. It warns
-`INTERNODE_TLS` when DSE nodes differ in `internode_encryption` or, with encryption, in `ssl_storage_port`: make them
-equal on DSE before the upgrade (section
-0). Its remedy starts `give every DSE node the same internode_encryption and ssl_storage_port before the upgrade`, then
-gives the port each product dials with internode TLS, by DSE release (2026-10-19), and, in builds with stage 15 (a)'s
-code round of 2026-10-20, newer than the build requirement, says `read in DSE's code for 6.8.65, 6.9.0 to 6.9.6, the
-port choice of 6.9.7, and 6.9.26; the other releases inferred from them` where the required build says `inferred from
-DSE's code, read for 6.8.65 and 6.9.26 only`, and ends `and check DSE's JVM options for a -Dcassandra.ssl_storage_port,
-which must be absent or give that same ssl_storage_port (required: DSE honours it over cassandra.yaml, and this tool
-reads cassandra.yaml only; check it by hand: runbook appendix A.11)` (unit tests only): check (1) below.
-*(2026-10-08, builds with stage 14's first code round; seen on real reports in A49 and A51: six nodes in two data
-centers, no `TOPOLOGY_MISMATCH`)* The aggregate also lists the nodes by data center, with the rack of each, and warns
-`TOPOLOGY_MISMATCH` (it does not block) when the reports record a node with more than one data center or rack, in its
-own `nodes/local` and in the `nodes/peers` of the others: check that node's snitch settings and `nodetool status` on the
-nodes that record it otherwise, then run the tool again on them; `DUPLICATE_REPORT` (blocking: more than one report of a
-node, by host id) now also catches two reports at one broadcast address; a report with an empty entry in its peers,
-findings or settings, or a finding without a code or severity, is `UNREADABLE_REPORT` (blocking). *(2026-10-16, builds
-with stage 14's code follow-ups of that date, the required build included; unit tests only, not run in a lab)* The
-aggregate blocks `MIXED_STORAGE_PORTS` when the DSE nodes differ in `storage_port`: its message starts `the DSE nodes
-differ in their storage_port:` and lists each port with its nodes (`storage_port <port> on <nodes>`). A report whose
-`cassandra.yaml` sets no `storage_port` counts as 7000, the default of both products, and the message then says so. The
-tool reads a port as a typed YAML loader reads an integer setting (HCD 2.0's and DSE's: verified on DSE 6.9.26 and DSE
-6.8.65 by L01, runs on a development machine, `collect/local/L01-dse-storage-port.md`): `07000`, quoted or not, is
-octal, 3584, and `0x1B62` hexadecimal, 7010; a value that is no integer is shown as written, in double quotes, and
-differs from every port. The remedy: make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with,
-the same on every node, and check DSE's JVM options for a `-Dcassandra.storage_port`, which must be absent or give that
-same port (required, not a precaution: DSE listens on that option's port over `storage_port` of `cassandra.yaml`, and
-its `Node configuration:` line prints the file's value, verified on DSE 6.9.26 and DSE 6.8.65, L01; the tool reads
-`cassandra.yaml` only, so check the JVM options by hand as below), and, with internode encryption, for a
-`-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of the node's `cassandra.yaml`, the
-port HCD 2.0 carries (required: DSE honours it over `cassandra.yaml` too, from DSE 6.9.26's and DSE 6.8.65's code, A59
-Q59.2; the remedy of builds with stage 15 (a)'s code round of 2026-10-20, newer than the build requirement, says so:
-`(required: DSE honours both over cassandra.yaml, and this tool reads cassandra.yaml only; check them by hand: runbook
-appendix A.11)`, unit tests only; the required build names `-Dcassandra.storage_port` only); run the tool again on those
-nodes; then carry that `storage_port` into HCD 2.0 unchanged (section 3b step 3): DSE's pre-4.0 messages give their
-addresses without a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own
-`storage_port`. A report whose `upgrade_path` is `null`, or whose `cassandra.yaml` the tool could not read (its blocking
-`UNREADABLE_INPUT` already shows in `NODE_BLOCKED`), is compared neither on `storage_port` nor in the `INTERNODE_TLS`
-comparison (an earlier build counts a report whose `cassandra.yaml` it could not read as `internode_encryption: none`).
-The tool cannot see what DSE runs with, only its `cassandra.yaml`: so, before the first upgrade, check by hand on every
-DSE node, while DSE runs on it, (1) that DSE's command line sets no other `storage_port` or `ssl_storage_port`: as root,
-take the pid of the process that listens on DSE's client port (`ss -Htlnp 'sport = :<native_transport_port>'`, 9042 if
-DSE's `cassandra.yaml` sets none), then `tr '\0' ' ' < /proc/<pid>/cmdline | grep -oE 'cassandra\.(ssl_)?storage_port=[^
-]*'` prints nothing, or only values equal to the file's: each `cassandra.storage_port=` value equal to the
-`storage_port` its `cassandra.yaml` gives (7000 if it sets none), and, with internode encryption, each
-`cassandra.ssl_storage_port=` value equal to its `ssl_storage_port` (7001 if it sets none), the same on every DSE node
-(DSE honours both options over `cassandra.yaml`: `-Dcassandra.storage_port` verified by L01,
-`-Dcassandra.ssl_storage_port` from DSE 6.9.26's and DSE 6.8.65's code, A59 Q59.2, not run); and (2) that DSE listens on
-the `storage_port` the tool compared, the same on every DSE node, read from the INFO line `Starting Messaging Service on
-<address>:<port>` that DSE writes at each start: `grep 'Starting Messaging Service on' <DSE's log directory>/system.log`
-prints the lines of every start still in that file, the last start's last; if it prints none, read the rotated archives
-in order, newest first, `unzip -p <DSE's log directory>/system.log.1.zip | grep 'Starting Messaging Service on'`, then
-`system.log.2.zip` and so on, and stop at the first that prints a line (if none does, (1) is the only check). Checks (1)
-and (2) ran on DSE 6.9.26 and DSE 6.8.65 as written here, except that check (1) ran as the user who runs DSE rather than
-as root and with the pattern `cassandra\.storage_port=` only (before `-Dcassandra.ssl_storage_port` was added to it,
-decision 3ci), and the reading of the archives (`system.log.1.zip` the newest) ran on DSE 6.9.26 only (L02, runs on a
-development machine, one node, `collect/local/L02-a11-check-by-hand.md`). Without internode TLS, and on DSE 6.9.26 with
-internode TLS and DSE's legacy TLS port off, DSE writes one such line per start, `storage_port`'s, with the port in use
-whatever set it (L01: DSE 6.9.26 and DSE 6.8.65, whose `Node configuration:` line gives the file's value instead; A52's
-captures of `system.log` with TLS; L02); with the legacy TLS port on, DSE 6.9.26 writes two at one start,
-`ssl_storage_port`'s and then `storage_port`'s (A52; L02, with `all`, `dc` and `rack`), and so does DSE 6.8 with `dc` or
-`rack`, which listens on both ports (L02, DSE 6.8.65). Compare the line whose port is not the `ssl_storage_port` of the
-node's `cassandra.yaml`, whatever the number and order of the lines; a line whose port is neither the file's
-`storage_port` nor its `ssl_storage_port` means that an option overrides one: apply the remedy above. If internode TLS
-is on and every line of the last start gives the file's `ssl_storage_port`, (1) is the only check, as on DSE 6.8 with
-`internode_encryption: all`, which listens on `ssl_storage_port` only (A45, from DSE 6.8.65's code; L02, at runtime:
-with a `-Dcassandra.storage_port` that (1) found, DSE 6.8.65 still listened on `ssl_storage_port` only and wrote its
-line only). If the port differs from that `storage_port`, or (1) finds another value of either option, apply the remedy
-above before the upgrade. Rollback mode (`--paxos-rollback`, section 4 steps 5 and 6): exit 0 with the result
-`READS_LISTED` (reads to run in step 6), `NOTHING_TO_READ` or `NO_READ_NEEDED`; exit 1 with `NEEDS_ATTENTION` when a
-problem or an entry that needs a decision is left (section 4 step 5 lists them); exit 2 for a usage error or an
-inspection failure. Its cqlsh files start with `-- INCOMPLETE:` or `-- NOTE:` when the run exited 1, and mark reads to
-check with `-- CHECK`.
+## <a id="b"></a>Appendix B. DSE features to remove or disable before the upgrade
 
-## Appendix B. DSE features to remove or disable before the upgrade
-
-Everything below is done on DSE, before section 1 item 0 (so that the recorded schema version includes it). "Blocks"
-means the preflight tool exits 1 (its finding code in brackets); "refuses" means an upgraded node also refuses to
-start.
+Everything below is done on DSE, before section 1 item 0. "Blocks" means the preflight exits 1 (its code in brackets);
+"refuses" means an upgraded node also refuses to start.
 
 | Feature or setting | What to do on DSE | Check |
 |---|---|---|
-| DSE Search (Solr) | `DROP SEARCH INDEX ON <ks>.<table>` for each search index; delete the `solr.data` directories (and `solr_data_dir` of `dse.yaml`); restart Search nodes as plain Cassandra nodes (item 1b). `solr_admin` stays. | blocks [`SEARCH_INDEX`, `SOLR_DATA`], refuses |
-| DSE Graph | migrate the data elsewhere; drop the keyspaces with a non-null `graph_engine`; restart Graph nodes as plain Cassandra nodes | blocks [`GRAPH_KEYSPACE`], refuses |
+| DSE Search (Solr) | `DROP SEARCH INDEX ON <ks>.<table>` for each; delete the `solr.data` directories (and `solr_data_dir` of `dse.yaml`); restart Search nodes as plain Cassandra nodes (section 1 item 1b). `solr_admin` stays. | blocks [`SEARCH_INDEX`, `SOLR_DATA`], refuses |
+| DSE Graph | migrate the data; drop the keyspaces with a non-null `graph_engine`; restart Graph nodes as plain Cassandra nodes | blocks [`GRAPH_KEYSPACE`], refuses |
 | DSE Analytics (Spark, Hive), DSEFS, CFS | migrate what is needed; drop `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, empty or not; set `dsefs_options.enabled: false`; restart Analytics nodes as plain Cassandra nodes | blocks [`NON_CORE_KEYSPACE`, `DSEFS`], refuses |
-| DSE Advanced Replication | stop it, set `advanced_replication_options.enabled: false`, migrate what `dse_advrep` holds if needed and drop it, empty or not; delete the Advanced Replication directory | blocks [`ADVANCED_REPLICATION`], refuses |
-| Workloads other than Cassandra on any node | restart each such node as a plain Cassandra node (`dse cassandra` without `-s`, `-k`, `-g`; `SOLR_ENABLED`, `SPARK_ENABLED`, `GRAPH_ENABLED` set to 0 in `/etc/default/dse`) while every other node is up | blocks [`NON_CORE_WORKLOAD`], refuses |
+| DSE Advanced Replication | stop it, set `advanced_replication_options.enabled: false`, migrate and drop `dse_advrep`, empty or not; delete its directory | blocks [`ADVANCED_REPLICATION`], refuses |
+| Workloads other than Cassandra | restart each such node as a plain Cassandra node (no `-s`, `-k`, `-g`; `SOLR_ENABLED`, `SPARK_ENABLED`, `GRAPH_ENABLED` 0 in `/etc/default/dse`) while every other node is up | blocks [`NON_CORE_WORKLOAD`], refuses |
 | `RESTRICT`, row-level access control, scheme permissions | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`], refuses (the first two) |
-| LDAP or Kerberos authentication, LDAP role management, other DSE security classes | move every role to internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
-| NodeSync | the service off for good (section 1 item 3); the per-table flag off on every table of the replicated keyspaces, user tables and DSE's own (section 1 item 6); after the upgrade, regular repairs in its place (section 5) | warns [`NODESYNC`, `LIVE_NODESYNC`] (the service; the per-table flag is not checked) |
-| Encrypted tables, transparent data encryption | decrypt the tables (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node (section 0) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
-| Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`; both products have both, and the preflight's remedies name them); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
+| LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
+| NodeSync | the service off for good (section 1 item 3); the per-table flag off (section 1 item 6); regular repairs after the upgrade (section 5) | warns [`NODESYNC`, `LIVE_NODESYNC`] (the per-table flag is not checked) |
+| Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
+| Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of classes HCD 2.0 does not have (other than Search) | `DROP INDEX`; recreate as SAI after the flag drop if needed | blocks [`UNLOADABLE_CLASS`] |
 | Materialized views with hidden columns other than `.v` | drop them; recreate after the flag drop (section 1 item 2) | blocks [`VIEW_HIDDEN_COLUMNS`] |
-| JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and the aggregates using them) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
+| JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and their aggregates) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
 | `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
-| Legacy authentication tables | check their content is migrated to `roles`, `role_members`, `role_permissions`; drop them | blocks [`LEGACY_AUTH_TABLES`] |
-| Keyspaces, types or tables HCD 2.0 cannot load | change them on DSE as the finding says | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
-| sstables in formats DSE 6 did not write or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
-| Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port (`server_encryption_options.enable_legacy_ssl_storage_port` not set to a value DSE reads as true: `false`, empty, absent or anything else) | set `enable_legacy_ssl_storage_port: true` on every DSE node, with the DSE restarts of step 2b, or a rolling restart of its own after it (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3). Before the first upgrade, also check DSE's JVM options for a `-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of the node's `cassandra.yaml`, the port HCD 2.0 carries (required: DSE honours it over `cassandra.yaml`; by hand, appendix A.11, check (1); the remedy of builds with stage 15 (a)'s code round of 2026-10-20, newer than the build requirement, asks it, unit tests only; the required build does not) | blocks [`INTERNODE_TLS`] (2026-10-08, builds with stage 12b's code round of that date) |
-| A DSE release other than 6.8/6.9, or several releases | bring every node to one DSE 6.8 or 6.9 release (6.9 preferred, decision 3k) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
-| DSE nodes that differ in `storage_port` (a node whose `cassandra.yaml` sets none counts as 7000) | make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with, the same on every node, and check DSE's JVM options for a `-Dcassandra.storage_port`, which must be absent or give that same port, and, with internode encryption, for a `-Dcassandra.ssl_storage_port`, which must be absent or give the `ssl_storage_port` of the node's `cassandra.yaml` (required: DSE honours both over `cassandra.yaml`; check them, and the port DSE listens on, by hand: appendix A.11; the remedy of builds with stage 15 (a)'s code round of 2026-10-20, newer than the build requirement, names both, unit tests only; the required build names `-Dcassandra.storage_port` only): DSE's pre-4.0 messages give their addresses without a port, and HCD 2.0 gives each of them its own `storage_port` (section 3b step 3, appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] (unit tests only; the JVM options and the port in use by hand: appendix A.11) |
+| Legacy authentication tables | check their content is in `roles`, `role_members`, `role_permissions`; drop them | blocks [`LEGACY_AUTH_TABLES`] |
+| Keyspaces, types or tables HCD 2.0 cannot load | change them as the finding says | blocks [`UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`] |
+| sstables DSE 6 did not write, or `big` sstables | `nodetool upgradesstables` on DSE (P5) | blocks [`SSTABLE_FORMAT`] |
+| Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port | `enable_legacy_ssl_storage_port: true` on every DSE node, at the restarts of step 2b or a rolling restart of its own (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3); check DSE's JVM options by hand (appendix A.11) | blocks [`INTERNODE_TLS`] |
+| A DSE release other than 6.8/6.9, or several releases | one DSE 6.8 or 6.9 release on every node (6.9 preferred) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
+| DSE nodes that differ in `storage_port` (none set counts as 7000) | the same `storage_port` in every DSE node's `cassandra.yaml`, the one DSE runs with; DSE's JVM options checked by hand (appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] *(not validated, unit tests only)* |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
-| `authentication_options.transitional_mode` | make every client log in with valid credentials; set `transitional_mode: disabled` | warns [`TRANSITIONAL_MODE`] |
+| `authentication_options.transitional_mode` | every client logs in with valid credentials; `transitional_mode: disabled` | warns [`TRANSITIONAL_MODE`] |
 | DSE audit logging | configure HCD 2.0's `audit_logging_options` | warns [`AUDIT_LOGGING`] |
 | Encrypted configuration values (`config_encryption_active`) | carry the decrypted values into HCD 2.0's configuration | warns [`CONFIG_ENCRYPTION`] |
 | Triggers | build each trigger class against HCD 2.0 and install its jar before the node starts | warns [`TRIGGER`] |
-| DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | set the snitch the finding names in HCD 2.0 (`GossipingPropertyFileSnitch` with the node's data center and rack); with `Ec2Snitch` or `Ec2MultiRegionSnitch` (as `endpoint_snitch`, or as `delegated_snitch` behind `DseDelegateSnitch`): `ec2_naming_scheme=legacy` and DSE's `dc_suffix` in HCD 2.0, section 1 item 0 | warns [`SNITCH`; `EC2_NAMING` for the EC2 snitches] |
-| Continuous paging (DSE drivers) | turn it off in the applications: it needs a DSE protocol version, and the drivers pin V4 (appendix C); it leaves no trace on disk | not checked |
+| DSE snitches (`DseSimpleSnitch`, `DseDelegateSnitch`) | the snitch the finding names (`GossipingPropertyFileSnitch` with the node's data center and rack); with an EC2 snitch (as `endpoint_snitch`, or as `delegated_snitch` behind `DseDelegateSnitch`), section 1 item 0 | warns [`SNITCH`; `EC2_NAMING`] |
+| Continuous paging (DSE drivers) | turn it off in the applications (appendix C) | not checked |
 
-## Appendix C. Driver requirements
+Details: [reference, appendix B](RUNBOOK-REFERENCE.md#b).
 
-* **Pin native protocol V4** on every client for the whole mixed phase (P8). DSE nodes negotiate `DSE_V2` by default
-  and HCD 2.0 accepts V3 to V5 only (A08 Q08.01); the drivers negotiate one version per session, so a session opened
-  on a DSE node at `DSE_V2` cannot use the upgraded nodes (A08 Q08.03). V4 is accepted by both. For example, Java
-  driver 4.x: `advanced.protocol.version = V4`; Python driver: `Cluster(protocol_version=4)`. Keep the pin until the
-  flag drop; raising it later is not part of this procedure.
-* **DSE-only client features** (continuous paging, DSE Graph, insights reporting) are not available through an
-  upgraded coordinator, and continuous paging needs a DSE protocol version: turn them off before the first node. An
-  upgraded node appears in DSE's `system.peers` with `dse_version` 6.8.1 (section 3b step 6b), so a DSE driver may
-  treat it as a DSE node: the V4 pin keeps it from using DSE protocol features.
-* **Retries.** A request refused with `Server is shutting down` (Overloaded, 1001) was not run: the Python driver 3.29
-  retries it on the next host by default; the Java driver 4.x only for statements marked idempotent
-  (`basic.request.default-idempotence` is false by default); other drivers were not checked ("Stopping a node").
-  Applications should list several contact points and not pin statements to one host.
-* **Serial reads.** Under contention an upgraded coordinator answers a `SERIAL` or `LOCAL_SERIAL` read with a
-  `WriteTimeout` of write type `CAS` on V4 (`CAS_WRITE_UNKNOWN` on V5), where DSE answers `ReadTimeout` (decision 3t,
-  section 0): handle both the same way. The drivers' default retry policies rethrow both.
-* **Load balancing.** In one data center any policy works; use the drivers' data-center-aware policy with the local data
-  center set, as for DSE. With several data centers: the drivers' data-center-aware policy with the local data center
-  set, `LOCAL_QUORUM` and `LOCAL_SERIAL` in a data center being upgraded (not `LOCAL_ONE`: a read served by an upgraded
-  node can miss the writes it missed while it switched, which the DSE nodes hold as hints until their own upgrade,
-  section 3b "Expected load"). The drivers read every node's data center and rack from `system.peers`, which agree
-  through the mixed phase on DSE and upgraded nodes (A49). `EACH_QUORUM` and `QUORUM` work: writes at `EACH_QUORUM` and
-  `ALL` through every node ran in A49, A51, A57 and A58, and single-row writes and reads at `QUORUM` and `EACH_QUORUM`,
-  with conditional updates at `SERIAL`, in A51, A57 and A58; reads beyond single rows at `QUORUM`, `EACH_QUORUM` and
-  `LOCAL_QUORUM`, and paging at `QUORUM` and `EACH_QUORUM`, through
-  DSE and upgraded coordinators of two data centers with one product in
-  each, in A56, and with a data center running both products, in A57.
-* **Authentication.** HCD 2.0 announces `org.apache.cassandra.auth.PasswordAuthenticator`; the drivers' plain-text
-  authenticator works with both products (A08 Q08.05). Proxy login is not available ("Security first").
+## <a id="c"></a>Appendix C. Driver requirements
+
+* **Pin native protocol V4** on every client for the whole mixed phase (P8): DSE negotiates `DSE_V2` by default and HCD
+  2.0 accepts V3 to V5 only. For example, Java driver 4.x `advanced.protocol.version = V4`; Python driver
+  `Cluster(protocol_version=4)`. Keep the pin until the flag drop.
+* **DSE-only client features** (continuous paging, DSE Graph, insights reporting): turn them off before the first node.
+* **Retries.** A request refused with `Server is shutting down` was not run: the Python driver 3.29 retries it on the
+  next host; the Java driver 4.x only for statements marked idempotent; other drivers were not checked. List several
+  contact points and do not pin statements to one host.
+* **Serial reads.** Handle a `WriteTimeout` of write type `CAS` (V4) or `CAS_WRITE_UNKNOWN` (V5) to a serial read as a
+  `ReadTimeout` (section 0).
+* **Load balancing.** The drivers' data-center-aware policy with the local data center set. With several data centers:
+  `LOCAL_QUORUM` and `LOCAL_SERIAL` in a data center being upgraded, not `LOCAL_ONE`; `EACH_QUORUM` and `QUORUM` work.
+* **Authentication.** HCD 2.0 announces `org.apache.cassandra.auth.PasswordAuthenticator`; the plain-text authenticator
+  works with both products. Proxy login is not available.
+
+Details: [reference, appendix C](RUNBOOK-REFERENCE.md#c).

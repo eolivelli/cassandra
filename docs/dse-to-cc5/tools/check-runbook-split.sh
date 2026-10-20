@@ -132,7 +132,7 @@ s1-release|Required DSE release|scheme|s1
 s1-build|Build requirement|scheme|s1
 s1-tls69|Internode TLS on DSE 6.9|scheme|s1
 s1-order|Order of work|scheme|s1
-s1-order-2b|2b.|scheme|s1
+s1-order-2b|The `dse.yaml` and `cassandra.yaml` changes|scheme|s1
 s1-item0|0.|scheme|s1
 s1-item1|1.|scheme|s1
 s1-item1b|1b.|accepted|s1
