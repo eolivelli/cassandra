@@ -2348,3 +2348,43 @@ tests keep the HCD 1.2 jar built from `origin/hcd-1.2.3` (the owner: "hcd-1.2.3 
 'main'"). No code or build file uses the upstream 4.0.21 and 4.1.12 jars; the guard in `build.xml` and
 `DseDialectTestBase` against an upstream 4.0 jar in `build/` stays. The two local clones of upstream Cassandra are
 deleted (the owner: "you can delete"). Stage 15 (a) keeps the run and its recipe as a record.
+
+## 2026-10-20 — The short runbook approved (3cp); A59's review fixes checked; the code areas recounted
+
+The owner approved the short runbook, version 2.0: "is approved, great work !", then, correcting a typo in that
+message, "yes it was a copy/paste typo, I meant I approved
+https://github.com/eolivelli/cassandra/blob/dse-to-cc5/docs/dse-to-cc5/RUNBOOK.md". Decision 3cp: `RUNBOOK.md` as
+published is the operator runbook, `RUNBOOK-REFERENCE.md` its reference, still not for production; approving it as
+published settles the three points stage 14b left open: "Build required" keeps its date, the length (1,330 lines against
+about 900) is accepted, and the code's wording "the runbook's header (its Validated and Not validated rows)" goes to the
+next code round, with no runbook change. Only the status wording changed in `RUNBOOK.md` (its status block),
+`RUNBOOK-REFERENCE.md` (the paragraph "The split" of Header history), `OVERVIEW.md` (section 6) and `README.md`, whose
+status now lists 3ci, which approved R-a to R-e, among the decisions behind version 1.2's text;
+`tools/check-runbook-split.sh` passes. Stage 14b is done.
+
+A59's review fixes, "A59: review fixes" and "A59: review fixes 2", are checked: all eleven findings are fixed, and the
+lab lines Q59.5 now cites match the captures; three nits, not sent back, are recorded in the A59 review. That closes A53
+follow-up 3 and A58 follow-ups 10 and 13 (what is left of 10 is follow-up 18). The ledger corrections follow-up 13 asked
+for are made as dated notes beside the old text in `collect/REVIEW-ROUND3.md`: the A53 review's verdict item 2 (the
+gossip writer of DSE's versions map, `onChange` for a ring member not in a dead state and `onRestart` at a generation
+change), §1's first, second and fourth bullets, "Still open" (answered: `onRestart` stored node 5's previous version,
+12, and `markDead` closed the pool through `StorageService.onDead` and `MessagingService.convict`), the Errata's Q53.3
+(wrong in its conclusion: the 12 nodes 1 and 3 stored at node 5's second HCD 2.0 start was replaced by the 11 of node
+5's later handshakes; at the second rollback's generation change `onRestart` overwrote the entry with the 12 node 5 had
+gossiped on HCD 2.0, from `dse(6)` on node 1 and from the 11 on nodes 2 and 3), Q53.4 and Q53.5 rows (the 11 s are the
+echo's 10 s timeout plus the 1 s gossip interval), and the A48 review §3's clause on the full state, which holds only if
+node 2's first state of node 3's new generation was not a dead one (for example `NORMAL`; not captured). The A44
+review's "Inferred" paragraph and the A50 review §2, which A59 confirms in DSE 6.9.26's code (the A44 review with two
+exceptions: `markDead` convicts nothing itself, and the version stays 12, not 11), have dated notes too.
+
+`OVERVIEW.md` section 8 is recounted against `dse-to-cc5-integration` at `125c9a2d960`, from its merge base with
+`origin/main-5.0`, `de679319333`: 625 files, +69,768/−829 (150 main files, +21,332/−539; 475 test files, +48,436/−290),
+without the project documentation. `RUNBOOK.md` and `SECURITY.md`, which the code-only view carries, are not counted,
+the table being one of code pull requests; which pull request carries them is open. The five files new to the diff go to
+existing groups: the sstable transaction logs DSE 6 completes after a rollback (`DseTransactionLogs`, `LogFile`,
+`LogRecord` and their test) to group 6, renamed "Data written by DSE, and logs DSE reads", and the comment of
+`test/conf/latest_diff.yaml` to group 2. Four code items are queued for the next code round (`plan/stages.md`, stage 15
+(a)): the `SSTABLES_ONLY` text's one `nodetool flush` command for two keyspaces (the A39 review's follow-up 7, never
+made), the decision ids in six texts (seven lines) of `NodeInspector` and `SchemaInspector`, the `INTERNODE_TLS` wording
+"Validated and Not validated rows", and the two `.gitignore` lines of the collector's working directory (with the two
+blank lines before them), to leave out of the pull requests cut for HCD 2.0.

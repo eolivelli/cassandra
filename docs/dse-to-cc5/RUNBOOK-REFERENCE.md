@@ -2595,8 +2595,9 @@ approved by the upgrade owner the same day (decision 3ci). **Not for production*
 
 Stage 14b (begun on 2026-10-20, decision 3cj) splits the runbook in two: this file keeps the text above, version 1.2
 with R-a to R-e, as the reference, and `RUNBOOK.md` becomes version 2.0, the short operator runbook, "the same procedure
-as 1.2 plus R-a to R-e; not for production", until the upgrade owner approves it (a new decision of `plan/stages.md`).
-Changes to this text after the split are logged in `plan/stages.md` and `HISTORY.md`, not in this header.
+as 1.2 plus R-a to R-e; not for production", approved by the upgrade owner on 2026-10-20 (a decision of
+`plan/stages.md`). Changes to this text after the split are logged in `plan/stages.md` and `HISTORY.md`, not in this
+header.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

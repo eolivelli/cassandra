@@ -1595,6 +1595,15 @@ it (3cl); stage 15's TDE work is parked (3ck).
 and 3cn): with it A58 follow-ups 14, 15, 17 and 19 and R-e's code part; the runbook changes it calls for, R9 and R10,
 are proposed to the owner. Next: stage 15 (a)'s M1 re-run, with stage 14b's lanes in parallel (stage 15's TDE work is
 parked, 3ck).
+*Update (2026-10-20, the docs round of decision 3cp):* A59's review fixes ("A59: review fixes" and "A59: review fixes
+2") are checked, all eleven made (`collect/REVIEW-ROUND3.md`, A59 review), which closes A53 follow-up 3 and A58
+follow-ups 10 and 13 (what is left of 10 is follow-up 18); follow-up 17 was closed the same day by A59's addendum. The
+ledger corrections follow-up 13 asked for are made as dated notes: the A53 review's verdict item 2, §1's first, second
+and fourth bullets, "Still open" and the Errata's Q53.3, Q53.4 and Q53.5 rows, and the A48 review §3's clause on the
+full state; the A44 review's "Inferred" paragraph and the A50 review §2, which A59 confirms, have dated notes too. Left
+of stage 14: the line in section 1 item 0 (decision 3bs), A58 follow-ups 16 and 18 (the owner's call), the lab
+follow-ups 4 and 5 (`upgrade-node.yml` installing before the drain, with a rescue back to DSE and a mirror check;
+`debug.log` copied), and scale, deferred (decision 3ak).
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
 
@@ -1661,7 +1670,7 @@ is the order of the split's own commits: the check script and `OVERVIEW.md` may 
 (decision 3cl).
 *Open (2026-10-20), a question for the owner, found at the review of this summary:* the plan has no build dates in the
 short runbook, while its "Build required" row names the build by a date ("the whole work as of 2026-10-19"); until the
-owner answers, that row keeps the date.
+owner answers, that row keeps the date. *Settled 2026-10-20 by decision 3cp: the row keeps its date.*
 *Done (2026-10-20), awaiting the owner's approval (the new decision is written only when the owner approves):* first
 R-e's docs part (`3a547110f81`, decision 3ci: appendix A.11's check by hand (1) for `-Dcassandra.ssl_storage_port`, the
 quotes of the preflight's remedies brought up to stage 15 (a)'s texts; one picky review, 18 findings fixed), the base of
@@ -1680,6 +1689,7 @@ validated" items and conditions, and the Paxos rollback's in-order `--not-restor
 review 2's fixes): 23 findings (3 major: stale records in `README.md`, the anchor count and the length breakdown here),
 all fixed, commits 4 to 8 regenerated. `tools/check-runbook-split.sh` (base `3a547110f81`) passes (a) to (d) and (g).
 `RUNBOOK.md` is 1,330 lines (113,004 bytes), `RUNBOOK-REFERENCE.md` 2,948 lines with 102 anchors.
+*Approved by the owner the same day: decision 3cp (below).*
 *Open (2026-10-20), questions for the owner, with the approval:* (1) the "Build required" row keeps its build date, as
 above; (2) the short runbook is 1,330 lines and 113,004 bytes against the plan's targets of about 900 lines and 81,920
 bytes: by the script's (f), section 1 is 225 lines (target 140), 3b 254 (140), 4 170 (140), appendix A 199 (160), the
@@ -1688,6 +1698,12 @@ three lines, against the plan's "about 15 one-line bullets"; review 2 restored c
 found no part that shrinks much without losing a step or condition; (3) the code prints "the runbook's header (its
 Validated and Not validated rows)" while the short header shows them as a matrix and a list, each labelled as the
 header's row; a later code round may say "parts" instead.
+*Approved (2026-10-20, decision 3cp):* the owner approved `RUNBOOK.md` as published, version 2.0, which settles the
+three questions above: (1) "Build required" keeps its date; (2) the length, 1,330 lines and 113,004 bytes as approved,
+is accepted; (3) the code's wording goes to the next code round, a queued item (stage 15 (a), "Queued for the next code
+round"), with no change to the runbook. The status wording of `RUNBOOK.md` (its status block), `RUNBOOK-REFERENCE.md`
+(the paragraph "The split" of Header history), `OVERVIEW.md` (section 6) and `README.md` now says approved;
+`tools/check-runbook-split.sh` still passes. Stage 14b is done.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1881,6 +1897,23 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   (not in this software's unit test either), an sstable with a temporary file, DSE 6.8 on an older JDK 8 build, other
   DSE releases); and the case L03's write-up leaves: a stats file written again after a log's record makes DSE refuse
   the log, and this software too after the flag drop (R10 has the remedies).
+  *Queued for the next code round (recorded 2026-10-20 with decision 3cp; code items, none made yet):* (1) the
+  preflight's `SSTABLES_ONLY` text, "run nodetool flush system_schema system_auth right before the tool"
+  (`NodeInspector`), is one command, which nodetool reads as a keyspace and a table: name the two commands,
+  `nodetool flush system_schema` and `nodetool flush system_auth`, as `RUNBOOK.md` section 1 and `PREFLIGHT.md` do, with
+  the two assertions of `DsePreflightTest` (the A39 review's follow-up 7, `collect/REVIEW-ROUND3.md`, recorded on
+  2026-10-04 and not made since); (2) decision ids in the texts the preflight prints, which an operator cannot look up:
+  in `NodeInspector`, `DSE_RELEASE` ("decision 3k"), `TDE_COMMITLOG` ("decision 3i", "decision 3l") and `TDE_TABLE`
+  ("decision 3i"); in `SchemaInspector`, the two `TDE_TABLE` texts, for tables and for views ("decision 3i"), and
+  `LONE_WRITE_GRANT` ("decision 3f"); lines 364, 487, 488 and 497 of `NodeInspector` and 374, 615 and 792 of
+  `SchemaInspector` on `dse-to-cc5-integration` at the time of writing: cite the runbook section, or say nothing, with
+  the tests that assert the texts; (3) the node report's `INTERNODE_TLS` text "the runbook's header (its Validated and
+  Not validated rows)" (`NodeInspector` lines 820-821, asserted at `DsePreflightTest` line 90): the short runbook's
+  header shows a matrix and a list, each labelled as the header's row, so say "parts" or name them as the header does
+  (3cp, point 3); (4) the two lines of the root `.gitignore` for the collector's working directory ("DSE source tree
+  (collector workdir -- remove when done)" and `bdp/`), with the two blank lines before them: left out of the pull
+  requests cut for HCD 2.0 (`OVERVIEW.md` section 8, group 15), and kept on this work's branches while the collector
+  reads DSE's code there.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -2899,6 +2932,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    peer (stage 5), not a step of the upgrade (`README.md`, scope): its jar, `dtest-4.0.11.0.jar`, built from
    `origin/hcd-1.2.3` by `test/bin/build-hcd12-dtest-jar.sh`, stays (the owner: "hcd-1.2.3 is fine, it is not much
    different than 'main'"). The run of 2026-10-20 and its recipe stay in stage 15 (a) as a record.
+3cp. (2026-10-20) **The short runbook, version 2.0, is approved** (owner, verbatim: "is approved, great work !", then,
+   correcting a typo in the first message, "yes it was a copy/paste typo, I meant I approved
+   https://github.com/eolivelli/cassandra/blob/dse-to-cc5/docs/dse-to-cc5/RUNBOOK.md"). `RUNBOOK.md` as published
+   (version 2.0, the short operator runbook split by stage 14b) is the operator runbook, with `RUNBOOK-REFERENCE.md`
+   (version 1.2's text with R-a to R-e) as its reference; still not for production (3q). Approving the runbook as
+   published settles the three points stage 14b left open: (1) the "Build required" row keeps its date ("the whole work
+   as of 2026-10-19"); (2) the length, 1,330 lines (113,004 bytes as approved) against the plan's about 900 lines, is
+   accepted; (3) the code's wording "the runbook's header (its Validated and Not validated rows)" (`NodeInspector`, the
+   node report's `INTERNODE_TLS`, and `DsePreflightTest`) is queued for the next code round, the runbook unchanged
+   (stage 15 (a), "Queued for the next code round"). The status wording of `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`,
+   `OVERVIEW.md` and `README.md` says it is approved.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
