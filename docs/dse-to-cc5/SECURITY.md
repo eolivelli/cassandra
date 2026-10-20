@@ -1,10 +1,10 @@
 # Security: DSE access controls this software does not enforce
 
-**Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, first version) reproduces these rules in
-its first section, "Security first"; the preflight tool (`dsepreflight`, runbook section 1 item 0) blocks on every
-control of section 1 below and warns on those of section 2 (except LDAP, Kerberos and LDAP role management, which
-block, `AUTH_SCHEME`), and an upgraded node refuses to start on the controls it
-can see (section 1).
+**Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.0; its full text in
+`RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the preflight tool
+(`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on those of section 2
+(except LDAP, Kerberos and LDAP role management, which block, `AUTH_SCHEME`), and an upgraded node refuses to start on
+the controls it can see (section 1).
 
 DataStax Enterprise stores access controls that this software does not understand. Anything that
 *restricts* access in DSE and is silently ignored here would **grant access after the upgrade**. The

@@ -386,12 +386,13 @@ END {
     else { scan(i, lt, lim, sep, P1, 1); scan(i, t, lim, sep, P2, 2); scan(i, lt, lim, sep, P3, 3); scan(i, lt, lim, sep, P5, 5) }
     for (j = 1; j <= n; j++) scan(i, lt, lim, sep, NAMED[j], 4)
     if (doc) continue
-    # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps) outside every span
+    # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps, nor RUNBOOK-REFERENCE.md)
+    # outside every span
     ls = tolower(S[i]); q = 1
     while ((p = index(substr(ls, q), "runbook")) > 0) {
       pos = q + p - 1; q = pos + 7
       b = pos > 1 ? substr(ls, pos - 1, 1) : " "; a = substr(ls, pos + 7, 1)
-      if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/) continue
+            if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/ || substr(ls, pos, 17) == "runbook-reference") continue
       inside = (pos + 6 <= COVER[i])
       for (k = 1; k <= NS && !inside; k++) if (pos >= SPS[k] && pos + 6 <= SPE[k]) inside = 1
       if (!inside) { print file ":" i "\t?\t" S[i]; break }
