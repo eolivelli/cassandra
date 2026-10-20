@@ -291,9 +291,9 @@ final class ClusterAggregate
                                          "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the " +
                                          "connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and on " +
                                          "one of unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded " +
-                                         "nodes (inferred from DSE's code, read for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before 6.9.7 always, " +
-                                         "DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a " +
-                                         "handshake); and " + NodeInspector.CHECK_SSL_STORAGE_PORT_OPTION));
+                                         "nodes (read in DSE's code for 6.8.65, 6.9.0 to 6.9.6, the port choice of 6.9.7, and 6.9.26; the other " +
+                                         "releases inferred from them): DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a " +
+                                         "messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a handshake); and " + NodeInspector.CHECK_SSL_STORAGE_PORT_OPTION));
         if (storagePorts.size() > 1)
             findings.add(blocking("MIXED_STORAGE_PORTS", "the DSE nodes differ in their storage_port: " + groups(storagePorts) +
                                                          (storagePortDefaulted ? " (a report without storage_port counts as " + NodeInspector.DEFAULT_STORAGE_PORT + ": its " +

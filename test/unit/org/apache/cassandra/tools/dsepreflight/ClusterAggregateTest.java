@@ -309,11 +309,12 @@ public class ClusterAggregateTest
         assertThat(differing.findings().stream().filter(f -> "INTERNODE_TLS".equals(f.get("code"))).map(f -> (String) f.get("remedy")))
         .containsExactly("give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the connections they " +
                          "encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and on one of unknown version when " +
-                         "legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded nodes (inferred from DSE's code, read for " +
-                         "6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below " +
-                         "DSE 6.9.7's for them (12 from gossip, 11 from a handshake); and check DSE's JVM options for a " +
-                         "-Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port (required: DSE honours it over " +
-                         "cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook appendix A.11)");
+                         "legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded nodes (read in DSE's code for 6.8.65, 6.9.0 to " +
+                         "6.9.6, the port choice of 6.9.7, and 6.9.26; the other releases inferred from them): DSE 6.8 and 6.9 before 6.9.7 " +
+                         "always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a " +
+                         "handshake); and check DSE's JVM options for a -Dcassandra.ssl_storage_port, which must be absent or give that same " +
+                         "ssl_storage_port (required: DSE honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by " +
+                         "hand: runbook appendix A.11)");
     }
 
     /**
