@@ -161,6 +161,7 @@ The full list is section 0 of [RUNBOOK.md](RUNBOOK.md).
   and asks its `nodetool`, and never changes either. It reports `READY` (exit 0) or blocking findings (exit 1), each
   with a remedy; exit 2 means it could not inspect the node. `dsepreflight --aggregate` checks the reports of every
   node together. `dsepreflight --paxos-rollback` lists the open Paxos rounds of a node being rolled back.
+  [PREFLIGHT.md](PREFLIGHT.md) describes every check it makes, and what it leaves to the operator.
 - **`nodetool compatstatus`** runs against an HCD 2.0 node. It prints the compatibility modes, the sstable format
   written, each peer's messaging version, the DSE peers seen, the SAI version pinned, the DSE access controls not
   enforced and the requests refused during the upgrade, among others.
@@ -224,8 +225,8 @@ packages are. The "shared path" entries above are where a reviewer should look h
 | You are | Read |
 |---|---|
 | A manager | This page, then section 0 of [RUNBOOK.md](RUNBOOK.md) (the limits). |
-| An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top. |
-| An engineer | [plan/compat-mode-design.md](plan/compat-mode-design.md), [plan/stages.md](plan/stages.md) and [plan/removal-ticket.md](plan/removal-ticket.md) (the code to remove once DSE 6 support is dropped); section 8 above for the code areas. |
+| An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top; [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
+| An engineer | [plan/compat-mode-design.md](plan/compat-mode-design.md), [plan/stages.md](plan/stages.md) and [plan/removal-ticket.md](plan/removal-ticket.md) (the code to remove once DSE 6 support is dropped); section 8 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
 | Curious about the history | [README.md](README.md) and [HISTORY.md](HISTORY.md). |
 
 ## 10. Glossary
