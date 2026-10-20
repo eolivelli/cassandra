@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +46,7 @@ import javax.management.Notification;
 import javax.management.NotificationListener;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.util.concurrent.Runnables;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -965,7 +967,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                                 () -> UncommittedTableData.shutdownAndWait(1L, MINUTES),
                                 () -> AbstractAllocatorMemtable.MEMORY_POOL.shutdownAndWait(1L, MINUTES),
                                 () -> DiagnosticSnapshotService.instance.shutdownAndWait(1L, MINUTES),
-                                () -> SSTableReader.shutdownBlocking(1L, MINUTES),
                                 () -> shutdownAndWait(Collections.singletonList(ActiveRepairService.repairCommandExecutor())),
                                 () -> ActiveRepairService.instance().shutdownNowAndWait(1L, MINUTES),
                                 () -> SnapshotManager.shutdownAndWait(1L, MINUTES)
@@ -981,6 +982,15 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                                 () -> Stage.shutdownAndWait(1L, MINUTES),
                                 () -> SharedExecutorPool.SHARED.shutdownAndWait(1L, MINUTES)
             );
+
+            // The deletions of the sstables a compaction made obsolete run on the non-periodic tasks executor, queued when
+            // the last reference to each goes, and this tree's SSTableReader.GlobalTidy deletes nothing for a descriptor
+            // that is no longer in its lookup, which SSTableReader.shutdownBlocking clears. Compactions can finish during
+            // this stop (one the flush of the schema tables at its start triggers, for instance), and reads can hold an
+            // input until the stages are down: only then let the queued deletions run, and clear the lookup after them,
+            // or the inputs and the compaction's committed transaction log stay on disk after the stop.
+            error = parallelRun(error, executor, () -> waitForDeletions(1L, MINUTES));
+            error = parallelRun(error, executor, () -> SSTableReader.shutdownBlocking(1L, MINUTES));
 
             // CommitLog must shut down after Stage, or threads from the latter may attempt to use the former.
             // (ex. A Mutation stage thread may attempt to add a mutation to the CommitLog.)
@@ -1215,6 +1225,17 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
     public long killAttempts()
     {
         return callOnInstance(InstanceKiller::getKillAttempts);
+    }
+
+    /**
+     * {@code LifecycleTransaction.waitForDeletions} with a bound: lets the deletions already queued on the non-periodic
+     * tasks executor run; nothing to wait for once that executor is shut down (after a drain).
+     */
+    private static void waitForDeletions(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException
+    {
+        if (ScheduledExecutors.nonPeriodicTasks.isShutdown())
+            return;
+        ScheduledExecutors.nonPeriodicTasks.schedule(Runnables.doNothing(), 0, TimeUnit.MILLISECONDS).get(timeout, unit);
     }
 
     private static void shutdownAndWait(List<ExecutorService> executors) throws TimeoutException, InterruptedException
