@@ -63,9 +63,12 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * settings lack a port compares as the default of both products (its {@code cassandra.yaml} sets none; a report without
  * {@code upgrade_path} reads with empty settings, so every port is the default), while one whose {@code upgrade_path}
  * is null, or that could not read {@code cassandra.yaml}, is not compared on the internode settings. The tool reads
- * {@code cassandra.yaml} only, not a {@code -Dcassandra.storage_port} in DSE's JVM options. Every check is cluster-wide,
- * whatever the number of data centers; the nodes are listed by data center, with the rack of each (the JSON groups them
- * by rack too).
+ * {@code cassandra.yaml} only, not a {@code -Dcassandra.storage_port} or {@code -Dcassandra.ssl_storage_port} in DSE's
+ * JVM options, which DSE honours over the file (L01 for the first, A59 Q59.2 for both): each must be absent or give the
+ * file's port (the second with internode encryption, as HCD 2.0 carries that port), which the remedies of
+ * {@code MIXED_STORAGE_PORTS} and {@code INTERNODE_TLS}, and the node report's {@code INTERNODE_TLS}, say. Every check
+ * is cluster-wide, whatever the number of data centers; the nodes are listed by data center, with the rack of each (the
+ * JSON groups them by rack too).
  */
 final class ClusterAggregate
 {
@@ -286,21 +289,23 @@ final class ClusterAggregate
         if (internodeTls.size() > 1)
             findings.add(Finding.warning("INTERNODE_TLS", "the DSE nodes differ in their internode TLS settings: " + groups(internodeTls),
                                          "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the " +
-                                         "connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and " +
-                                         "on one of unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the " +
-                                         "upgraded nodes (inferred from DSE's code, read for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before " +
-                                         "6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from " +
-                                         "gossip, 11 from a handshake)"));
+                                         "connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and on " +
+                                         "one of unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded " +
+                                         "nodes (inferred from DSE's code, read for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before 6.9.7 always, " +
+                                         "DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a " +
+                                         "handshake); and " + NodeInspector.CHECK_SSL_STORAGE_PORT_OPTION));
         if (storagePorts.size() > 1)
             findings.add(blocking("MIXED_STORAGE_PORTS", "the DSE nodes differ in their storage_port: " + groups(storagePorts) +
                                                          (storagePortDefaulted ? " (a report without storage_port counts as " + NodeInspector.DEFAULT_STORAGE_PORT + ": its " +
                                                                                  "cassandra.yaml sets none, and that is the default of both products)" : ""),
-                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node, and " +
-                                  "check DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port (required: " +
-                                  "DSE honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook " +
-                                  "appendix A.11), and run the tool again on those nodes; then carry that storage_port into HCD 2.0 " +
-                                  "unchanged: DSE's pre-4.0 messages give their addresses without a port, the coordinator of a forwarded " +
-                                  "write included, and HCD 2.0 gives each of them its own storage_port (runbook section 3b, step 3)"));
+                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node, and check " +
+                                  "DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port, and, with " +
+                                  "internode encryption, for a -Dcassandra.ssl_storage_port, which must be absent or give the ssl_storage_port of " +
+                                  "the node's cassandra.yaml, the port HCD 2.0 carries (required: DSE honours both over cassandra.yaml, and this " +
+                                  "tool reads cassandra.yaml only; check them by hand: runbook appendix A.11), and run the tool again on those " +
+                                  "nodes; then carry that storage_port into HCD 2.0 unchanged: DSE's pre-4.0 messages give their addresses without " +
+                                  "a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own storage_port " +
+                                  "(runbook section 3b, step 3)"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
