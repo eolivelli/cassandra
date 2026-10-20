@@ -212,8 +212,8 @@ message helpers of groups 6 and 9.
 **How `NONE` mode stays unchanged.** `NONE` is the default, and every HCD 2.0 cluster that never ran DSE runs in
 it. The plan's rule is that every guarded entry point calls one static,
 `DatabaseDescriptor.isDse6CompatibilityMode()`. Each pull request runs the existing unit tests of the packages it
-touches, with the default configuration, and must not change them. Those that touch `net/` also run the in-JVM tests `MessageForwardingTest`, `GossipTest` and
-`NativeMixedVersionTest`. Some paths run in `NONE` too, by design: the guards and the startup checks while a DSE
+touches, with the default configuration, and must not change them. Those that touch `net/` also run the in-JVM
+tests `MessageForwardingTest`, `GossipTest` and `NativeMixedVersionTest`. Some paths run in `NONE` too, by design: the guards and the startup checks while a DSE
 peer is known or recorded, the new keyspace list, the reading of DSE's hidden view columns and of DSE's grants, and
 the bookkeeping of the DSE peer list in gossip. Without DSE data or DSE peers they change nothing. The one change
 for every node is the default memtable of the shipped `conf/cassandra.yaml`, pinned to `TrieMemtableStage2` as
