@@ -5369,4 +5369,13 @@ timeout plus the 1 s gossip interval), as Q59.5 states them.
   `cassandra\.(ssl_)?storage_port=`, each value absent or equal to the yaml's, with matching words in the preflight's
   remedy texts. *Code part done 2026-10-20 (stage 15 (a)'s code round, fork PR #63, `bd9d2bb1ead`; integration
   `ced86e1222a`); docs part pending (`RUNBOOK.md` untouched by that round): appendix A.11's check (1), and the runbook's
-  quotes of the new remedy texts.*
+  quotes of the new remedy texts.* *Docs part done 2026-10-20 (`RUNBOOK.md`, before stage 14b's split). As done: check
+  (1) greps `cassandra\.(ssl_)?storage_port=`, each `storage_port` value equal to the file's (7000 if it sets none) and,
+  with internode encryption, each `ssl_storage_port` value equal to the file's (7001 if it sets none), the same on every
+  DSE node, as the remedies ask it only with internode encryption; L02's run noted as made with the `storage_port`
+  pattern only, and the `ssl_storage_port` part listed in "Not validated" (DSE's use of the option read in DSE 6.9.26's
+  and DSE 6.8.65's code, Q59.2); check (2) compares the line whose port is not the file's `ssl_storage_port`, and a line
+  with neither of the file's ports shows an option overriding one; the quotes of the node and aggregate `INTERNODE_TLS`
+  and `MIXED_STORAGE_PORTS` remedies, in section 1 and appendices A.11 and B, marked as texts of a build newer than the
+  build requirement (unit tests only), the required build's texts said beside them, A58 follow-up 17's text of what was
+  read in DSE's code included; the build requirement, R9 and R10 unchanged.*

@@ -95,9 +95,9 @@ and `--hints-dir` in it, are usage errors (exit 2). The aggregate mode ignores t
   `findings` (each with `severity`, `code`, `message`, and `remedy` except on notes); `upgrade_path`;
   `access_controls`; `inputs` (the files and directories read, the schema summary, the sstable bytes, the free space,
   the commit log segments by version); and `live` (the `nodetool` outputs).
-- An aggregate report adds `reports_read`, `findings`, `nodes`, `data_centers` and `warnings_by_code` (section 4).
+- An aggregate report adds `reports_read`, `findings`, `nodes`, `data_centers` and `warnings_by_code` (section 4 below).
 - A rollback report adds the data center and its source, the directories and sstables read, the `partitions` with
-  their reads, the `problems`, and the cqlsh files written (section 5).
+  their reads, the `problems`, and the cqlsh files written (section 5 below).
 
 The screen report of a node prints a header (node, DSE release, number of peers), the result with its counts, the
 findings by severity, the upgrade path, and the exit code of each `nodetool` command. The peers, the inputs, the
@@ -119,7 +119,8 @@ access controls and the `nodetool` outputs are in the JSON only.
 
 **Blocking** findings make the node `BLOCKED` (exit 1): resolve them (most on DSE), then run the tool again.
 **Warnings** allow the upgrade but ask for an action or a decision: read each one. **Info** findings are notes. A code
-can have more than one severity; the table says when. Sections cited are those of [RUNBOOK.md](RUNBOOK.md).
+can have more than one severity; the table says when. Sections cited are those of [RUNBOOK.md](RUNBOOK.md) (the same
+numbers in [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md), which keeps the full text).
 
 ### Release and build
 

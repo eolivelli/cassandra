@@ -17,13 +17,14 @@
 # Checks the runbook split of stage 14b (plan/stages.md, decision 3cj): the short RUNBOOK.md and RUNBOOK-REFERENCE.md.
 # Read-only: it reads the files with git show and git grep from the refs given, never from the working tree, and builds
 # nothing.
-#   (a) every runbook citation in src/java and test (and in SECURITY.md) maps, through CITATIONS below, to anchors that
-#       exist in RUNBOOK.md with the same label, in the same section (ANCHORS below); a citation that neither the table
-#       nor the numbering rule (section N item X -> sN-itemX, ...) maps fails;
+#   (a) every runbook citation in src/java and test (and in SECURITY.md and PREFLIGHT.md) maps, through CITATIONS
+#       below, to anchors that exist in RUNBOOK.md with the same label, in the same section (ANCHORS below); a citation
+#       that neither the table nor the numbering rule (section N item X -> sN-itemX, ...) maps fails;
 #   (b) no SHA (a word of 7 to 40 lowercase hex digits with a letter and a digit, outside a UUID; 0x1B62 is no word of
 #       its own) and no PR number (#N, PR N, PR#N, pull/N) in either file;
-#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either file
-#       resolves to an explicit anchor; every anchor of RUNBOOK.md is in the reference; in both files every anchor is
+#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either file,
+#       and every RUNBOOK.md#<id> and RUNBOOK-REFERENCE.md#<id> of OVERVIEW.md and PREFLIGHT.md, resolves to an explicit
+#       anchor; every anchor of RUNBOOK.md is in the reference; in both files every anchor is
 #       unique, in the scheme, at its label, in its section, and after a heading's marks, not before them;
 #   (d) every anchor of the reference is a row of its Appendix R, and each row names existing RUNBOOK.md anchors or
 #       starts its last cell with "reference only: <reason>";
@@ -33,36 +34,45 @@
 #   (f) the length of each section of RUNBOOK.md against the plan's targets (a report);
 #   (g) the reference, without its anchors (and the lines only they filled), its title, its banner, its header's Version
 #       and Status rows, "## Header history" and "## Appendix R", is the base RUNBOOK.md without its title and those two
-#       rows, except appendix A's preamble paragraph and A.1's heading (stage 15 (a)'s change), shown apart.
+#       rows, once the base has stage 15 (a)'s change (appendix A's preamble and A.1's heading, the plan's heading note;
+#       both shown apart), compared paragraph by paragraph, line breaks aside; and the paragraphs of the reference's
+#       Header history ("**Version.**" and "**Status.**") are the base's Version and Status rows, word for word.
 # It exits 1 when (a), (b), (c), (d) or (g) fails, 2 on a usage or git error (a ref or file missing, no code to scan),
 # 0 otherwise.
 #
 # Before the split (--pre-split): (a) prints the citation -> anchor table it built from the code ref and finds each
 # label in the right section of today's RUNBOOK.md; (b), (e) and (f) run on today's RUNBOOK.md, (b) and (d) on the draft
-# step inventory (plan/runbook-split-inventory.md, rows checked against ANCHORS); (g), with --base, reports the
-# differences between the base RUNBOOK.md and the docs ref's. (c) needs the reference and is skipped. KEEP=1 in the
-# environment keeps the directory of the intermediate files and prints its path.
+# step inventory (plan/runbook-split-inventory.md of a ref before the split, rows checked against ANCHORS; the split
+# moved it into the reference's Appendix R and removed the file, so --pre-split stops with exit 2 on a docs ref without
+# it); (g), with --base, reports the differences between the base RUNBOOK.md and the docs ref's. (c) needs the reference
+# and is skipped. KEEP=1 in the environment keeps the directory of the intermediate files and prints its path.
 #
 # Usage: check-runbook-split.sh [--docs <ref>] [--code <ref>] [--base <ref>] [--pre-split] [--inventory <path>]
-#   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md and RUNBOOK-REFERENCE.md (default eolivelli/dse-to-cc5)
+#   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, PREFLIGHT.md and OVERVIEW.md
+#           (default eolivelli/dse-to-cc5)
 #   --code  the ref holding src/java and test (default eolivelli/dse-to-cc5-integration)
-#   --base  the ref of the RUNBOOK.md the reference was copied from (after R-a to R-e); required for (g) after the split
+#   --base  the ref of the RUNBOOK.md the reference was copied from (after R-a to R-e), for (g) (default 3a547110f81,
+#           the commit "DSE 6 compatibility docs: runbook change R-e (-Dcassandra.ssl_storage_port), before the split"
+#           of dse-to-cc5: find it by that subject if a rebase changed its hash)
 #   --pre-split (or --inventory-only)  the checks before the split, as above
 #   --inventory  the draft inventory's path in the docs ref, for --pre-split
 #                (default docs/dse-to-cc5/plan/runbook-split-inventory.md)
 # Example, from any checkout of the repository, after git fetch eolivelli:
-#   docs/dse-to-cc5/tools/check-runbook-split.sh --pre-split
-#   docs/dse-to-cc5/tools/check-runbook-split.sh --base <ref of the runbook before the split>
+#   docs/dse-to-cc5/tools/check-runbook-split.sh
+#   docs/dse-to-cc5/tools/check-runbook-split.sh --docs HEAD --code <ref> --base <ref of the runbook before the split>
+#   docs/dse-to-cc5/tools/check-runbook-split.sh --pre-split --docs <ref before the split>
+# (end of usage)
 set -u -o pipefail
 
 DOCS=eolivelli/dse-to-cc5
 CODE=eolivelli/dse-to-cc5-integration
-BASE=
+BASE=3a547110f81
 PRE=0
 INVENTORY=docs/dse-to-cc5/plan/runbook-split-inventory.md
+BASE_SET=0
 usage() {
-  if [ "$1" = 0 ]; then sed -n '/^# Usage:/,/^#   docs.*--base <ref/p' "$0" | sed 's/^# \{0,1\}//'
-  else sed -n '/^# Usage:/,/^#   docs.*--base <ref/p' "$0" | sed 's/^# \{0,1\}//' >&2; fi
+  if [ "$1" = 0 ]; then sed -n '/^# Usage:/,/^# (end of usage)/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+  else sed -n '/^# Usage:/,/^# (end of usage)/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; fi
   exit "$1"
 }
 need() { if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 needs a value" >&2; usage 2; fi; }
@@ -70,7 +80,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --docs) need "$@"; DOCS=$2; shift 2 ;;
     --code) need "$@"; CODE=$2; shift 2 ;;
-    --base) need "$@"; BASE=$2; shift 2 ;;
+    --base) need "$@"; BASE=$2; BASE_SET=1; shift 2 ;;
     --inventory) need "$@"; INVENTORY=$2; shift 2 ;;
     --pre-split|--inventory-only) PRE=1; shift ;;
     -h|--help) usage 0 ;;
@@ -80,10 +90,11 @@ done
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel) || exit 2
 G() { git -C "$REPO" "$@"; }
+[ "$PRE" = 1 ] && [ "$BASE_SET" = 0 ] && BASE=
 for r in "$DOCS" "$CODE" ${BASE:+"$BASE"}; do
   G rev-parse -q --verify "$r^{commit}" > /dev/null || { echo "not a commit: $r" >&2; exit 2; }
 done
-if [ "$PRE" = 0 ] && [ -z "$BASE" ]; then echo "--base is required after the split (check (g))" >&2; exit 2; fi
+if [ "$PRE" = 0 ] && [ -z "$BASE" ]; then echo "--base must name a ref after the split (check (g))" >&2; exit 2; fi
 T=$(mktemp -d) || exit 2
 if [ -n "${KEEP:-}" ]; then echo "intermediate files in $T" >&2; else trap 'rm -rf "$T"' EXIT; fi
 # gshow <ref> <path> <file>: the file at that ref, or exit 2.
@@ -91,27 +102,32 @@ gshow() { G cat-file -e "$1:$2" 2>/dev/null || { echo "no $2 in $1" >&2; exit 2;
 D=docs/dse-to-cc5
 gshow "$DOCS" "$D/RUNBOOK.md" "$T/short.md"
 gshow "$DOCS" "$D/SECURITY.md" "$T/security.md"
+gshow "$DOCS" "$D/PREFLIGHT.md" "$T/preflight.md"
+gshow "$DOCS" "$D/OVERVIEW.md" "$T/overview.md"
 if [ "$PRE" = 0 ]; then
   gshow "$DOCS" "$D/RUNBOOK-REFERENCE.md" "$T/ref.md"
 elif G cat-file -e "$DOCS:$INVENTORY" 2>/dev/null; then
   gshow "$DOCS" "$INVENTORY" "$T/inventory.md"
+else
+  echo "no $INVENTORY in $DOCS: run --pre-split on a docs ref before the split, or without it after the split" >&2
+  exit 2
 fi
 for p in src/java test; do G cat-file -e "$CODE:$p" 2>/dev/null || { echo "no $p in $CODE" >&2; exit 2; }; done
 FAIL=0
 fail() { echo "FAIL: $*"; FAIL=1; }
 
-# ANCHORS: anchor|label|status|section. The anchor scheme of stage 14b's plan ("scheme"), with the additions the draft
-# inventory proposes ("proposed"). The label is what the text of the anchor (the rest of its line after
-# <a id="..."></a>, else the text before the anchor on that line, else the next non-empty line) starts with, once list
-# markers, heading marks and bold are taken off, when the label ends with "." or a space; any other label must occur
-# in that text. The section is the section anchor ("-" for a section anchor itself) after which, and before the next
-# section anchor, the anchor must stand.
+# ANCHORS: anchor|label|status|section. The anchor scheme of stage 14b's plan ("scheme"), with the twelve additions the
+# draft inventory proposed, accepted with the split ("accepted"). The label is what the text of the anchor (the rest of
+# its line after <a id="..."></a>, else the text before the anchor on that line, else the next non-empty line) starts
+# with, once list markers, heading marks and bold are taken off, when the label ends with "." or a space; any other
+# label must occur in that text. The section is the section anchor ("-" for a section anchor itself) after which, and
+# before the next section anchor, the anchor must stand.
 cat > "$T/anchors" <<'EOF'
 header|Runbook|scheme|-
 validated|Validated|scheme|header
 not-validated|Not validated|scheme|header
 brief|The procedure in brief|scheme|-
-use|How to use this runbook|proposed|-
+use|How to use this runbook|accepted|-
 security|Security first|scheme|-
 stop|Stopping a node|scheme|-
 s0|0. Known limitations|scheme|-
@@ -120,10 +136,10 @@ s1-release|Required DSE release|scheme|s1
 s1-build|Build requirement|scheme|s1
 s1-tls69|Internode TLS on DSE 6.9|scheme|s1
 s1-order|Order of work|scheme|s1
-s1-order-2b|2b.|scheme|s1
+s1-order-2b|The `dse.yaml` and `cassandra.yaml` changes|scheme|s1
 s1-item0|0.|scheme|s1
 s1-item1|1.|scheme|s1
-s1-item1b|1b.|proposed|s1
+s1-item1b|1b.|accepted|s1
 s1-item2|2.|scheme|s1
 s1-item3|3.|scheme|s1
 s1-item4|4.|scheme|s1
@@ -156,26 +172,26 @@ s3b-step3b|3b.|scheme|s3b
 s3b-step4|4.|scheme|s3b
 s3b-step5|5.|scheme|s3b
 s3b-step6|6.|scheme|s3b
-s3b-step6b|6b.|proposed|s3b
+s3b-step6b|6b.|accepted|s3b
 s3b-step6c|6c.|scheme|s3b
 s3b-step7|7.|scheme|s3b
 s3b-auth-start|Starting an upgraded node while other replicas are down|scheme|s3b
 s3b-seeds|Seeds|scheme|s3b
 s3b-load|Expected load during the mixed phase|scheme|s3b
-s3b-hints|Hints to DSE nodes|proposed|s3b
+s3b-hints|Hints to DSE nodes|accepted|s3b
 s4|4. Rolling a node back to DSE|scheme|-
 s4-time|Time limit|scheme|s4
-s4-hints|First drain this node's hints|proposed|s4
+s4-hints|First drain this node's hints|accepted|s4
 s4-step0|0.|scheme|s4
 s4-step1|1.|scheme|s4
 s4-step2|2.|scheme|s4
 s4-step3|3.|scheme|s4
 s4-step4|4.|scheme|s4
-s4-paxos|Then complete the node's open Paxos rounds|proposed|s4
+s4-paxos|Then complete the node's open Paxos rounds|accepted|s4
 s4-step5|5.|scheme|s4
 s4-step6|6.|scheme|s4
 s4-restore|Then restore and start DSE|scheme|s4
-s4-logs|What to expect in the logs at DSE's start|proposed|s4
+s4-logs|What to expect in the logs at DSE's start|accepted|s4
 s4-tls|With internode TLS on DSE 6.9|scheme|s4
 s4-gate|The restart gate|scheme|s4
 s4-t0|T0.|scheme|s4
@@ -189,11 +205,11 @@ s5-f2|F2.|scheme|s5
 s5-f3|F3.|scheme|s5
 s5-f4|F4.|scheme|s5
 s6|6. Troubleshooting|scheme|-
-s6-paxos|Cannot decode system.paxos|proposed|s6
-s6-variant|requires paxos_variant v1|proposed|s6
-s6-batch|of system.batches|proposed|s6
-s6-tls-dn|After a rollback with internode TLS|proposed|s6
-a|Appendix A|proposed|-
+s6-paxos|Cannot decode system.paxos|accepted|s6
+s6-variant|requires paxos_variant v1|accepted|s6
+s6-batch|of system.batches|accepted|s6
+s6-tls-dn|After a rollback with internode TLS|accepted|s6
+a|Appendix A|accepted|-
 a1|A.1 |scheme|a
 a2|A.2 |scheme|a
 a3|A.3 |scheme|a
@@ -211,12 +227,12 @@ history|Header history|scheme|-
 r|Appendix R|scheme|-
 EOF
 
-# CITATIONS: key|anchors|where. A key is a citation as the extraction below normalizes it (lower case, no quotes,
-# commas or parentheses); "-" is a citation of the document as a whole, with no anchor to check. "where" says who cites
-# it (S: src/java/org/apache/cassandra, T: test/*/org/apache/cassandra, SEC: SECURITY.md) and is not read. A numbered
-# key the table does not hold is mapped by the numbering rule (section N -> sN, section N item X -> sN-itemX, section N
-# step(s) X [and Y] -> sN-stepX [sN-stepY], section N pX/tX/fX -> sN-pX/tX/fX, appendix a.N -> aN, appendix b -> b),
-# reported as derived, and must name anchors of ANCHORS.
+# CITATIONS: key|anchors|where. A key is a citation as the extraction below normalizes it (lower case, no quotes, commas
+# or parentheses); "-" is a citation of the document as a whole, with no anchor to check. "where" says who cites it (S:
+# src/java/org/apache/cassandra, T: test/*/org/apache/cassandra, SEC: SECURITY.md, PRE: PREFLIGHT.md) and is not read. A
+# numbered key the table does not hold is mapped by the numbering rule (section N -> sN, section N item X -> sN-itemX,
+# section N step(s) X [and Y] -> sN-stepX [sN-stepY], section N pX/tX/fX -> sN-pX/tX/fX, appendix a.N -> aN, appendix b
+# -> b), reported as derived, and must name anchors of ANCHORS.
 # Built from git grep -n -i -E 'runbook|section|appendix|Stopping a node|step 2b|Validated' on src/java and test of
 # dse-to-cc5-integration (2026-10-20) and the runbook mentions of SECURITY.md. Every citation found there:
 #   by number, after "runbook" ("runbook section 3a, P3", "upgrade runbook, section 4, step 6", "runbook (section 4)",
@@ -225,10 +241,15 @@ EOF
 #     upgraded node while other replicas are down", "step 2b of the order of work", "the runbook's header (its
 #     Validated and Not validated rows) and section 0", "the rollback procedure of the runbook", "the DSE 6 upgrade
 #     runbook", "the preflight section of the upgrade runbook";
-#   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...).
+#   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...);
+#   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md"), every
+#     "section N[, item X | step(s) X [and Y] | PX [to PY] [and PZ] | TX | FX | "<heading>" | order of work step X]" and
+#     appendix, with or without "runbook" before it, and the named headings above, but "section N below" or "above",
+#     which is one of its own sections; its prose about the runbook is not checked.
 # Left out: "section 1a" in gms/DseEchoRetries.java:50 (it cites A54, not the runbook), every "section" of a collect/
 # or plan .md file or of SECURITY.md, A42 or A57, a bare check label ("P1 checked between nodes") and identifiers
-# (runbookSteps, runbook_steps, method names): none of them is a runbook citation. No code cites an appendix.
+# (runbookSteps, runbook_steps, method names): none of them is a runbook citation. The code cites one appendix, A.11
+# (R-e's "check it by hand: runbook appendix A.11").
 cat > "$T/citations" <<'EOF'
 section 0|s0|S:tools/dsepreflight/NodeInspector, SchemaInspector (TDE, decision 3i)
 section 1|s1|S:tools/dsepreflight/DsePreflight, NodeInspector (INTERNODE_TLS); T:DsePreflightTest
@@ -285,6 +306,13 @@ runbook steps for this node|-|S:tools/dsepreflight/DsePreflight (printed heading
 steps of the runbook that apply|-|S:tools/dsepreflight/NodeReport
 the runbook step add|-|S:tools/dsepreflight/NodeInspector
 the runbook runbook.md|-|SEC
+appendix a.11|a11|S:tools/dsepreflight/ClusterAggregate, NodeInspector (R-e); T:ClusterAggregateTest, DsePreflightTest; PRE
+section 1 required dse release|s1-release|PRE
+section 1 order of work step 4b|s1-order|PRE
+section 3 seeds|s3b-seeds|PRE (in section 3, under 3b)
+section 3 staging before 3a|s3-staging|PRE
+section 3a p1 to p4 and p9|s3a-p1 s3a-p2 s3a-p3 s3a-p4 s3a-p9|PRE
+section 3b batches before step 0|s3b-batches|PRE
 EOF
 # Skipped citations, as file:line: the known false positive, kept as a safeguard (the extraction does not match it
 # today: the file says no "runbook", and a "section" after a collect/ path is skipped anyway).
@@ -301,6 +329,7 @@ BEGIN {
   P2 = "(^|\")Section [0-9][a-z]?, (items? [0-9][0-9a-z]*( and section [0-9][a-z]?)?|steps? [0-9][0-9a-z]*( and [0-9][0-9a-z]*)?|[PTF][0-9]|internode TLS( on DSE 6\\.9)?)"
   P3 = "section [0-9][a-z]? of the runbook"
   P5 = "runbook,? appendix [a-c](\\.[0-9]+)?"
+  PD = "(sections? [0-9][a-z]?(,? (items? [0-9][0-9a-z]*|steps? [0-9][0-9a-z]*( and [0-9][0-9a-z]*)?|p[0-9]( to p[0-9])?( and p[0-9])?|[tf][0-9]|\"[^\"]+\"|order of work step [0-9][a-z]?))?|appendix [a-c](\\.[0-9]+)?)"
   n = split("\"required dse release\"|\"internode tls on dse 6\\.9\"|\"stopping a node\"|\"security first\"|" \
             "\"starting an upgraded node while other replicas are down\"|step 2b of the order of work|" \
             "runbook's header \\(its validated and not validated rows\\) and section 0|rollback procedure of the runbook|" \
@@ -331,7 +360,8 @@ function scan(i, text, lim, sep, re, kind,   off, rest, k, cnt, st, e) {
     st = off + RSTART; e = st + RLENGTH - 1
     if (st > lim) break
     k = substr(rest, RSTART, RLENGTH)
-    if (index(tolower(substr(text, st > 60 ? st - 60 : 1, st > 60 ? 60 : st - 1)), "collect/") == 0) {
+    if (index(tolower(substr(text, st > 60 ? st - 60 : 1, st > 60 ? 60 : st - 1)), "collect/") == 0 &&
+        !(kind == 6 && substr(text, e + 1, 6) ~ /^ (below|above)$/)) {
       k = tolower(k)
       if (kind == 1) sub(/^runbook(,? | \()/, "", k)
       if (kind == 3) sub(/ of the runbook$/, "", k)
@@ -352,14 +382,17 @@ END {
     sep = (i < NR && C[i] && Q[i + 1]) ? 0 : 1
     t = i < NR ? S[i] (sep ? " " : "") S[i + 1] : S[i]
     lt = tolower(t)
-    scan(i, lt, lim, sep, P1, 1); scan(i, t, lim, sep, P2, 2); scan(i, lt, lim, sep, P3, 3); scan(i, lt, lim, sep, P5, 5)
+    if (doc) scan(i, lt, lim, sep, PD, 6)
+    else { scan(i, lt, lim, sep, P1, 1); scan(i, t, lim, sep, P2, 2); scan(i, lt, lim, sep, P3, 3); scan(i, lt, lim, sep, P5, 5) }
     for (j = 1; j <= n; j++) scan(i, lt, lim, sep, NAMED[j], 4)
-    # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps) outside every span
+    if (doc) continue
+    # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps, nor RUNBOOK-REFERENCE.md)
+    # outside every span
     ls = tolower(S[i]); q = 1
     while ((p = index(substr(ls, q), "runbook")) > 0) {
       pos = q + p - 1; q = pos + 7
       b = pos > 1 ? substr(ls, pos - 1, 1) : " "; a = substr(ls, pos + 7, 1)
-      if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/) continue
+            if (b ~ /[a-z0-9_]/ || a ~ /[a-z0-9_]/ || substr(ls, pos, 17) == "runbook-reference") continue
       inside = (pos + 6 <= COVER[i])
       for (k = 1; k <= NS && !inside; k++) if (pos >= SPS[k] && pos + 6 <= SPE[k]) inside = 1
       if (!inside) { print file ":" i "\t?\t" S[i]; break }
@@ -432,7 +465,7 @@ END {
 }
 EOF
 
-echo "== (a) runbook citations in $CODE (src/java, test) and $DOCS (SECURITY.md)"
+echo "== (a) runbook citations in $CODE (src/java, test) and $DOCS (SECURITY.md, PREFLIGHT.md)"
 G grep -l -I -i -E 'runbook|"section [0-9]|stopping a node|step 2b' "$CODE" -- src/java test | sed "s|^$CODE:||" > "$T/files"
 [ -s "$T/files" ] || { echo "no file of src/java or test in $CODE names the runbook: wrong --code ref?" >&2; exit 2; }
 : > "$T/cites"
@@ -440,10 +473,11 @@ while read -r f; do
   G show "$CODE:$f" | awk -v file="$f" -f "$T/extract.awk" >> "$T/cites" || exit 2
 done < "$T/files"
 awk -v file="$D/SECURITY.md" -f "$T/extract.awk" "$T/security.md" >> "$T/cites"
+awk -v file="$D/PREFLIGHT.md" -v doc=1 -f "$T/extract.awk" "$T/preflight.md" >> "$T/cites"
 for s in $SKIP; do grep -v -F "$s"$'\t' "$T/cites" > "$T/cites.k"; mv "$T/cites.k" "$T/cites"; done
 awk -F'\t' '$2 == "?"' "$T/cites" > "$T/prose"
 awk -F'\t' '$2 != "?"' "$T/cites" > "$T/keyed"
-grep -q -v "^$D/SECURITY.md:" "$T/keyed" || { echo "no runbook citation found in $CODE: wrong --code ref?" >&2; exit 2; }
+grep -q -v -e "^$D/SECURITY.md:" -e "^$D/PREFLIGHT.md:" "$T/keyed" || { echo "no runbook citation found in $CODE: wrong --code ref?" >&2; exit 2; }
 # key -> anchors: the table first, else the numbering rule; "UNMAPPED" when neither applies.
 awk -F'|' '
   function derive(k,   w, n, sec, lab) {
@@ -530,6 +564,10 @@ RUNBOOK.md short.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
 RUNBOOK.md short.md \]\( short.ids ](
 RUNBOOK-REFERENCE.md ref.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
 RUNBOOK-REFERENCE.md ref.md \]\( ref.ids ](
+OVERVIEW.md overview.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+OVERVIEW.md overview.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
+PREFLIGHT.md preflight.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+PREFLIGHT.md preflight.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
 EOF
   while read -r a; do grep -qx -e "$a" "$T/ref.ids" || fail "anchor $a of RUNBOOK.md is not in the reference"; done < "$T/short.ids"
   awk -v mode=post -f "$T/locate.awk" "$T/anchors" "$T/ref.md" > "$T/ref.loc"
@@ -558,9 +596,6 @@ elif [ -f "$T/inventory.md" ]; then
   rows_of "$T/inventory.md" > "$T/rows"
   cut -d'|' -f1 "$T/anchors" | sort > "$T/targets"
   cp "$T/targets" "$T/known"
-else
-  echo "== (d) skipped: no $INVENTORY in $DOCS"
-  D_RAN=0
 fi
 if [ "$D_RAN" = 1 ]; then
   if [ "$PRE" = 0 ]; then
@@ -580,7 +615,7 @@ if [ "$D_RAN" = 1 ]; then
     for i in $ids; do grep -qx -e "$i" "$T/targets" || fail "row $a: target RUNBOOK.md#$i is not an anchor of RUNBOOK.md"; done
   done < "$T/rows"
   echo "  $(wc -l < "$T/rows") rows, $(wc -l < "$T/rowids") distinct anchors; reference only: $(cut -f2 "$T/rows" | grep -c '^reference only:'); doubtful (?): $(cut -f2 "$T/rows" | grep -c '?$')"
-  [ "$PRE" = 1 ] && echo "  anchors the draft proposes beyond the scheme: $(grep '|proposed|' "$T/anchors" | cut -d'|' -f1 | paste -sd ' ' -)"
+  [ "$PRE" = 1 ] && echo "  anchors added to the scheme: $(grep '|accepted|' "$T/anchors" | cut -d'|' -f1 | paste -sd ' ' -)"
 fi
 
 # (e) backticked texts of RUNBOOK.md in src/java (a report). Paragraphs are joined first, as Markdown wraps code spans.
@@ -642,20 +677,38 @@ strip() { # file -> the text compared: no anchors (a line only they filled is dr
        !fence && /^## / { body = 1; skip = ($0 ~ /^## (Header history|Appendix R)/); apre = ($0 ~ /^## Appendix A/); }
        !body { if ($0 ~ /^\| / && $0 !~ /^\| (Version|Status) \|/ && $0 !~ /^\| \| \|$/) out($0); next }
        skip { next }
-       apre && /^The refusals of stages/ { inpre = 1; out("<appendix A preamble>"); next }
-       inpre { if ($0 == "") { inpre = 0; out("") } next }
-       /^### A\.1 / { out("<A.1 heading>"); next }
-       { out($0) }' "$1"
+       { out($0) }' "$1" |
+  # stage 15 (a)'s change applied to the base (a no-op on the reference), then one line per paragraph
+  sed -e 's/^The refusals of stages 1, 2 and 9 and the texts/The refusals of stages 1, 2, 9 and 15 (a) and the texts/' \
+      -e 's/^\(### A\.1 Configuration of the mode\) (stage 1), refused at startup$/\1 (stages 1 and 15 (a)), refused at startup/' |
+  awk '/^[ \t]*```/ { if (p != "") print p; p = ""; print; fence = !fence; next }
+       fence { print; next }
+       /^$/ || /^\|/ || /^#/ { if (p != "") print p; p = ""; print; next }
+       /^[ \t]*([-*+] |[0-9]+[a-z]?\. |>)/ { if (p != "") print p; p = $0; next }
+       { sub(/^[ \t]+/, "", $0); p = (p == "") ? $0 : p " " $0 }
+       END { if (p != "") print p }'
 }
+# The Version and Status rows of the base, and the paragraphs of the reference's Header history under "**Version.**" and
+# "**Status.**", as words, one per line.
+rows_words() { awk -v r="$2" 'index($0, "| " r " | ") == 1 { s = substr($0, length(r) + 6); sub(/ \|[ \t]*$/, "", s); print s }' "$1" | tr -s ' \t' '\n\n'; }
+hist_words() { awk -v r="$2" '/^## / { h = ($0 ~ /Header history/) } h && /^\*\*[A-Za-z ]+\.\*\*$/ { p = ($0 == "**" r ".**"); next } h && p' "$1" | tr -s ' \t' '\n\n' | grep -v '^$'; }
 if [ -n "$BASE" ]; then
   gshow "$BASE" "$D/RUNBOOK.md" "$T/base.md"
   if [ "$PRE" = 0 ]; then echo "== (g) RUNBOOK-REFERENCE.md against $BASE:RUNBOOK.md"; other="$T/ref.md"
   else echo "== (g) $DOCS:RUNBOOK.md against $BASE:RUNBOOK.md (a report before the split)"; other="$T/short.md"; fi
   strip "$T/base.md" > "$T/g.base"
   strip "$other" > "$T/g.other"
-  if diff -u "$T/g.base" "$T/g.other" > "$T/g.diff"; then echo "  no difference"
-  elif [ "$PRE" = 0 ]; then fail "the text differs from the base (diff -u base other, lines cut at 160 characters):"; sed 's/^/    /' "$T/g.diff" | cut -c1-164 | head -100
-  else echo "  differences (lines cut at 160 characters):"; sed 's/^/    /' "$T/g.diff" | cut -c1-164 | head -100; fi
+  if diff -u "$T/g.base" "$T/g.other" > "$T/g.diff"; then echo "  no difference (paragraph by paragraph, line breaks aside)"
+  elif [ "$PRE" = 0 ]; then fail "the text differs from the base (diff -u base other, one line per paragraph, cut at 160 characters):"; sed 's/^/    /' "$T/g.diff" | cut -c1-164 | head -100
+  else echo "  differences (one line per paragraph, cut at 160 characters):"; sed 's/^/    /' "$T/g.diff" | cut -c1-164 | head -100; fi
+  if [ "$PRE" = 0 ]; then
+    for r in Version Status; do
+      rows_words "$T/base.md" "$r" > "$T/g.row"
+      hist_words "$T/ref.md" "$r" > "$T/g.hist"
+      if [ -s "$T/g.row" ] && cmp -s "$T/g.row" "$T/g.hist"; then echo "  Header history, $r: the base's $r row word for word ($(wc -l < "$T/g.row") words)"
+      else fail "Header history, $r: not the base's $r row word for word (first difference: $(diff "$T/g.row" "$T/g.hist" | head -3 | paste -sd ' ' -))"; fi
+    done
+  fi
   for f in base.md "$(basename "$other")"; do
     sed 's/<a id="[^"]*"><\/a>//g' "$T/$f" > "$T/g.show"
     echo "  in $f: $(grep -m1 '^### A\.1 ' "$T/g.show")"

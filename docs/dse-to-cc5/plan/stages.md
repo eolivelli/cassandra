@@ -1660,6 +1660,32 @@ is the order of the split's own commits: the check script and `OVERVIEW.md` may 
 *Open (2026-10-20), a question for the owner, found at the review of this summary:* the plan has no build dates in the
 short runbook, while its "Build required" row names the build by a date ("the whole work as of 2026-10-19"); until the
 owner answers, that row keeps the date.
+*Done (2026-10-20), awaiting the owner's approval (the new decision is written only when the owner approves):* first
+R-e's docs part (`3a547110f81`, decision 3ci: appendix A.11's check by hand (1) for `-Dcassandra.ssl_storage_port`, the
+quotes of the preflight's remedies brought up to stage 15 (a)'s texts; one picky review, 18 findings fixed), the base of
+the split; then the split's eight commits as planned, the eighth being this record, commit 7 checking `OVERVIEW.md`
+(which already existed) and `PREFLIGHT.md` against the new files: (1) `917baa193e3` the reference copy with its banner
+and the 100 anchors it shares with the short runbook; (2) `292594fb18e` the header reflowed into "Header history"
+(anchor `history`) and the heading note; (3) `bd83ae4e7b2` Appendix R's skeleton (anchor `r`), the draft inventory
+removed, the twelve added anchors accepted in the check script; (4) `e049e760b72`, (5) `783655e4db6` and (6)
+`bb93ba1c6bd` the short runbook, version 2.0, and Appendix R filled (the 14 "?" rows resolved: 12 kept in `RUNBOOK.md`,
+one of them partly, and 2 reference only); (7) `ed0d75acc3e` `OVERVIEW.md` linked by anchor, `PREFLIGHT.md`'s citations
+checked, both scanned by the script; (8) `README.md`, `SECURITY.md`, `HISTORY.md` and this plan. Picky review 1 (commits
+1 to 3): 18 findings, all fixed (the commits regenerated); review 2, section by section in three parallel parts (header
+to section 2; sections 3 and 4; sections 5 and 6, the appendices and Appendix R): 33, 35 and 28 findings, all fixed,
+among them the lists of sections 1, 3b and 4, which Markdown numbered wrongly (now bold-numbered paragraphs), lost "Not
+validated" items and conditions, and the Paxos rollback's in-order `--not-restored` case; review 3 (commits 7 and 8, and
+review 2's fixes): 23 findings (3 major: stale records in `README.md`, the anchor count and the length breakdown here),
+all fixed, commits 4 to 8 regenerated. `tools/check-runbook-split.sh` (base `3a547110f81`) passes (a) to (d) and (g).
+`RUNBOOK.md` is 1,330 lines (113,004 bytes), `RUNBOOK-REFERENCE.md` 2,948 lines with 102 anchors.
+*Open (2026-10-20), questions for the owner, with the approval:* (1) the "Build required" row keeps its build date, as
+above; (2) the short runbook is 1,330 lines and 113,004 bytes against the plan's targets of about 900 lines and 81,920
+bytes: by the script's (f), section 1 is 225 lines (target 140), 3b 254 (140), 4 170 (140), appendix A 199 (160), the
+header 64 (no target), and nine other parts are 1 to 18 lines over; "Not validated" has 18 bullets, several of two or
+three lines, against the plan's "about 15 one-line bullets"; review 2 restored conditions the first cut had dropped and
+found no part that shrinks much without losing a step or condition; (3) the code prints "the runbook's header (its
+Validated and Not validated rows)" while the short header shows them as a matrix and a list, each labelled as the
+header's row; a later code round may say "parts" instead.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1846,7 +1872,8 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   a proof that only the in-JVM stop leaves a log), made under the round's brief "fix the test, or the product code if a
   drain really can leave an unfinished compaction transaction that DSE 6 cannot handle"; the runbook changes R9 and R10,
   proposed (`collect/REVIEW-ROUND3.md`); R-e's docs part in `RUNBOOK.md` (appendix A.11's check (1) for
-  `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy texts); L03's "Not covered" (a compaction
+  `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy texts) *(done 2026-10-20, before stage
+  14b's split, with the Version and Status rows citing decision 3ci: `collect/REVIEW-ROUND3.md`, R-e)*; L03's "Not covered" (a compaction
   that purged data, a log with records of another type than `compaction`, an unfinished log, several data directories
   (not in this software's unit test either), an sstable with a temporary file, DSE 6.8 on an older JDK 8 build, other
   DSE releases); and the case L03's write-up leaves: a stats file written again after a log's record makes DSE refuse

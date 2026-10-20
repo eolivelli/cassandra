@@ -2286,3 +2286,53 @@ Left of stage 15 (a): the M1 re-run on DSE 6.8.65 with the synced build, locally
 transaction log change and of R9 and R10; L03's "Not covered"; R-e's docs part in `RUNBOOK.md` (appendix A.11's check
 (1) must look for `-Dcassandra.ssl_storage_port` too, as the remedies now say, and the runbook's quotes of the new
 remedy texts follow them). Next: that M1 re-run, with stage 14b's lanes in parallel; TDE parked (3ck).
+
+## 2026-10-20 — Runbook R-e's docs part (3ci), the base of stage 14b's split
+
+R-e's docs part, approved with R-a to R-d (decision 3ci), made in `RUNBOOK.md` after stage 15 (a)'s code round, whose
+preflight texts it quotes. Appendix A.11's check by hand (1) now greps for `-Dcassandra.ssl_storage_port` too
+(`cassandra\.(ssl_)?storage_port=`): each value must equal the `storage_port`, or, with internode encryption, the
+`ssl_storage_port` of the node's `cassandra.yaml`, the same on every DSE node (DSE honours both options over the file,
+A59 Q59.2); check (2) treats a line with neither of the file's ports as an override. The quotes of the preflight's node
+and aggregate `INTERNODE_TLS` and `MIXED_STORAGE_PORTS` remedies in section 1 and appendices A.11 and B follow the code
+of `dse-to-cc5-integration`, marked as texts of a build newer than the build requirement, which is unchanged; the
+header's Version, Status and "Not validated" rows say so. R9 and R10 stay proposed. One picky review (18 findings, all
+fixed: the ledgers updated in the same commit, the scope of the `ssl_storage_port` check, the attributions and test
+status of the new texts). This `RUNBOOK.md` is the base of stage 14b's split (`RUNBOOK-REFERENCE.md` copies it).
+
+## 2026-10-20 — Stage 14b: the runbook split (version 2.0 and RUNBOOK-REFERENCE.md), awaiting approval
+
+Stage 14b, the runbook split approved by the owner on 2026-10-20 (decision 3cj), done on `dse-to-cc5` in its own
+worktree, on top of R-e's docs part (`3a547110f81`, the base of the split). `RUNBOOK-REFERENCE.md` is the base
+`RUNBOOK.md` word for word, with a banner, 102 anchors (the 100 it shares with `RUNBOOK.md`, from the plan's scheme and
+the twelve additions the draft inventory proposed, and `history` and `r`), the header's Version and Status rows moved into "Header history", the heading note naming stage 15 (a) in
+appendix A, and Appendix R, "Where each step went" (251 rows; the draft inventory, `plan/runbook-split-inventory.md`,
+removed). `RUNBOOK.md` is version 2.0, "the same procedure as 1.2 plus R-a to R-e; not for production": a status block,
+From, To, Build required (its date kept) and Scope, Validated as a matrix, Not validated as bullets with links; every
+section, item, step and named heading the code cites; operator steps only, with no decision or answer ids, lab names or
+build dates; the *(not validated)* markers at their steps; the way back after a failed drain as four sub-steps, shortened; a "Details" link per
+section. Its numbered items and steps are bold-numbered paragraphs, as the base's Markdown lists showed the wrong
+numbers (items 0 to 7 of section 1 rendered as 9 to 16, and 1b, 2b, 3b, 6b, 6c ran into the item before).
+
+Commits: `917baa193e3`, `292594fb18e`, `bd83ae4e7b2` (the reference), `e049e760b72`, `783655e4db6`, `bb93ba1c6bd` (the
+short runbook, Appendix R filled), `ed0d75acc3e` (`OVERVIEW.md` linked by anchor, `PREFLIGHT.md`'s citations checked,
+both scanned by the check script), then this record with `README.md` (layout rows for `OVERVIEW.md`,
+`RUNBOOK-REFERENCE.md`, `PREFLIGHT.md` and the check script) and `SECURITY.md`'s first line. The 14 rows the draft
+marked "?": 12 kept in `RUNBOOK.md` (the TLS configuration as one rule, a rollback with TLS without DSE's legacy port,
+the quick check of a tarball, the gap before the repair, the abandoned upgrade, a node that ran without the SAI pin, the
+two read limits, why the Paxos rounds are completed, `X_11_PADDING`, A.11's remedy, and the Paxos rollback's `system`
+that looks restored, whose in-order case review 2 put back while the out-of-order restore stays in the reference) and 2
+reference only (the diagrams of one node and of the cluster over time).
+
+Reviews: picky review 1 on commits 1 to 3 (18 findings: the banner's list of differences, the "?" convention, the rows
+R-e changes, (g) made stricter with a check of Header history word for word, `--pre-split` on a ref without the
+inventory), all fixed by regenerating the three commits; picky review 2, section by section in three parallel parts, 96
+findings in all (lost conditions such as the "Not validated" items of DSE 6.8, the rack rule never exercised,
+`removenode force`, the `--not-restored` case of the Paxos rollback, the padded `compatstatus` labels, the list
+rendering), all fixed by regenerating commits 4 to 6; picky review 3 on commits 7 and 8 and on review 2's fixes, 23
+findings (3 major: `README.md`'s stale status, the anchor count, the length breakdown for the owner; command spans
+broken across lines; the order of work's steps and the way back's sub-steps now labelled "Step 0." and "Way back 1.";
+check (c) also reading `OVERVIEW.md`'s and `PREFLIGHT.md`'s links), all fixed by regenerating commits 4 to 8.
+`tools/check-runbook-split.sh` passes (a) to (d) and (g); (f) reports 1,330 lines against about 900. Open for the owner,
+with the approval (a new decision): the build date in "Build required", the length, and the code's wording "Validated
+and Not validated rows" (`plan/stages.md`, stage 14b).
