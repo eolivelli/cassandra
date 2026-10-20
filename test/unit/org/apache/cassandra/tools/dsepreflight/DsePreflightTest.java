@@ -1356,8 +1356,10 @@ public class DsePreflightTest
                    "require_endpoint_verification, keystore, keystore_password, truststore, truststore_password, store_type, protocol, " +
                    "accepted_protocols, cipher_suites, algorithm); give keystore: resources/dse/conf/.keystore and truststore: " +
                    "resources/dse/conf/.truststore absolute paths (a relative path is resolved from the directory the process starts in, " +
-                   "which need not be the same for DSE and HCD 2.0); carry ssl_storage_port: 7443; leave legacy_ssl_storage_port_enabled " +
-                   "false and do not carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 " +
+                   "which need not be the same for DSE and HCD 2.0); carry ssl_storage_port: 7443 (check DSE's JVM options for a " +
+                   "-Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port (required: DSE honours it over " +
+                   "cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook appendix A.11)); leave " +
+                   "legacy_ssl_storage_port_enabled false and do not carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 " +
                    "listens with TLS on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook " +
                    "section 3b, step 3)");
         assertThat(allRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7443")
@@ -1384,7 +1386,8 @@ public class DsePreflightTest
         assertThat(dcRun.messages("INTERNODE_TLS")).startsWith("DSE's cassandra.yaml sets internode_encryption: dc (server_encryption_options)");
         assertThat(dcRun.findings("INTERNODE_TLS").get(0).remedy)
         .contains("; leave out keystore_type, truststore_type, which HCD 2.0 does not have and refuses to start on (HCD 2.0 has one " +
-                  "store_type for both stores: set store_type: JKS); carry ssl_storage_port: 7001;")
+                  "store_type for both stores: set store_type: JKS); carry ssl_storage_port: 7001 (check DSE's JVM options for a " +
+                  "-Dcassandra.ssl_storage_port, which must be absent or give that same ssl_storage_port")
         .doesNotContain("absolute path");
         assertThat(dcRun.report.upgradePath.settings).containsEntry("ssl_storage_port", "7001 (DSE's cassandra.yaml sets none: the default of both products)");
     }

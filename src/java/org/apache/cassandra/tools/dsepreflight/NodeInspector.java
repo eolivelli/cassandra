@@ -114,6 +114,13 @@ final class NodeInspector
      * {@code cassandra.yaml} sets it.
      */
     static final String DEFAULT_STORAGE_PORT = "7000";
+    /**
+     * What a remedy that has {@code ssl_storage_port} carried asks of DSE's JVM options: DSE honours a
+     * {@code -Dcassandra.ssl_storage_port} over its {@code cassandra.yaml} (A59 Q59.2), which this tool does not read.
+     */
+    static final String CHECK_SSL_STORAGE_PORT_OPTION = "check DSE's JVM options for a -Dcassandra.ssl_storage_port, which must be absent " +
+                                                        "or give that same ssl_storage_port (required: DSE honours it over cassandra.yaml, " +
+                                                        "and this tool reads cassandra.yaml only; check it by hand: runbook appendix A.11)";
 
     private final NodeLayout layout;
     @Nullable
@@ -768,11 +775,12 @@ final class NodeInspector
      * Internode TLS with DSE: in {@code DSE_6} mode HCD 2.0 listens with TLS on {@code ssl_storage_port} for the DSE nodes
      * and dials each one on the port its release listens on (DSE 6.8 and 6.9 before 6.9.7: {@code ssl_storage_port}; 6.9.7
      * and later: {@code storage_port}), so HCD 2.0's {@code legacy_ssl_storage_port_enabled} stays false and the operator
-     * carries the TLS settings and {@code ssl_storage_port}. On DSE 6.9.7 and later, DSE's own
-     * {@code enable_legacy_ssl_storage_port} must be true on every DSE node (runbook section 1): the other DSE nodes go on
-     * dialing a node rolled back to DSE on its {@code ssl_storage_port}, where it listens only with that setting. Blocking
-     * there when the setting is false or absent; a warning with the settings to carry in every other case with internode
-     * encryption on (DSE 6.8 and 6.9.0 to 6.9.6 do not have the setting and always listen with TLS on
+     * carries the TLS settings and {@code ssl_storage_port}, and checks that DSE's JVM options set no other
+     * {@code -Dcassandra.ssl_storage_port} ({@link #CHECK_SSL_STORAGE_PORT_OPTION}, A59 Q59.2). On DSE 6.9.7 and later,
+     * DSE's own {@code enable_legacy_ssl_storage_port} must be true on every DSE node (runbook section 1): the other DSE
+     * nodes go on dialing a node rolled back to DSE on its {@code ssl_storage_port}, where it listens only with that
+     * setting. Blocking there when the setting is false or absent; a warning with the settings to carry in every other
+     * case with internode encryption on (DSE 6.8 and 6.9.0 to 6.9.6 do not have the setting and always listen with TLS on
      * {@code ssl_storage_port}). The release is the one {@code nodes/local} records ({@link #checkLocalRelease}).
      */
     private void checkInternodeTls(Map<String, Object> yaml)
@@ -803,7 +811,8 @@ final class NodeInspector
                        (relative.isEmpty() ? "" : "; give " + String.join(" and ", relative) + (relative.size() == 1 ? " an absolute path" : " absolute paths") +
                                                   " (a relative path is resolved from the directory the process starts in, which need not " +
                                                   "be the same for DSE and HCD 2.0)") +
-                       "; carry ssl_storage_port: " + sslStoragePort(yaml) + "; leave legacy_ssl_storage_port_enabled false and do not " +
+                       "; carry ssl_storage_port: " + sslStoragePort(yaml) + " (" + CHECK_SSL_STORAGE_PORT_OPTION + "); leave " +
+                       "legacy_ssl_storage_port_enabled false and do not " +
                        "carry enable_legacy_ssl_storage_port, the old name of that HCD 2.0 setting: in DSE_6 mode HCD 2.0 listens with TLS " +
                        "on ssl_storage_port for the DSE nodes and dials each one on the port its release listens on (runbook section 3b, step 3)";
         String sets = "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options)";

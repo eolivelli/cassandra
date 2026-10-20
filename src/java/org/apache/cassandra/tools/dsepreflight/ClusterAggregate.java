@@ -63,9 +63,12 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * settings lack a port compares as the default of both products (its {@code cassandra.yaml} sets none; a report without
  * {@code upgrade_path} reads with empty settings, so every port is the default), while one whose {@code upgrade_path}
  * is null, or that could not read {@code cassandra.yaml}, is not compared on the internode settings. The tool reads
- * {@code cassandra.yaml} only, not a {@code -Dcassandra.storage_port} in DSE's JVM options. Every check is cluster-wide,
- * whatever the number of data centers; the nodes are listed by data center, with the rack of each (the JSON groups them
- * by rack too).
+ * {@code cassandra.yaml} only, not a {@code -Dcassandra.storage_port} or {@code -Dcassandra.ssl_storage_port} in DSE's
+ * JVM options, which DSE honours over the file (L01 for the first, A59 Q59.2 for both): each must be absent or give the
+ * file's port (the second with internode encryption, as HCD 2.0 carries that port), which the remedies of
+ * {@code MIXED_STORAGE_PORTS} and {@code INTERNODE_TLS}, and the node report's {@code INTERNODE_TLS}, say. Every check
+ * is cluster-wide, whatever the number of data centers; the nodes are listed by data center, with the rack of each (the
+ * JSON groups them by rack too).
  */
 final class ClusterAggregate
 {
@@ -286,20 +289,23 @@ final class ClusterAggregate
         if (internodeTls.size() > 1)
             findings.add(Finding.warning("INTERNODE_TLS", "the DSE nodes differ in their internode TLS settings: " + groups(internodeTls),
                                          "give every DSE node the same internode_encryption and ssl_storage_port before the upgrade: for the " +
-                                         "connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and " +
-                                         "on one of unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the " +
-                                         "upgraded nodes (inferred from DSE's code, read for 6.8.65 and 6.9.26 only): DSE 6.8 and 6.9 before " +
-                                         "6.9.7 always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for them (12 from " +
-                                         "gossip, 11 from a handshake)"));
+                                         "connections they encrypt, HCD 2.0 dials its own ssl_storage_port on every DSE node below 6.9.7, and on " +
+                                         "one of unknown version when legacy_ssl_storage_port_enabled is on; DSE dials its own on the upgraded " +
+                                         "nodes (read in DSE's code for 6.8.65, 6.9.0 to 6.9.6, the port choice of 6.9.7, and 6.9.26; the other " +
+                                         "releases inferred from them): DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has stored a " +
+                                         "messaging version below DSE 6.9.7's for them (12 from gossip, 11 from a handshake); and " + NodeInspector.CHECK_SSL_STORAGE_PORT_OPTION));
         if (storagePorts.size() > 1)
             findings.add(blocking("MIXED_STORAGE_PORTS", "the DSE nodes differ in their storage_port: " + groups(storagePorts) +
                                                          (storagePortDefaulted ? " (a report without storage_port counts as " + NodeInspector.DEFAULT_STORAGE_PORT + ": its " +
                                                                                  "cassandra.yaml sets none, and that is the default of both products)" : ""),
-                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node (this " +
-                                  "tool reads cassandra.yaml only, so check DSE's JVM options for a -Dcassandra.storage_port too), and run the " +
-                                  "tool again on those nodes; then carry it into HCD 2.0 unchanged: DSE's pre-4.0 messages give their " +
-                                  "addresses without a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them " +
-                                  "its own storage_port (runbook section 3b, step 3)"));
+                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node, and check " +
+                                  "DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port, and, with " +
+                                  "internode encryption, for a -Dcassandra.ssl_storage_port, which must be absent or give the ssl_storage_port of " +
+                                  "the node's cassandra.yaml, the port HCD 2.0 carries (required: DSE honours both over cassandra.yaml, and this " +
+                                  "tool reads cassandra.yaml only; check them by hand: runbook appendix A.11), and run the tool again on those " +
+                                  "nodes; then carry that storage_port into HCD 2.0 unchanged: DSE's pre-4.0 messages give their addresses without " +
+                                  "a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own storage_port " +
+                                  "(runbook section 3b, step 3)"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
@@ -383,10 +389,17 @@ final class ClusterAggregate
 
     /**
      * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as the
-     * number a typed YAML loader, HCD 2.0's (DSE's assumed, not verified), reads into an {@code int} setting (YAML 1.1:
-     * {@code 07000} is octal, 3584, quoted or not; the loader of the node report already read an unquoted one so); a
-     * value that such a loader does not read as an integer, a quoted one with spaces around it included, is given as
-     * written, in double quotes, and so differs from every port.
+     * number a typed YAML loader, HCD 2.0's and DSE's (SnakeYAML's integer construct, 2.0 in DSE and 2.4 here, the same
+     * code, which DSE applies to a quoted value too: L01, A59 Q59.3), reads into an {@code int} setting: an unquoted
+     * {@code 07000} is octal, 3584, and {@code 0x1B62} hexadecimal, 7010 (the loader of the node report already read an
+     * unquoted one so), and a quoted one is read the same way. A value that this tool does not read as an integer, a
+     * quoted one with spaces around it included, is given as written, in double quotes, and so differs from every port.
+     * Known differences: this tool lets YAML 1.1's integer pattern decide whether the integer construct runs, while
+     * DSE's typed loader runs it on any value of an {@code int} setting, so a value the construct reads but the pattern
+     * rejects (a leading underscore, {@code _7000}, or a base-60 group above 59, {@code 1:6940}) is an integer for DSE
+     * and not here; this can only make MIXED_STORAGE_PORTS block a cluster it need not, never miss a difference (values
+     * DSE refuses at start, such as a quoted one carrying a YAML comment, tag or anchor, which this tool reads as a
+     * YAML document, aside).
      */
     private static String portNumber(String setting)
     {

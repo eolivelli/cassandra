@@ -800,8 +800,8 @@ memtable:
       class_name: TrieMemtableStage3
     trie:
       class_name: TrieMemtable
-    # The default is pinned to TrieMemtableStage2, as HCD 2.0's docker images
-    # and tarball do, because the latest TrieMemtable has known bugs.
+    # The default memtable is pinned to TrieMemtableStage2, as HCD 2.0's
+    # packages are (its docker images and tarball).
     default:
       inherits: trie_stage2
 
