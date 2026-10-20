@@ -71,6 +71,9 @@ public class InternodeCompatibilityModeToolTest
 
             assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
             assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+            // the gate of the on-disk half, which names and writes the transaction logs as DSE 6 completes them
+            // (DseTransactionLogsTest covers what follows from it)
+            assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
             assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);

@@ -5713,6 +5713,16 @@ public class DatabaseDescriptor
         return internodeCompatibilityMode.isDse6();
     }
 
+    /**
+     * True when {@code internode_compatibility_mode: DSE_6} was requested, for the node and for tools alike (unlike
+     * {@link #isDse6CompatibilityMode()}): the on-disk half of the mode, whose files must stay readable by DSE 6 after a
+     * rollback (see {@link #applyInternodeCompatibilityMode(Config)}).
+     */
+    public static boolean isDse6SSTableOutput()
+    {
+        return dse6SSTableOutput;
+    }
+
     @VisibleForTesting
     public static void setInternodeCompatibilityMode(InternodeCompatibilityMode mode)
     {
