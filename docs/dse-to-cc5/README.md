@@ -4,6 +4,8 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
+**Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
+
 Status (2026-10-20): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce and 3q; the runbook split decided by 3bq; first version
 delivered on 2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered,
