@@ -336,11 +336,12 @@ public class ClusterAggregateTest
         .isEqualTo("the DSE nodes differ in their storage_port: storage_port 7000 on 10.0.0.1, 10.0.0.2; storage_port 7010 on 10.0.0.3 " +
                    "(a report without storage_port counts as 7000: its cassandra.yaml sets none, and that is the default of both products)");
         assertThat(differing.findings().stream().filter(f -> "MIXED_STORAGE_PORTS".equals(f.get("code"))).map(f -> (String) f.get("remedy")))
-        .containsExactly("make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node (this tool " +
-                         "reads cassandra.yaml only, so check DSE's JVM options for a -Dcassandra.storage_port too), and run the tool again " +
-                         "on those nodes; then carry it into HCD 2.0 unchanged: DSE's pre-4.0 messages give their addresses without a port, " +
-                         "the coordinator of a forwarded write included, and HCD 2.0 gives each of them its own storage_port (runbook " +
-                         "section 3b, step 3)");
+        .containsExactly("make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node, and check " +
+                         "DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port (required: DSE " +
+                         "honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook appendix " +
+                         "A.11), and run the tool again on those nodes; then carry that storage_port into HCD 2.0 unchanged: DSE's " +
+                         "pre-4.0 messages give their addresses without a port, the coordinator of a forwarded write included, and " +
+                         "HCD 2.0 gives each of them its own storage_port (runbook section 3b, step 3)");
 
         // a quoted 07000 (the report's loader keeps it a string) is octal for a typed loader, 3584: not 7000
         rewrite(reports.resolve("node3.json"), report -> report.upgradePath.settings.put("storage_port", "07000"));

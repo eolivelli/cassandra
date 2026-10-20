@@ -210,8 +210,9 @@ public class DseTlsPortsTest
             assertThat(logged.get(0).getLevel()).isEqualTo(Level.INFO);
             assertThat(logged.get(0).getFormattedMessage())
             .isEqualTo(INFO_PREFIX + FBUtilities.getLocalAddressAndPort().withPort(DatabaseDescriptor.getSSLStoragePort()) + " (ssl_storage_port) although " +
-                       "legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port whenever " +
-                       "internode_encryption (dc) encrypts the connection");
+                       "legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port for the " +
+                       "connections internode_encryption (dc) encrypts: DSE 6.8 and 6.9 before 6.9.7 always, DSE 6.9.7+ once it has " +
+                       "stored a messaging version below DSE 6.9.7's for this node");
         }
         finally
         {

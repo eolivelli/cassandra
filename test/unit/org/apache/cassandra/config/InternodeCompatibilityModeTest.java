@@ -99,6 +99,7 @@ public class InternodeCompatibilityModeTest
         DatabaseDescriptor.applyInternodeCompatibilityMode(config);
         assertThat(DatabaseDescriptor.getInternodeCompatibilityMode()).isEqualTo(InternodeCompatibilityMode.NONE);
         assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isFalse();
+        assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isFalse();
         assertThat(config.uuid_sstable_identifiers_enabled).isEqualTo(uuidIds);
         assertThat(TRIE_INDEX_FORMAT_VERSION.isPresent()).isFalse();
         assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
@@ -177,6 +178,7 @@ public class InternodeCompatibilityModeTest
         Paxos.setPaxosVariant(Config.PaxosVariant.v2);
         DatabaseDescriptor.applyInternodeCompatibilityMode(config);
         assertThat(DatabaseDescriptor.isDse6CompatibilityMode()).isTrue();
+        assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
         // and at runtime (the variant is changed before the mode only to make setting v1 an actual change)
         Paxos.setPaxosVariant(Config.PaxosVariant.v1);
         assertThat(Paxos.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v1);

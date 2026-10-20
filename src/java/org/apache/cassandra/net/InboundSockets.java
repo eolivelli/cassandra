@@ -229,7 +229,8 @@ class InboundSockets
             if (forDse)
                 logger.info("DSE 6 compatibility mode: also listening for TLS-only internode connections on {} (ssl_storage_port) although " +
                             "legacy_ssl_storage_port_enabled is false, because DSE 6 nodes connect to this node on ssl_storage_port " +
-                            "whenever internode_encryption ({}) encrypts the connection", legacySettings.bindAddress,
+                            "for the connections internode_encryption ({}) encrypts: DSE 6.8 and 6.9 before 6.9.7 always, DSE " +
+                            "6.9.7+ once it has stored a messaging version below DSE 6.9.7's for this node", legacySettings.bindAddress,
                             settings.encryption.internode_encryption);
             // Initialize hot reloading here rather than in org.apache.cassandra.security.SSLFactory.initHotReloading
             // as the legacySettings.encryption.sslContextFactory is not shared outside the messaging system.

@@ -295,11 +295,12 @@ final class ClusterAggregate
             findings.add(blocking("MIXED_STORAGE_PORTS", "the DSE nodes differ in their storage_port: " + groups(storagePorts) +
                                                          (storagePortDefaulted ? " (a report without storage_port counts as " + NodeInspector.DEFAULT_STORAGE_PORT + ": its " +
                                                                                  "cassandra.yaml sets none, and that is the default of both products)" : ""),
-                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node (this " +
-                                  "tool reads cassandra.yaml only, so check DSE's JVM options for a -Dcassandra.storage_port too), and run the " +
-                                  "tool again on those nodes; then carry it into HCD 2.0 unchanged: DSE's pre-4.0 messages give their " +
-                                  "addresses without a port, the coordinator of a forwarded write included, and HCD 2.0 gives each of them " +
-                                  "its own storage_port (runbook section 3b, step 3)"));
+                                  "make the cassandra.yaml of every DSE node set the storage_port DSE runs with, the same on every node, and " +
+                                  "check DSE's JVM options for a -Dcassandra.storage_port, which must be absent or give that same port (required: " +
+                                  "DSE honours it over cassandra.yaml, and this tool reads cassandra.yaml only; check it by hand: runbook " +
+                                  "appendix A.11), and run the tool again on those nodes; then carry that storage_port into HCD 2.0 " +
+                                  "unchanged: DSE's pre-4.0 messages give their addresses without a port, the coordinator of a forwarded " +
+                                  "write included, and HCD 2.0 gives each of them its own storage_port (runbook section 3b, step 3)"));
         if (clusterNames.size() > 1)
             findings.add(blocking("CLUSTER_NAMES", "the reports come from more than one cluster: " + groups(clusterNames),
                                   "aggregate the reports of one cluster at a time"));
@@ -383,10 +384,11 @@ final class ClusterAggregate
 
     /**
      * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as the
-     * number a typed YAML loader, HCD 2.0's (DSE's assumed, not verified), reads into an {@code int} setting (YAML 1.1:
-     * {@code 07000} is octal, 3584, quoted or not; the loader of the node report already read an unquoted one so); a
-     * value that such a loader does not read as an integer, a quoted one with spaces around it included, is given as
-     * written, in double quotes, and so differs from every port.
+     * number a typed YAML loader, HCD 2.0's and DSE's (verified on DSE 6.9.26 and DSE 6.8.65, L01), reads into an
+     * {@code int} setting: YAML 1.1 reads an unquoted {@code 07000} as octal, 3584, and {@code 0x1B62} as hexadecimal,
+     * 7010 (the loader of the node report already read an unquoted one so), and the typed loader reads a quoted one into
+     * the {@code int} setting the same way. A value that such a loader does not read as an integer, a quoted one with
+     * spaces around it included, is given as written, in double quotes, and so differs from every port.
      */
     private static String portNumber(String setting)
     {

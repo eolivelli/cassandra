@@ -60,7 +60,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  * <li>data directories: only {@code bb} sstable components with numeric generations, in every keyspace
  *     (system keyspaces included), and new ones written by this software; DSE reads them: keep; plus this
- *     software's paxos repair state {@code system/_paxos_repair_state/ballot.meta}: delete;</li>
+ *     software's paxos repair state {@code system/_paxos_repair_state/ballot.meta}: delete; a transaction log that a drain
+ *     or a crash leaves, {@code bb_txn_<type>_<id>.log} with the remove records DSE 6 checks (the stop here leaves
+ *     none): keep, DSE 6 completes it at its start ({@code DseTransactionLogs});</li>
  * <li>commit log: this software's {@code CommitLog-7-*.log} segments (the 4.0 layout of {@code HCD_1}), which
  *     DSE cannot read, and every DSE segment found at the start (one here), replayed (its rows are in the data)
  *     and renamed {@code *.log.replayed} so that it is not replayed again (a later deletion stays deleted after a

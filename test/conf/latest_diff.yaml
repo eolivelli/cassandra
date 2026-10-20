@@ -25,6 +25,8 @@
 # test/distributed/org/apache/cassandra/distributed/impl/InstanceConfig.java
 
 # Change default memtable implementation to TrieMemtable
+# (conf/cassandra_latest.yaml pins its default to trie_stage2, TrieMemtableStage2, as HCD 2.0's packages are;
+# not mirrored here: the tests run with the latest TrieMemtable)
 # Note: this attaches at the end of cassandra.yaml, where the memtable configuration setting must be.
         default:
             inherits: trie
