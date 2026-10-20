@@ -38,16 +38,17 @@ import org.apache.cassandra.utils.CassandraVersion;
  * DSE has two port models (reviews {@code collect/REVIEW-ROUND3.md} A45 §1 and A46 §1):
  * <ul>
  *   <li>DSE 6.9.7 and later (messaging version {@link DseCompat#DSE_697_VERSION}; collection answer A45 Q45.2, Q45.3,
- *       consistent with the Apache 4.0 development code of CASSANDRA-10404) always listen with TLS on
- *       {@code storage_port} (read for {@code internode_encryption: all} with {@code optional: false}; {@code dc} and
- *       {@code rack} not read); {@code ssl_storage_port} is opened too, TLS only, only when DSE's own
- *       {@code enable_legacy_ssl_storage_port} is true. They choose the port of a peer by the messaging version stored
- *       for it, whatever that setting: {@code storage_port} for a version of 6.9.7 or later (or none stored),
- *       {@code ssl_storage_port} for any lower version. This software speaks the dialect at 11 with DSE and gossips 12,
- *       both lower, so a DSE 6.9.7+ node dials an upgraded node's {@code ssl_storage_port} for the connections it
- *       encrypts once it has stored 11 or 12 for the node (A45 Q45.2 row (b) and item 3, A19 Q19.04, A53 Q53.3 for
- *       12); with none stored, or with the {@code DSE_697} entry of the node's DSE life (kept when the node is marked
- *       dead), it dials {@code storage_port} (A45 Q45.2 rows (a) and (d), A53 Q53.2).</li>
+ *       consistent with the Apache 4.0 development code of CASSANDRA-10404) always listen on {@code storage_port}:
+ *       plain with {@code internode_encryption: none}, TLS required with {@code internode_encryption: all} and
+ *       {@code optional: false}, optional with {@code optional: true} or with {@code dc} and {@code rack} (A59 Q59.2);
+ *       {@code ssl_storage_port} is opened too, always TLS only, only when {@code internode_encryption} is not
+ *       {@code none} and DSE's own {@code enable_legacy_ssl_storage_port} is true. They choose the port of a peer by
+ *       the messaging version stored for it, whatever that setting: {@code storage_port} for a version of 6.9.7 or
+ *       later (or none stored), {@code ssl_storage_port} for any lower version. This software speaks the dialect at 11
+ *       with DSE and gossips 12, both lower, so a DSE 6.9.7+ node dials an upgraded node's {@code ssl_storage_port} for
+ *       the connections it encrypts once it has stored 11 or 12 for the node (A45 Q45.2 row (b) and item 3, A19 Q19.04,
+ *       A53 Q53.3 for 12); with none stored, or with the {@code DSE_697} entry of the node's DSE life (kept when the
+ *       node is marked dead, A59 Q59.4), it dials {@code storage_port} (A45 Q45.2 rows (a) and (d), A53 Q53.2).</li>
  *   <li>DSE 6.8 has the port rule of Apache Cassandra 3.11 and no {@code enable_legacy_ssl_storage_port} (A45 Q45.1
  *       item 5, A46 Q46.1, both checked on the 6.8.65 binary in the A46 review §1; the other 6.8 releases wait for Q47):
  *       it listens with TLS on {@code ssl_storage_port} whenever {@code internode_encryption} is not {@code none} (and
