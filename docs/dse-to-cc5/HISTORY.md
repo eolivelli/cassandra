@@ -2183,3 +2183,36 @@ running builds, tests or local DSE nodes: this entry is documentation only. Next
 `conf/cassandra_latest.yaml`, the 4.1 dtest jar and the four in-JVM upgrade tests, the `Dse6RollbackArtefactsTest`
 follow-up, A58 follow-ups 14, 15 and 19), then the M1 re-run on DSE 6.8.65 with the synced build, locally, then stage
 14b (the runbook split), then stage 15's TDE work.
+
+## 2026-10-20 — A59 reviewed; runbook R-a to R-d made; stage 14b's plan approved; TDE parked (3ci to 3cl)
+
+The collector's source answer A59 (DSE 6.9.26 at `0c77b67`, DSE 6.8.65 by its tag) was reviewed: it holds up, and
+nothing in it contradicts the local runs on DSE 6.9.26 and DSE 6.8.65. Eleven fixes went back to the collector, two of
+them corrections to Q59.5's reading of the A52 logs; once "A59: review fixes", pushed later that day, is checked, A59
+closes A53 follow-up 3 and A58 follow-ups 13 and 10's DSE-source part. Its addendum on DSE 6.9.0 to 6.9.6
+(`e5ae9cd6673`) closes A58 follow-up 17: those releases dial `ssl_storage_port` on every encrypted connection, as
+DSE 6.8.65 does, and DSE 6.9.7 is the first with the version-based dial port. `collect/REVIEW-ROUND3.md` has the A59
+entry.
+
+The owner approved the runbook changes the review proposed ("approved all the runbook changes", 3ci). In `RUNBOOK.md`:
+R-a, section 6's cause of the rolled-back node seen `DN` with internode TLS: at the node's generation change DSE stores
+the version the node gossiped before, HCD 2.0's 12, over the one an earlier connection from the node gave, and ignores
+its new version while its state is the dead one, so a connection from the node that came first does not keep DSE on
+`storage_port` (as both A52 rollbacks showed); R-b, that cause read in DSE 6.9.26's code rather than inferred; R-c,
+section 4's T2 explanation limited to a node past its dead state, T2's steps unchanged; R-d, T2's echo reset about two
+minutes after the first failure only with the defaults (`request_timeout_in_ms` and `echo_attempts_before_reset`), a
+much larger timeout costing one restart more. The Version and Status rows record them; no SHA or PR number. R-e,
+`-Dcassandra.ssl_storage_port` in appendix A.11's check (1) and the preflight's remedy texts, lands with stage 15 (a)'s
+code round.
+
+The owner approved stage 14b's plan ("all recommended", 3cj): a short `RUNBOOK.md`, "version 2.0", with the same section
+numbers and labels, and `RUNBOOK-REFERENCE.md`, today's text word for word with anchors, a reflowed header and an
+Appendix R that says where each step went; a read-only check script, `docs/dse-to-cc5/tools/check-runbook-split.sh`;
+`OVERVIEW.md` for the owner's colleagues; eight commits with three picky reviews (`plan/stages.md`, stage 14b). The
+owner parked TDE, stage 15 (b) to (f) ("let's park TDE for now, I want to start on preparing the simplified Runbook and
+docs for my colleagues", 3ck), and allowed parallel lanes until they say otherwise (3cl): the rule of one task at a time
+is suspended meanwhile, each lane in its own worktree and on its own files, each patch still reviewed before it is
+pushed. This entry is documentation only. Next: stage 15 (a)'s code round, with R-e, once the performance tests have
+ended, then its M1 re-run on DSE 6.8.65; stage 14b's lanes in parallel; the docs round that checks "A59: review fixes",
+which the collector pushed the same day, and folds it in; TDE parked (3ck). Still open: whether the short runbook's
+"Build required" row may keep its date (a question for the owner).

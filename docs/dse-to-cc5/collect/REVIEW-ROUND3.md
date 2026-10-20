@@ -4103,7 +4103,8 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
    with a dead state (A52, 20:48:29.0); what stored a version below `DSE_697` for node 5 on node 1 between 20:48:28.2
    and 20:48:30.0, and for node 3 on node 5 after node 5's start in the first rollback (20:08:02.678); what sets the
    11 s between two echo attempts. *(2026-10-19: asked in Q59.5, the second question split in two: (i) node 5 on node
-   1, (ii) node 3 on node 5.)*
+   1, (ii) node 3 on node 5.)* *(2026-10-20: answered by A59 Q59.5; closed once "A59: review fixes" is checked, A59
+   review below.)*
 4. **LOW (lab)** — a rollback round where T2 waits for the rolled-back node's reset instead of restarting (Q51's `dc`
    setup, the legacy port off), with each node's `system.log` and `debug.log`.
 
@@ -4936,6 +4937,9 @@ Not corrected, noted here:
    3ch; R7 and R8 below, approved and done); follow-ups 14, 15 and 19 go into stage 15 (a)'s next code round, once the
    performance tests running on this work's development machine have ended; next: that code round, then the M1 re-run on
    DSE 6.8.65 with the synced build, then stage 14b, then stage 15's TDE work.*
+   *2026-10-20, later: A59 answers 10's DSE-source part and 13 (closed once "A59: review fixes" is checked) and its
+   addendum closes 17 (A59 review below); stage 14b's lanes run in parallel with the code round (decision 3cl), and
+   stage 15's TDE work is parked (3ck).*
 9. **LOW (code, log text)** — the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up (the
    handshake timeout and `channelInactive`) still say "expected from a DSE 6 node, which gives up … and reconnects at 11
    on a new one" (asserted by `DseHandshakeTest`); that describes DSE 6.8.65 only, as DSE 6.9.26 completes the handshake
@@ -4957,7 +4961,8 @@ Not corrected, noted here:
     the file, their `Node configuration:` line printing the file's value, and read `07000` as 3584 and `0x1B62` as 7010,
     quoted or not; so the check of DSE's JVM options is needed (R3 below). The DSE-source part (the code behind it) is
     asked in Q59.2 and Q59.3. The javadoc, verified now, changes again: follow-up 14. Whether the tool should read DSE's
-    JVM options: follow-up 18.*
+    JVM options: follow-up 18.* *(2026-10-20: the DSE-source part answered by A59 Q59.2 and Q59.3; closed once "A59:
+    review fixes" is checked, A59 review below.)*
 11. **LOW (code, remedy text)** — the remedy of the aggregate's `INTERNODE_TLS` says "HCD 2.0 uses its own
     ssl_storage_port for every DSE node, and DSE does the same" (`ClusterAggregate`); the first half is wrong for DSE
     6.9.7 and later: HCD 2.0 dials a DSE 6.9.7+ node on `storage_port` (`OutboundConnectionSettings`, runbook section
@@ -5021,7 +5026,9 @@ Not corrected, noted here:
     review §3 clause if (c) and that condition say so, and, with the owner's approval, the runbook's T2 explanation
     (T2's steps go by what the operator sees, so they are not expected to change). Runbook section 0's "from a handshake
     or from gossip" agrees with the answers above and A02 Q02.08. Found at the review of the docs of stage 14's code
-    follow-ups (2026-10-16). *(2026-10-19: asked in Q59.4, with A53 follow-up 3 in Q59.5.)*
+    follow-ups (2026-10-16). *(2026-10-19: asked in Q59.4, with A53 follow-up 3 in Q59.5.)* *(2026-10-20: answered by
+    A59 Q59.4: (a) yes for `hibernate`, (b) yes, (c) yes, the whole state sent at a generation change; the runbook's T2
+    explanation corrected (R-c, decision 3ci); the corrections to this file it asks for are pending, A59 review below.)*
 14. **LOW (code, javadoc)** — the javadoc of `ClusterAggregate.portNumber` says "a typed YAML loader, HCD 2.0's (DSE's
     assumed, not verified)" (follow-up 10). L01 verified DSE's reading on DSE 6.9.26 and DSE 6.8.65 (`07000` and
     `'07000'` are 3584, `0x1B62` and `'0x1B62'` 7010, `"7020"` 7020). Say "HCD 2.0's and DSE's (6.9.26 and 6.8.65,
@@ -5043,7 +5050,8 @@ Not corrected, noted here:
 17. **LOW (code, remedy text)** — the remedy's "(inferred from DSE's code, read for 6.8.65 and 6.9.26 only)" (follow-up
     11) also covers DSE 6.9.0 to 6.9.6, whose port code was not read: A46 Q46.2 only searched their sources. Say so in
     the remedy, or have the collector read their port code, in a later round. Found by stage 14's second code round
-    (2026-10-19).
+    (2026-10-19). *Closed 2026-10-20 by A59's addendum (A59 review below): they dial `ssl_storage_port` on every
+    encrypted connection, as DSE 6.8.65 does; the remedy's words change in stage 15 (a)'s code round.*
 18. **LOW (code, the owner's call)** — whether the preflight should read DSE's JVM options too. L01: DSE 6.9.26 and DSE
     6.8.65 honour `-Dcassandra.storage_port` over `storage_port` of `cassandra.yaml`, and their `Node configuration:`
     line prints the file's value, so a tool that reads `cassandra.yaml` only can miss a node's port; the INFO line
@@ -5109,9 +5117,9 @@ change.*
   check (1), run as that user rather than as root, read `/proc/<pid>/cmdline` and printed the option when given, check
   (2) read the `Starting Messaging Service on` lines with and without internode TLS, the archives were read newest first
   on DSE 6.9.26 (`system.log.1.zip` the latest start), and DSE 6.8.65 with `dc` or `rack` wrote `ssl_storage_port`'s
-  line then `storage_port`'s (the runtime part of Q59.2's question; its code part stays asked). A.11 credits L02; no
-  "Not validated" entry. Not covered: a root or systemd installation, a cluster of several nodes, a start that writes
-  two lines with a `-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.*
+  line then `storage_port`'s (the runtime part of Q59.2's question; its code part stays asked, and is answered by
+  A59 Q59.2 on 2026-10-20). A.11 credits L02; no "Not validated" entry. Not covered: a root or systemd installation, a
+  cluster of several nodes, a start that writes two lines with a `-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.*
 
 **Runbook follow-ups of the review of stage 15 (a) (R7, R8).** *Proposed on 2026-10-19; approved by the owner on
 2026-10-20 ("Yes", decisions 3cd and 3ce) and done in `RUNBOOK.md` the same day.*
@@ -5174,3 +5182,89 @@ collector's lab for what one machine cannot run; stage 15's collection (b) and l
 code, ask the collector (source only); choose the fast path"): runtime questions on both releases are answered locally,
 source questions go to the collector, the collector's lab keeps only several hosts, the ansible upgrade and packet
 captures (what the owner's team's machines cannot do), and stage 15's (b) and (f) run locally.*
+
+## A59 — DSE source: ports, the YAML loader, DSE's versions map (received and reviewed 2026-10-20)
+
+**Verdict: A59 answers Q59.1 to Q59.5 from DSE's source and holds up; eleven fixes are asked of the collector before it
+closes the ledger items it answers.** Source only (decision 3bz): DSE 6.9.26 at commit `0c77b67`, DSE 6.8.65 by its tag
+in the collector's full clone (the rule 7 deviation, approved). Nothing in it contradicts the local runs on DSE 6.9.26
+and DSE 6.8.65 (L01, L02). What it settles, once the fixes are in: A53 follow-up 3 (Q59.5: the listener that closes the
+pool is `StorageService.onDead`, through `markDead`, which corrects A53 Q53.4; what stores 12 for a peer; the 11 s
+between echo attempts, `request_timeout_in_ms` plus the 1 s gossip interval), A58 follow-up 13 (Q59.4: the gossip writer
+of DSE's versions map, `onRestart` storing the previous generation's `NET_VERSION`, `onChange` skipping it for an
+endpoint in a dead state, the whole state sent at a generation change) and A58 follow-up 10's DSE-source part (Q59.2,
+Q59.3). The A44 review's "Inferred" paragraph and the A50 review §2, inferred from the Apache lineage, are confirmed in
+DSE 6.9.26's code, except that `markDead` itself convicts nothing: it notifies `onDead`, and `StorageService.onDead`
+calls `MessagingService.convict` (Q59.5 row 1). The addendum (DSE 6.9.0 to 6.9.6) closes A58 follow-up 17: those
+releases dial `ssl_storage_port` on every encrypted connection, as DSE 6.8.65 does, have neither
+`enable_legacy_ssl_storage_port` nor `DSE_697`, and under `all` listen on `ssl_storage_port` only; DSE 6.9.7 is the
+first with the version-based dial port. Answer commits `a4a4cbbcd2d` ("A59: Q59.1") to `37e66067ac3` ("A59: final"), and
+`e5ae9cd6673` ("A59: addendum 6.9.0-6.9.6"); lab `174b2c9`, unchanged.
+
+**Findings sent to the collector** (one commit, "A59: review fixes"). *Pending: the collector's commit, `3eac3279afc`,
+arrived while this entry was written and is not checked yet.*
+
+1. Q59.5 (ii): "node 3 kept 12 for node 5 from the CC5 time" contradicts the answer's own mechanism: node 3 moved
+   `GOSSIP` to `:7000` at 20:07:43.943 (`debug-node3.txt:1480`), so it held a version at or above `DSE_697`; 12 was
+   stored again by `onRestart` at the generation change (44.007, `:1488-1491`), before the new pool on `:7001` (44.043,
+   `:1515`). Rewrite it with those lines, and account for node 5's inbound channel from node 3 at 43.999
+   (`debug-node5.txt:1829`).
+2. Q59.5 (i): "node 5's own handshake at 20:48:28.168 had left `dse(6)`": the cited `debug-node1.txt:9799` is node 1's
+   own outbound connection switching to `:7000`; node 5's inbound handshake on node 1 was established at 20:48:26.897
+   (`:9796`). Fix the attribution and the citation.
+3. The commit read for Q59.4 (c) ("byte-identical in the two tags") and Q59.4's Confidence line ("read in a diff
+   against 6.9.26"): state it (`0c77b67` or the full clone's tag, `fc0a495`), with the `git status` and `git diff
+   --stat 0c77b67 fc0a495` outputs; say that the jar disassembled for the YAML loader is a build output, not part of
+   `0c77b67`.
+4. Q59.2 row 3 against row 4: which encryption options `maybeUpdateConnectionId` tests (the connection's own?), with
+   file:line.
+5. Q59.2 row 6: the `bdp/` path of every file searched; the `bdp/` prefix on `dse-db/conf/jvm-server.options:87`.
+6. Citations in Q59.4 and Q59.5: every one starts with `bdp/` or `bdp@6.8.65:` (no paths relative to a preamble), Q59.5
+   row 4 included.
+7. Line ranges: DSE 6.9.26's dead-state test is `StorageService.java:2848-2860` in Q59.4 (a) but 2848-2862 in Q59.5 (i)
+   and the closing line; DSE 6.8.65's is 2842-2854 in Q59.4 row 2 but 2840-2852 in Q59.4 (a). The right ones
+   everywhere.
+8. Q59.2 row 7 (JMX): search all of `bdp/`, `dse-core`'s MBeans included, or write UNANSWERED with the files searched.
+9. Q59.2 row 1: why the literal `cassandra.storage_port` is not in the source (how the `PropertyConfiguration`
+   category forms the name), with file:line.
+10. Q59.5 row 4 (echo): the path that calls `markAlive` again, `Gossiper.java:1486-1490` or 1725-1728, and whether it
+    is the peer's state received by gossip or the local timer.
+11. One Confidence line at the end of Q59.1 to Q59.5, as Q59 asks, not five (the addendum keeps its own).
+
+**Corrections to this file, pending** (A58 follow-up 13 asks for them; made in the docs round that folds in "A59: review
+fixes", once it is checked): the A53 review's verdict item 2, §1's first, second and fourth bullets, "Still open" and
+the Errata's last Q53.3 row ("never cleared"), against Q59.4's gossip writer; the A48 review §3's "so a full state with
+`STATUS NORMAL` carries the version again", which Q59.4 (c) decides (the whole state is sent at a generation change);
+and errata to A53 Q53.4 (`markDead` notifies `onDead`, and `StorageService.onDead` closes the pool through
+`MessagingService.convict`, which Q53.4's "only `destroyConnectionPool`" misses) and Q53.5 (the 11 s are the 10 s echo
+timeout plus the 1 s gossip interval), as Q59.5 states them.
+
+**Runbook changes R-a to R-e.** *Approved by the owner on 2026-10-20 ("approved all the runbook changes", decision
+3ci); line numbers are those at "A59: final".*
+
+* **R-a.** Section 6, "After a rollback with internode TLS…", *Cause* (`RUNBOOK.md` lines 1875-1877): "unless a
+  connection from the rolled-back node has arrived first (then on `storage_port`)" is contradicted, as in both A52
+  rollbacks a connection from the rolled-back node came first and the pools still went to 7001; DSE opens its
+  connections to the node again on `ssl_storage_port` because at the node's generation change it stores the version the
+  node gossiped before, HCD 2.0's 12, over the one an earlier connection gave, and ignores the node's new version while
+  its state is the dead one (Q59.4, Q59.5). *Done 2026-10-20. As done: the paragraph's lead-in keeps "inferred"
+  ("inferred from their timing and DSE's source, A53 and A59"), as the previous generation's 12 is not in the captures
+  (A59's Confidence line: MEDIUM for Q59.5 (i) and (ii)) and the gossip settle that follows is not in A59; the clause on
+  the version carries its own citation, "DSE 6.9.26's code, A59 Q59.4, Q59.5".*
+* **R-b.** The same paragraph (line 1868): "Why the port changes is inferred from the code DSE derives from (…A44 §6
+  and A50 §2)" becomes "read in DSE 6.9.26's code (A59 Q59.4, Q59.5)". *Done 2026-10-20. As done: "(below; A59
+  Q59.4, Q59.5)", the mechanism coming later in the paragraph.*
+* **R-c.** Section 4, T2's explanation (lines 1627-1628): "that version changes only with a new handshake, at the
+  peer's next connection to it" is wrong as stated, gossip writing it too; it holds once the peer has passed its dead
+  state, DSE having ignored the version gossiped in that state and not receiving it again within that generation
+  (Q59.4). T2's steps do not change. *Done 2026-10-20. As done: "at the peer's next connection to it" kept, limited to
+  T2's case, where nothing listens on the peer's `ssl_storage_port` (DSE's own outbound handshake, Q59.4's third
+  writer, also stores a version).*
+* **R-d.** Section 4, T2's echo reset (lines 1594-1595): each attempt takes `request_timeout_in_ms` plus 1 s, so the
+  reset comes about 2 minutes after the first failure only with the default 10000; with a much larger timeout it
+  can come after T2's 10-minute bound, and the cost is one restart more. *Done 2026-10-20. As done: the rolled-back
+  node's timeout, plus the gossip interval (1 s by default), and "only with the defaults (10000 ms, and
+  `echo_attempts_before_reset` 10)".*
+* **R-e.** Appendix A.11, check (1): DSE also honours `-Dcassandra.ssl_storage_port` over the yaml; the grep becomes
+  `cassandra\.(ssl_)?storage_port=`, each value absent or equal to the yaml's, with matching words in the preflight's
+  remedy texts. *Pending: lands with stage 15 (a)'s code round, whose final preflight texts it quotes.*
