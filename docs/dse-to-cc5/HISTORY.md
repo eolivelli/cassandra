@@ -2336,3 +2336,15 @@ check (c) also reading `OVERVIEW.md`'s and `PREFLIGHT.md`'s links), all fixed by
 `tools/check-runbook-split.sh` passes (a) to (d) and (g); (f) reports 1,330 lines against about 900. Open for the owner,
 with the approval (a new decision): the build date in "Build required", the length, and the code's wording "Validated
 and Not validated rows" (`plan/stages.md`, stage 14b).
+
+## 2026-10-20 — Upstream Cassandra 4.0 and 4.1 out of scope (3co)
+
+The owner: "I don't care about upstream Cassandra 4 and Cassanda 4.1. We care only about DSE and HCD 1.x (that is the
+current origin/main branch)". Decision 3co withdraws 3cg: the upstream 4.0.21 and 4.1.12 dtest jars are no longer
+built, and `MixedModeIndexV40Test`, `IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and
+`Pre40MessageFilterTest`, with every other upgrade test that needs such jars, leave this work's tests and the gate of
+3ch; the unit tests of the packages stage 15 (a)'s merge touched keep checking its conflict resolution. The DSE in-JVM
+tests keep the HCD 1.2 jar built from `origin/hcd-1.2.3` (the owner: "hcd-1.2.3 is fine, it is not much different than
+'main'"). No code or build file uses the upstream 4.0.21 and 4.1.12 jars; the guard in `build.xml` and
+`DseDialectTestBase` against an upstream 4.0 jar in `build/` stays. The two local clones of upstream Cassandra are
+deleted (the owner: "you can delete"). Stage 15 (a) keeps the run and its recipe as a record.

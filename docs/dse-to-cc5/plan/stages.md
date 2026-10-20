@@ -48,7 +48,9 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   *Since 2026-10-20 (decision 3ch):* every merge into `dse-to-cc5-integration` runs all the DSE
   unit test classes and all the DSE in-JVM test classes, and is pushed only when they are green,
   or when every failure is explained and recorded (in this plan and in `HISTORY.md`); a failure
-  so recorded is an exception to the rule above, and is named as one in both.
+  so recorded is an exception to the rule above, and is named as one in both. The upgrade tests
+  that need upstream Cassandra 4.0 or 4.1 dtest jars (the four of decision 3cg among them) are
+  not part of this gate, nor of any other test run of this work (decision 3co).
 * **`NONE` invariance**: every stage runs the existing unit tests of the packages it touches with
   the default configuration and must not change them; stages that touch `net/` also run
   `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
@@ -1805,31 +1807,31 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   `test/conf/latest_diff.yaml` keeps `inherits: trie`, with a comment. A58 follow-ups 14, 15 and 19 (`0cb78ffa490`): the
   `portNumber` javadoc verified (L01), the INFO line of the extra TLS listener naming DSE 6.8 and 6.9 before 6.9.7 and
   DSE 6.9.7+ apart, `MIXED_STORAGE_PORTS`'s check of DSE's JVM options "required"; the runbook's two quotes of the INFO
-  line: R9 (proposed, `collect/REVIEW-ROUND3.md`). The four in-JVM upgrade tests (3cg) run green on JDK 11: upstream
-  Cassandra 4.0 and 4.1 do not run on JDK 17 (their jamm fails, "can't get field offset on a hidden class"), and HCD
-  1.2's dtest jar, the only 4.0 one `build/` had, cannot stand in for upstream 4.0 (`NoSuchMethodError` on the shared
-  `NativeLibraryWrapper.callFsync`); so this tree is built with JDK 11 and the tests read upstream 4.0.21 and 4.1.12
-  dtest jars from a directory of their own (the recipe below): `MixedModeIndexV40Test` (1), `IndexUnknownIgnoreTest`
-  (3), `MixedModeMessageForwardTest` (1), `Pre40MessageFilterTest` (2), from 4.0.21 and 4.1.12 to this build: no
-  regression of the merge's conflict resolution. `Dse6RollbackArtefactsTest`: its failures came from the in-JVM stop,
-  which cleared the lookup of `SSTableReader.GlobalTidy` (`SSTableReader.shutdownBlocking`) in the step that shut the
-  compactions down, while the tidies of a compaction started by the stop's own flush of the schema tables were still
-  deleting its inputs; this tree's `GlobalTidy.tidy` deletes nothing once its descriptor has left the lookup, so an
-  input and the committed log stayed. The harness now clears the lookup only once the stages are down and the queued
-  deletions have run (`c079d5560b1`); 12 runs in a row green after each of the round's fixes. A drain does not clear
-  that lookup, but it ends by dropping the tidies still queued, and a crash leaves its logs: what DSE 6 does with a log
-  this software wrote was run locally (L03, `collect/local/L03-dse-transaction-logs.md`, DSE 6.9.26 and 6.8.65): DSE
-  ignored the log as this software named it (`bti-bb_txn_compaction_<id>.log`), loading the input next to the output;
-  completed it with the 4.0-line name (`bb_txn_...`); refused to start on 13 of this software's 34 operation types in
-  that name, and on a remove record that leaves out a stats file written after the other files. So in `DSE_6`, and for a
-  tool reading a `DSE_6` yaml, this software now names its logs `<version>_txn_<type>_<id>.log`, with `compaction` for a
-  type DSE refuses, and its remove records take the stats file into their update time (`DseTransactionLogs`,
-  `86abd26f366`); DSE 6.9.26 and 6.8.65 completed such a log in L03 (on JDK 11, and DSE 6.8.65 on JDK 8 too); with
-  `NONE` nothing changes. The gate of that on-disk half, `DatabaseDescriptor.isDse6SSTableOutput()`, is an exception to
-  §1's single gate, for the tools. After #61's merge, A59 (the collector's reading of DSE's source for 6.9.26 and
-  6.8.65) arrived: `1a43e4e7cc6` (fork PR #62, merged into `dse-to-cc5-s14-multidc` as `be784a4ba4f`) cites it in two
-  javadocs, that of `ClusterAggregate.portNumber` (SnakeYAML's integer construct, which DSE applies to a quoted value
-  too, A59 Q59.3, and the values it reads that the tool does not, `_7000` or `1:6940`, which can only make
+  line: R9 (proposed, `collect/REVIEW-ROUND3.md`). The four in-JVM upgrade tests (3cg, withdrawn by 3co; kept as a
+  record) run green on JDK 11: upstream Cassandra 4.0 and 4.1 do not run on JDK 17 (their jamm fails, "can't get field
+  offset on a hidden class"), and HCD 1.2's dtest jar, the only 4.0 one `build/` had, cannot stand in for upstream 4.0
+  (`NoSuchMethodError` on the shared `NativeLibraryWrapper.callFsync`); so this tree is built with JDK 11 and the tests
+  read upstream 4.0.21 and 4.1.12 dtest jars from a directory of their own (the recipe below): `MixedModeIndexV40Test`
+  (1), `IndexUnknownIgnoreTest` (3), `MixedModeMessageForwardTest` (1), `Pre40MessageFilterTest` (2), from 4.0.21 and
+  4.1.12 to this build: no regression of the merge's conflict resolution. `Dse6RollbackArtefactsTest`: its failures came
+  from the in-JVM stop, which cleared the lookup of `SSTableReader.GlobalTidy` (`SSTableReader.shutdownBlocking`) in the
+  step that shut the compactions down, while the tidies of a compaction started by the stop's own flush of the schema
+  tables were still deleting its inputs; this tree's `GlobalTidy.tidy` deletes nothing once its descriptor has left the
+  lookup, so an input and the committed log stayed. The harness now clears the lookup only once the stages are down and
+  the queued deletions have run (`c079d5560b1`); 12 runs in a row green after each of the round's fixes. A drain does
+  not clear that lookup, but it ends by dropping the tidies still queued, and a crash leaves its logs: what DSE 6 does
+  with a log this software wrote was run locally (L03, `collect/local/L03-dse-transaction-logs.md`, DSE 6.9.26 and
+  6.8.65): DSE ignored the log as this software named it (`bti-bb_txn_compaction_<id>.log`), loading the input next to
+  the output; completed it with the 4.0-line name (`bb_txn_...`); refused to start on 13 of this software's 34 operation
+  types in that name, and on a remove record that leaves out a stats file written after the other files. So in `DSE_6`,
+  and for a tool reading a `DSE_6` yaml, this software now names its logs `<version>_txn_<type>_<id>.log`, with
+  `compaction` for a type DSE refuses, and its remove records take the stats file into their update time
+  (`DseTransactionLogs`, `86abd26f366`); DSE 6.9.26 and 6.8.65 completed such a log in L03 (on JDK 11, and DSE 6.8.65 on
+  JDK 8 too); with `NONE` nothing changes. The gate of that on-disk half, `DatabaseDescriptor.isDse6SSTableOutput()`, is
+  an exception to §1's single gate, for the tools. After #61's merge, A59 (the collector's reading of DSE's source for
+  6.9.26 and 6.8.65) arrived: `1a43e4e7cc6` (fork PR #62, merged into `dse-to-cc5-s14-multidc` as `be784a4ba4f`) cites
+  it in two javadocs, that of `ClusterAggregate.portNumber` (SnakeYAML's integer construct, which DSE applies to a
+  quoted value too, A59 Q59.3, and the values it reads that the tool does not, `_7000` or `1:6940`, which can only make
   `MIXED_STORAGE_PORTS` block needlessly) and that of `DseTlsPorts` (the TLS levels of DSE 6.9.7+'s sockets, Q59.2; the
   versions map entry kept when a node is marked dead, Q59.4); A59 Q59.2 also confirms the INFO line's new text (with no
   version stored, DSE 6.9.7+ dials `storage_port`). Then two commits for the owner's approval of the runbook change R-e
@@ -1846,19 +1848,20 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   one test in error), which they exceed even alone (561 s and 707.6 s, green, with a 30-minute timeout), a condition of
   this tree's `org.apache.cassandra.net` suites older than this work, not tracked in these documents before; 26 DSE
   in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by design); `Dse6InternodeTlsPortTest`,
-  `MessageForwardingTest`, `GossipTest` and `NativeMixedVersionTest`, 10 tests, green; the 4 upgrade tests on JDK 11
-  against the upstream 4.0.21 and 4.1.12 jars, 7 tests over 12 upgrade paths (each test from 4.0.21 and from 4.1.12, but
-  for two of `IndexUnknownIgnoreTest`'s, which expect the first upgrade to fail and stop there), green;
-  `Dse6RollbackArtefactsTest` green 12 times in a row. The same gate on the merge into `dse-to-cc5-integration`, before
-  its push: the same results, with 1474 unit tests (4 more from the integration line's own preflight tests of its
-  per-release `INTERNODE_TLS` check: `DsePreflightTest` 81 tests instead of 78, `ClusterAggregateTest` 27 instead of 26;
-  and 4 more as `ProxyHandlerConnectionsTest` ran its 5 tests instead of counting as one), but for the same two classes:
-  `ConnectionTest` killed by the class timeout (one test in error), `ProxyHandlerConnectionsTest` failing one of its 5
-  tests after 368 s on port 7012, still held by the killed fork; both green alone (567 s and 708.0 s).
-  *4.1 dtest jar recipe (3cg):* clone `https://github.com/apache/cassandra` at the tag `cassandra-4.1.12` (`--depth 1`)
-  into a directory outside every worktree (here `~/dev/cassandra-4.1-dtest`), then, with JDK 11, `ant -Duse.jdk11=true
-  -Drat.skip=true dtest-jar`, which writes `build/dtest-4.1.12.jar`; the same at `cassandra-4.0.21`
-  (`~/dev/cassandra-4.0-dtest`, `build/dtest-4.0.21.jar`). The in-JVM tests find a version's jar as
+  `MessageForwardingTest`, `GossipTest` and `NativeMixedVersionTest`, 10 tests, green; the 4 upgrade tests on JDK 11 (no
+  longer part of the gate since 3co) against the upstream 4.0.21 and 4.1.12 jars, 7 tests over 12 upgrade paths (each
+  test from 4.0.21 and from 4.1.12, but for two of `IndexUnknownIgnoreTest`'s, which expect the first upgrade to fail
+  and stop there), green; `Dse6RollbackArtefactsTest` green 12 times in a row. The same gate on the merge into
+  `dse-to-cc5-integration`, before its push: the same results, with 1474 unit tests (4 more from the integration line's
+  own preflight tests of its per-release `INTERNODE_TLS` check: `DsePreflightTest` 81 tests instead of 78,
+  `ClusterAggregateTest` 27 instead of 26; and 4 more as `ProxyHandlerConnectionsTest` ran its 5 tests instead of
+  counting as one), but for the same two classes: `ConnectionTest` killed by the class timeout (one test in error),
+  `ProxyHandlerConnectionsTest` failing one of its 5 tests after 368 s on port 7012, still held by the killed fork; both
+  green alone (567 s and 708.0 s).
+  *4.1 dtest jar recipe (3cg; withdrawn by 3co, kept as a record):* clone `https://github.com/apache/cassandra` at the
+  tag `cassandra-4.1.12` (`--depth 1`) into a directory outside every worktree (here `~/dev/cassandra-4.1-dtest`), then,
+  with JDK 11, `ant -Duse.jdk11=true -Drat.skip=true dtest-jar`, which writes `build/dtest-4.1.12.jar`; the same at
+  `cassandra-4.0.21` (`~/dev/cassandra-4.0-dtest`, `build/dtest-4.0.21.jar`). The in-JVM tests find a version's jar as
   `dtest-<major>.<minor>[.<patch>][.<n>].jar` in `cassandra.test.dtest_jar_path` (default `build`), and take the latest
   of each line; an upstream 4.0 jar must not go into `build/`, where it outranks HCD 1.2's `dtest-4.0.11.0.jar`, which
   the DSE in-JVM tests require: copy both jars into a directory of their own (here `build/upstream-dtest-jars`) with a
@@ -1966,7 +1969,7 @@ collection and lab run locally) and S13; each is a Q/A round like Q30/Q31.
 | Level | Where | Runs on | Stages |
 |---|---|---|---|
 | Unit, golden bytes and fixtures | `test/unit/.../dsecompat/`, `net/`, `nodes/`, `auth/`, `schema/`, `db/commitlog/` | every PR, `ant testsome` | 1–4, 6–10 |
-| `NONE` invariance | existing unit tests of touched packages + `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`, `upgrade/*` | every PR | all |
+| `NONE` invariance | existing unit tests of touched packages + `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`, `upgrade/*` but the tests that need upstream Cassandra 4.0 or 4.1 dtest jars (decision 3co) | every PR | all |
 | In-JVM mixed dialect | `test/distributed/.../dsecompat/`, H(v11) dtest jar | every PR touching `net/`, `gms/`, `db/` serializers; CI target `test-jvm-dtest-dse` | 5–9 |
 | Lab, 6.8.65 (this machine) | lab repository playbooks (`upgrade-node.yml`, `capture-handshake.yml`, `verify.yml`, canary, rollback) | at M1, M2–M5 | 8, 11 |
 | Lab, 6.9.26 (collector) | same playbooks, Q32/Q33 | after each milestone here | 8, 11 |
@@ -2827,6 +2830,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    not at all. It is built, and the four tests run, in the next code round of stage 15 (a), once the performance tests
    have ended. *Done 2026-10-20 (stage 15 (a)'s code round): upstream 4.0.21 and 4.1.12 dtest jars, the four tests
    green on JDK 11 (upstream 4.0 and 4.1 do not run on JDK 17); the recipe is in stage 15 (a).*
+   *Withdrawn 2026-10-20 by 3co: upstream Cassandra 4.0 and 4.1 are out of scope.*
 3ch. (2026-10-20) **Every merge into `dse-to-cc5-integration` runs the whole DSE test suites** (owner, verbatim: "Yes",
    answering the corrective step stage 15 (a) proposed after its two exceptions to §1's "no stage merges with failing
    tests"): all the DSE unit test classes and all the DSE in-JVM test classes run on every merge into
@@ -2883,6 +2887,18 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
 3cn. (2026-10-20) **The runbook's "Not validated" row does not list the synced build** (owner, verbatim: "no need to add
    it", answering the question found at the review of the docs of decisions 3cc to 3ch). `RUNBOOK.md` is not changed for
    it; the credits of R7 already say that no lab round has run the synced build.
+3co. (2026-10-20) **Upstream Cassandra 4.0 and 4.1 are out of scope** (owner, verbatim: "I don't care about upstream
+   Cassandra 4 and Cassanda 4.1. We care only about DSE and HCD 1.x (that is the current origin/main branch)"). This
+   withdraws 3cg: the upstream 4.0.21 and 4.1.12 dtest jars are no longer built, and the upgrade tests that need
+   upstream Cassandra 4.0 or 4.1 dtest jars, among them the four of 3cg (`MixedModeIndexV40Test`,
+   `IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest`), are not part of this work's
+   tests or of the gate of 3ch. What they checked for stage 15 (a)'s merge, the resolution of its conflicts, is left to
+   the unit tests of the packages it touched, `EndpointStateIndexStatusTest` among them for `EndpointState`'s legacy
+   index status (§1: the gate of 3ch and `NONE` invariance); the upgrade paths from upstream 4.0 and 4.1 are an accepted
+   gap. The upgrades this work tests are from DSE 6.8 and 6.9. HCD 1.2 is, in this work, the in-JVM stand-in for a DSE
+   peer (stage 5), not a step of the upgrade (`README.md`, scope): its jar, `dtest-4.0.11.0.jar`, built from
+   `origin/hcd-1.2.3` by `test/bin/build-hcd12-dtest-jar.sh`, stays (the owner: "hcd-1.2.3 is fine, it is not much
+   different than 'main'"). The run of 2026-10-20 and its recipe stay in stage 15 (a) as a record.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
