@@ -54,6 +54,10 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
 * Every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`; DSE
   constants live in `net/DseCompat.java` with a comment naming the answer id (A12, A19, …).
+  *Exception (2026-10-20, stage 15 (a)'s code round):* the on-disk half of the mode, which offline tools reading a
+  `DSE_6` yaml share while `isDse6CompatibilityMode()` is false for them, is gated by
+  `DatabaseDescriptor.isDse6SSTableOutput()` where a configuration setting cannot carry it (the transaction logs,
+  `DseTransactionLogs`).
 * Ported code keeps H's structure and names so that `git diff origin/hcd-1.2.3 -- <file>` stays
   readable; deliberate deviations from H are listed in the PR description (there are three:
   answer 11 directly instead of 10-then-11, fail fast instead of `PING_REQ` for unmappable verbs,
@@ -1585,6 +1589,10 @@ the runbook changes R7 and R8 are made (stage 15 (a), update of 2026-10-20). Nex
 M1 re-run, then stage 14b, then stage 15's TDE work.
 *Update (2026-10-20, decisions 3ci to 3cl):* the code round also makes R-e (3ci); stage 14b's lanes run in parallel with
 it (3cl); stage 15's TDE work is parked (3ck).
+*Update (2026-10-20, later):* stage 15 (a)'s code round is done (stage 15 (a), "Done" of the code round, decisions 3cm
+and 3cn): with it A58 follow-ups 14, 15, 17 and 19 and R-e's code part; the runbook changes it calls for, R9 and R10,
+are proposed to the owner. Next: stage 15 (a)'s M1 re-run, with stage 14b's lanes in parallel (stage 15's TDE work is
+parked, 3ck).
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
 
@@ -1749,15 +1757,100 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   classes, and is pushed only when they are green, or when every failure is explained and recorded (3ch, §1 of this
   plan). Still open: the wording of the comment above the pin (a question for the owner, the seventh, not answered);
   and, found at the review of these docs, whether the runbook's "Not validated" row should also list the synced build,
-  which no lab has run before the M1 re-run (beyond R7 as approved, so left as it is: a question for the owner). The
-  same day the owner asked to wait for the performance tests running on this work's development machine to end before
-  running builds, tests or local DSE nodes. Next, in order: the code round (the pin of `conf/cassandra_latest.yaml`,
-  decision 3cf; the 4.1 dtest jar and the four in-JVM upgrade tests, 3cg; the `Dse6RollbackArtefactsTest` follow-up; A58
-  follow-ups 14, 15 and 19 of `collect/REVIEW-ROUND3.md`), then the M1 re-run on DSE 6.8.65 with the synced build,
-  locally, then stage 14b (the runbook split), then stage 15's TDE work. *Update (2026-10-20, decisions 3ci to 3cl):*
-  the code round also makes R-e (decision 3ci: appendix A.11's check (1) and the preflight's remedy texts, for
-  `-Dcassandra.ssl_storage_port`) and A59's addendum's change to the `INTERNODE_TLS` remedy (`collect/REVIEW-ROUND3.md`,
-  A58 follow-up 17); stage 14b's lanes run in parallel with it (3cl); the TDE work, (b) to (f), is parked (3ck).
+  which no lab has run before the M1 re-run (beyond R7 as approved, so left as it is: a question for the owner) *(both
+  answered the same day: decisions 3cm and 3cn)*. The same day the owner asked to wait for the performance tests running
+  on this work's development machine to end before running builds, tests or local DSE nodes. Next, in order: the code
+  round (the pin of `conf/cassandra_latest.yaml`, decision 3cf; the 4.1 dtest jar and the four in-JVM upgrade tests,
+  3cg; the `Dse6RollbackArtefactsTest` follow-up; A58 follow-ups 14, 15 and 19 of `collect/REVIEW-ROUND3.md`), then the
+  M1 re-run on DSE 6.8.65 with the synced build, locally, then stage 14b (the runbook split), then stage 15's TDE work.
+  *Update (2026-10-20, decisions 3ci to 3cl):* the code round also makes R-e (decision 3ci: appendix A.11's check (1)
+  and the preflight's remedy texts, for `-Dcassandra.ssl_storage_port`) and A59's addendum's change to the
+  `INTERNODE_TLS` remedy (`collect/REVIEW-ROUND3.md`, A58 follow-up 17); stage 14b's lanes run in parallel with it
+  (3cl); the TDE work, (b) to (f), is parked (3ck).
+  *Done 2026-10-20 (the code round; decisions 3cm and 3cn the same day):* the round's brief lifted the owner's wait for
+  the performance tests on the development machine (2026-10-20), with a check before each long test batch that none had
+  started again; none had. Fork PR #61, branch `dse-to-cc5-s15-followups` from `dse-to-cc5-s14-multidc`, five commits,
+  then three more (fork PRs #62 and #63, below), merged into `dse-to-cc5-s14-multidc` as `30f154e4882` and into
+  `dse-to-cc5-integration` as `ced86e1222a`; 14 review rounds (8 on #61, 2 on #62, 4 on #63), the last one ready but for
+  one javadoc claim (A47's scan), fixed. The comment above the pin in `conf/cassandra.yaml` now reads "The default
+  memtable is pinned to TrieMemtableStage2, as HCD 2.0's packages are (its docker images and tarball)" (`c49cf47945b`,
+  decision 3cm). `conf/cassandra_latest.yaml` is pinned to `trie_stage2` the same way, with a `trie_stage2`
+  configuration added, and `DefaultMemtableConfigurationTest` checks both files (`98dbf2f0ef5`, 3cf);
+  `test/conf/latest_diff.yaml` keeps `inherits: trie`, with a comment. A58 follow-ups 14, 15 and 19 (`0cb78ffa490`): the
+  `portNumber` javadoc verified (L01), the INFO line of the extra TLS listener naming DSE 6.8 and 6.9 before 6.9.7 and
+  DSE 6.9.7+ apart, `MIXED_STORAGE_PORTS`'s check of DSE's JVM options "required"; the runbook's two quotes of the INFO
+  line: R9 (proposed, `collect/REVIEW-ROUND3.md`). The four in-JVM upgrade tests (3cg) run green on JDK 11: upstream
+  Cassandra 4.0 and 4.1 do not run on JDK 17 (their jamm fails, "can't get field offset on a hidden class"), and HCD
+  1.2's dtest jar, the only 4.0 one `build/` had, cannot stand in for upstream 4.0 (`NoSuchMethodError` on the shared
+  `NativeLibraryWrapper.callFsync`); so this tree is built with JDK 11 and the tests read upstream 4.0.21 and 4.1.12
+  dtest jars from a directory of their own (the recipe below): `MixedModeIndexV40Test` (1), `IndexUnknownIgnoreTest`
+  (3), `MixedModeMessageForwardTest` (1), `Pre40MessageFilterTest` (2), from 4.0.21 and 4.1.12 to this build: no
+  regression of the merge's conflict resolution. `Dse6RollbackArtefactsTest`: its failures came from the in-JVM stop,
+  which cleared the lookup of `SSTableReader.GlobalTidy` (`SSTableReader.shutdownBlocking`) in the step that shut the
+  compactions down, while the tidies of a compaction started by the stop's own flush of the schema tables were still
+  deleting its inputs; this tree's `GlobalTidy.tidy` deletes nothing once its descriptor has left the lookup, so an
+  input and the committed log stayed. The harness now clears the lookup only once the stages are down and the queued
+  deletions have run (`c079d5560b1`); 12 runs in a row green after each of the round's fixes. A drain does not clear
+  that lookup, but it ends by dropping the tidies still queued, and a crash leaves its logs: what DSE 6 does with a log
+  this software wrote was run locally (L03, `collect/local/L03-dse-transaction-logs.md`, DSE 6.9.26 and 6.8.65): DSE
+  ignored the log as this software named it (`bti-bb_txn_compaction_<id>.log`), loading the input next to the output;
+  completed it with the 4.0-line name (`bb_txn_...`); refused to start on 13 of this software's 34 operation types in
+  that name, and on a remove record that leaves out a stats file written after the other files. So in `DSE_6`, and for a
+  tool reading a `DSE_6` yaml, this software now names its logs `<version>_txn_<type>_<id>.log`, with `compaction` for a
+  type DSE refuses, and its remove records take the stats file into their update time (`DseTransactionLogs`,
+  `86abd26f366`); DSE 6.9.26 and 6.8.65 completed such a log in L03 (on JDK 11, and DSE 6.8.65 on JDK 8 too); with
+  `NONE` nothing changes. The gate of that on-disk half, `DatabaseDescriptor.isDse6SSTableOutput()`, is an exception to
+  §1's single gate, for the tools. After #61's merge, A59 (the collector's reading of DSE's source for 6.9.26 and
+  6.8.65) arrived: `1a43e4e7cc6` (fork PR #62, merged into `dse-to-cc5-s14-multidc` as `be784a4ba4f`) cites it in two
+  javadocs, that of `ClusterAggregate.portNumber` (SnakeYAML's integer construct, which DSE applies to a quoted value
+  too, A59 Q59.3, and the values it reads that the tool does not, `_7000` or `1:6940`, which can only make
+  `MIXED_STORAGE_PORTS` block needlessly) and that of `DseTlsPorts` (the TLS levels of DSE 6.9.7+'s sockets, Q59.2; the
+  versions map entry kept when a node is marked dead, Q59.4); A59 Q59.2 also confirms the INFO line's new text (with no
+  version stored, DSE 6.9.7+ dials `storage_port`). Then two commits for the owner's approval of the runbook change R-e
+  and for A59's addendum (fork PR #63, merged as `1c16eebd227`): `bd9d2bb1ead`, DSE honours
+  `-Dcassandra.ssl_storage_port` over the file as it does `-Dcassandra.storage_port` (A59 Q59.2), so the preflight's
+  node `INTERNODE_TLS` remedy, the aggregate's `INTERNODE_TLS` and `MIXED_STORAGE_PORTS` remedies and
+  `ClusterAggregate`'s class comment ask to check DSE's JVM options for it (absent, or the file's `ssl_storage_port`;
+  "check it by hand: runbook appendix A.11", which R-e's docs part must extend to that option); `2c3cbc0734b`, A58
+  follow-up 17: DSE 6.9.0 to 6.9.6's port code is read (A59's addendum: as DSE 6.8.65, they dial `ssl_storage_port` on
+  every encrypted connection; 6.9.7 is the first with the choice by version), so the aggregate's `INTERNODE_TLS` remedy
+  says "read in DSE's code for 6.8.65, 6.9.0 to 6.9.6, the port choice of 6.9.7, and 6.9.26; the other releases inferred
+  from them". Tests, the gate of decision 3ch, on the branch (JDK 17): 152 unit classes, 1466 tests, green but
+  `ConnectionTest` and `ProxyHandlerConnectionsTest`, both killed by the batch's 480 s class timeout (each counted as
+  one test in error), which they exceed even alone (561 s and 707.6 s, green, with a 30-minute timeout), a condition of
+  this tree's `org.apache.cassandra.net` suites older than this work, not tracked in these documents before; 26 DSE
+  in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by design); `Dse6InternodeTlsPortTest`,
+  `MessageForwardingTest`, `GossipTest` and `NativeMixedVersionTest`, 10 tests, green; the 4 upgrade tests on JDK 11
+  against the upstream 4.0.21 and 4.1.12 jars, 7 tests over 12 upgrade paths (each test from 4.0.21 and from 4.1.12, but
+  for two of `IndexUnknownIgnoreTest`'s, which expect the first upgrade to fail and stop there), green;
+  `Dse6RollbackArtefactsTest` green 12 times in a row. The same gate on the merge into `dse-to-cc5-integration`, before
+  its push: the same results, with 1474 unit tests (4 more from the integration line's own preflight tests of its
+  per-release `INTERNODE_TLS` check: `DsePreflightTest` 81 tests instead of 78, `ClusterAggregateTest` 27 instead of 26;
+  and 4 more as `ProxyHandlerConnectionsTest` ran its 5 tests instead of counting as one), but for the same two classes:
+  `ConnectionTest` killed by the class timeout (one test in error), `ProxyHandlerConnectionsTest` failing one of its 5
+  tests after 368 s on port 7012, still held by the killed fork; both green alone (567 s and 708.0 s).
+  *4.1 dtest jar recipe (3cg):* clone `https://github.com/apache/cassandra` at the tag `cassandra-4.1.12` (`--depth 1`)
+  into a directory outside every worktree (here `~/dev/cassandra-4.1-dtest`), then, with JDK 11, `ant -Duse.jdk11=true
+  -Drat.skip=true dtest-jar`, which writes `build/dtest-4.1.12.jar`; the same at `cassandra-4.0.21`
+  (`~/dev/cassandra-4.0-dtest`, `build/dtest-4.0.21.jar`). The in-JVM tests find a version's jar as
+  `dtest-<major>.<minor>[.<patch>][.<n>].jar` in `cassandra.test.dtest_jar_path` (default `build`), and take the latest
+  of each line; an upstream 4.0 jar must not go into `build/`, where it outranks HCD 1.2's `dtest-4.0.11.0.jar`, which
+  the DSE in-JVM tests require: copy both jars into a directory of their own (here `build/upstream-dtest-jars`) with a
+  link to this build's `../dtest-5.0.7.0.jar`; build this tree with JDK 11 (`ant clean`, then `ant -Dno-checkstyle=true
+  -Drat.skip=true dtest-jar`), and run each test with `ant test-jvm-dtest-some
+  -Dtest.name=org.apache.cassandra.distributed.upgrade.<Test>
+  -Dtest.jvm.args=-Dcassandra.test.dtest_jar_path=build/upstream-dtest-jars`; then `ant clean` and build with JDK 17
+  again. The jars are not committed.
+  *Left of (a):* the M1 re-run on DSE 6.8.65 with the synced build (now with this round's changes), locally; the owner's
+  confirmation of `86abd26f366`, which goes beyond the follow-up's two planned outcomes (the rollback's delete list, or
+  a proof that only the in-JVM stop leaves a log), made under the round's brief "fix the test, or the product code if a
+  drain really can leave an unfinished compaction transaction that DSE 6 cannot handle"; the runbook changes R9 and R10,
+  proposed (`collect/REVIEW-ROUND3.md`); R-e's docs part in `RUNBOOK.md` (appendix A.11's check (1) for
+  `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy texts); L03's "Not covered" (a compaction
+  that purged data, a log with records of another type than `compaction`, an unfinished log, several data directories
+  (not in this software's unit test either), an sstable with a temporary file, DSE 6.8 on an older JDK 8 build, other
+  DSE releases); and the case L03's write-up leaves: a stats file written again after a log's record makes DSE refuse
+  the log, and this software too after the flag drop (R10 has the remedies).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -2700,11 +2793,13 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    whether that file, which keeps `inherits: trie`, is pinned like `conf/cassandra.yaml`, decision 3cb naming the latter
    only). The change is made in the next code round of stage 15 (a), once the performance tests running on this work's
    development machine have ended (stage 15 (a), update of 2026-10-20); the file is not changed before then.
+   *Done 2026-10-20 (stage 15 (a)'s code round, `98dbf2f0ef5`).*
 3cg. (2026-10-20) **An upstream Cassandra 4.1 dtest jar is built locally** (owner, verbatim: "Yes"), so that the four
    in-JVM upgrade tests of the code whose conflicts stage 15 (a)'s merge resolved, `MixedModeIndexV40Test`,
    `IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest`, run here rather than in CI or
    not at all. It is built, and the four tests run, in the next code round of stage 15 (a), once the performance tests
-   have ended.
+   have ended. *Done 2026-10-20 (stage 15 (a)'s code round): upstream 4.0.21 and 4.1.12 dtest jars, the four tests
+   green on JDK 11 (upstream 4.0 and 4.1 do not run on JDK 17); the recipe is in stage 15 (a).*
 3ch. (2026-10-20) **Every merge into `dse-to-cc5-integration` runs the whole DSE test suites** (owner, verbatim: "Yes",
    answering the corrective step stage 15 (a) proposed after its two exceptions to §1's "no stage merges with failing
    tests"): all the DSE unit test classes and all the DSE in-JVM test classes run on every merge into
@@ -2713,7 +2808,11 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    says so, next to that rule. The proposal's second part, the rollback test's follow-up settled before the next code
    merge, is not part of the rule as the owner stated it: that follow-up is in the next code round (stage 15 (a), update
    of 2026-10-20), whose merge into `dse-to-cc5-integration` is then pushed only with `Dse6RollbackArtefactsTest` green
-   or its failures explained and recorded.
+   or its failures explained and recorded. *2026-10-20: stage 15 (a)'s code round ran this gate on its branch and again
+   on its merge into `dse-to-cc5-integration` before the push; `Dse6RollbackArtefactsTest` was green 12 times in a row
+   after the fix of its root cause (the in-JVM stop's sstable deletions), and the two unit classes that cannot finish
+   within the class timeout (killed by it, or, on the merge, one failing on the port the killed fork held) were green
+   alone (stage 15 (a)).*
 3ci. (2026-10-20) **The runbook changes R-a to R-e of the A59 review are approved** (owner, verbatim: "approved all the
    runbook changes"; `collect/REVIEW-ROUND3.md`, A59 review). They follow DSE 6.9.26's code (A59 Q59.4, Q59.5). R-a:
    section 6's cause of the rolled-back node seen `DN` with internode TLS; at the node's generation change DSE stores
@@ -2749,6 +2848,14 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    tests once the performance tests have ended). The rule of one task at a time, adopted after the review round of
    2026-09-25/26 (`HISTORY.md`), is suspended meanwhile (§1); every patch still has its picky review before it is
    pushed.
+3cm. (2026-10-20) **The comment above the memtable pin is neutral** (owner, verbatim: "okay", answering the wording
+   "pinned to TrieMemtableStage2, as HCD 2.0's packages are", which the review of stage 15 (a) had suggested in place of
+   the owner's own words, which named defects of the latest `TrieMemtable`). Both `conf/cassandra.yaml` and
+   `conf/cassandra_latest.yaml` say "The default memtable is pinned to TrieMemtableStage2, as HCD 2.0's packages are
+   (its docker images and tarball)". *Done 2026-10-20 (stage 15 (a)'s code round, `c49cf47945b` and `98dbf2f0ef5`).*
+3cn. (2026-10-20) **The runbook's "Not validated" row does not list the synced build** (owner, verbatim: "no need to add
+   it", answering the question found at the review of the docs of decisions 3cc to 3ch). `RUNBOOK.md` is not changed for
+   it; the credits of R7 already say that no lab round has run the synced build.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
