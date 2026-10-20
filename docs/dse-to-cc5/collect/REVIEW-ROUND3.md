@@ -5196,7 +5196,8 @@ in-JVM upgrade tests, run where an upstream 4.1 dtest jar exists or accepted unr
 `dse-to-cc5-integration`). *Closed 2026-10-20: the owner answered "Yes" to each: the two refusals stay (decision 3cc);
 R7 and R8 are approved and done (3cd, 3ce); `conf/cassandra_latest.yaml` is pinned to `trie_stage2` too, in the next
 code round (3cf); an upstream Cassandra 4.1 dtest jar is built locally for `MixedModeIndexV40Test`,
-`IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest`, in the next code round (3cg);
+`IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest`, in the next code round (3cg;
+*withdrawn 2026-10-20 by decision 3co: upstream Cassandra 4.0 and 4.1 are out of scope, `plan/stages.md`*);
 every merge into `dse-to-cc5-integration` runs all the DSE unit test classes and all the DSE in-JVM test classes, and is
 pushed only when they are green, or when every failure is explained and recorded (3ch; the proposal's second part, the
 rollback test's follow-up settled before the next code merge, is not in the rule, and that follow-up is in the next code
@@ -5217,7 +5218,8 @@ build ("no need to add it", decision 3cn).*
 the code part of the runbook change R-e approved by the owner the same day (#63, `bd9d2bb1ead`: the preflight asks to
 check DSE's JVM options for `-Dcassandra.ssl_storage_port` too, A59 Q59.2):* decision 3cf (`conf/cassandra_latest.yaml`
 pinned to `trie_stage2`, `98dbf2f0ef5`); decision 3cg (upstream Cassandra 4.0.21 and 4.1.12 dtest jars built locally;
-the four in-JVM upgrade tests green on JDK 11, see stage 15 (a)); A58 follow-ups 14, 15 and 19 above (`0cb78ffa490`);
+the four in-JVM upgrade tests green on JDK 11, see stage 15 (a); *withdrawn 2026-10-20 by decision 3co: upstream
+Cassandra 4.0 and 4.1 are out of scope, `plan/stages.md`*); A58 follow-ups 14, 15 and 19 above (`0cb78ffa490`);
 and the `Dse6RollbackArtefactsTest` follow-up of stage 15 (a): the test's failures came from the in-JVM stop, which
 cleared the lookup of `SSTableReader.GlobalTidy` while the tidies of a compaction started by the stop's own flush were
 still running (`c079d5560b1`), and the question it raised, what DSE 6 does with a transaction log this software leaves,
