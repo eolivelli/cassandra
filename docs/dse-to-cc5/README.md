@@ -4,26 +4,26 @@ This directory holds everything about making a **single-hop, rolling, in-place u
 DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
 Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
-Status (2026-10-19): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
-3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by and 3q; the runbook split decided by 3bq; first version delivered on
-2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code
-rounds, and stage 15 (a)'s sync with `origin/main-5.0`), merged in the umbrella branch `dse-to-cc5-integration`; lab
-milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11 gate met with four documented
-exceptions, A42). Stage 14's lab gate (several data centers) is complete with A58: the cross-DC handshake captured, a
-DSE coordinator's write failing at once behind HCD 2.0 forwarders, and internode TLS `all` across data centers to the
-flag drop (decision 3bn), on the first build that met the runbook's build requirement as of 2026-10-15; the owner
-approved the runbook's changes after it (decisions 3bo and 3bp). Stage 14's first code round (2026-10-16) brought the
-comments on DSE 6.9's handshake, the preflight's `INTERNODE_TLS` text and the aggregate's `MIXED_STORAGE_PORTS`,
-blocking (decision 3br), with the runbook's corrections after it (decision 3bs, the text written beyond them confirmed
-by 3bt); its second (2026-10-19, fork PR #57) the aggregate's `INTERNODE_TLS` remedy for DSE 6.9.7 and later, the debug
-lines naming DSE 6.8.65, and two test races fixed. Since 2026-10-19 runtime questions on DSE 6.9 are answered on a
-development machine of the owner's team (decision 3bv: DSE 6.9.26; DSE 6.8.65 too, decision 3bz): the first runs,
-`collect/local/L01-dse-storage-port.md`, verified that DSE honours `-Dcassandra.storage_port` and reads `07000` as
-octal, as `MIXED_STORAGE_PORTS` assumes; the collector reads DSE's code only (Q59). The same day the owner approved five
-runbook changes (decision 3bw): the build requirement raised to the whole work as of 2026-10-19 (decision 3bu), DSE's
-reading of the port verified, the check of DSE's JVM options required, A.11's check of the port DSE listens on, and
-`MIXED_STORAGE_PORTS` in "Not validated". Then the owner confirmed A.11's check by hand as written beyond those changes
-(decision 3bx) and had it tried rather than listed as not validated (decision 3by):
+Status (2026-10-20): **runbook version 1.2, approved by the upgrade owner, not for production** (decisions 3bh, 3bk,
+3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce and 3q; the runbook split decided by 3bq; first version
+delivered on 2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered,
+stage 14's code rounds, and stage 15 (a)'s sync with `origin/main-5.0`), merged in the umbrella branch
+`dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11
+gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is complete with A58: the
+cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders, and internode TLS
+`all` across data centers to the flag drop (decision 3bn), on the first build that met the runbook's build requirement
+as of 2026-10-15; the owner approved the runbook's changes after it (decisions 3bo and 3bp). Stage 14's first code round
+(2026-10-16) brought the comments on DSE 6.9's handshake, the preflight's `INTERNODE_TLS` text and the aggregate's
+`MIXED_STORAGE_PORTS`, blocking (decision 3br), with the runbook's corrections after it (decision 3bs, the text written
+beyond them confirmed by 3bt); its second (2026-10-19, fork PR #57) the aggregate's `INTERNODE_TLS` remedy for DSE 6.9.7
+and later, the debug lines naming DSE 6.8.65, and two test races fixed. Since 2026-10-19 runtime questions on DSE 6.9
+are answered on a development machine of the owner's team (decision 3bv: DSE 6.9.26; DSE 6.8.65 too, decision 3bz): the
+first runs, `collect/local/L01-dse-storage-port.md`, verified that DSE honours `-Dcassandra.storage_port` and reads
+`07000` as octal, as `MIXED_STORAGE_PORTS` assumes; the collector reads DSE's code only (Q59). The same day the owner
+approved five runbook changes (decision 3bw): the build requirement raised to the whole work as of 2026-10-19 (decision
+3bu), DSE's reading of the port verified, the check of DSE's JVM options required, A.11's check of the port DSE listens
+on, and `MIXED_STORAGE_PORTS` in "Not validated". Then the owner confirmed A.11's check by hand as written beyond those
+changes (decision 3bx) and had it tried rather than listed as not validated (decision 3by):
 `collect/local/L02-a11-check-by-hand.md` ran it on DSE 6.9.26 and DSE 6.8.65, and A.11 now credits it, with the two
 lines DSE 6.8 writes under `dc` or `rack` verified. Decision 3bz: whatever does not need DSE's code runs locally, the
 collector answers source questions, and the collector's lab keeps only several hosts, the ansible upgrade and captures;
@@ -31,14 +31,23 @@ collector answers source questions, and the collector's lab keeps only several h
 merge. The owner approved that merge, which went ahead of stage 14b, and it is done (stage 15 (a), fork PR #60):
 `origin/main-5.0` is merged into the code line up to CNDB-18499, `conf/cassandra.yaml` selects `trie_stage2`, and
 `DSE_6` refuses a custom compression selector and `flush_compression` `adaptive` or `none`; the M1 re-run with the
-synced build and the other items listed in stage 15 (a) are left of it. Left of stage 14: the line in section 1 item 0
-(decision 3bs), the code follow-ups A58 14 to 19, the answers of Q59 (A53 follow-up 3, A58 follow-up 10's DSE-source
-part and follow-up 13), stage 14's lab follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to
-DSE and a mirror check, `debug.log` copied) and scale, deferred (decision 3ak). Next, the runbook split (stage 14b,
-decision 3bq): `RUNBOOK.md` becomes a short operator runbook with the same section numbers, today's text
-`RUNBOOK-REFERENCE.md`, as production will not use the lab's ansible files; then what is left of stage 15 (a) (the M1
-re-run and the other items listed there), before stage 15's TDE work. This branch holds the documents, questionnaires,
-answers and lab automation; `HISTORY.md` has the details.
+synced build and the other items listed in stage 15 (a) are left of it. On 2026-10-20 the owner answered "Yes" to the
+six questions put after stage 15 (a): the two refusals stay (decision 3cc); the runbook's build requirement now names
+the synced build (3cd), and appendix A.1 quotes the two refusals, with section 3b's note that `flush_compression` must
+stay unset, `fast` or `table` (3ce); `conf/cassandra_latest.yaml` is to be pinned to `trie_stage2` too (3cf) and an
+upstream Cassandra 4.1 dtest jar built locally for the four in-JVM upgrade tests (3cg), in the next code round; every
+merge into `dse-to-cc5-integration` runs all the DSE unit and in-JVM test classes, and is pushed only when they are
+green, or when every failure is explained and recorded (3ch). Left of stage 14: the line in section 1 item 0 (decision
+3bs), the code follow-ups A58 14 to 19, the answers of Q59 (A53 follow-up 3, A58 follow-up 10's DSE-source part and
+follow-up 13), stage 14's lab follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to DSE and a
+mirror check, `debug.log` copied) and scale, deferred (decision 3ak). Builds, tests and local DSE nodes wait until the
+performance tests running on this work's development machine have ended (the owner, 2026-10-20). Next: stage 15 (a)'s
+code round (the pin of `conf/cassandra_latest.yaml`, the 4.1 dtest jar and the four in-JVM upgrade tests, the
+`Dse6RollbackArtefactsTest` follow-up, A58 follow-ups 14, 15 and 19), then the M1 re-run on DSE 6.8.65 with the synced
+build, locally; then the runbook split (stage 14b, decision 3bq): `RUNBOOK.md` becomes a short operator runbook with the
+same section numbers, today's text `RUNBOOK-REFERENCE.md`, as production will not use the lab's ansible files; then
+stage 15's TDE work. This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the
+details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

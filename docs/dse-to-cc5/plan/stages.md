@@ -45,6 +45,10 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
 
 * One branch per stage, `dse-to-cc5-s<N>-<name>`, one PR into `dse-to-cc5`, squash-merged with a
   message that names the stage and the answers it relies on. No stage merges with failing tests.
+  *Since 2026-10-20 (decision 3ch):* every merge into `dse-to-cc5-integration` runs all the DSE
+  unit test classes and all the DSE in-JVM test classes, and is pushed only when they are green,
+  or when every failure is explained and recorded (in this plan and in `HISTORY.md`); a failure
+  so recorded is an exception to the rule above, and is named as one in both.
 * **`NONE` invariance**: every stage runs the existing unit tests of the packages it touches with
   the default configuration and must not change them; stages that touch `net/` also run
   `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
@@ -1572,11 +1576,17 @@ do the merge and pin trie_stage2 in the default cassandra.yaml"), while stage 14
 do: `origin/main-5.0` is merged into the code line and the default memtable of `conf/cassandra.yaml` is `trie_stage2`
 (stage 15 (a), "Done"). Next: stage 14b, then what is left of stage 15 (a) (the M1 re-run and the other items listed
 there) and stage 15's TDE work, which still follow 14b.
+*Update (2026-10-20, decisions 3cc to 3ch):* the owner answered "Yes" to the six questions put after stage 15 (a), and
+the runbook changes R7 and R8 are made (stage 15 (a), update of 2026-10-20). Next: stage 15 (a)'s code round, then its
+M1 re-run, then stage 14b, then stage 15's TDE work.
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
 
 *Note (2026-10-19):* stage 15 (a)'s merge and memtable pin went ahead of this stage, as the owner approved them that day
 (decision 3cb); the rest of stage 15 still follows it.
+*Note (2026-10-20):* stage 15 (a)'s code round and M1 re-run go ahead of this stage too (stage 15 (a), update of
+2026-10-20). The split also makes appendix A's preamble ("The refusals of stages 1, 2 and 9") and A.1's heading ("(stage
+1)") name stage 15 (a), whose two refusals R8 put in A.1 (`collect/REVIEW-ROUND3.md`, R8).
 
 Decision 3bq (owner, 2026-10-16). Production will not use the lab's ansible files (decision 3g): the final deliverable
 is a simpler runbook. `RUNBOOK.md` becomes the short operator runbook and keeps the current section numbers (`0`, `1`,
@@ -1608,7 +1618,8 @@ are.
 Owner reminder of 2026-10-16: the sync with the latest `origin/main-5.0` (a merge, as decided on 2026-10-07: decision
 3y) comes before any TDE work or TDE lab test; the runbook split of stage 14b comes before this stage. *Note
 (2026-10-19):* (a)'s merge and memtable pin went ahead of 14b, approved by the owner that day (decision 3cb); the rest
-of this stage still follows 14b.
+of this stage still follows 14b. *Note (2026-10-20):* (a)'s code round and M1 re-run go ahead of 14b too (the update
+of 2026-10-20 in (a)); (b) to (f) still follow 14b.
 
 *Note (2026-10-19, decision 3bv):* the collector now reads DSE's source only, and runtime questions are answered on a
 development machine of the owner's team (DSE 6.9.26, and DSE 6.8.65 on the same machine). *Decided the same day
@@ -1679,6 +1690,23 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   unnoticed, and PR #60 merged with `Dse6RollbackArtefactsTest` failing intermittently, pre-existing; proposed, for the
   owner: every merge into `dse-to-cc5-integration` runs the DSE unit classes and the 27 DSE in-JVM classes, and the
   rollback test's follow-up is settled before the next code merge.
+  *Update (2026-10-20, decisions 3cc to 3ch):* the owner answered "Yes" to the six questions put after (a) (whether the
+  two refusals of the compressor guard stay; R7; R8; `conf/cassandra_latest.yaml`; the four in-JVM upgrade tests; the
+  proposed rule for merges into `dse-to-cc5-integration`). The two `DSE_6` refusals of the compressor guard stay (3cc).
+  R7, the runbook's build requirement moved to the synced build, and R8, the two refusal texts in appendix A.1 with a
+  note in section 3b that `flush_compression` must stay unset, `fast` or `table`, are approved and made in `RUNBOOK.md`
+  (3cd, 3ce). `conf/cassandra_latest.yaml` is pinned to `trie_stage2` too, in the next code round (3cf). An upstream
+  Cassandra 4.1 dtest jar is built locally, so that the four in-JVM upgrade tests run here, also in the next code round
+  (3cg). Every merge into `dse-to-cc5-integration` runs all the DSE unit test classes and all the DSE in-JVM test
+  classes, and is pushed only when they are green, or when every failure is explained and recorded (3ch, §1 of this
+  plan). Still open: the wording of the comment above the pin (a question for the owner, the seventh, not answered);
+  and, found at the review of these docs, whether the runbook's "Not validated" row should also list the synced build,
+  which no lab has run before the M1 re-run (beyond R7 as approved, so left as it is: a question for the owner). The
+  same day the owner asked to wait for the performance tests running on this work's development machine to end before
+  running builds, tests or local DSE nodes. Next, in order: the code round (the pin of `conf/cassandra_latest.yaml`,
+  decision 3cf; the 4.1 dtest jar and the four in-JVM upgrade tests, 3cg; the `Dse6RollbackArtefactsTest` follow-up; A58
+  follow-ups 14, 15 and 19 of `collect/REVIEW-ROUND3.md`), then the M1 re-run on DSE 6.8.65 with the synced build,
+  locally, then stage 14b (the runbook split), then stage 15's TDE work.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -2597,6 +2625,43 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `test/conf`; with no memtable section they take the code default, `TrieMemtable`, which is also what the unit suites
    get, as `test/conf` defines no `default`; the message of `f514b9219ef` says the in-JVM suites read
    `test/conf/cassandra.yaml`, which they do not).
+3cc. (2026-10-20) **`DSE_6` keeps the two refusals of stage 15 (a)'s compressor guard** (owner, verbatim: "Yes",
+   answering whether to keep them): in `DSE_6` the node, and a tool reading a `DSE_6` yaml, refuse a custom
+   `-Dcassandra.sstable.compression.selector.class` (CNDB-18110) and `flush_compression` `adaptive` or `none`, with
+   which flushes write some tables with `AdaptiveCompressor` or `NoopCompressor`, compressors DSE 6 is not known to
+   read. Both were added at the review of stage 15 (a) (stage 15 (a), "Done"); their texts go into the runbook with R8
+   (decision 3ce).
+3cd. (2026-10-20) **The runbook change R7 is approved: the build requirement moves to the synced build** (owner,
+   verbatim: "Yes"; `collect/REVIEW-ROUND3.md`, the runbook follow-ups of the review of stage 15 (a)). In `RUNBOOK.md`,
+   the header's "Build required" row and section 1's "Build requirement" name the whole work as of 2026-10-19, after its
+   sync with the `main-5.0` code line, its last code changes dating from 2026-10-19: the sync (the header row names its
+   cut-off, CNDB-18499), the default memtable of `conf/cassandra.yaml` pinned to `TrieMemtableStage2` (decision 3cb) and
+   the two refusals of decision 3cc; the credits that name the required build say that no lab round has run the synced
+   build, and that the M1 re-run on DSE 6.8.65 is to be the first. No SHA or PR number goes into the runbook. Section 3b
+   needs no memtable step: the operator starts from HCD 2.0's shipped `conf/cassandra.yaml` and carries no memtable
+   setting from DSE. The Version and Status rows say so.
+3ce. (2026-10-20) **The runbook change R8 is approved: the two refusal texts in appendix A.1** (owner, verbatim: "Yes").
+   Appendix A.1 quotes, next to the `sstable.selected_format` refusal, the two texts of decision 3cc as the code prints
+   them, each with its remedy, and section 3b step 3 says that `flush_compression` must stay unset, `fast` or `table`.
+   The Version and Status rows say so.
+3cf. (2026-10-20) **`conf/cassandra_latest.yaml` is pinned to `trie_stage2` too** (owner, verbatim: "Yes", answering
+   whether that file, which keeps `inherits: trie`, is pinned like `conf/cassandra.yaml`, decision 3cb naming the latter
+   only). The change is made in the next code round of stage 15 (a), once the performance tests running on this work's
+   development machine have ended (stage 15 (a), update of 2026-10-20); the file is not changed before then.
+3cg. (2026-10-20) **An upstream Cassandra 4.1 dtest jar is built locally** (owner, verbatim: "Yes"), so that the four
+   in-JVM upgrade tests of the code whose conflicts stage 15 (a)'s merge resolved, `MixedModeIndexV40Test`,
+   `IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest`, run here rather than in CI or
+   not at all. It is built, and the four tests run, in the next code round of stage 15 (a), once the performance tests
+   have ended.
+3ch. (2026-10-20) **Every merge into `dse-to-cc5-integration` runs the whole DSE test suites** (owner, verbatim: "Yes",
+   answering the corrective step stage 15 (a) proposed after its two exceptions to §1's "no stage merges with failing
+   tests"): all the DSE unit test classes and all the DSE in-JVM test classes run on every merge into
+   `dse-to-cc5-integration`, and the merge is pushed only when they are green, or when every failure is explained and
+   recorded, in this plan and in `HISTORY.md`, as an exception to the rule that no stage merges with failing tests. §1
+   says so, next to that rule. The proposal's second part, the rollback test's follow-up settled before the next code
+   merge, is not part of the rule as the owner stated it: that follow-up is in the next code round (stage 15 (a), update
+   of 2026-10-20), whose merge into `dse-to-cc5-integration` is then pushed only with `Dse6RollbackArtefactsTest` green
+   or its failures explained and recorded.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
