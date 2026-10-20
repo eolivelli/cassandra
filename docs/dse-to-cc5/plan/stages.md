@@ -62,6 +62,10 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   from the collection and the lab, each with a `README` naming its origin (answer id or lab
   playbook and DSE version).
 * JDK 17 for this tree; JDK 11 to build the H dtest jar (stage 5).
+* *Since 2026-10-20 (decision 3cl), until the owner says otherwise:* independent work may
+  run in parallel workers, each in its own worktree and on its own files; the rule of one task
+  at a time (adopted after the review round of 2026-09-25/26, `HISTORY.md`) is suspended
+  meanwhile. Every patch still has its picky review before it is pushed.
 
 ## 2. The stages
 
@@ -1579,6 +1583,8 @@ there) and stage 15's TDE work, which still follow 14b.
 *Update (2026-10-20, decisions 3cc to 3ch):* the owner answered "Yes" to the six questions put after stage 15 (a), and
 the runbook changes R7 and R8 are made (stage 15 (a), update of 2026-10-20). Next: stage 15 (a)'s code round, then its
 M1 re-run, then stage 14b, then stage 15's TDE work.
+*Update (2026-10-20, decisions 3ci to 3cl):* the code round also makes R-e (3ci); stage 14b's lanes run in parallel with
+it (3cl); stage 15's TDE work is parked (3ck).
 
 ### Stage 14b — The runbook split: a short operator runbook and its reference (before stage 15)
 
@@ -1604,7 +1610,48 @@ short runbook or, with its reason, in the reference; every section number HCD 2.
 the same meaning; no SHA or PR number in either file. *Proposed (2026-10-16), for the worker and the owner's approval:*
 the gate also checks the other parts of the runbook that HCD 2.0's texts cite, since the node report's `INTERNODE_TLS`
 (stage 14's code follow-ups) cites "the runbook's header (its Validated and Not validated rows) and section 0": the
-short runbook keeps a header with those two rows, or the text changes.
+short runbook keeps a header with those two rows, or the text changes. *Settled by decision 3cj (2026-10-20):* the
+short runbook's header keeps both rows.
+
+*Plan (approved by the owner on 2026-10-20: decision 3cj).* Before the split, the runbook changes R-a to R-e of the A59
+review go into today's `RUNBOOK.md` (decision 3ci; R-e with stage 15 (a)'s code round, whose preflight texts it
+quotes); the split starts from that text.
+* **`RUNBOOK.md`, the short runbook** (about 900 lines, under 80 KB), "version 2.0", "the same procedure as 1.2 plus
+  R-a to R-e; not for production". The same headings, numbers and item, step, P, F and T labels; only what the operator
+  does (action, command, expected output, stop condition); no decision or answer ids, lab names or build dates; each
+  section ends with a "Details" link to the reference; the *(not validated)* markers stay at their steps. Its header: a
+  status block, the From, To, Build required and Scope rows, "Validated" as a matrix (DSE 6.8.65 and 6.9.26, one or two
+  data centers, internode TLS none, `dc`, `rack` or `all`, and the milestones) and "Not validated" as about 15 one-line
+  bullets linking to their steps. Section 6 and appendix A stay, cut down (A: the texts and their remedies; 6: the
+  symptom table and short remedies); the way back after a failed drain stays, about 40 lines, marked not validated. A
+  preflight text is quoted by its finding code and a short, stable start, then "do what its remedy says".
+* **`RUNBOOK-REFERENCE.md`**, "the text of version 1.2 (with R-a to R-e), kept as the reference": today's text word for
+  word, plus a banner, explicit HTML anchors (the same ids in both files), the header's Version and Status rows reflowed
+  into a "Header history", the appendix A heading note above applied, and a new Appendix R, "Where each step went": one
+  row per numbered item, step or check and per paragraph that tells the operator to do something (about 170), each
+  pointing to its place in the short runbook or giving the reason it stays in the reference only.
+* **`docs/dse-to-cc5/tools/check-runbook-split.sh`**, read-only (`git show` and `git grep` on a branch given as a
+  parameter, no build). It fails when a runbook citation of `src/java` or the test tree does not map to an anchor of the
+  short runbook with the same label, when either file holds a SHA or PR number, when a link to the reference or an
+  anchor of the short runbook does not resolve in the reference, when an anchor of the reference is missing from
+  Appendix R or a row has neither a target nor a reason, and when the reference differs from the base `RUNBOOK.md`
+  beyond its anchors, banner, Appendix R, reflowed header and stage 15 (a)'s heading change. It only reports long
+  backticked texts of the short runbook not found in `src/java`, and section lengths against their targets (a table in
+  the script, about 900 lines in all).
+* **`OVERVIEW.md`**, for the owner's colleagues, in Markdown (about 150 to 200 lines): what, why, how the compatibility
+  mode works (one page and one mermaid diagram), the phases, the limits, the status, the tools, how to read the rest by
+  role, and a glossary; no answer or decision ids, "HCD 2.0" rather than "CC5". `README.md` points to it.
+
+Gate: the check script passes, and the gate of decision 3bq above holds. Commits, in order: (1) the reference copy, with
+its banner and anchors; (2) the header reflowed and the heading note; (3) Appendix R's skeleton, then picky review 1;
+(4) the short runbook, header to section 2; (5) sections 3 to 6; (6) the appendices, Appendix R filled, the script
+passing, then picky review 2, section by section; (7) `OVERVIEW.md`; (8) `README.md`, the `SECURITY.md` line,
+`HISTORY.md` and this plan, then picky review 3. Then the owner's approval of the short runbook (a new decision). That
+is the order of the split's own commits: the check script and `OVERVIEW.md` may land earlier, in their own lanes
+(decision 3cl).
+*Open (2026-10-20), a question for the owner, found at the review of this summary:* the plan has no build dates in the
+short runbook, while its "Build required" row names the build by a date ("the whole work as of 2026-10-19"); until the
+owner answers, that row keeps the date.
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1619,7 +1666,8 @@ Owner reminder of 2026-10-16: the sync with the latest `origin/main-5.0` (a merg
 3y) comes before any TDE work or TDE lab test; the runbook split of stage 14b comes before this stage. *Note
 (2026-10-19):* (a)'s merge and memtable pin went ahead of 14b, approved by the owner that day (decision 3cb); the rest
 of this stage still follows 14b. *Note (2026-10-20):* (a)'s code round and M1 re-run go ahead of 14b too (the update
-of 2026-10-20 in (a)); (b) to (f) still follow 14b.
+of 2026-10-20 in (a)); (b) to (f) still follow 14b. *Note (2026-10-20, decision 3ck):* (b) to (f), the TDE work, are
+parked by the owner until they take them up again; (a) goes on.
 
 *Note (2026-10-19, decision 3bv):* the collector now reads DSE's source only, and runtime questions are answered on a
 development machine of the owner's team (DSE 6.9.26, and DSE 6.8.65 on the same machine). *Decided the same day
@@ -1706,7 +1754,10 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   running builds, tests or local DSE nodes. Next, in order: the code round (the pin of `conf/cassandra_latest.yaml`,
   decision 3cf; the 4.1 dtest jar and the four in-JVM upgrade tests, 3cg; the `Dse6RollbackArtefactsTest` follow-up; A58
   follow-ups 14, 15 and 19 of `collect/REVIEW-ROUND3.md`), then the M1 re-run on DSE 6.8.65 with the synced build,
-  locally, then stage 14b (the runbook split), then stage 15's TDE work.
+  locally, then stage 14b (the runbook split), then stage 15's TDE work. *Update (2026-10-20, decisions 3ci to 3cl):*
+  the code round also makes R-e (decision 3ci: appendix A.11's check (1) and the preflight's remedy texts, for
+  `-Dcassandra.ssl_storage_port`) and A59's addendum's change to the `INTERNODE_TLS` remedy (`collect/REVIEW-ROUND3.md`,
+  A58 follow-up 17); stage 14b's lanes run in parallel with it (3cl); the TDE work, (b) to (f), is parked (3ck).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -1928,6 +1979,7 @@ not; until stage 15, encrypted (TDE) tables are not.
    upgrade applies to clusters without TDE tables (`RUNBOOK.md` §0).
    *Update (2026-10-07, owner):* the known TDE issues are fixed on `origin/main-5.0`; TDE support becomes stage 15
    (after stage 14), which starts with the sync with `origin/main-5.0`. The decision stands until stage 15's gate.
+   *Update (2026-10-20, decision 3ck):* TDE (stage 15 (b) to (f)) is parked; the decision stands.
 3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every upgraded node runs exactly
    `v1` for the whole mixed phase, and after the flag drop until DSE's Paxos state has expired (runbook §5; a rule of
    the runbook, not enforced in `NONE`). `DSE_6` refuses every other variant at startup and at runtime, including
@@ -2662,6 +2714,41 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    merge, is not part of the rule as the owner stated it: that follow-up is in the next code round (stage 15 (a), update
    of 2026-10-20), whose merge into `dse-to-cc5-integration` is then pushed only with `Dse6RollbackArtefactsTest` green
    or its failures explained and recorded.
+3ci. (2026-10-20) **The runbook changes R-a to R-e of the A59 review are approved** (owner, verbatim: "approved all the
+   runbook changes"; `collect/REVIEW-ROUND3.md`, A59 review). They follow DSE 6.9.26's code (A59 Q59.4, Q59.5). R-a:
+   section 6's cause of the rolled-back node seen `DN` with internode TLS; at the node's generation change DSE stores
+   the version the node gossiped before, HCD 2.0's 12, over the one an earlier connection from the node gave, and
+   ignores the node's new version while its state is the dead one, so DSE opens its connections to it again on
+   `ssl_storage_port` even when a connection from the node came first (as in both A52 rollbacks); a connection the node
+   opens after that moves it to `storage_port`. R-b: that cause is read in DSE 6.9.26's code, no longer inferred from
+   the code DSE derives from. R-c: section 4's T2 explanation; the version DSE stored changes only with a new handshake
+   once the node has passed its dead state (gossip writes it too, but DSE ignored the version gossiped in the dead state
+   and does not receive it again within that generation); T2's steps do not change. R-d: T2's echo reset comes about two
+   minutes after the first failure only with the defaults (each of the rolled-back node's attempts takes its
+   `request_timeout_in_ms`, 10000 ms, plus the gossip interval, 1 s; the reset after `echo_attempts_before_reset`, 10);
+   with a much larger timeout it can come after T2's 10-minute bound, and the cost is one restart more. R-e: appendix
+   A.11's check (1) greps for `-Dcassandra.ssl_storage_port` too (`cassandra\.(ssl_)?storage_port=`, each value absent
+   or equal to the yaml's), and the preflight's remedy texts say the same. R-a to R-d are made in `RUNBOOK.md` the same
+   day, the header's Version and Status rows saying so; R-e lands with stage 15 (a)'s code round, whose final preflight
+   texts it quotes.
+3cj. (2026-10-20) **Stage 14b's plan is approved** (owner, verbatim: "all recommended", answering its five questions
+   with the recommended answers): (1) section 6 and appendix A stay in the short runbook, cut down; (2) no decision or
+   answer ids in the short runbook, its "Details" links giving the traceability and the reference keeping every id; (3)
+   the short runbook is "version 2.0", "the same procedure as 1.2 plus R-a to R-e; not for production", and the
+   reference "the text of version 1.2 (with R-a to R-e), kept as the reference"; (4) the reference is today's text word
+   for word, plus anchors, a banner, the header reflowed and Appendix R; (5) the way back after a failed drain stays in
+   the short runbook, about 40 lines, marked not validated. The document for the owner's colleagues is Markdown,
+   `OVERVIEW.md`. The plan, its gate and its commits: stage 14b.
+3ck. (2026-10-20) **TDE is parked** (owner, verbatim: "let's park TDE for now, I want to start on preparing the
+   simplified Runbook and docs for my colleagues"): stage 15 (b) to (f) wait until the owner takes them up again, and
+   decision 3i stands meanwhile (runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` unchanged). Stage 14b
+   comes before the TDE work; stage 15 (a) is not parked.
+3cl. (2026-10-20) **Parallel lanes are allowed until the owner says otherwise** (owner, with the answers to stage
+   14b's plan): independent work may run in parallel workers, each in its own worktree and on its own files (that day:
+   the runbook changes of 3ci, `OVERVIEW.md`, stage 14b's check script and stage 15 (a)'s code round, its builds and
+   tests once the performance tests have ended). The rule of one task at a time, adopted after the review round of
+   2026-09-25/26 (`HISTORY.md`), is suspended meanwhile (§1); every patch still has its picky review before it is
+   pushed.
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
