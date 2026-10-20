@@ -2154,3 +2154,32 @@ which the review suggested a neutral one (a question for the owner); whether `co
 upstream 4.1 dtest jar exists or to be accepted unrun by the owner. Two exceptions to the plan's rule that no stage
 merges with failing tests are recorded in stage 15 (a), with a proposed corrective step. Next: stage 14b, then the rest
 of stage 15.
+
+## 2026-10-20 — Stage 15 (a): the owner's answers; runbook R7 and R8 made (3cc to 3ch)
+
+The owner answered "Yes" to the six questions put after stage 15 (a). The two `DSE_6` refusals added at its review, a
+custom `-Dcassandra.sstable.compression.selector.class` and `flush_compression` `adaptive` or `none`, stay (3cc). R7
+(3cd): `RUNBOOK.md`'s "Build required" row and section 1's "Build requirement" now name the whole work as of 2026-10-19,
+after its sync with the `main-5.0` code line, its last code changes dating from 2026-10-19: the sync (the header row
+names its cut-off, CNDB-18499), the memtable pin and the two refusals; the credits say that no lab round has run the
+synced build and that the M1 re-run on DSE 6.8.65 is to be the first; section 3b gets no memtable step, as the operator
+starts from HCD 2.0's shipped `conf/cassandra.yaml`. R8 (3ce): appendix A.1 quotes the two refusal texts as
+`DatabaseDescriptor` prints them, each with its remedy, and section 3b step 3 says that `flush_compression` must stay
+unset, `fast` or `table`. The runbook's Version and Status rows record both, approved by the upgrade owner on
+2026-10-20; no SHA or PR number. `conf/cassandra_latest.yaml`, which keeps `inherits: trie`, is to be pinned to
+`trie_stage2` too (3cf), and an upstream Cassandra 4.1 dtest jar is to be built locally, so that
+`MixedModeIndexV40Test`, `IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest` run here
+(3cg): both in the next code round. A new rule in `plan/stages.md` §1, next to "no stage merges with failing tests":
+every merge into `dse-to-cc5-integration` runs all the DSE unit test classes and all the DSE in-JVM test classes, and is
+pushed only when they are green, or when every failure is explained and recorded (3ch); the proposal's second part, the
+rollback test's follow-up settled before the next code merge, is not in the rule, and that follow-up is in the next code
+round. `collect/REVIEW-ROUND3.md` closes R7, R8 and the owner's questions of stage 15 (a). Still open: the wording of
+the comment above the pin in `conf/cassandra.yaml` (a question for the owner, the seventh, not answered); appendix A's
+preamble and A.1's heading do not name stage 15 (a), left for stage 14b's split; and whether the runbook's "Not
+validated" row should also list the synced build, beyond R7 as approved (a question for the owner).
+
+The same day the owner asked to wait for the performance tests running on this work's development machine to end before
+running builds, tests or local DSE nodes: this entry is documentation only. Next, in order: the code round (the pin of
+`conf/cassandra_latest.yaml`, the 4.1 dtest jar and the four in-JVM upgrade tests, the `Dse6RollbackArtefactsTest`
+follow-up, A58 follow-ups 14, 15 and 19), then the M1 re-run on DSE 6.8.65 with the synced build, locally, then stage
+14b (the runbook split), then stage 15's TDE work.

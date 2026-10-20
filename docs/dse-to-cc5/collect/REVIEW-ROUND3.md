@@ -4932,6 +4932,10 @@ Not corrected, noted here:
    by hand tried instead of R6 (decision 3by): L02 ran it, R6 is closed. What remains of stage 14: the lab follow-ups 4
    and 5, 10's DSE-source part and 13 (Q59), 14 to 19, the line in section 1 item 0 (decision 3bs), and scale; stage 14b
    is next, then stage 15.*
+   *2026-10-20: what remains of stage 14 is unchanged. The owner answered stage 15 (a)'s questions (decisions 3cc to
+   3ch; R7 and R8 below, approved and done); follow-ups 14, 15 and 19 go into stage 15 (a)'s next code round, once the
+   performance tests running on this work's development machine have ended; next: that code round, then the M1 re-run on
+   DSE 6.8.65 with the synced build, then stage 14b, then stage 15's TDE work.*
 9. **LOW (code, log text)** — the two debug lines of `InboundConnectionInitiator` for a socket DSE gave up (the
    handshake timeout and `channelInactive`) still say "expected from a DSE 6 node, which gives up … and reconnects at 11
    on a new one" (asserted by `DseHandshakeTest`); that describes DSE 6.8.65 only, as DSE 6.9.26 completes the handshake
@@ -5022,12 +5026,14 @@ Not corrected, noted here:
     assumed, not verified)" (follow-up 10). L01 verified DSE's reading on DSE 6.9.26 and DSE 6.8.65 (`07000` and
     `'07000'` are 3584, `0x1B62` and `'0x1B62'` 7010, `"7020"` 7020). Say "HCD 2.0's and DSE's (6.9.26 and 6.8.65,
     L01)", in a later code round. Found at the docs review of 2026-10-19.
+    *2026-10-20: in stage 15 (a)'s next code round.*
 15. **LOW (code, log text)** — the INFO line of `InboundSockets.addBindings`, "DSE 6 nodes connect to this node on
     ssl_storage_port whenever internode_encryption (<x>) encrypts the connection", overstates DSE 6.9.7 and later,
     which dial an upgraded node's `ssl_storage_port` only once they have stored a version below `DSE_697` for it
     (follow-up 11). Left as it is by stage 14's second code round on purpose: change it together with
     `DseTlsPortsTest` and `Dse6InternodeTlsPortTest`, which assert it, the runbook's quotes of it and the lab's checks
     of it, in a later round. Found by stage 14's second code round (2026-10-19).
+    *2026-10-20: in stage 15 (a)'s next code round.*
 16. **LOW (code and texts, the owner's call)** — "dials each one (or "each DSE node") on the port its release listens
     on" (the node report's `INTERNODE_TLS` in `NodeInspector`, the comments of `conf/*.yaml`, `RUNBOOK.md` around lines
     318 and 439, `plan/stages.md`, `plan/wp2-handshake-design.md`, `plan/stage14-multidc-audit.md`) holds only when the
@@ -5051,6 +5057,7 @@ Not corrected, noted here:
     makes that check a requirement (R3, decision 3bw): DSE honours the option over `cassandra.yaml`. Say "required:
     DSE honours it over cassandra.yaml", with `DsePreflightTest` and `ClusterAggregateTest`, in a later code round.
     Found at the review of the runbook text of 2026-10-19.
+    *2026-10-20: in stage 15 (a)'s next code round.*
 
 **Runbook follow-ups of the docs review of 2026-10-19 (R1 to R5).** *Approved by the owner on 2026-10-19 ("yes,
 approved all of them", decision 3bw) and done in `RUNBOOK.md` the same day; the line numbers below are those before the
@@ -5106,21 +5113,28 @@ change.*
   "Not validated" entry. Not covered: a root or systemd installation, a cluster of several nodes, a start that writes
   two lines with a `-Dcassandra.storage_port`, DSE 6.9.0 to 6.9.6.*
 
-**Runbook follow-ups of the review of stage 15 (a) (R7, R8).** *Proposed on 2026-10-19, for the owner's approval;
-not made in `RUNBOOK.md`.*
+**Runbook follow-ups of the review of stage 15 (a) (R7, R8).** *Proposed on 2026-10-19; approved by the owner on
+2026-10-20 ("Yes", decisions 3cd and 3ce) and done in `RUNBOOK.md` the same day.*
 
-* **R7 (proposed 2026-10-19, for the owner's approval).** The build requirement after stage 15 (a): the header's "Build
-  required" row and section 1's "Build requirement" name the whole work as of 2026-10-19 after stage 15 (a), whose last
-  code changes are the sync with `origin/main-5.0` (merged up to CNDB-18499), the default memtable of
+* **R7 (proposed 2026-10-19; approved 2026-10-20, decision 3cd).** The build requirement after stage 15 (a): the
+  header's "Build required" row and section 1's "Build requirement" name the whole work as of 2026-10-19 after stage 15
+  (a), whose last code changes are the sync with `origin/main-5.0` (merged up to CNDB-18499), the default memtable of
   `conf/cassandra.yaml` pinned to `TrieMemtableStage2`, and the two refusals of R8; the credits that name the required
   build say that the lab rounds so far ran an earlier one, and that the M1 re-run on DSE 6.8.65 is the first lab run
   with the synced build (stage 15 (a)). Section 3b's carry-over needs no change for the memtable: the operator starts
   from HCD 2.0's shipped `conf/cassandra.yaml`, whose default memtable HCD 2.0's docker images and tarball already pin
   to `TrieMemtableStage2`, and carries no memtable setting from DSE. No SHA or PR number goes into the runbook. Found at
   the review of stage 15 (a).
-* **R8 (proposed 2026-10-19, for the owner's approval).** Appendix A.1 (configuration of the mode, refused at startup),
-  next to the `sstable.selected_format` refusal: add the two texts of stage 15 (a), each with its remedy, as the node
-  and the tools print them: "internode_compatibility_mode DSE_6 requires the default compression selector, but
+  *As done: the header's "Build required" row and section 1's "Build requirement" name the whole work as of 2026-10-19,
+  after its sync with the `main-5.0` code line, its last code changes dating from 2026-10-19: the sync (the header row
+  names its cut-off, CNDB-18499), the memtable pin and the two refusals; section 1's list of what a build that meets it
+  has gains the sync; the credits of the "Build required" row and section 1 say that no lab round has run the synced
+  build and that the M1 re-run on DSE 6.8.65 is to be the first, and the "Validated" row's A58 credit names the sync
+  among what A58 lacked; section 3b has no memtable step; no SHA or PR number; the Version and Status rows record
+  decision 3cd.*
+* **R8 (proposed 2026-10-19; approved 2026-10-20, decision 3ce).** Appendix A.1 (configuration of the mode, refused at
+  startup), next to the `sstable.selected_format` refusal: add the two texts of stage 15 (a), each with its remedy, as
+  the node and the tools print them: "internode_compatibility_mode DSE_6 requires the default compression selector, but
   cassandra.sstable.compression.selector.class=<class>: that class chooses the compressor of new tables, flushes and
   compactions, which DSE 6 is not known to read; remove -Dcassandra.sstable.compression.selector.class from the JVM
   options (conf/jvm-server.options or JVM_EXTRA_OPTS for the node, conf/jvm-clients.options or JVM_OPTS for a tool),
@@ -5129,6 +5143,30 @@ not made in `RUNBOOK.md`.*
   which DSE 6 is not known to read; set flush_compression: fast in conf/cassandra.yaml, then restart the node or run the
   tool again"; and in section 3b, next to the keys the operator edits, that `flush_compression` must stay unset, `fast`
   or `table`. Found at the review of stage 15 (a).
+  *As done: both texts in appendix A.1 after the `sstable.selected_format` refusal, as `DatabaseDescriptor` prints them
+  (`<class>`, `<value>` and `<compressor>` the values it fills in), the first with "remove the property where the text
+  says", the second with "set `flush_compression: fast`, or remove the line (section 3b step 3)" and the compressor
+  named for each value; section 3b step 3, after the keys the operator edits: leave `flush_compression` unset (commented
+  out in the shipped file, which means `fast`), or set it to `fast` or `table`, as `DSE_6` refuses `adaptive` and
+  `none`; the Version and Status rows record decision 3ce.*
+
+**The questions put to the owner after stage 15 (a)** (stages.md, stage 15 (a), and the review of its code: whether the
+two refusals of the compressor guard stay; R7 and R8 above; whether `conf/cassandra_latest.yaml` is pinned too; the four
+in-JVM upgrade tests, run where an upstream 4.1 dtest jar exists or accepted unrun; the proposed rule for merges into
+`dse-to-cc5-integration`). *Closed 2026-10-20: the owner answered "Yes" to each: the two refusals stay (decision 3cc);
+R7 and R8 are approved and done (3cd, 3ce); `conf/cassandra_latest.yaml` is pinned to `trie_stage2` too, in the next
+code round (3cf); an upstream Cassandra 4.1 dtest jar is built locally for `MixedModeIndexV40Test`,
+`IndexUnknownIgnoreTest`, `MixedModeMessageForwardTest` and `Pre40MessageFilterTest`, in the next code round (3cg);
+every merge into `dse-to-cc5-integration` runs all the DSE unit test classes and all the DSE in-JVM test classes, and is
+pushed only when they are green, or when every failure is explained and recorded (3ch; the proposal's second part, the
+rollback test's follow-up settled before the next code merge, is not in the rule, and that follow-up is in the next code
+round). Still open: the wording of the comment above the pin in `conf/cassandra.yaml`, for which the review suggested a
+neutral one (the seventh question, not answered). Appendix A's preamble ("The refusals of stages 1, 2 and 9") and A.1's
+heading ("(stage 1)") do not name stage 15 (a), whose two refusals R8 put in A.1: left for stage 14b's split. Found at
+the review of these docs, beyond R7 as approved and so not made: whether the runbook's "Not validated" row should also
+list the synced build, which no lab has run before the M1 re-run on DSE 6.8.65 (a question for the owner). The owner
+asked the same day to wait for the performance tests running on this work's development machine to end before any build,
+test or local DSE node runs.*
 
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
