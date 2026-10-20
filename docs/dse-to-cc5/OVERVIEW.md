@@ -1,7 +1,8 @@
 # Overview: the in-place upgrade from DSE 6.8/6.9 to HCD 2.0
 
 This page explains the design in one read, for people who did not follow the project. The operator procedure is
-[RUNBOOK.md](RUNBOOK.md); the security rules are [SECURITY.md](SECURITY.md).
+[RUNBOOK.md](RUNBOOK.md), with its full text, the lab evidence and the rationale in
+[RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); the security rules are [SECURITY.md](SECURITY.md).
 
 ## 1. What it is
 
@@ -101,28 +102,29 @@ flowchart LR
     P3 -.->|"rollback of a node"| P3
 ```
 
-1. **Prepare the cluster, on DSE** ([RUNBOOK.md](RUNBOOK.md) sections 1 and 2). Bring every node to the latest DSE
-   6.8 or 6.9 patch release. Remove what HCD 2.0 does not support: DSE features outside DSE core, and the access
-   controls listed in [SECURITY.md](SECURITY.md). Configure every client driver to use native protocol version 4,
-   which both products accept. Turn off the NodeSync flag of every replicated table (the NodeSync service itself goes
-   off after the preflight). Choose the SAI version to pin. With several data centers, put the replicated system
-   keyspaces in every data center. Then restart every DSE node once, so the changes take effect; with internode TLS on
-   DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight blocks without it).
-2. **Run the preflight tool on every DSE node** (section 1, item 0). Fix every blocking finding and run it again,
-   until every node and the whole cluster report `READY`. Then run a full repair.
-3. **Upgrade the nodes one at a time** (section 3). With several data centers, finish one data center before the
-   next, with its seeds last. For each node: checks before the node (section 3a), then the node itself (section 3b):
-   take the clients off, snapshot, drain, stop DSE, start HCD 2.0, check it and pass a gate before the next node. If
-   something goes wrong, stop and report; a node can be rolled back (section 4).
-4. **Drop the flag** (section 5). Once every node runs HCD 2.0 and the checks pass, restart each node with
-   `internode_compatibility_mode: NONE`. Then run a full repair and rebuild the reverse index of the permissions (a
+1. **Prepare the cluster, on DSE** ([RUNBOOK.md](RUNBOOK.md) sections [1](RUNBOOK.md#s1) and [2](RUNBOOK.md#s2)). Bring
+   every node to the latest DSE 6.8 or 6.9 patch release. Remove what HCD 2.0 does not support: DSE features outside DSE
+   core, and the access controls listed in [SECURITY.md](SECURITY.md). Configure every client driver to use native
+   protocol version 4, which both products accept. Turn off the NodeSync flag of every replicated table (the NodeSync
+   service itself goes off after the preflight). Choose the SAI version to pin. With several data centers, put the
+   replicated system keyspaces in every data center. Then restart every DSE node once, so the changes take effect; with
+   internode TLS on DSE 6.9, turn on DSE's legacy TLS port in that restart (required: the preflight blocks without it).
+2. **Run the preflight tool on every DSE node** ([section 1, item 0](RUNBOOK.md#s1-item0)). Fix every blocking finding
+   and run it again, until every node and the whole cluster report `READY`. Then run a full repair.
+3. **Upgrade the nodes one at a time** ([section 3](RUNBOOK.md#s3)). With several data centers, finish one data center
+   before the next, with its seeds last. For each node: checks before the node ([section 3a](RUNBOOK.md#s3a)), then the
+   node itself ([section 3b](RUNBOOK.md#s3b)): take the clients off, snapshot, drain, stop DSE, start HCD 2.0, check it
+   and pass a gate before the next node. After a failure between the drain and HCD 2.0's start, DSE is started again
+   (section 3b). If anything else goes wrong, stop and report; a node can be rolled back ([section 4](RUNBOOK.md#s4)).
+4. **Drop the flag** ([section 5](RUNBOOK.md#s5)). Once every node runs HCD 2.0 and the checks pass, restart each node
+   with `internode_compatibility_mode: NONE`. Then run a full repair and rebuild the reverse index of the permissions (a
    copy made with CQL, before any `DROP`). HCD 2.0 has no NodeSync, so schedule regular repairs from then on. Some
-   settings of the mode stay after the flag drop: `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the
-   `bb` sstable version among them. Each is changed later, with its own rolling restart, outside this procedure.
+   settings of the mode stay after the flag drop: `storage_compatibility_mode: HCD_1`, `paxos_variant: v1` and the `bb`
+   sstable version among them. Each is changed later, with its own rolling restart, outside this procedure.
 
 ## 5. Limits
 
-The full list is section 0 of [RUNBOOK.md](RUNBOOK.md).
+The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 
 - **Not for production.** The runbook is for review by the team of the upgrade owner, the person who decides
   for the upgrade.
@@ -142,15 +144,17 @@ The full list is section 0 of [RUNBOOK.md](RUNBOOK.md).
 
 ## 6. Status
 
-- **Runbook version 1.2**, approved by the upgrade owner, **not for production**. Version 2.0 is being written now:
-  a short operator runbook with the same section numbers, plus a reference that keeps today's full text.
+- **Runbook version 2.0**, **not for production**: a short operator runbook, the same procedure as version 1.2
+  (approved by the upgrade owner) plus the corrections made since, with the same section numbers; it awaits the
+  upgrade owner's approval. [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) keeps version 1.2's full text with the
+  corrections since, with the lab evidence, as the reference.
 - **Validated on DSE 6.9.26**, in a separate test lab: one data center of three nodes, and two data centers of
   three nodes each, with internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full
   rolling upgrade, rollbacks and the flag drop all ran there.
 - **Development runs on DSE 6.8.65**, on the team's own lab, in one and two data centers: the full rolling upgrade,
   the flag drop and rollbacks.
 - **Not validated:** scale; several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's
-  header lists every item, in its "Not validated" row.
+  header lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
 - **The build.** The DSE 6 compatibility work is synced with the latest `main-5.0`. Its default memtable is pinned to
   `TrieMemtableStage2`, as HCD 2.0's packages (docker images and tarball) are. The lab results above were taken with
   builds from before the sync. The first lab run with the synced build, on DSE 6.8.65, is next.
@@ -224,8 +228,8 @@ packages are. The "shared path" entries above are where a reviewer should look h
 
 | You are | Read |
 |---|---|
-| A manager | This page, then section 0 of [RUNBOOK.md](RUNBOOK.md) (the limits). |
-| An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top; [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
+| A manager | This page, then [section 0 of RUNBOOK.md](RUNBOOK.md#s0) (the limits). |
+| An operator | [SECURITY.md](SECURITY.md), then [RUNBOOK.md](RUNBOOK.md) from the top, with the "Details" links of each section to [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); [PREFLIGHT.md](PREFLIGHT.md) for the checks of the preflight tool. |
 | An engineer | [plan/compat-mode-design.md](plan/compat-mode-design.md), [plan/stages.md](plan/stages.md) and [plan/removal-ticket.md](plan/removal-ticket.md) (the code to remove once DSE 6 support is dropped); section 8 above for the code areas; [PREFLIGHT.md](PREFLIGHT.md) for what the preflight tool checks. |
 | Curious about the history | [README.md](README.md) and [HISTORY.md](HISTORY.md). |
 

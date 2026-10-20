@@ -17,13 +17,14 @@
 # Checks the runbook split of stage 14b (plan/stages.md, decision 3cj): the short RUNBOOK.md and RUNBOOK-REFERENCE.md.
 # Read-only: it reads the files with git show and git grep from the refs given, never from the working tree, and builds
 # nothing.
-#   (a) every runbook citation in src/java and test (and in SECURITY.md) maps, through CITATIONS below, to anchors that
-#       exist in RUNBOOK.md with the same label, in the same section (ANCHORS below); a citation that neither the table
-#       nor the numbering rule (section N item X -> sN-itemX, ...) maps fails;
+#   (a) every runbook citation in src/java and test (and in SECURITY.md and PREFLIGHT.md) maps, through CITATIONS
+#       below, to anchors that exist in RUNBOOK.md with the same label, in the same section (ANCHORS below); a citation
+#       that neither the table nor the numbering rule (section N item X -> sN-itemX, ...) maps fails;
 #   (b) no SHA (a word of 7 to 40 lowercase hex digits with a letter and a digit, outside a UUID; 0x1B62 is no word of
 #       its own) and no PR number (#N, PR N, PR#N, pull/N) in either file;
-#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either file
-#       resolves to an explicit anchor; every anchor of RUNBOOK.md is in the reference; in both files every anchor is
+#   (c) the links: every RUNBOOK-REFERENCE.md#<id> of RUNBOOK.md, every RUNBOOK.md#<id> and every (#<id>) of either file,
+#       and every RUNBOOK.md#<id> and RUNBOOK-REFERENCE.md#<id> of OVERVIEW.md and PREFLIGHT.md, resolves to an explicit
+#       anchor; every anchor of RUNBOOK.md is in the reference; in both files every anchor is
 #       unique, in the scheme, at its label, in its section, and after a heading's marks, not before them;
 #   (d) every anchor of the reference is a row of its Appendix R, and each row names existing RUNBOOK.md anchors or
 #       starts its last cell with "reference only: <reason>";
@@ -47,7 +48,8 @@
 # and is skipped. KEEP=1 in the environment keeps the directory of the intermediate files and prints its path.
 #
 # Usage: check-runbook-split.sh [--docs <ref>] [--code <ref>] [--base <ref>] [--pre-split] [--inventory <path>]
-#   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md and RUNBOOK-REFERENCE.md (default eolivelli/dse-to-cc5)
+#   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, PREFLIGHT.md and OVERVIEW.md
+#           (default eolivelli/dse-to-cc5)
 #   --code  the ref holding src/java and test (default eolivelli/dse-to-cc5-integration)
 #   --base  the ref of the RUNBOOK.md the reference was copied from (after R-a to R-e), for (g) (default 3a547110f81,
 #           the commit "DSE 6 compatibility docs: runbook change R-e (-Dcassandra.ssl_storage_port), before the split"
@@ -100,6 +102,8 @@ gshow() { G cat-file -e "$1:$2" 2>/dev/null || { echo "no $2 in $1" >&2; exit 2;
 D=docs/dse-to-cc5
 gshow "$DOCS" "$D/RUNBOOK.md" "$T/short.md"
 gshow "$DOCS" "$D/SECURITY.md" "$T/security.md"
+gshow "$DOCS" "$D/PREFLIGHT.md" "$T/preflight.md"
+gshow "$DOCS" "$D/OVERVIEW.md" "$T/overview.md"
 if [ "$PRE" = 0 ]; then
   gshow "$DOCS" "$D/RUNBOOK-REFERENCE.md" "$T/ref.md"
 elif G cat-file -e "$DOCS:$INVENTORY" 2>/dev/null; then
@@ -223,12 +227,12 @@ history|Header history|scheme|-
 r|Appendix R|scheme|-
 EOF
 
-# CITATIONS: key|anchors|where. A key is a citation as the extraction below normalizes it (lower case, no quotes,
-# commas or parentheses); "-" is a citation of the document as a whole, with no anchor to check. "where" says who cites
-# it (S: src/java/org/apache/cassandra, T: test/*/org/apache/cassandra, SEC: SECURITY.md) and is not read. A numbered
-# key the table does not hold is mapped by the numbering rule (section N -> sN, section N item X -> sN-itemX, section N
-# step(s) X [and Y] -> sN-stepX [sN-stepY], section N pX/tX/fX -> sN-pX/tX/fX, appendix a.N -> aN, appendix b -> b),
-# reported as derived, and must name anchors of ANCHORS.
+# CITATIONS: key|anchors|where. A key is a citation as the extraction below normalizes it (lower case, no quotes, commas
+# or parentheses); "-" is a citation of the document as a whole, with no anchor to check. "where" says who cites it (S:
+# src/java/org/apache/cassandra, T: test/*/org/apache/cassandra, SEC: SECURITY.md, PRE: PREFLIGHT.md) and is not read. A
+# numbered key the table does not hold is mapped by the numbering rule (section N -> sN, section N item X -> sN-itemX,
+# section N step(s) X [and Y] -> sN-stepX [sN-stepY], section N pX/tX/fX -> sN-pX/tX/fX, appendix a.N -> aN, appendix b
+# -> b), reported as derived, and must name anchors of ANCHORS.
 # Built from git grep -n -i -E 'runbook|section|appendix|Stopping a node|step 2b|Validated' on src/java and test of
 # dse-to-cc5-integration (2026-10-20) and the runbook mentions of SECURITY.md. Every citation found there:
 #   by number, after "runbook" ("runbook section 3a, P3", "upgrade runbook, section 4, step 6", "runbook (section 4)",
@@ -237,10 +241,15 @@ EOF
 #     upgraded node while other replicas are down", "step 2b of the order of work", "the runbook's header (its
 #     Validated and Not validated rows) and section 0", "the rollback procedure of the runbook", "the DSE 6 upgrade
 #     runbook", "the preflight section of the upgrade runbook";
-#   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...).
+#   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...);
+#   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md"), every
+#     "section N[, item X | step(s) X [and Y] | PX [to PY] [and PZ] | TX | FX | "<heading>" | order of work step X]" and
+#     appendix, with or without "runbook" before it, and the named headings above, but "section N below" or "above",
+#     which is one of its own sections; its prose about the runbook is not checked.
 # Left out: "section 1a" in gms/DseEchoRetries.java:50 (it cites A54, not the runbook), every "section" of a collect/
 # or plan .md file or of SECURITY.md, A42 or A57, a bare check label ("P1 checked between nodes") and identifiers
-# (runbookSteps, runbook_steps, method names): none of them is a runbook citation. No code cites an appendix.
+# (runbookSteps, runbook_steps, method names): none of them is a runbook citation. The code cites one appendix, A.11
+# (R-e's "check it by hand: runbook appendix A.11").
 cat > "$T/citations" <<'EOF'
 section 0|s0|S:tools/dsepreflight/NodeInspector, SchemaInspector (TDE, decision 3i)
 section 1|s1|S:tools/dsepreflight/DsePreflight, NodeInspector (INTERNODE_TLS); T:DsePreflightTest
@@ -297,6 +306,13 @@ runbook steps for this node|-|S:tools/dsepreflight/DsePreflight (printed heading
 steps of the runbook that apply|-|S:tools/dsepreflight/NodeReport
 the runbook step add|-|S:tools/dsepreflight/NodeInspector
 the runbook runbook.md|-|SEC
+appendix a.11|a11|S:tools/dsepreflight/ClusterAggregate, NodeInspector (R-e); T:ClusterAggregateTest, DsePreflightTest; PRE
+section 1 required dse release|s1-release|PRE
+section 1 order of work step 4b|s1-order|PRE
+section 3 seeds|s3b-seeds|PRE (in section 3, under 3b)
+section 3 staging before 3a|s3-staging|PRE
+section 3a p1 to p4 and p9|s3a-p1 s3a-p2 s3a-p3 s3a-p4 s3a-p9|PRE
+section 3b batches before step 0|s3b-batches|PRE
 EOF
 # Skipped citations, as file:line: the known false positive, kept as a safeguard (the extraction does not match it
 # today: the file says no "runbook", and a "section" after a collect/ path is skipped anyway).
@@ -313,6 +329,7 @@ BEGIN {
   P2 = "(^|\")Section [0-9][a-z]?, (items? [0-9][0-9a-z]*( and section [0-9][a-z]?)?|steps? [0-9][0-9a-z]*( and [0-9][0-9a-z]*)?|[PTF][0-9]|internode TLS( on DSE 6\\.9)?)"
   P3 = "section [0-9][a-z]? of the runbook"
   P5 = "runbook,? appendix [a-c](\\.[0-9]+)?"
+  PD = "(sections? [0-9][a-z]?(,? (items? [0-9][0-9a-z]*|steps? [0-9][0-9a-z]*( and [0-9][0-9a-z]*)?|p[0-9]( to p[0-9])?( and p[0-9])?|[tf][0-9]|\"[^\"]+\"|order of work step [0-9][a-z]?))?|appendix [a-c](\\.[0-9]+)?)"
   n = split("\"required dse release\"|\"internode tls on dse 6\\.9\"|\"stopping a node\"|\"security first\"|" \
             "\"starting an upgraded node while other replicas are down\"|step 2b of the order of work|" \
             "runbook's header \\(its validated and not validated rows\\) and section 0|rollback procedure of the runbook|" \
@@ -343,7 +360,8 @@ function scan(i, text, lim, sep, re, kind,   off, rest, k, cnt, st, e) {
     st = off + RSTART; e = st + RLENGTH - 1
     if (st > lim) break
     k = substr(rest, RSTART, RLENGTH)
-    if (index(tolower(substr(text, st > 60 ? st - 60 : 1, st > 60 ? 60 : st - 1)), "collect/") == 0) {
+    if (index(tolower(substr(text, st > 60 ? st - 60 : 1, st > 60 ? 60 : st - 1)), "collect/") == 0 &&
+        !(kind == 6 && substr(text, e + 1, 6) ~ /^ (below|above)$/)) {
       k = tolower(k)
       if (kind == 1) sub(/^runbook(,? | \()/, "", k)
       if (kind == 3) sub(/ of the runbook$/, "", k)
@@ -364,8 +382,10 @@ END {
     sep = (i < NR && C[i] && Q[i + 1]) ? 0 : 1
     t = i < NR ? S[i] (sep ? " " : "") S[i + 1] : S[i]
     lt = tolower(t)
-    scan(i, lt, lim, sep, P1, 1); scan(i, t, lim, sep, P2, 2); scan(i, lt, lim, sep, P3, 3); scan(i, lt, lim, sep, P5, 5)
+    if (doc) scan(i, lt, lim, sep, PD, 6)
+    else { scan(i, lt, lim, sep, P1, 1); scan(i, t, lim, sep, P2, 2); scan(i, lt, lim, sep, P3, 3); scan(i, lt, lim, sep, P5, 5) }
     for (j = 1; j <= n; j++) scan(i, lt, lim, sep, NAMED[j], 4)
+    if (doc) continue
     # a "runbook" of prose (not inside an identifier such as runbookSteps or runbook_steps) outside every span
     ls = tolower(S[i]); q = 1
     while ((p = index(substr(ls, q), "runbook")) > 0) {
@@ -444,7 +464,7 @@ END {
 }
 EOF
 
-echo "== (a) runbook citations in $CODE (src/java, test) and $DOCS (SECURITY.md)"
+echo "== (a) runbook citations in $CODE (src/java, test) and $DOCS (SECURITY.md, PREFLIGHT.md)"
 G grep -l -I -i -E 'runbook|"section [0-9]|stopping a node|step 2b' "$CODE" -- src/java test | sed "s|^$CODE:||" > "$T/files"
 [ -s "$T/files" ] || { echo "no file of src/java or test in $CODE names the runbook: wrong --code ref?" >&2; exit 2; }
 : > "$T/cites"
@@ -452,10 +472,11 @@ while read -r f; do
   G show "$CODE:$f" | awk -v file="$f" -f "$T/extract.awk" >> "$T/cites" || exit 2
 done < "$T/files"
 awk -v file="$D/SECURITY.md" -f "$T/extract.awk" "$T/security.md" >> "$T/cites"
+awk -v file="$D/PREFLIGHT.md" -v doc=1 -f "$T/extract.awk" "$T/preflight.md" >> "$T/cites"
 for s in $SKIP; do grep -v -F "$s"$'\t' "$T/cites" > "$T/cites.k"; mv "$T/cites.k" "$T/cites"; done
 awk -F'\t' '$2 == "?"' "$T/cites" > "$T/prose"
 awk -F'\t' '$2 != "?"' "$T/cites" > "$T/keyed"
-grep -q -v "^$D/SECURITY.md:" "$T/keyed" || { echo "no runbook citation found in $CODE: wrong --code ref?" >&2; exit 2; }
+grep -q -v -e "^$D/SECURITY.md:" -e "^$D/PREFLIGHT.md:" "$T/keyed" || { echo "no runbook citation found in $CODE: wrong --code ref?" >&2; exit 2; }
 # key -> anchors: the table first, else the numbering rule; "UNMAPPED" when neither applies.
 awk -F'|' '
   function derive(k,   w, n, sec, lab) {
@@ -542,6 +563,10 @@ RUNBOOK.md short.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
 RUNBOOK.md short.md \]\( short.ids ](
 RUNBOOK-REFERENCE.md ref.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
 RUNBOOK-REFERENCE.md ref.md \]\( ref.ids ](
+OVERVIEW.md overview.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+OVERVIEW.md overview.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
+PREFLIGHT.md preflight.md (^|[^-A-Za-z])RUNBOOK\.md short.ids RUNBOOK.md
+PREFLIGHT.md preflight.md RUNBOOK-REFERENCE\.md ref.ids RUNBOOK-REFERENCE.md
 EOF
   while read -r a; do grep -qx -e "$a" "$T/ref.ids" || fail "anchor $a of RUNBOOK.md is not in the reference"; done < "$T/short.ids"
   awk -v mode=post -f "$T/locate.awk" "$T/anchors" "$T/ref.md" > "$T/ref.loc"
