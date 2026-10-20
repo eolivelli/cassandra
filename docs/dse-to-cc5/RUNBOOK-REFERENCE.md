@@ -7,10 +7,11 @@
 > the operator does; each of its sections links to the matching part of this file, and it uses the same anchor ids for
 > the parts it keeps. Below, the runbook's text is unchanged, word for word, except for: the title; this banner; the
 > anchors; the header's Version and Status rows, moved to [Header history](#history) at the end, reflowed, with a line
-> under the header table that points to it and a closing paragraph on the split; and appendix A's preamble and the
-> heading of A.1, which also name stage 15 (a), whose two refusals are in A.1. A reference in the text below to a
-> section, item, step or check, or to "this runbook", is to this file. Later lab results are added here first, and to
-> `RUNBOOK.md` only when a step changes.
+> under the header table that points to it and a closing paragraph on the split; appendix A's preamble and the heading
+> of A.1, which also name stage 15 (a), whose two refusals are in A.1; and [Appendix R](#r), "Where each step went",
+> which gives for every item, step, check and paragraph its place in `RUNBOOK.md`, or the reason it stays here only. A
+> reference in the text below to a section, item, step or check, or to "this runbook", is to this file. Later lab
+> results are added here first, and to `RUNBOOK.md` only when a step changes.
 
 | | |
 |---|---|
@@ -2596,3 +2597,355 @@ Stage 14b (begun on 2026-10-20, decision 3cj) splits the runbook in two: this fi
 with R-a to R-e, as the reference, and `RUNBOOK.md` becomes version 2.0, the short operator runbook, "the same procedure
 as 1.2 plus R-a to R-e; not for production", until the upgrade owner approves it (a new decision of `plan/stages.md`).
 Changes to this text after the split are logged in `plan/stages.md` and `HISTORY.md`, not in this header.
+
+## <a id="r"></a>Appendix R. Where each step went
+
+Added by the split of stage 14b (`plan/stages.md`, decision 3cj), from the draft step inventory made for it (removed at
+the split). One row per numbered item, step or check of the text above, per bold-titled paragraph that tells the
+operator to do something, per section heading, and per paragraph of rationale or lab evidence, so that every part of
+the text has a destination; several rows share the anchor of the item, step or paragraph they belong to.
+
+Columns:
+- **Anchor**: the id of the explicit anchor (`<a id="…">`) of the row's text in this file; `RUNBOOK.md` uses the same
+  id for the parts it keeps.
+- **Step**: what the text says, in a few words.
+- **In RUNBOOK.md**: the anchor of `RUNBOOK.md` that holds the step, or "reference only: <reason>", the reason being lab
+  evidence, rationale, applies only to builds older than the requirement, or an edge case kept here (with the pointer
+  `RUNBOOK.md` gives to it).
+
+`tools/check-runbook-split.sh` checks this table: every anchor of this file has a row, and every row names anchors of
+`RUNBOOK.md` or a reason.
+
+*Skeleton:* the targets are still the draft's, written before the short `RUNBOOK.md`; a row that ends with "?" is one to
+decide when the short runbook is written, which also replaces this paragraph.
+
+### Header
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `header` | The title | [header](RUNBOOK.md#header) |
+| `history` | Version row: the dated list of revisions | reference only: header history (the short header has a status block instead) |
+| `history` | Status row: the approvals, by decision | reference only: header history (no decision ids in the short runbook; its status block says version 2.0) |
+| `header` | From: DSE 6.8 or 6.9 at the latest patch release, DSE core, one release | [header](RUNBOOK.md#header) |
+| `header` | To: HCD 2.0 with `internode_compatibility_mode: DSE_6` | [header](RUNBOOK.md#header) |
+| `header` | Build required: the build, and its dated changes and lab runs | [header](RUNBOOK.md#header); the dated changes and the lab runs stay here |
+| `header` | Scope: one or more data centers, the racks tested, no TDE or KMIP | [header](RUNBOOK.md#header); the rack layouts tested stay here |
+| `validated` | Validated: the milestones and lab rounds | [validated](RUNBOOK.md#validated) as a matrix; the run-by-run evidence stays here |
+| `not-validated` | Not validated | [not-validated](RUNBOOK.md#not-validated) as about 15 one-line bullets linking to their steps |
+
+### The procedure in brief
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `brief` | Heading | [brief](RUNBOOK.md#brief) |
+| `brief` | What it is: rolling, in place, the flag drop as the point of no return | [brief](RUNBOOK.md#brief) |
+| `brief` | Phase 1: prepare the cluster on DSE | [brief](RUNBOOK.md#brief) |
+| `brief` | Phase 2: the preflight on every DSE node, NodeSync off, the full repair | [brief](RUNBOOK.md#brief) |
+| `brief` | Phase 3: one node at a time; the way back; a rollback | [brief](RUNBOOK.md#brief) |
+| `brief` | Phase 4: the flag drop, F1 to F4, regular repairs after it | [brief](RUNBOOK.md#brief) |
+| `brief` | The rules from the preflight until the flag drop | [brief](RUNBOOK.md#brief) |
+| `brief` | Diagram: the whole procedure | [brief](RUNBOOK.md#brief) |
+| `brief` | Diagram: one node | [brief](RUNBOOK.md#brief) ? |
+| `brief` | Diagram: the cluster over time | reference only: rationale (the state table below says the same) ? |
+| `brief` | Table: what each state of the cluster allows | [brief](RUNBOOK.md#brief) |
+
+### How to use this runbook
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `use` | Heading | [use](RUNBOOK.md#use) |
+| `use` | Work by hand; stop and report on any deviation | [use](RUNBOOK.md#use) |
+| `use` | What to read before planning | [use](RUNBOOK.md#use) |
+| `use` | The order of the sections | [use](RUNBOOK.md#use) |
+| `use` | Section, item, step and check numbers are stable; the tool cites them | [use](RUNBOOK.md#use) |
+| `use` | Package install of DSE, tarball of HCD 2.0; HCD 2.0 logs in UTC | [use](RUNBOOK.md#use) |
+| `use` | Facts carry their source (answer ids, milestones, decisions) | reference only: rationale (the short runbook carries no ids; its "Details" links lead here) |
+| `use` | Words used: DSE node, upgraded node, mixed phase, upgrade owner | [use](RUNBOOK.md#use) |
+
+### Security first
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `security` | Heading | [security](RUNBOOK.md#security) |
+| `security` | Why the access controls go first | [security](RUNBOOK.md#security) |
+| `security` | Rule 1: refused, remove on DSE (`RESTRICT`, row-level access control, scheme permissions) | [security](RUNBOOK.md#security) |
+| `security` | Rule 2: dropped, removing access | [security](RUNBOOK.md#security) |
+| `security` | Rule 3: internal authentication only | [security](RUNBOOK.md#security) |
+| `security` | Rule 4: no grant, restriction or role change during the upgrade | [security](RUNBOOK.md#security) |
+| `security` | Rule 5: each node enforces its own rules | [security](RUNBOOK.md#security) |
+
+### Stopping a node
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `stop` | Heading | [stop](RUNBOOK.md#stop) |
+| `stop` | When it applies; 1. `nodetool disablebinary` | [stop](RUNBOOK.md#stop) |
+| `stop` | 2. Wait 15 s; `enablebinary` to give up | [stop](RUNBOOK.md#stop) |
+| `stop` | 3. Drain, check `DRAINED`, stop the node | [stop](RUNBOOK.md#stop) |
+| `stop` | More steps in 3b and 4; a whole-cluster stop | [stop](RUNBOOK.md#stop) |
+| `stop` | Why, and what clients see | reference only: rationale and lab evidence (pointer: [stop](RUNBOOK.md#stop), [c](RUNBOOK.md#c)) |
+
+### 0. Known limitations
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s0` | Heading | [s0](RUNBOOK.md#s0) |
+| `s0` | Not for production; one or more data centers; the rules with several | [s0](RUNBOOK.md#s0); the list of lab runs stays here |
+| `s0` | Only DSE core | [s0](RUNBOOK.md#s0) |
+| `s0` | Only the latest patch release; check `dse -v` | [s0](RUNBOOK.md#s0) |
+| `s0` | No TDE and no KMIP; the check for encrypted tables | [s0](RUNBOOK.md#s0) |
+| `s0` | Internode TLS and compression: what ran where | reference only: lab evidence (pointer: [validated](RUNBOOK.md#validated)) |
+| `s0` | DSE dials an upgraded node's `ssl_storage_port` | reference only: rationale (pointer: [s3b-step3](RUNBOOK.md#s3b-step3)) |
+| `s0` | An upgraded node dials each DSE node on its release's port | reference only: rationale (pointer: [s3b-step3](RUNBOOK.md#s3b-step3)) |
+| `s0` | The TLS configuration for both releases; the same ports on every node | [s0](RUNBOOK.md#s0) as one rule; the INTERNODE_TLS history stays here ? |
+| `s0` | A rollback with TLS on DSE 6.9 without DSE's legacy TLS port | reference only: lab evidence (pointer: [s4-tls](RUNBOOK.md#s4-tls)) ? |
+| `s0` | Internode compression between data centers | reference only: lab evidence |
+| `s0` | Serial reads under contention fail with a write timeout | [s0](RUNBOOK.md#s0) |
+| `s0` | A schema change through a DSE node: the signs and what to do | [s0](RUNBOOK.md#s0) |
+
+### 1. Before the first node
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s1` | Heading | [s1](RUNBOOK.md#s1) |
+| `s1-release` | Required DSE release; `dse -v` on every node | [s1-release](RUNBOOK.md#s1-release) |
+| `s1-build` | Build requirement | [s1-build](RUNBOOK.md#s1-build) |
+| `s1-build` | The fixes that earlier builds of this work lack | reference only: applies only to builds older than the requirement |
+| `s1-build` | A quick check of a tarball; what older builds print | [s1-build](RUNBOOK.md#s1-build) for the quick check; what older builds print stays here ? |
+| `s1-tls69` | Set `enable_legacy_ssl_storage_port: true` on DSE 6.9; the check by hand | [s1-tls69](RUNBOOK.md#s1-tls69) |
+| `s1-tls69` | Why; nothing else changes | reference only: rationale and lab evidence (pointer: [s1-tls69](RUNBOOK.md#s1-tls69)) |
+| `s1-order` | Order of work: the items are numbered as the tool cites them | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 0. The required release on every node | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 1. Appendix B, items 1, 1b and 2 | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 2. Appendix C (P8) | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order-2b` | Order 2b. The `dse.yaml` and `cassandra.yaml` changes; restart every DSE node | [s1-order-2b](RUNBOOK.md#s1-order-2b) |
+| `s1-order` | Order 3. Item 6, first part: the NodeSync flags off | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 3b. Item 7, with several data centers | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 4. Item 4: decide the SAI pin | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 4b. The order of the data centers; the seed lists | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 5. Item 0: the preflight, the aggregate, the schema version | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 6. Item 3: NodeSync off; the date and time | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 7. Item 5 applies from now on | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-order` | Order 8. Item 6, second part: the full repair and its check | [s1-order](RUNBOOK.md#s1-order) |
+| `s1-item0` | Item 0. The preflight on every DSE node; the aggregate; the schema version | [s1-item0](RUNBOOK.md#s1-item0) |
+| `s1-item0` | Item 0. EC2 snitches: `ec2_naming_scheme=legacy` and DSE's `dc_suffix` | [s1-item0](RUNBOOK.md#s1-item0), marked not validated |
+| `s1-item1` | Item 1. Security checks | [s1-item1](RUNBOOK.md#s1-item1) |
+| `s1-item1b` | Item 1b. Only DSE core: remove Search, Graph, Analytics, DSEFS/CFS, Advanced Replication | [s1-item1b](RUNBOOK.md#s1-item1b) |
+| `s1-item2` | Item 2. Materialized views with other hidden columns dropped | [s1-item2](RUNBOOK.md#s1-item2) |
+| `s1-item3` | Item 3. NodeSync off on every DSE node, for good | [s1-item3](RUNBOOK.md#s1-item3) |
+| `s1-item4` | Item 4. Decide the SAI pin | [s1-item4](RUNBOOK.md#s1-item4) |
+| `s1-item5` | Item 5. No topology or schema change, no repair | [s1-item5](RUNBOOK.md#s1-item5) |
+| `s1-item6` | Item 6. Read the deadline; the `gc_grace_seconds` decisions | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. What "DSE's keyspaces" and "user tables" mean | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. DSE's repair skips the tables with NodeSync enabled | reference only: rationale and lab evidence (pointer: [s1-item6](RUNBOOK.md#s1-item6)) |
+| `s1-item6` | Item 6. NodeSync and HCD 2.0 | reference only: rationale (pointer: [s1-item6](RUNBOOK.md#s1-item6), [s5](RUNBOOK.md#s5)) |
+| `s1-item6` | Item 6. Save the `nodesync` maps and the replication | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. Generate the `ALTER TABLE` statements | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. Run them; check that no flag is left on | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. If DSE refuses a statement or a flag stays on | [s1-item6](RUNBOOK.md#s1-item6); the lab run stays here |
+| `s1-item6` | Item 6. Views | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. The gap before the repair; NodeSync not keeping up | [s1-item6](RUNBOOK.md#s1-item6) ? |
+| `s1-item6` | Item 6. If the upgrade is abandoned: the maps back, NodeSync on | reference only: edge case kept here (pointer: [s1-item6](RUNBOOK.md#s1-item6)) ? |
+| `s1-item6` | Item 6. The full repair right before the first node; the time limit | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item6` | Item 6. Check which tables the repair covered | [s1-item6](RUNBOOK.md#s1-item6) |
+| `s1-item7` | Item 7. Several data centers: the replicated system keyspaces on `NetworkTopologyStrategy` | [s1-item7](RUNBOOK.md#s1-item7) |
+| `s1-item7` | Item 7, sub-step 1: the NodeSync flags already off | [s1-item7](RUNBOOK.md#s1-item7) |
+| `s1-item7` | Item 7, sub-step 2: `ALTER KEYSPACE` through one DSE node | [s1-item7](RUNBOOK.md#s1-item7) |
+| `s1-item7` | Item 7, sub-step 3: the repair on every node right after | [s1-item7](RUNBOOK.md#s1-item7) |
+| `s1-item7` | Item 7, sub-step 4: the order of work goes on | [s1-item7](RUNBOOK.md#s1-item7) |
+| `s1-item7` | Item 7. Why; the labs set it when they created the cluster | reference only: rationale and lab evidence (pointer: [s1-item7](RUNBOOK.md#s1-item7)) |
+
+### 2. Pin the SAI on-disk version
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s2` | Heading | [s2](RUNBOOK.md#s2) |
+| `s2` | Why | reference only: rationale (pointer: [s2](RUNBOOK.md#s2)) |
+| `s2` | Which value: `aa` for 6.8, `ca` for 6.9; check it on a DSE node | [s2](RUNBOOK.md#s2) |
+| `s2` | How: on each node, before its first start; 1. Add `-Dcassandra.sai.latest.version` | [s2](RUNBOOK.md#s2) |
+| `s2` | How 2. Check that the JVM runs with it | [s2](RUNBOOK.md#s2) |
+| `s2` | How 3. Check the index files of the first flush | [s2](RUNBOOK.md#s2) |
+| `s2` | Enforced: the refusals; the one-start override | [s2](RUNBOOK.md#s2); the texts are in [a5](RUNBOOK.md#a5) |
+| `s2` | How long: until the flag drop | [s2](RUNBOOK.md#s2) |
+| `s2` | If a node ran without the pin | [s2](RUNBOOK.md#s2) ? |
+| `s2` | Lab evidence | reference only: lab evidence |
+
+### 3. Per node
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s3` | Heading | [s3](RUNBOOK.md#s3) |
+| `s3-order-dc` | Order across data centers | [s3-order-dc](RUNBOOK.md#s3-order-dc) |
+| `s3-staging` | Staging, before 3a: JDK 17 and HCD 2.0 on the node while DSE runs | [s3-staging](RUNBOOK.md#s3-staging) |
+| `s3a` | Heading: stop on any deviation | [s3a](RUNBOOK.md#s3a) |
+| `s3a-p0` | P0. `dsepreflight` on the next node | [s3a-p0](RUNBOOK.md#s3a-p0) |
+| `s3a-p1` | P1. Every node `UN` in every view | [s3a-p1](RUNBOOK.md#s3a-p1) |
+| `s3a-p2` | P2. One schema version, or exactly two in the mixed phase | [s3a-p2](RUNBOOK.md#s3a-p2) |
+| `s3a-p3` | P3. One DSE release; DSE's legacy TLS port on DSE 6.9 | [s3a-p3](RUNBOOK.md#s3a-p3) |
+| `s3a-p4` | P4. NodeSync not running, `enabled: false` in the yaml | [s3a-p4](RUNBOOK.md#s3a-p4) |
+| `s3a-p5` | P5. No `big` sstable | [s3a-p5](RUNBOOK.md#s3a-p5) |
+| `s3a-p6` | P6. No validation, anticompaction or stream | [s3a-p6](RUNBOOK.md#s3a-p6) |
+| `s3a-p7` | P7. `nodetool compatstatus` on every upgraded node | [s3a-p7](RUNBOOK.md#s3a-p7) |
+| `s3a-p8` | P8. Every driver pins native protocol V4 | [s3a-p8](RUNBOOK.md#s3a-p8) |
+| `s3a-p9` | P9. Monitoring green; DSE's schema version unchanged | [s3a-p9](RUNBOOK.md#s3a-p9) |
+| `s3a` | A restarted DSE node sees two schema versions: expected | [s3a](RUNBOOK.md#s3a) |
+| `s3b` | Heading | [s3b](RUNBOOK.md#s3b) |
+| `s3b-batches` | Batches, before step 0 | [s3b-batches](RUNBOOK.md#s3b-batches) |
+| `s3b-wayback` | A failure after the drain, before HCD 2.0 starts: when DSE can start again | [s3b-wayback](RUNBOOK.md#s3b-wayback), marked not validated |
+| `s3b-wayback` | Way back 1. Stop DSE if it runs; is HCD 2.0 on the node | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
+| `s3b-wayback` | Way back 2. The evidence: the unit's journal, the log files, the marker | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
+| `s3b-wayback` | Way back 3. The preflight check from a scratch copy | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
+| `s3b-wayback` | If HCD 2.0 started since the drain | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
+| `s3b-wayback` | Way back 4. Refuse HCD 2.0, start DSE, remove the snapshot, report | [s3b-wayback](RUNBOOK.md#s3b-wayback) |
+| `s3b-step0` | Step 0. `disablebinary`, wait; the hints for DSE nodes delivered | [s3b-step0](RUNBOOK.md#s3b-step0) |
+| `s3b-step1` | Step 1. Flush, snapshot, the configuration copied aside | [s3b-step1](RUNBOOK.md#s3b-step1) |
+| `s3b-step2` | Step 2. Hints delivered, drain, the drain's UTC time, DSE stopped | [s3b-step2](RUNBOOK.md#s3b-step2) |
+| `s3b-step3` | Step 3. DSE refused on the node; JDK 17 and HCD 2.0 there | [s3b-step3](RUNBOOK.md#s3b-step3) |
+| `s3b-step3` | Step 3. The `hcd.service` unit | [s3b-step3](RUNBOOK.md#s3b-step3) |
+| `s3b-step3` | Step 3. The settings carried; the keys of `DSE_6` | [s3b-step3](RUNBOOK.md#s3b-step3) |
+| `s3b-step3` | Step 3. `paxos_variant`, `flush_compression`, JVM options, the marker, seeds, data center and rack | [s3b-step3](RUNBOOK.md#s3b-step3) |
+| `s3b-step3` | Step 3. Internode TLS: the keys to carry | [s3b-step3](RUNBOOK.md#s3b-step3) |
+| `s3b-step3b` | Step 3b. DSE's hints files kept | [s3b-step3b](RUNBOOK.md#s3b-step3b) |
+| `s3b-step4` | Step 4. Start HCD 2.0; the expected lines; the checks | [s3b-step4](RUNBOOK.md#s3b-step4) |
+| `s3b-step5` | Step 5. Expected and unexpected lines on the DSE nodes | [s3b-step5](RUNBOOK.md#s3b-step5) |
+| `s3b-step6` | Step 6. A restarted DSE node shown `DN` for a while | [s3b-step6](RUNBOOK.md#s3b-step6) |
+| `s3b-step6b` | Step 6b. DSE sees the node as DSE 6.8.1; endpoint grouping | [s3b-step6b](RUNBOOK.md#s3b-step6b); the lab timings stay here |
+| `s3b-step6c` | Step 6c. An upgraded node `DN` on another: collect, then restart | [s3b-step6c](RUNBOOK.md#s3b-step6c) |
+| `s3b-step7` | Step 7. The gate before the next node | [s3b-step7](RUNBOOK.md#s3b-step7) |
+| `s3b-auth-start` | Starting an upgraded node while other replicas are down | [s3b-auth-start](RUNBOOK.md#s3b-auth-start) |
+| `s3b-seeds` | Seeds: no change; seeds last; the seed lists checked | [s3b-seeds](RUNBOOK.md#s3b-seeds); the lab runs stay here |
+| `s3b-load` | Expected load: schema pulls; DSE's hints for upgraded nodes | [s3b-load](RUNBOOK.md#s3b-load); the counts stay here |
+| `s3b-load` | The hints check: the commands | [s3b-load](RUNBOOK.md#s3b-load) |
+| `s3b-load` | No change of DSE's hint window during the upgrade | [s3b-load](RUNBOOK.md#s3b-load) |
+| `s3b-hints` | Hints to DSE nodes: `truncatehints` when the WARN repeats | [s3b-hints](RUNBOOK.md#s3b-hints) |
+| `s3b` | Map-entry range predicates refused | reference only: rationale (the texts are in [a8](RUNBOOK.md#a8)) ? |
+| `s3b` | Reads during the mixed phase | reference only: rationale ? |
+| `s3b` | Serial reads under contention | reference only: rationale (pointer: [s0](RUNBOOK.md#s0)) |
+
+### 4. Rolling a node back to DSE
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s4` | Heading | [s4](RUNBOOK.md#s4) |
+| `s4-time` | Time limit; the repair after the last rollback; prepare steps 0 to 6 | [s4-time](RUNBOOK.md#s4-time) |
+| `s4-hints` | First drain this node's hints | [s4-hints](RUNBOOK.md#s4-hints) |
+| `s4-step0` | Step 0. `system.batches` | [s4-step0](RUNBOOK.md#s4-step0) |
+| `s4-step1` | Step 1. `disablebinary`, wait 15 s | [s4-step1](RUNBOOK.md#s4-step1) |
+| `s4-step2` | Step 2. No pending hint and no hints file | [s4-step2](RUNBOOK.md#s4-step2) |
+| `s4-step3` | Step 3. If files remain | [s4-step3](RUNBOOK.md#s4-step3) |
+| `s4-step4` | Step 4. Drain, stop, HCD 2.0 refused on the node | [s4-step4](RUNBOOK.md#s4-step4) |
+| `s4-paxos` | Then complete the node's open Paxos rounds before DSE starts: why | [s4-paxos](RUNBOOK.md#s4-paxos) as one line; the anomalies stay here ? |
+| `s4-step5` | Step 5. `dsepreflight --paxos-rollback` | [s4-step5](RUNBOOK.md#s4-step5) |
+| `s4-step5` | Step 5. Where it ran | reference only: lab evidence |
+| `s4-step5` | Step 5. The exit codes | [s4-step5](RUNBOOK.md#s4-step5) |
+| `s4-step5` | Step 5, exit 1: the serial consistency of each keyspace | [s4-step5](RUNBOOK.md#s4-step5) |
+| `s4-step5` | Step 5, exit 1: an unknown data center | [s4-step5](RUNBOOK.md#s4-step5) |
+| `s4-step5` | Step 5, exit 1: `system` restored already (out of order) | reference only: edge case kept here (pointer: [s4-step5](RUNBOOK.md#s4-step5)) ? |
+| `s4-step5` | Step 5, exit 1: replication factor 1 | [s4-step5](RUNBOOK.md#s4-step5) |
+| `s4-step5` | Step 5, exit 1: reads marked to check | [s4-step5](RUNBOOK.md#s4-step5) |
+| `s4-step5` | Step 5, exit 1: an sstable read by hand with `sstabledump` | reference only: edge case kept here (pointer: [s4-step5](RUNBOOK.md#s4-step5)) |
+| `s4-step6` | Step 6. The serial reads through a DSE node | [s4-step6](RUNBOOK.md#s4-step6) |
+| `s4-restore` | Restore `system` and `system_schema`; remove HCD 2.0's files; start DSE | [s4-restore](RUNBOOK.md#s4-restore) |
+| `s4-logs` | The handshake ERROR expected at DSE's start | [s4-logs](RUNBOOK.md#s4-logs); the counts stay here |
+| `s4-restore` | After DSE starts: views, NodeSync, the checks, the hints | [s4-restore](RUNBOOK.md#s4-restore) |
+| `s4-tls` | With internode TLS on DSE 6.9: when T0 to T3 apply | [s4-tls](RUNBOOK.md#s4-tls); the runs stay here |
+| `s4-gate` | The restart gate | [s4-gate](RUNBOOK.md#s4-gate) |
+| `s4-gate` | Why two views; why the client port; the 10 minutes | reference only: rationale and lab evidence (pointer: [s4-gate](RUNBOOK.md#s4-gate)) |
+| `s4-t0` | T0. `start_native_transport: false` before DSE starts | [s4-t0](RUNBOOK.md#s4-t0) |
+| `s4-t1` | T1. `disablebinary`; does the case apply | [s4-t1](RUNBOOK.md#s4-t1) |
+| `s4-t2` | T2. The list, from this node's view after its `NORMAL` line | [s4-t2](RUNBOOK.md#s4-t2) |
+| `s4-t2` | T2. DSE nodes in the list: the echo reset | [s4-t2](RUNBOOK.md#s4-t2) |
+| `s4-t2` | T2. The restart candidates, one at a time | [s4-t2](RUNBOOK.md#s4-t2) |
+| `s4-t2` | T2. Upgraded nodes in the list; then T3 | [s4-t2](RUNBOOK.md#s4-t2) |
+| `s4-t2` | T2. The two cases left to T3 | [s4-t2](RUNBOOK.md#s4-t2) |
+| `s4-t2` | T2. What the labs saw | reference only: lab evidence |
+| `s4-t3` | T3. P1, then `enablebinary` | [s4-t3](RUNBOOK.md#s4-t3) |
+| `s4-tls` | Where T0 to T3 ran | reference only: lab evidence (pointer: [s6](RUNBOOK.md#s6)) |
+| `s4-last` | After the last rollback with TLS on DSE 6.9: restart every DSE node | [s4-last](RUNBOOK.md#s4-last) |
+| `s4-last` | Why | reference only: rationale and lab evidence |
+| `s4-last` | If it comes back, or without TLS: the count of the refusal lines | [s4-last](RUNBOOK.md#s4-last) |
+
+### 5. After the last node: the flag drop
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s5` | Heading | [s5](RUNBOOK.md#s5) |
+| `s5-f1` | F1. The conditions of the flag drop | [s5-f1](RUNBOOK.md#s5-f1) |
+| `s5-f2` | F2. One node at a time in `NONE` | [s5-f2](RUNBOOK.md#s5-f2); the lab runs stay here |
+| `s5-f3` | F3. The full repair, `system_distributed` included | [s5-f3](RUNBOOK.md#s5-f3) |
+| `s5-f4` | F4. The reverse index of the permissions | [s5-f4](RUNBOOK.md#s5-f4) |
+| `s5` | NodeSync after the upgrade: regular repairs | [s5](RUNBOOK.md#s5) |
+| `s5` | `X_11_PADDING` in `gossipinfo`: harmless | [s5](RUNBOOK.md#s5) ? |
+| `s5` | Settings that stay after the flag drop | [s5](RUNBOOK.md#s5) |
+| `s5` | `paxos_variant: v1` stays | [s5](RUNBOOK.md#s5) |
+| `s5` | What is allowed again | [s5](RUNBOOK.md#s5) |
+
+### 6. Troubleshooting
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `s6` | Heading; the table of symptoms | [s6](RUNBOOK.md#s6) |
+| `s6-paxos` | `Cannot decode system.paxos`: the cause | [s6-paxos](RUNBOOK.md#s6-paxos) |
+| `s6-paxos` | 1. Read the write times of the row | [s6-paxos](RUNBOOK.md#s6-paxos) |
+| `s6-paxos` | 2. Delete that one row | [s6-paxos](RUNBOOK.md#s6-paxos) |
+| `s6-paxos` | 3. The round completes; the Paxos repair after the flag drop | [s6-paxos](RUNBOOK.md#s6-paxos) |
+| `s6-variant` | `paxos_variant v1` required | [s6-variant](RUNBOOK.md#s6-variant) |
+| `s6-batch` | A batch that cannot be decoded: save it, delete it, repair later | [s6-batch](RUNBOOK.md#s6-batch) |
+| `s6-tls-dn` | After a rollback with TLS, the rolled-back node `DN`: the symptom, how to confirm | [s6-tls-dn](RUNBOOK.md#s6-tls-dn) |
+| `s6-tls-dn` | When it was seen | reference only: lab evidence |
+| `s6-tls-dn` | Cause | reference only: rationale |
+| `s6-tls-dn` | With several data centers | reference only: lab evidence |
+| `s6-tls-dn` | Remedy and prevention | [s6-tls-dn](RUNBOOK.md#s6-tls-dn) |
+
+### Appendix A. Error and refusal texts
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `a` | Heading | [a](RUNBOOK.md#a) |
+| `a` | The conventions of the texts; the overrides | [a](RUNBOOK.md#a) |
+| `a1` | A.1 The configuration of the mode | [a1](RUNBOOK.md#a1) |
+| `a2` | A.2 The startup checks | [a2](RUNBOOK.md#a2) |
+| `a3` | A.3 DSE access controls | [a3](RUNBOOK.md#a3) |
+| `a4` | A.4 DSE features outside DSE core | [a4](RUNBOOK.md#a4) |
+| `a5` | A.5 The SAI version pin | [a5](RUNBOOK.md#a5) |
+| `a6` | A.6 Security settings that need tables DSE lacks | [a6](RUNBOOK.md#a6) |
+| `a7` | A.7 Operations refused during the upgrade | [a7](RUNBOOK.md#a7) |
+| `a8` | A.8 Reads | [a8](RUNBOOK.md#a8) |
+| `a9` | A.9 Gossip, schema and messaging | [a9](RUNBOOK.md#a9) |
+| `a10` | A.10 Commit log, hints, Paxos and batchlog | [a10](RUNBOOK.md#a10) |
+| `a11` | A.11 Node mode: exit codes, `EC2_NAMING`, `INTERNODE_TLS` (its remedy's check of `-Dcassandra.ssl_storage_port` in a build newer than the requirement) | [a11](RUNBOOK.md#a11) |
+| `a11` | A.11 The dated note on `INTERNODE_TLS`; what earlier builds say; what the texts of a build newer than the requirement add | [a11](RUNBOOK.md#a11) for the remedy; what earlier builds say stays here ? |
+| `a11` | A.11 Aggregate mode (the `INTERNODE_TLS` remedy's texts by build) | [a11](RUNBOOK.md#a11) |
+| `a11` | A.11 `MIXED_STORAGE_PORTS` and its remedy (the JVM options of both ports) | [a11](RUNBOOK.md#a11) |
+| `a11` | A.11 The check by hand: DSE's command line (`cassandra.storage_port` and `cassandra.ssl_storage_port`), the port DSE listens on | [a11](RUNBOOK.md#a11) |
+| `a11` | A.11 Where the check by hand ran; the lines each release writes | reference only: lab evidence (pointer: [a11](RUNBOOK.md#a11)) |
+| `a11` | A.11 Which line to compare (an overridden port); the remedy when the port differs | [a11](RUNBOOK.md#a11) |
+| `a11` | A.11 Rollback mode | [a11](RUNBOOK.md#a11) |
+
+### Appendix B. DSE features to remove or disable
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `b` | Heading | [b](RUNBOOK.md#b) |
+| `b` | What "blocks" and "refuses" mean | [b](RUNBOOK.md#b) |
+| `b` | The table of features and settings | [b](RUNBOOK.md#b) |
+
+### Appendix C. Driver requirements
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `c` | Heading | [c](RUNBOOK.md#c) |
+| `c` | Pin native protocol V4 | [c](RUNBOOK.md#c) |
+| `c` | DSE-only client features off | [c](RUNBOOK.md#c) |
+| `c` | Retries | [c](RUNBOOK.md#c) |
+| `c` | Serial reads | [c](RUNBOOK.md#c) |
+| `c` | Load balancing | [c](RUNBOOK.md#c); the runs stay here |
+| `c` | Authentication | [c](RUNBOOK.md#c) |
+
+### Added by the split
+
+| Anchor | Step | In RUNBOOK.md |
+|---|---|---|
+| `header` | The banner, and the line under the header table that points to Header history | reference only: they describe this file |
+| `history` | Header history: the Version and Status rows of version 1.2, and the split | reference only: the history of the text kept here (the header of `RUNBOOK.md` has a status block instead) |
+| `r` | Appendix R, this table | reference only: the inventory of the split |
