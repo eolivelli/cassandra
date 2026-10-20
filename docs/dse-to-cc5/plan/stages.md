@@ -1846,7 +1846,8 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   a proof that only the in-JVM stop leaves a log), made under the round's brief "fix the test, or the product code if a
   drain really can leave an unfinished compaction transaction that DSE 6 cannot handle"; the runbook changes R9 and R10,
   proposed (`collect/REVIEW-ROUND3.md`); R-e's docs part in `RUNBOOK.md` (appendix A.11's check (1) for
-  `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy texts); L03's "Not covered" (a compaction
+  `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy texts) *(done 2026-10-20, before stage
+  14b's split, with the Version and Status rows citing decision 3ci: `collect/REVIEW-ROUND3.md`, R-e)*; L03's "Not covered" (a compaction
   that purged data, a log with records of another type than `compaction`, an unfinished log, several data directories
   (not in this software's unit test either), an sstable with a temporary file, DSE 6.8 on an older JDK 8 build, other
   DSE releases); and the case L03's write-up leaves: a stats file written again after a log's record makes DSE refuse

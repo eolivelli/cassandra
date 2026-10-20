@@ -2286,3 +2286,16 @@ Left of stage 15 (a): the M1 re-run on DSE 6.8.65 with the synced build, locally
 transaction log change and of R9 and R10; L03's "Not covered"; R-e's docs part in `RUNBOOK.md` (appendix A.11's check
 (1) must look for `-Dcassandra.ssl_storage_port` too, as the remedies now say, and the runbook's quotes of the new
 remedy texts follow them). Next: that M1 re-run, with stage 14b's lanes in parallel; TDE parked (3ck).
+
+## 2026-10-20 — Runbook R-e's docs part (3ci), the base of stage 14b's split
+
+R-e's docs part, approved with R-a to R-d (decision 3ci), made in `RUNBOOK.md` after stage 15 (a)'s code round, whose
+preflight texts it quotes. Appendix A.11's check by hand (1) now greps for `-Dcassandra.ssl_storage_port` too
+(`cassandra\.(ssl_)?storage_port=`): each value must equal the `storage_port`, or, with internode encryption, the
+`ssl_storage_port` of the node's `cassandra.yaml`, the same on every DSE node (DSE honours both options over the file,
+A59 Q59.2); check (2) treats a line with neither of the file's ports as an override. The quotes of the preflight's node
+and aggregate `INTERNODE_TLS` and `MIXED_STORAGE_PORTS` remedies in section 1 and appendices A.11 and B follow the code
+of `dse-to-cc5-integration`, marked as texts of a build newer than the build requirement, which is unchanged; the
+header's Version, Status and "Not validated" rows say so. R9 and R10 stay proposed. One picky review (18 findings, all
+fixed: the ledgers updated in the same commit, the scope of the `ssl_storage_port` check, the attributions and test
+status of the new texts). This `RUNBOOK.md` is the base of stage 14b's split (`RUNBOOK-REFERENCE.md` copies it).
