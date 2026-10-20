@@ -384,11 +384,17 @@ final class ClusterAggregate
 
     /**
      * A {@code storage_port} of a node report's settings (as DSE's {@code cassandra.yaml} gives it, with no note) as the
-     * number a typed YAML loader, HCD 2.0's and DSE's (verified on DSE 6.9.26 and DSE 6.8.65, L01), reads into an
-     * {@code int} setting: YAML 1.1 reads an unquoted {@code 07000} as octal, 3584, and {@code 0x1B62} as hexadecimal,
-     * 7010 (the loader of the node report already read an unquoted one so), and the typed loader reads a quoted one into
-     * the {@code int} setting the same way. A value that such a loader does not read as an integer, a quoted one with
-     * spaces around it included, is given as written, in double quotes, and so differs from every port.
+     * number a typed YAML loader, HCD 2.0's and DSE's (SnakeYAML's integer construct, 2.0 in DSE and 2.4 here, the same
+     * code, which DSE applies to a quoted value too: L01, A59 Q59.3), reads into an {@code int} setting: an unquoted
+     * {@code 07000} is octal, 3584, and {@code 0x1B62} hexadecimal, 7010 (the loader of the node report already read an
+     * unquoted one so), and a quoted one is read the same way. A value that this tool does not read as an integer, a
+     * quoted one with spaces around it included, is given as written, in double quotes, and so differs from every port.
+     * Known differences: this tool lets YAML 1.1's integer pattern decide whether the integer construct runs, while
+     * DSE's typed loader runs it on any value of an {@code int} setting, so a value the construct reads but the pattern
+     * rejects (a leading underscore, {@code _7000}, or a base-60 group above 59, {@code 1:6940}) is an integer for DSE
+     * and not here; this can only make MIXED_STORAGE_PORTS block a cluster it need not, never miss a difference (values
+     * DSE refuses at start, such as a quoted one carrying a YAML comment, tag or anchor, which this tool reads as a
+     * YAML document, aside).
      */
     private static String portNumber(String setting)
     {
