@@ -1,7 +1,7 @@
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.0)
 
-> **Version 2.0: the same procedure as version 1.2 plus the corrections R-a to R-e; not for production.** Pending the
-> upgrade owner's approval; the corrections and the approvals of version 1.2 are in the reference's
+> **Version 2.0: the same procedure as version 1.2 plus the corrections R-a to R-e; not for production.** Approved by
+> the upgrade owner on 2026-10-20; the corrections and the approvals of version 1.2 are in the reference's
 > [Header history](RUNBOOK-REFERENCE.md#history). This is the
 > operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link to
 > [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the full text of version 1.2 (with R-a to R-e) kept as the reference:

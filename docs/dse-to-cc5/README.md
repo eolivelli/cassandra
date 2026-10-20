@@ -6,11 +6,11 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-20): **runbook version 1.2, approved by the upgrade owner, not for production; version 2.0, the short
-operator runbook split from it (stage 14b), awaits the owner's approval** (decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs,
-3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce and 3q; the runbook split decided by 3bq; first version delivered on 2026-10-06, stage
-12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage
-15 (a)'s sync with `origin/main-5.0` and its code round of 2026-10-20), merged in the umbrella branch
+Status (2026-10-20): **runbook version 2.0, the short operator runbook split from 1.2 (stage 14b), approved by the
+upgrade owner, not for production** (decision 3cp; 1.2, now `RUNBOOK-REFERENCE.md`, by decisions 3bh, 3bk, 3bl, 3bm,
+3bo, 3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of
+2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code
+rounds, and stage 15 (a)'s sync with `origin/main-5.0` and its code round of 2026-10-20), merged in the umbrella branch
 `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on DSE 6.9.26 with the collector (stage 11
 gate met with four documented exceptions, A42). Stage 14's lab gate (several data centers) is complete with A58: the
 cross-DC handshake captured, a DSE coordinator's write failing at once behind HCD 2.0 forwarders, and internode TLS
@@ -53,12 +53,13 @@ now names them, and writes their remove records, as DSE 6.9.26 and 6.8.65 comple
 confirm); the runbook changes it calls for, R9 and R10, are proposed; with fork PRs #62 and #63 it cites the collector's
 A59 (DSE's source on ports, the YAML loader and the versions map) and closes A58 follow-up 17, and makes the code part
 of the runbook change R-e (the preflight asks to check `-Dcassandra.ssl_storage_port` too); R-e's docs part followed in
-`RUNBOOK.md` the same day; left of it: the owner's confirmation of the transaction log change and of R9 and R10. Left of
-stage 14: the line in section 1 item 0 (decision 3bs), the code follow-ups A58 16 and 18 (the owner's call), A53
-follow-up 3 and A58 follow-ups 10's DSE-source part and 13 (answered by A59, closed once its review fixes are checked),
-stage 14's lab follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to DSE and a mirror check,
+`RUNBOOK.md` the same day; left of it: the owner's confirmation of the transaction log change and of R9 and R10. Four
+code items are queued for the next code round (stage 15 (a)). A59's review fixes are checked, which closes A53
+follow-up 3 and A58 follow-ups 10 and 13 (the ledger corrected with A59 in `collect/REVIEW-ROUND3.md`). Left of
+stage 14: the line in section 1 item 0 (decision 3bs), the code follow-ups A58 16 and 18 (the owner's call), stage 14's
+lab follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to DSE and a mirror check,
 `debug.log` copied) and scale, deferred (decision 3ak). The runbook split (stage 14b, decisions 3bq and 3cj, as
-production will not use the lab's ansible files) is done, awaiting the owner's approval: `RUNBOOK.md` is version 2.0,
+production will not use the lab's ansible files) is done and approved (decision 3cp): `RUNBOOK.md` is version 2.0,
 the short operator runbook, and `RUNBOOK-REFERENCE.md` version 1.2's text with R-a to R-e, with Appendix R saying where
 each step went. Next: the M1 re-run on DSE 6.8.65 with the synced build, locally; stage 15's TDE work is parked (3ck).
 This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
@@ -104,7 +105,7 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 |---|---|---|
 | `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, scheme permissions, DSE-only permissions) and the fail-fast rule. | everyone |
 | `OVERVIEW.md` | The design in one page for readers new to the project: what, why, how the compatibility mode works, the phases, the limits, the status, the tools, where to read next, a glossary. | everyone |
-| `RUNBOOK.md` | The operator runbook, version 2.0 (the same procedure as 1.2 plus R-a to R-e; one or more data centers; not for production; awaiting the owner's approval): only what the operator does, with a "Details" link per section to the reference. Security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
+| `RUNBOOK.md` | The operator runbook, version 2.0 (the same procedure as 1.2 plus R-a to R-e; one or more data centers; not for production; approved by the owner): only what the operator does, with a "Details" link per section to the reference. Security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
 | `RUNBOOK-REFERENCE.md` | The text of version 1.2 of the runbook (with R-a to R-e), kept as the reference: the lab evidence, the rationale, the edge cases, the source of every fact, the header history, and Appendix R, where each step went. Same section numbers and anchors as `RUNBOOK.md`. | reviewers, engineers |
 | `PREFLIGHT.md` | Every check of the preflight tool `dsepreflight`: its modes, options, exit codes and report, every finding code with its severity, condition, remedy and runbook section, and what it does not check. | operators, engineers |
 | `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |

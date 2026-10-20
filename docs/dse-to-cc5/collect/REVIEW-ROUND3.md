@@ -290,7 +290,8 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
 6. **MEDIUM** — next M5 on 6.9.26 runs `dsepreflight --paxos-rollback` during the rollback hold (lab playbook step);
    the DSE-written rows of ids 0–99 expire from 2026-10-08, so a later rehearsal sees only fresh rows.
 7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools
-   (§2c).
+   (§2c). *2026-10-20: the `SSTABLES_ONLY` text is still one command in the code (`NodeInspector`); queued for the
+   next code round (`plan/stages.md`, stage 15 (a), "Queued for the next code round").*
 8. **DONE** — lab: scratch table `lab.scratch` in the data set, counter guard, mixed-cluster refusal of `dataset.yml`,
    column checks before any write (lab `6d9b552`, reviewed, refusals verified on the mixed 6.8.65 lab); the collector
    reloads the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
@@ -2162,7 +2163,10 @@ were not run on 6.8.
 
 **Inferred (the most likely mechanism; to confirm, Q48 below).** Read against the lineage of DSE's messaging and
 gossip (Apache trunk `f7431b4328`, the Apache 4.0 development code A45 §1 names) and A45 Q45.2; DSE's own code for these
-steps has not been read:
+steps has not been read. *2026-10-20 (A59 Q59.4, Q59.5 row 1): the first bullet below is confirmed in DSE 6.9.26's
+code, with two exceptions: `markDead` convicts nothing itself, it notifies the `onDead` listeners, and
+`StorageService.onDead` calls `MessagingService.convict`, which drops the pool; and the version stays 12, not "11 from
+an earlier handshake", as `onRestart` overwrites an earlier handshake's value.* The steps:
 * *The stored version is written from the old state, and the new one is ignored.* When a node learns a peer's new
   generation, `Gossiper.handleMajorStateChange` stores the new state, then calls `onRestart` with the **previous**
   state, and `StorageService.onRestart` stores the `NET_VERSION` of that state (`StorageService.java:3047-3058`): for
@@ -2513,7 +2517,13 @@ state with `STATUS NORMAL` carries the version again), or node 3's inbound hands
 next connections to node 3 then use `storage_port`. So the A44 symptom most likely depends on a condition: that no node
 reaches the rolled-back node and gossips with the DSE nodes, which holds after the rollback of the only upgraded node,
 before any DSE node restarts. A44's G2 does not test this: after node 1's restart node 2 was watched for only 8 s before
-G3.
+G3. *2026-10-20 (A59 Q59.4): the clause "so a full state with `STATUS NORMAL` carries the version again" holds in one
+case only. DSE sends the whole state at a generation change ((c)), so node 2 got node 3's `NET_VERSION` 1536 with the
+first state of node 3's new generation it received: if that state was `NORMAL` (or any other state that is not a dead
+one, node 3 being a ring member), `onChange` stored `DSE_697`; if it was `hibernate`, `onChange` skipped it ((a)), and
+within that generation an unchanged `NET_VERSION` is not sent again ((c)), so only node 3's inbound handshake on node
+2's 7000 (row 2) could have moved node 2. A48 did not capture which state node 2 got first ("Open" below); A50's
+equivalent points to the handshake (inferred from the timing).*
 
 **Open.**
 * Which path and which writer moved node 2 (relay or direct; gossip or handshake): node 2's log of 15:33–15:35 is not
@@ -2904,7 +2914,11 @@ s after node 1 showed every node `UN` and 3 min 3 s after node 1's restart comma
    2 held node 1 up again, although it still held node 3 down. Runbook §4 T2's statement, inferred from A44's 446, now
    has its measurement.
 
-**Inferred (the most likely mechanism; DSE's code not read).**
+**Inferred (the most likely mechanism; DSE's code not read).** *2026-10-20 (A59 Q59.4, Q59.5): the first two bullets are
+confirmed in DSE 6.9.26's code: `onRestart` stores the `NET_VERSION` of the previous generation, `onChange` skips it for
+an endpoint in a dead state, and within one generation an unchanged `NET_VERSION` is not sent again; the pool is dropped
+by `markDead` notifying `StorageService.onDead`, which calls `MessagingService.convict`. The third bullet's echo
+attempts are 11 s apart: the echo's 10 s timeout plus the 1 s gossip interval (Q59.5 row 4).*
 * *A44 §6's chain, with its "doubt" sequence:* the one 7000 dial by each DSE node 1 s after node 3's inbound handshake,
   and the 7001 dials from 3 and 8 ms after the generation change, are what A44 §6 "Open" proposed: node 3's inbound
   handshake stores `DSE_697` for it (A45 Q45.2 item 3), a connection then opens on 7000, one gossip exchange completes
@@ -4013,7 +4027,11 @@ with internode encryption required towards a peer (`dc`: another data center; `r
 below `DSE_697` (the value `12`, `OSS_40`, is below; `dse(6)`, `DSE_697` itself, is not), and `storage_port` otherwise,
 also when it has none (`MessagingService.java:1220-1225`). (2) The stored version is written by every completed
 handshake, inbound or outbound, and cleared only when the peer is removed from the cluster *(2026-10-16: the list leaves
-out the gossip writer, A58 follow-up 13)*. (3) The port is chosen again at every connection attempt, never on a working
+out the gossip writer, A58 follow-up 13)* *(2026-10-20, A59 Q59.4: corrected; DSE 6.9.26's code also writes it from
+gossip, `StorageService.updateNetVersion`, called by `onChange` (and `onJoin` through it) for a ring member that is not
+in a dead state, and by `onRestart` at a generation change, which stores the `NET_VERSION` of the peer's previous
+generation whatever the new state is; "cleared only when the peer is removed" holds, `Gossiper.removeEndpoint` being
+the only caller of `resetVersion`)*. (3) The port is chosen again at every connection attempt, never on a working
 connection (`changing connectionId …`, `OutboundMessagingConnection.java:456`). (4) `Sending messages to <x>` at a start
 goes only to the ring members gossip holds live; a peer whose echo reply failed is not live. (5) The node that sends
 echoes to a peer resets its own pool to that peer after more than `echo_attempts_before_reset` (default 10) failed echo
@@ -4030,6 +4048,15 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
   next connection attempt follows: in practice, when the rolled-back node opens a new connection to it. A52 §1 fits:
   node 2 moved at its next attempt after node 5's connection (20:48:31.7), node 3 created its new pool directly on
   `storage_port` after it (20:48:31.5), and node 1, to which node 5 opened no new connection, stayed on 7001.
+  *2026-10-20 (A59 Q59.4, Q59.5): gossip does not store the rolled-back node's new `NET_VERSION` in this case: DSE
+  ignores the `NET_VERSION` a rolled-back node gossips while its state is the dead one (`hibernate`), and does not
+  receive it again within that generation ((a), (c)); so a new handshake is what moves a stuck node, as stated. Gossip
+  stored the old one instead: at node 5's generation change `onRestart` stored node 5's previous version, HCD 2.0's 12
+  (Q59.5 (i); inferred from the code and the timestamps, that state not being in the captures; "Still open" below).
+  "Node 1 ... stayed on 7001" is not what the logs show: node 5's DSE handshake reached node 1 at 20:48:26.897
+  (`debug-node1.txt:9796`) and node 1 moved to 7000 at 20:48:28.168 (`because peer version is dse(6)`, `:9799`), as
+  this bullet's mechanism has it; node 1 went back to 7001 only in the pool it created after the generation change,
+  because of `onRestart`'s 12.*
 * **The rolled-back node's echo reset most likely frees a stuck node (inferred from (5) and the logs' timing).** The
   rolled-back node sends echoes to a peer it has heard of through gossip (A53 Q53.5: "the node that has received gossip
   about the peer"); each echo to a stuck peer fails, its reply having to come back over the stuck connection. After 11
@@ -4043,6 +4070,10 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
   1's state at 20:48:28.3 and had six failed echo replies to it by 20:49:32.3, 11 s apart; the eleventh would have come
   at about 20:50:27, about 94 s after node 5's `NORMAL` line. Node 1's restart command came 51 s before that, and node 1
   marked node 5 `UP` at 20:49:57.0, about 30 s earlier than the reset path would have (inferred: the reset did not run).
+  *2026-10-20 (A59 Q59.5 row 4, Q59.4): the 11 s are the echo's timeout, `request_timeout_in_ms` (10000 ms by
+  default), plus about the 1 s gossip interval: the next attempt comes when the peer's state next arrives by gossip
+  (`markAlive`, called from `applyStateLocally`). The stuck side's reset closes its pool and leaves the versions map
+  as it is (no writer or remover there), as read above.*
 * **It needs the rolled-back node to hear of the stuck node (inferred).** In A50, before the first restart, no node
   could pass the stuck nodes' state to the rolled-back node (both other nodes stuck, no upgraded node left): its gossip
   settle printed `Echos failed 0, Echos succeeded 0`, and it logged no reset in the nine minutes before the first
@@ -4056,12 +4087,21 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
   node 3's own connection on 7001 at the old version, which DSE accepts there only with the legacy port on (inferred).
   With the legacy port off that connection cannot be made, so the rolled-back node keeps the `dse(6)` of its own first
   handshake (A52: node 5 dialed node 1 on 7000 at its start), and its reset dials `storage_port` (inferred; A50's reset
-  did).
+  did). *2026-10-20 (A59 Q59.5 (ii)): read in DSE 6.9.26's code, against the logs: the `12` node 5 held for node 3
+  came from node 3's inbound handshake at 12 on node 5's `ssl_storage_port` (20:07:44.105), which replaced the
+  `dse(6)` stored by node 3's earlier handshake on 7000 (20:07:43.999); node 3 dialed at 12 because, when node 5's new
+  generation reached it with a dead state (20:07:44.007), `onRestart` stored node 5's previous version, 12 (inferred:
+  the `Setting version` trace lines are not in the logs). The rest of the bullet stands: with the legacy port off,
+  that connection cannot be made.*
 * **Still open.** Why node 1's connection, moved to `storage_port` at 20:48:28.2 by node 5's handshake (`because peer
   version is dse(6)`), was on `ssl_storage_port` in its new pool at 20:48:30.0: by (2) the stored version should have
   stayed `dse(6)`. Something stored a version below `DSE_697`, or the pool's creation reads another input. The pool was
   closed at 20:48:29.03, right after `Clearing interval times … due to generation change` and the `due to dead state`
   line, although A53 says marking a node down does not touch the pool (Errata).
+  *Answered 2026-10-20 by A59 Q59.5 (i) and Q59.4 (a), (b): at node 5's generation change on node 1 (20:48:29.0)
+  `onRestart` stored the `NET_VERSION` of node 5's previous generation, HCD 2.0's 12 (inferred: that state is not in
+  the captures), and `onJoin` stored nothing for the new state, a dead one; the pool was closed by `markDead`, which
+  notifies `StorageService.onDead`, which calls `MessagingService.convict` (Errata below). Nothing is left open here.*
 
 ### Errata (the answer)
 
@@ -4069,18 +4109,43 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
   `destroyConnectionPool`". The logs contradict the conclusion: at the generation change with a dead state, node 1
   closed its connections to node 5 (20:48:29.03) and logged `Creating messaging pool to /192.168.57.15` a second later;
   nodes 1 to 3 did the same in the first rollback (A52 §2). What the two named methods call is not contradicted; another
-  path, most likely a listener of the generation change, closes the pool.
+  path, most likely a listener of the generation change, closes the pool. *2026-10-20 (A59 Q59.5 row 1): the other
+  path is `markDead`, which notifies every `onDead` listener; `StorageService.onDead` calls `MessagingService.convict`,
+  which removes the pool and closes it. So Q53.4's "neither path calls `destroyConnectionPool`" is right as stated;
+  its statement that only `destroyConnectionPool` removes a pool misses `MessagingService.convict`, and its "the pool
+  is kept" is wrong.*
 * Q53.4 row 2: "the existing pool remains in `channelManagers` and keeps retrying" is contradicted by the same
-  `Creating messaging pool` line (20:48:30.027).
+  `Creating messaging pool` line (20:48:30.027). *2026-10-20: the same cause, `StorageService.onDead` through
+  `markDead` (A59 Q59.5 row 1).*
 * Q53.5 row 1: the time between two echo attempts is given as the gossip interval (1 s); the logs show 11 s between two
   failed echo replies to the same peer (A52: six from 20:48:38.4 to 20:49:32.3; A50: 122 s from node 3's first news of
-  node 2 to its reset, about 11 times 11 s). The interval is not answered by the source read.
+  node 2 to its reset, about 11 times 11 s). The interval is not answered by the source read. *2026-10-20 (A59
+  Q59.5 row 4): answered: the echo's timeout, `request_timeout_in_ms` (10000 ms by default), plus the 1 s gossip
+  interval; Q53.5 gave the second part only.*
 * Q53.5 end paragraph and row 4: "after 10 consecutive failed echo replies", "another 10 failures": the WARN prints
   `11` (more than the threshold of 10).
 * Q53.3 last row (beyond what was read): the explanation of `12` mixes the nodes ("the rolled-back node connected while
   the restarting node (node 5) had not yet completed the DSE handshake"; node 5 is the rolled-back node). Read with (2):
   the `12` held by nodes 1 to 3 is most likely the version stored while node 5 ran HCD 2.0, never cleared; the `12` node
-  5 held for node 3 in the first rollback was stored after its start (§1). Both inferred.
+  5 held for node 3 in the first rollback was stored after its start (§1). Both inferred. *2026-10-20 (A59 Q59.4,
+  Q59.5): wrong in its conclusion. Nodes 1 and 3 did store 12 for node 5 at its second HCD 2.0 start (20:41:47; they
+  logged `because peer version is 12` at 20:42:00.076 and 20:42:00.773, `debug-node1.txt:8672-8673`,
+  `debug-node3.txt:8596-8597`; node 2 then held `dse(6)`, `debug-node2.txt:8703`), but the 11 of node 5's later
+  handshakes replaced it before the second rollback (dials at 11 from 20:47:23, `debug-node1.txt:9485`,
+  `debug-node3.txt:9340`): the 12 did not stay. At the end of node 5's second HCD 2.0 time nodes 1, 2 and 3 held the 11,
+  and dialed node 5 at protocol version 11 until 20:48:26.865, 20:48:27.670 and 20:48:28.570 (`debug-node1.txt:9792`,
+  `debug-node2.txt:9685`, `debug-node3.txt:9689`; failed dials, connection refused on 7001: node 5 was starting DSE). In
+  the second rollback node 1 then stored `dse(6)` from node 5's DSE handshake (20:48:26.897); nodes 2 and 3 got no
+  handshake from node 5 between its DSE start and their generation change (20:48:28.132 and 20:48:28.750,
+  `debug-node2.txt:9688`, `debug-node3.txt:9692`; their last inbound channel from node 5 at 20:47:24, in its second HCD
+  2.0 time) and kept the 11. At the generation change `onRestart` replaced either value with the `NET_VERSION` node 5
+  had gossiped while it ran HCD 2.0, 12 (Q59.4 (b)): nodes 2 and 3 logged `because peer version is 12` at 20:48:28.675
+  and 20:48:29.374 (`debug-node2.txt:9714`, `debug-node3.txt:9719`), direct evidence that 12 was stored after the
+  generation change (the writer, `onRestart`, from the code). In the first rollback node 3 went the way node 1 went in
+  the second: 11 (dials at 11 until 20:07:37.552, `debug-node3.txt:1473`), then `dse(6)` (20:07:43.901), then 12 at the
+  generation change (20:07:44.007). The `12` node 5 held for node 3 was stored after its start, by node 3's inbound
+  handshake at 12 (Q59.5 (ii)). The corrected reading and the second one now rest on DSE 6.9.26's code; the moments of
+  the writes stay inferred (the `Setting version` trace lines are not in the logs).*
 * ~~The header's Collector row says `collector` (the template's field is the collector's name).~~ *Withdrawn
   2026-10-14: the template's field is `<initials or role>`, and `collector` is a role.*
 
@@ -4104,7 +4169,8 @@ noted). Rules: met otherwise (file and line for every answer; no DSE code in the
    and 20:48:30.0, and for node 3 on node 5 after node 5's start in the first rollback (20:08:02.678); what sets the
    11 s between two echo attempts. *(2026-10-19: asked in Q59.5, the second question split in two: (i) node 5 on node
    1, (ii) node 3 on node 5.)* *(2026-10-20: answered by A59 Q59.5; closed once "A59: review fixes" is checked, A59
-   review below.)*
+   review below.)* *Closed 2026-10-20: the review fixes checked (A59 review below) and this review corrected with
+   Q59.4 and Q59.5 (verdict item 2, §1, "Still open", the Errata).*
 4. **LOW (lab)** — a rollback round where T2 waits for the rolled-back node's reset instead of restarting (Q51's `dc`
    setup, the legacy port off), with each node's `system.log` and `debug.log`.
 
@@ -4966,7 +5032,8 @@ Not corrected, noted here:
     quoted or not; so the check of DSE's JVM options is needed (R3 below). The DSE-source part (the code behind it) is
     asked in Q59.2 and Q59.3. The javadoc, verified now, changes again: follow-up 14. Whether the tool should read DSE's
     JVM options: follow-up 18.* *(2026-10-20: the DSE-source part answered by A59 Q59.2 and Q59.3; closed once "A59:
-    review fixes" is checked, A59 review below.)*
+    review fixes" is checked, A59 review below.)* *Closed 2026-10-20: the review fixes checked (A59 review below);
+    whether the tool should read DSE's JVM options stays follow-up 18.*
 11. **LOW (code, remedy text)** — the remedy of the aggregate's `INTERNODE_TLS` says "HCD 2.0 uses its own
     ssl_storage_port for every DSE node, and DSE does the same" (`ClusterAggregate`); the first half is wrong for DSE
     6.9.7 and later: HCD 2.0 dials a DSE 6.9.7+ node on `storage_port` (`OutboundConnectionSettings`, runbook section
@@ -5033,6 +5100,10 @@ Not corrected, noted here:
     follow-ups (2026-10-16). *(2026-10-19: asked in Q59.4, with A53 follow-up 3 in Q59.5.)* *(2026-10-20: answered by
     A59 Q59.4: (a) yes for `hibernate`, (b) yes, (c) yes, the whole state sent at a generation change; the runbook's T2
     explanation corrected (R-c, decision 3ci); the corrections to this file it asks for are pending, A59 review below.)*
+    *Closed 2026-10-20: the review fixes checked (A59 review below), and the corrections made as dated notes: the A53
+    review's verdict item 2, §1's first, second and fourth bullets, "Still open", and the Errata's Q53.3, Q53.4 and
+    Q53.5 rows; the A48 review §3's clause, which holds only if node 2's first state of node 3's new generation was
+    not a dead one (for example `NORMAL`; not captured).*
 14. **LOW (code, javadoc)** — the javadoc of `ClusterAggregate.portNumber` says "a typed YAML loader, HCD 2.0's (DSE's
     assumed, not verified)" (follow-up 10). L01 verified DSE's reading on DSE 6.9.26 and DSE 6.8.65 (`07000` and
     `'07000'` are 3584, `0x1B62` and `'0x1B62'` 7010, `"7020"` 7020). Say "HCD 2.0's and DSE's (6.9.26 and 6.8.65,
@@ -5304,7 +5375,26 @@ first with the version-based dial port. Answer commits `a4a4cbbcd2d` ("A59: Q59.
 `e5ae9cd6673` ("A59: addendum 6.9.0-6.9.6"); lab `174b2c9`, unchanged.
 
 **Findings sent to the collector** (one commit, "A59: review fixes"). *Pending: the collector's commit, `3eac3279afc`,
-arrived while this entry was written and is not checked yet.*
+arrived while this entry was written and is not checked yet.* *Checked 2026-10-20: "A59: review fixes" (`3eac3279afc`)
+and "A59: review fixes 2" (`cbc4b009ba0`) make all eleven fixes, and the lab lines they cite match the captures
+(`debug-node3.txt:1478-1490, 1515-1521`, `debug-node5.txt:1773, 1829`, `debug-node1.txt:9796, 9799`). (1) Q59.5 (ii)
+rewritten from node 3's and node 5's lines: node 3 did not keep 12 from the CC5 time; `onRestart` stored it again at
+20:07:44.007, and node 5's inbound channel from node 3 at 43.999 had stored `dse(6)` before the handshake at 12 replaced
+it. (2) Node 5's inbound handshake on node 1 at 20:48:26.897 (`:9796`), node 1's own connection moving at 28.168
+(`:9799`). (3) A note under the header: every 6.9.26 citation read in `0c77b67`, the `git status` and the
+`git diff --stat 0c77b67 fc0a495` outputs (limited to the paths cited), the byte-identical files checked with `cmp`
+against `0c77b67`, the SnakeYAML jar a build output not in `0c77b67`. (4) `maybeUpdateConnectionId` tests the
+connection's own encryption options, set from the pool only for an encrypted connection (row 3, file:line). (5) The
+`bdp/` paths of every file searched. (6) Every citation of Q59.4 and Q59.5 starts with `bdp/`, `bdp@6.8.65:` or the full
+captures path. (7) DSE 6.9.26's dead-state test `StorageService.java:2850-2860` (ring test 2862), DSE 6.8.65's 2842-2852
+(2854), everywhere. (8) JMX searched in all of `bdp/`: no getter; the ports readable through the failure detector's
+states (`nodetool gossipinfo`). (9) `Config.PROPERTY_PREFIX` joined to `storage_port`. (10) The next echo comes from
+`markAlive` in `applyStateLocally`, on the peer's state received by gossip, not from the local timer. (11) One
+Confidence line for Q59.1 to Q59.5, the addendum keeping its own. Three nits, not sent back (they change no fact): the
+new Confidence line rates the 6.8.65 inbound handler HIGH ("every cited body read") where the old Q59.4 line had MEDIUM
+("read in a diff against 6.9.26"), without saying that the body was then read in full; Q59.5 (ii) names
+`Clearing interval times` twice in one parenthesis; Q59.5 row 4's file:line cell holds three citations in one code span.
+A53 follow-up 3 and A58 follow-ups 10 and 13 are closed (what is left of 10 is follow-up 18).*
 
 1. Q59.5 (ii): "node 3 kept 12 for node 5 from the CC5 time" contradicts the answer's own mechanism: node 3 moved
    `GOSSIP` to `:7000` at 20:07:43.943 (`debug-node3.txt:1480`), so it held a version at or above `DSE_697`; 12 was
@@ -5339,7 +5429,7 @@ the Errata's last Q53.3 row ("never cleared"), against Q59.4's gossip writer; th
 `STATUS NORMAL` carries the version again", which Q59.4 (c) decides (the whole state is sent at a generation change);
 and errata to A53 Q53.4 (`markDead` notifies `onDead`, and `StorageService.onDead` closes the pool through
 `MessagingService.convict`, which Q53.4's "only `destroyConnectionPool`" misses) and Q53.5 (the 11 s are the 10 s echo
-timeout plus the 1 s gossip interval), as Q59.5 states them.
+timeout plus the 1 s gossip interval), as Q59.5 states them. *Done 2026-10-20, as dated notes next to the old text.*
 
 **Runbook changes R-a to R-e.** *Approved by the owner on 2026-10-20 ("approved all the runbook changes", decision
 3ci); line numbers are those at "A59: final".*
