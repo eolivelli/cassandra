@@ -6,7 +6,7 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-20): **runbook version 2.0, the short operator runbook split from 1.2 (stage 14b), approved by the
+Status (2026-10-21): **runbook version 2.0, the short operator runbook split from 1.2 (stage 14b), approved by the
 upgrade owner, not for production** (decision 3cp; 1.2, now `RUNBOOK-REFERENCE.md`, by decisions 3bh, 3bk, 3bl, 3bm,
 3bo, 3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of
 2026-10-06, stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code
@@ -34,34 +34,44 @@ collector answers source questions, and the collector's lab keeps only several h
 merge. The owner approved that merge, which went ahead of stage 14b, and it is done (stage 15 (a), fork PR #60):
 `origin/main-5.0` is merged into the code line up to CNDB-18499, `conf/cassandra.yaml` selects `trie_stage2`, and
 `DSE_6` refuses a custom compression selector and `flush_compression` `adaptive` or `none`; the M1 re-run with the
-synced build and the other items listed in stage 15 (a) are left of it. On 2026-10-20 the owner answered "Yes" to the
-six questions put after stage 15 (a): the two refusals stay (decision 3cc); the runbook's build requirement now names
-the synced build (3cd), and appendix A.1 quotes the two refusals, with section 3b's note that `flush_compression` must
-stay unset, `fast` or `table` (3ce); `conf/cassandra_latest.yaml` is to be pinned to `trie_stage2` too (3cf) and an
-upstream Cassandra 4.1 dtest jar built locally for the four in-JVM upgrade tests (3cg, withdrawn the same day by 3co:
-upstream Cassandra 4.0 and 4.1 are out of scope), in the next code round; every merge into `dse-to-cc5-integration` runs
-all the DSE unit and in-JVM test classes, and is pushed only when they are green, or when every failure is explained and
-recorded (3ch). The same day the owner approved the runbook changes R-a to R-e of the A59 review (3ci) and stage 14b's
-plan (3cj), parked the TDE work (3ck), had stage 14b's lanes run in parallel with the code round (3cl), accepted the
-neutral comment above the pin (3cm) and left the runbook's "Not validated" row as it is (3cn), and, once the round's
-brief had lifted the owner's wait for the performance tests on the development machine, stage 15 (a)'s code round was
-done (fork PR #61): `conf/cassandra_latest.yaml` pinned too, the four in-JVM upgrade tests green on JDK 11 against
-upstream 4.0 and 4.1 dtest jars built locally (a run kept as a record: decision 3co withdrew 3cg the same day), A58
-follow-ups 14, 15 and 19, and the `Dse6RollbackArtefactsTest` follow-up, which led to L03
+synced build (since done, L04) and the other items listed in stage 15 (a) were left of it then. On 2026-10-20 the owner
+answered "Yes" to the six questions put after stage 15 (a): the two refusals stay (decision 3cc); the runbook's build
+requirement now names the synced build (3cd), and appendix A.1 quotes the two refusals, with section 3b's note that
+`flush_compression` must stay unset, `fast` or `table` (3ce); `conf/cassandra_latest.yaml` is to be pinned to
+`trie_stage2` too (3cf) and an upstream Cassandra 4.1 dtest jar built locally for the four in-JVM upgrade tests (3cg,
+withdrawn the same day by 3co: upstream Cassandra 4.0 and 4.1 are out of scope), in the next code round; every merge
+into `dse-to-cc5-integration` runs all the DSE unit and in-JVM test classes, and is pushed only when they are green, or
+when every failure is explained and recorded (3ch). The same day the owner approved the runbook changes R-a to R-e of
+the A59 review (3ci) and stage 14b's plan (3cj), parked the TDE work (3ck), had stage 14b's lanes run in parallel with
+the code round (3cl), accepted the neutral comment above the pin (3cm) and left the runbook's "Not validated" row as it
+is (3cn), and, once the round's brief had lifted the owner's wait for the performance tests on the development machine,
+stage 15 (a)'s code round was done (fork PR #61): `conf/cassandra_latest.yaml` pinned too, the four in-JVM upgrade tests
+green on JDK 11 against upstream 4.0 and 4.1 dtest jars built locally (a run kept as a record: decision 3co withdrew 3cg
+the same day), A58 follow-ups 14, 15 and 19, and the `Dse6RollbackArtefactsTest` follow-up, which led to L03
 (`collect/local/L03-dse-transaction-logs.md`): DSE ignored the transaction logs this software wrote in `DSE_6`, so it
 now names them, and writes their remove records, as DSE 6.9.26 and 6.8.65 complete them at their start (for the owner to
 confirm); the runbook changes it calls for, R9 and R10, are proposed; with fork PRs #62 and #63 it cites the collector's
 A59 (DSE's source on ports, the YAML loader and the versions map) and closes A58 follow-up 17, and makes the code part
 of the runbook change R-e (the preflight asks to check `-Dcassandra.ssl_storage_port` too); R-e's docs part followed in
-`RUNBOOK.md` the same day; left of it: the owner's confirmation of the transaction log change and of R9 and R10. Four
-code items are queued for the next code round (stage 15 (a)). A59's review fixes are checked, which closes A53
-follow-up 3 and A58 follow-ups 10 and 13 (the ledger corrected with A59 in `collect/REVIEW-ROUND3.md`). Left of
-stage 14: the line in section 1 item 0 (decision 3bs), the code follow-ups A58 16 and 18 (the owner's call), stage 14's
-lab follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to DSE and a mirror check,
-`debug.log` copied) and scale, deferred (decision 3ak). The runbook split (stage 14b, decisions 3bq and 3cj, as
-production will not use the lab's ansible files) is done and approved (decision 3cp): `RUNBOOK.md` is version 2.0,
-the short operator runbook, and `RUNBOOK-REFERENCE.md` version 1.2's text with R-a to R-e, with Appendix R saying where
-each step went. Next: the M1 re-run on DSE 6.8.65 with the synced build, locally; stage 15's TDE work is parked (3ck).
+`RUNBOOK.md` the same day; left of it then: the owner's confirmation of the transaction log change and of R9 and R10.
+The M1 re-run on DSE 6.8.65 with the synced build ran locally (`collect/local/L04-m1-rerun-6865.md`): M1 is reached but
+for the capture items left to the collector's lab, with two nodes upgraded and rolled back and a rollback with internode
+TLS `all` beyond it; its 13 runbook items are proposed to the owner as R11 (`collect/REVIEW-ROUND3.md`), with what it
+exercised of the runbook's header. The next code round (2026-10-21, fork PR #64) made three of the four items queued for
+it on 2026-10-20 (decision 3cp): the preflight's texts (two flush commands, no plan decision ids, the header's matrix
+and list); the fourth, the `.gitignore` lines, is not a code change; and it fixed L04's findings in this work's code:
+the preflight's `SSTABLE_WITHOUT_TOC` and `MIXED_PHASE_MARKER` texts, and the cell count histogram of the sstables
+written in `DSE_6`, now with DSE's 114 buckets, on which DSE's `nodetool tablehistograms` failed after a rollback. A59's
+review fixes are checked, which closes A53 follow-up 3 and A58 follow-ups 10 and 13 (the ledger corrected with A59 in
+`collect/REVIEW-ROUND3.md`). Left of stage 14: the line in section 1 item 0 (decision 3bs), the code follow-ups A58 16
+and 18 (the owner's call), stage 14's lab follow-ups (`upgrade-node.yml` installing before the drain with a rescue back
+to DSE and a mirror check, `debug.log` copied) and scale, deferred (decision 3ak). The runbook split (stage 14b,
+decisions 3bq and 3cj, as production will not use the lab's ansible files) is done and approved (decision 3cp):
+`RUNBOOK.md` is version 2.0, the short operator runbook, and `RUNBOOK-REFERENCE.md` version 1.2's text with R-a to R-e,
+with Appendix R saying where each step went. Next: the owner's answers on R9, R10 and R11, on the transaction log
+change, and on three answers of the code round and its docs review (the 20 sstable names per table of
+`SSTABLE_WITHOUT_TOC`, the finding code `MIXED_PHASE_MARKER` kept, the DSE constants of the on-disk half next to their
+code), and the local run on DSE 6.9.26 of the two `TOC.txt` questions; stage 15's TDE work is parked (3ck).
 This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the

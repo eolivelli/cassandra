@@ -289,9 +289,12 @@ remedy waits for the fix (do not delete batches by hand: their writes are lost u
    which are `system_auth` writes.
 6. **MEDIUM** — next M5 on 6.9.26 runs `dsepreflight --paxos-rollback` during the rollback hold (lab playbook step);
    the DSE-written rows of ids 0–99 expire from 2026-10-08, so a later rehearsal sees only fresh rows.
-7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools
-   (§2c). *2026-10-20: the `SSTABLES_ONLY` text is still one command in the code (`NodeInspector`); queued for the
-   next code round (`plan/stages.md`, stage 15 (a), "Queued for the next code round").*
+7. **LOW** — stage 12b `SSTABLES_ONLY` text (§2f); stage 8 javadoc errata; runbook note on health 0 in DSE tools (§2c).
+   *2026-10-20: the `SSTABLES_ONLY` text is still one command in the code (`NodeInspector`); queued for the next code
+   round (`plan/stages.md`, stage 15 (a), "Queued for the next code round").* *The `SSTABLES_ONLY` text done 2026-10-21
+   (stage 15 (a)'s next code round, `ab92bd28d35`; the javadoc errata and the runbook note on health 0 are not part of
+   that round and stay open, listed in stage 15 (a)'s "Left of (a)"): "run nodetool flush system_schema && nodetool
+   flush system_auth (two commands, one keyspace each) right before the tool (runbook section 1, item 0)".*
 8. **DONE** — lab: scratch table `lab.scratch` in the data set, counter guard, mixed-cluster refusal of `dataset.yml`,
    column checks before any write (lab `6d9b552`, reviewed, refusals verified on the mixed 6.8.65 lab); the collector
    reloads the data set once before the next first upgrade (adds `lab.scratch`, counters untouched).
@@ -4873,7 +4876,19 @@ was needed, while `.15` to `.11` `0x00000b07` opened at 10:12:37). The answer's 
 `system_distributed.nodesync_status: 1 (bb-1-bti-Data.db)`, about two and a half minutes after the repairs began
 (11:04:55; the report's `generated_at` is 11:07:18.748Z): most likely a flush caught before its `TOC.txt` was written.
 Q58 listed it as possible, and the finding says that both products write the missing TOC when they open the sstable.
-Benign; no action.
+Benign; no action. *Note (2026-10-21, L04):* the finding's text was wrong for DSE 6.8.65 (DSE 6.9.26, which A58 ran, was
+not checked): DSE 6.8.65, restarted, opened such an sstable and wrote no `TOC.txt`
+(`collect/local/L04-m1-rerun-6865.md`, section 9, finding 1); only HCD 2.0 writes the missing one there. L04 found the
+cause of its own `SSTABLE_WITHOUT_TOC` in DSE's zero-copy streaming during the repair of runbook section 1 item 6
+(`ZeroCopySSTableWriter … Writing partial component DATA to …`), which writes an sstable with only its data, partition
+index, row index and statistics files and, for a compressed table, its compression info; that is a more likely cause
+here than a flush caught mid-write, which the scan cannot see (it reads only the sstables of committed transactions),
+the report having been written during the repairs; the same warning on two DSE 6.9.26 nodes of A49's preflight (step
+1.6, nodes 2 and 3), and on node 2 for `system_auth.roles` and `system_distributed.nodesync_status` in A51's
+(`captures/q51-6926/dc-1-fresh/lab/q51-dc-preflight/preflight-dse-node-2.lab.txt`), may have the same cause (not
+checked). Not confirmed: DSE's logs were not kept for it, and whether DSE 6.9's zero-copy streaming leaves sstables
+without `TOC.txt` is a question for the collector. The text and its remedy are fixed (stage 15 (a)'s next code round,
+`ab92bd28d35`).
 
 ### §4. The DSE nodes' connections to the upgraded nodes under `all`
 
@@ -5309,14 +5324,19 @@ transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), 
 * **R9.** The INFO line of the extra TLS listener, quoted in section 3b step 4 (the paragraph "With internode TLS …
   expect at start the INFO") and in appendix A.9 (its INFO bullet): the quote ends "because DSE 6 nodes connect to this
   node on ssl_storage_port for the connections internode_encryption (<mode>) encrypts: DSE 6.8 and 6.9 before 6.9.7
-  always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for this node", in place of "because DSE
-  6 nodes connect to this node on ssl_storage_port whenever internode_encryption (<mode>) encrypts the connection"; each
+  always, DSE 6.9.7+ once it has stored a messaging version below DSE 6.9.7's for this node", in place of "because DSE 6
+  nodes connect to this node on ssl_storage_port whenever internode_encryption (<mode>) encrypts the connection"; each
   quote adds "(a build from before 2026-10-20 ends the line `…whenever internode_encryption (<mode>) encrypts the
   connection`)", as the build requirement still accepts such a build (A59 Q59.2 confirms the new text: with no version
-  stored, DSE 6.9.7+ dials `storage_port`). Section 1's mention quotes only the line's start
-  and stays as it is; appendix A.11's and appendix B's paraphrases of `MIXED_STORAGE_PORTS`'s remedy already say that
-  the check of DSE's JVM options is required, and stay as they are. The Version and Status rows record it. Found by
-  stage 15 (a)'s code round (A58 follow-up 15).
+  stored, DSE 6.9.7+ dials `storage_port`). Section 1's mention quotes only the line's start and stays as it is;
+  appendix A.11's and appendix B's paraphrases of `MIXED_STORAGE_PORTS`'s remedy already say that the check of DSE's JVM
+  options is required, and stay as they are. The Version and Status rows record it. Found by stage 15 (a)'s code round
+  (A58 follow-up 15). *Note (2026-10-21, after stage 14b's split and L04):* in `RUNBOOK.md` 2.0 both quotes (section 3b
+  step 4 and appendix A.9) stop at `… on …`, so they are right for either build and R9 no longer applies there; it
+  applies only to `RUNBOOK-REFERENCE.md` (its section 3b step 4 and appendix A.9), the text of version 1.2. L04 (section
+  8) found the INFO line of its build (the required build plus stage 15 (a)'s code round of 2026-10-20, which brought
+  the new ending) word for word as R9 proposes; the ending of a 2026-10-19 build, which the header's "Build required"
+  row still accepts and which R9's caveat is about, was not checked (no such build ran), so that caveat stays.
 * **R10.** Transaction logs at the rollback (L03): (1) the header's "Build required" row and section 1's "Build
   requirement" name the whole work as of 2026-10-20, after stage 15 (a)'s code round, whose change for the rollback is
   that HCD 2.0 in `DSE_6`, the node and the offline tools, writes transaction logs that DSE completes at its start
@@ -5347,7 +5367,112 @@ transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), 
   writes (inferred from DSE's compiled code read locally, a departure from decision 3bz recorded in L03, for the
   collector to confirm from DSE's source; L03 ran DSE 6.8.65 on 1.8.0_504, which completed them): section 0 or 1 could
   require a recent JDK 8 build, or JDK 11, for DSE 6.8 at a rollback; (7) the Version and Status rows record it. Found
-  by stage 15 (a)'s code round (L03 and the reviews of the round).
+  by stage 15 (a)'s code round (L03 and the reviews of the round). *Note (2026-10-21, L04, section 8):* the checks
+  that could run held: in `DSE_6` the required build with the round's code named its transaction logs
+  `bb_txn_flush_<id>.log` and `bb_txn_compaction_<id>.log` (no `bti-` prefix); at each of L04's three rollbacks the data
+  directories held no transaction log, the `find` of (2) printed nothing, and DSE's starts logged nothing about a log;
+  the lines of (3) did not appear; (4)'s tool, `sstabledump`, writes no log; (5) and (6) were not run (no flag drop; DSE
+  on JDK 11). But the major compaction L04 started one second before each drain had finished before the drain began,
+  so no drain met a compaction in flight: the case R10 guards against, a log left by a drain or a crash, is still not
+  exercised.
+
+**Runbook follow-ups of L04, the M1 re-run on DSE 6.8.65 (R11).** *Proposed on 2026-10-21, for the owner; not made.*
+L04 (`collect/local/L04-m1-rerun-6865.md`, section 7) followed `RUNBOOK.md` 2.0 by hand on three DSE 6.8.65 nodes of
+one host, with the required build plus stage 15 (a)'s code round of 2026-10-20: a local run (decision 3bz), not a lab
+round. Each sub-item names the `RUNBOOK.md` label it changes.
+
+* **R11.** (1) [Section 1, order of work, step 2b](../RUNBOOK.md#s1-order-2b): say whether the rolling restart is
+  required when steps 0 and 1 changed nothing (L04 had none to apply and did not restart; the brief's item 1 says
+  "restart every DSE node once"). (2) [Section 1 item 0](../RUNBOOK.md#s1-item0), "Write down that schema version (the
+  reports' `schema_version`, …)": the value is only in the JSON reports (`node.schema_version`), not in the text output
+  nor in the aggregate's; say "the JSON reports' `node.schema_version`", or have the aggregate print it (a code change).
+  (3) [Section 1 item 0](../RUNBOOK.md#s1-item0) and [section 3a P0](../RUNBOOK.md#s3a-p0): the full repair of step 8
+  (item 6) comes after item 0's preflight, and DSE 6.8.65's zero-copy streaming in it writes sstables without `TOC.txt`
+  (nor `Filter.db`, `Digest.crc32`), so the first node's P0 can warn `SSTABLE_WITHOUT_TOC`; item 0's "find out why
+  before upgrading that node" and the reference's "(an interrupted copy or restore)" (its section 1 item 0) do not name
+  that cause: name it, with DSE's `ZeroCopySSTableWriter … Writing partial component DATA to …` line in `system.log` for
+  the sstable, with which the warning can be accepted. The preflight's remedy says so from stage 15 (a)'s next code
+  round (`ab92bd28d35`); that of builds of earlier work says "an incomplete copy, a damaged disk". (4) [Section 3b step
+  3](../RUNBOOK.md#s3b-step3), "edit these keys in place (do not add a second copy)": HCD 2.0's shipped
+  `conf/cassandra.yaml` has no `paxos_variant` line (a comment names it) and has the data, commit log, hints, saved
+  caches, metadata and CDC directories, `internode_compatibility_mode` and the `sstable:` block commented out: say
+  "uncomment the commented ones" and "add `paxos_variant: v1`" (or leave it out: v1 is the default). (5) [Section 3b
+  step 3](../RUNBOOK.md#s3b-step3): the step adds `-Dcassandra.trie_index_format_version=bb`, which the preflight's
+  "Settings to carry" does not list and which the shipped `conf/cassandra.yaml` says `DSE_6` sets itself: align the
+  step, the tool or the comment (the property is harmless either way). (6) [Section 3b step 5](../RUNBOOK.md#s3b-step5):
+  "Expected on the DSE nodes whose seed list names the upgraded node, once per reconnection" in place of "Expected on
+  DSE nodes, once per reconnection" (L04's only seed was never upgraded and no DSE node logged `Seed gossip version is
+  11`; the seed case was not run). (7) [Section 3b step 4](../RUNBOOK.md#s3b-step4): add the WARNs an upgraded node
+  logged at every start, with what each means: `StartupClusterConnectivityChecker.java:183 - Timed out after <n>
+  milliseconds, was waiting for remaining peers to connect: {<dc>=[<the DSE peers>]}` (while two or more other nodes of
+  its data center run DSE; the client port opens 10 s later; code of the base, HCD-241, not of this work), `Guardrails
+  value "" for write_consistency_levels_disallowed does not contain "ANY". …`, `Found unknown system directory
+  system.range_xfers …` and `… system.nodesync_checkpoints …`, `Ignoring incremental node sync metadata … as it is not
+  supported`, `Origin of <n> sstables is unknown or doesn't match the local node; commitLogIntervals for them were
+  ignored` (the sstables of DSE's zero-copy streaming, (3)), `Unable to determine block size for commit log directory:
+  …` (a caught exception of the base, seen on an LVM volume) and `JMX is not enabled to receive remote connections. …`;
+  and quote the WARN of ["Security first"](../RUNBOOK.md#security) rule 2, `Ignoring the unknown permission
+  'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …`. (8) [Section 3a P0](../RUNBOOK.md#s3a-p0): in the
+  mixed phase the next node's report can also warn `PENDING_HINTS` for DSE hints files held for upgraded nodes, which
+  [section 3b step 0](../RUNBOOK.md#s3b-step0) leaves for HCD 2.0 to convert: list it as expected with `LIVE_SCHEMA` and
+  `UPGRADED_PEERS`. (9) [Section 4, "Then restore and start DSE"](../RUNBOOK.md#s4-restore): (a) a command block for
+  moving `system` and `system_schema` aside and restoring them from the snapshot that sits inside the moved directories,
+  or the per-table method L04 used, as the lab's `rollback-node.yml` does (each table directory's files moved to the
+  quarantine, the snapshot's files copied in, the snapshot left in place, the table directories of HCD 2.0's own tables,
+  which have no snapshot, emptied); (b) name the command of "rebuild the materialized views on that node": `nodetool
+  rebuild_view <keyspace> <base table> [<view>…]` on DSE 6.8.65; (c) the reference's reason for the rebuild, "DSE reads
+  view rows written by HCD 2.0 as dead", did not show for rows written by `INSERT` and rewritten by HCD 2.0's
+  compaction; rows a base `UPDATE` created and view rows HCD 2.0 generated were not tested: narrow the reason in
+  `RUNBOOK-REFERENCE.md`, keep the rebuild. (10) [Section 4, after the restore](../RUNBOOK.md#s4-logs) ("keep
+  `metadata/dse-upgrade-in-progress` while the cluster is mixed") and after the last rollback (a new paragraph after the
+  restore: [`#s4-last`](../RUNBOOK.md#s4-last) is about the DSE restarts and the repair after the last rollback and says
+  nothing of the marker): say what to do with the marker once no node runs HCD 2.0. L04 proposes: keep it if the node
+  may be upgraded again, delete it when the upgrade is abandoned for good. To weigh: while it exists HCD 2.0 refuses to
+  start on the node with `internode_compatibility_mode: NONE` (appendix A.2), a guard that keeping it preserves, and DSE
+  does not read it; so "keep it until the flag drop, which an abandoned upgrade never reaches" is the other option. The
+  preflight's `MIXED_PHASE_MARKER` note, from stage 15 (a)'s next code round (`ab92bd28d35`), paraphrases the runbook
+  (keep it while any node runs HCD 2.0, delete it at the flag drop) and names that guard; "while any node runs HCD 2.0"
+  leans towards deleting it after the last rollback, so an answer that keeps it may need a text change; that of builds
+  before 2026-10-21 says "the cluster is in the mixed phase". Also to settle: [section 3b, way back
+  4](../RUNBOOK.md#s3b-wayback) removes an empty marker but keeps "one left by an earlier upgrade", while an empty
+  marker can also be one made by hand at an earlier upgrade (appendix A.2, after `Unable to write the DSE 6 upgrade
+  marker`): say how to tell them apart. (11) [Section 0, "Internode TLS and compression"](../RUNBOOK.md#s0): "on DSE 6.8
+  nothing changes" holds for the upgrade, but a DSE 6.8 cluster cannot turn `internode_encryption: all` on one node at a
+  time (a node switched alone does not join the others): say that turning internode TLS on is DSE's own procedure,
+  finished before item 0. (12) [Section 4, after the restore](../RUNBOOK.md#s4-logs): on a rolled-back node, once DSE
+  flushes or receives sstables of its own into a table that holds sstables HCD 2.0 wrote, DSE's `nodetool
+  tablehistograms` of that table can fail with `error: Index 115 out of bounds for length 115`, and DSE's insights
+  reporting log `InsightsUnixSocketClient.java:696 - Error reporting:` with the same exception every 30 s, while the
+  table holds an sstable of each kind; reads, writes, compaction and `nodetool tablestats` work. Stage 15 (a)'s next
+  code round (`933a0cb7252`) writes DSE's cell count histogram in `DSE_6`, so sstables written by a build with it do not
+  cause this; a build the header accepts may predate it, and its sstables do, until rewritten (a candidate, not tested:
+  `nodetool upgradesstables -a` on DSE after the last rollback). So: either the build requirement (the header's "Build
+  required" row and section 1's "Build requirement") moves to a build with that round's code, or a note in section 4
+  while it predates the fix; once the requirement includes it, a note limited to sstables an older build wrote. Moving
+  the requirement to a build with that round's code would supersede the date R10 (1) proposes (the work as of
+  2026-10-20, which lacks the fix), and make R9's caveat on builds before 2026-10-20 moot. (13) [The header's Validated
+  matrix](../RUNBOOK.md#validated), ["Build required"](../RUNBOOK.md#header) and [Not
+  validated](../RUNBOOK.md#not-validated): below.
+
+  *What L04 exercised of the header, for the owner to decide what changes (the header says "labs" and "No lab round has
+  run such a build yet"; L04 is a local run on one host, three nodes in three racks, which decision 3bz allows for what
+  does not need DSE's code, and is not a lab round):* (a) "Build required": the first run with the required build, on
+  DSE 6.8.65 in one data center, without internode TLS and with `all`; the sentence on lab rounds stays true as written.
+  (b) The matrix row "6.8.65, one data center": under "No internode TLS" the first node, a second node, their rollbacks
+  with the Paxos steps and the repair on DSE (no full upgrade or flag drop); under `all`, beyond "mixed phase, one node
+  upgraded", a rollback with the Paxos steps and the repair on DSE after it. (c) "Not validated" entries L04 exercised,
+  on DSE 6.8.65 in one data center: "DSE 6.8 with the required build" (the mixed phase and rollbacks, not the flag
+  drop); "Internode TLS on DSE 6.8 beyond the mixed phase with `all` in one data center (one node upgraded, no
+  rollback)" (a rollback with `all` ran, every node `UN` in every node's view at once); "On DSE 6.8: the NodeSync
+  procedure of item 6" (the flags turned off with the generator's statements and checked, the service off for good; not
+  the restore of the saved maps, nor NodeSync turned back on); "The repair on DSE and NodeSync after the last rollback,
+  with or without internode TLS" (the repair, without TLS and with `all`, every command exit 0; NodeSync not turned back
+  on); "The generator of section 1 item 6 (its statements ran typed out)" (run as written: 39 `ALTER`s, its check
+  printed `0`, no table left with NodeSync on); "the `-Dcassandra.ssl_storage_port` part of appendix A.11's check by
+  hand (1)" (the pattern run with TLS, printing nothing: no such option was set, so the case of an option present was
+  not exercised). Also run on DSE 6.8.65: the conversion and delivery of DSE's hints for an upgraded node. Options:
+  leave the header as it is and credit L04 in the reference's history; or narrow the "Not validated" entries above and
+  add "(local run)" to the matrix cells L04 adds to. Either way the runbook changes need the owner's approval.
 
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
