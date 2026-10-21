@@ -665,7 +665,7 @@ public class Dse6StartupChecksTest
             String expected = " with ec2_naming_scheme=standard, the default; DSE 6 always used the legacy EC2 names (data center us-east and rack " +
                               "1a for the zone us-east-1a), so the data center and rack checks refuse the start of a node that ran DSE, unless " +
                               "cassandra.ignore_dc and cassandra.ignore_rack are set. Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in " +
-                              "cassandra-rackdc.properties (see the DSE 6 upgrade runbook, section 1 item 0)";
+                              "cassandra-rackdc.properties (see the DSE 6 upgrade runbook, section 1, item 0)";
             for (IEndpointSnitch snitch : new IEndpointSnitch[]{ standard, new DynamicEndpointSnitch(standard, "dse6-ec2-test") })
             {
                 DatabaseDescriptor.setEndpointSnitch(snitch);

@@ -1258,10 +1258,11 @@ final class NodeInspector
      * Q60.4: the same code in DSE 6.8.65 and 6.9.26, Q60.4 C; seen on DSE 6.8.65 after the repair of runbook section 1,
      * item 6, and at its restart, local run L04, finding 1): a partially streamed sstable is logged by
      * {@code ZeroCopySSTableWriter} as "Writing partial component DATA" and also lacks its filter and digest, a whole
-     * one as "Writing entire component DATA" (A60 Q60.4 A.2; the level of that line was not checked, hence debug.log
-     * beside system.log, as runbook section 1, item 0 says); then an incomplete copy or restore, or a damaged disk;
-     * otherwise ({@code aa}, which DSE does not stream with zero-copy, {@code big}, newer or unknown sstables) only the
-     * latter.
+     * one as "Writing entire component DATA" (A60 Q60.4 A.2). In every DSE release 6.8.0 to 6.9.26 both lines are
+     * logged at INFO by the class logger (with no level guard, as read in 6.8.65 and 6.9.26), and DSE's shipped
+     * logback.xml sends INFO and above to system.log and DEBUG and above to debug.log (A61 Q61.1 to Q61.3), so the
+     * remedy sends the operator to system.log or its archives only. Then it names an incomplete copy or restore, or a damaged disk; otherwise ({@code aa}, which DSE does not
+     * stream with zero-copy, {@code big}, newer or unknown sstables) only these two causes.
      */
     private static String withoutTocRemedy(Map<String, List<String>> byTable)
     {
@@ -1273,9 +1274,9 @@ final class NodeInspector
                "which writes an sstable without TOC.txt (DSE 6.8 and 6.9 alike; a partially streamed one also without Filter.db and " +
                "Digest.crc32): if DSE's system.log or its archives have the line ZeroCopySSTableWriter ... Writing partial component " +
                "DATA to <the sstable's Data.db file> (or, for an sstable streamed whole, ... Writing entire component DATA to <the " +
-               "sstable's Data.db file> in system.log, debug.log or their archives) for every such sstable of the table (the finding " +
-               "names the first " + WITHOUT_TOC_LISTED + "; runbook section 1, item 0 lists them all), the warning can be accepted " +
-               "(HCD 2.0 reads such an sstable); otherwise look for an incomplete copy or restore, or a damaged disk";
+               "sstable's Data.db file>) for every such sstable of the table (the finding names the first " + WITHOUT_TOC_LISTED + "; " +
+               "runbook section 1, item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an sstable); otherwise look " +
+               "for an incomplete copy or restore, or a damaged disk";
     }
 
     /** How many sstables without a TOC.txt {@code SSTABLE_WITHOUT_TOC} names per table. */
