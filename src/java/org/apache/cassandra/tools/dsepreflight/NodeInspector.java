@@ -776,7 +776,8 @@ final class NodeInspector
      * {@code legacy_ssl_storage_port_enabled} needs a change; the operator carries the TLS settings and
      * {@code ssl_storage_port}, and checks that DSE's JVM options set no other {@code -Dcassandra.ssl_storage_port}
      * ({@link #CHECK_SSL_STORAGE_PORT_OPTION}, A59 Q59.2). Warned whenever DSE encrypts internode traffic, with the settings
-     * to carry and what the lab validated of internode TLS between the two (the runbook's header and section 0).
+     * to carry and what the lab validated of internode TLS between the two (the runbook's header (its Validated matrix and
+     * its Not validated list) and section 0).
      */
     private void checkInternodeTls(Map<String, Object> yaml)
     {
