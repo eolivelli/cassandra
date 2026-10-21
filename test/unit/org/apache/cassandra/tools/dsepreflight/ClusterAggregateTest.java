@@ -110,7 +110,9 @@ public class ClusterAggregateTest
         {
             exitCode = DsePreflight.run(new String[]{ "--aggregate", directory.toString(), "--json", json.toString() }, stream, stream);
         }
-        Map<String, Object> parsed = JsonUtils.JSON_OBJECT_MAPPER.readValue(Files.readAllBytes(json), new TypeReference<Map<String, Object>>() {});
+        byte[] report = Files.readAllBytes(json);
+        DsePreflightTest.assertNoPlanDecisionIds(out.toString(StandardCharsets.UTF_8), new String(report, StandardCharsets.UTF_8));
+        Map<String, Object> parsed = JsonUtils.JSON_OBJECT_MAPPER.readValue(report, new TypeReference<Map<String, Object>>() {});
         return new Aggregate(exitCode, out.toString(StandardCharsets.UTF_8), parsed);
     }
 

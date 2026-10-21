@@ -202,7 +202,11 @@ public class PaxosRollbackTest
         List<String> args = new ArrayList<>(Arrays.asList(node.args("--paxos-rollback", "--json", json.toString())));
         args.addAll(Arrays.asList(extra));
         Run run = run(args.toArray(new String[0]));
-        return new Run(run.exitCode, run.out, run.err, Files.exists(json) ? REPORT_READER.readValue(Files.readAllBytes(json)) : null);
+        if (!Files.exists(json))
+            return new Run(run.exitCode, run.out, run.err, null);
+        byte[] report = Files.readAllBytes(json);
+        DsePreflightTest.assertNoPlanDecisionIds(new String(report, StandardCharsets.UTF_8));
+        return new Run(run.exitCode, run.out, run.err, REPORT_READER.readValue(report));
     }
 
     /** A run of the tool with exactly these arguments. */
@@ -216,6 +220,7 @@ public class PaxosRollbackTest
         {
             exitCode = DsePreflight.run(args, outStream, errStream);
         }
+        DsePreflightTest.assertNoPlanDecisionIds(out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
         return new Run(exitCode, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8), null);
     }
 
