@@ -177,7 +177,7 @@ The product code of this work is one large change on top of `main-5.0`. The grou
 groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of the
 code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base with
 `main-5.0`, without the project documentation (`docs/` and `AGENTS.md`), as of 2026-10-20, after that day's code round
-(the code round of 2026-10-21, which changed `MetadataCollector`, the preflight tool and their tests, is not counted
+(the code rounds of 2026-10-21, which changed `MetadataCollector`, the preflight tool and their tests, are not counted
 here). The general documents are not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull
 request, and the code-only view of this work is to carry `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md`, so that its
 readers have the context. Every changed file is counted once, in one group. "Main files" are everything outside `test/`;

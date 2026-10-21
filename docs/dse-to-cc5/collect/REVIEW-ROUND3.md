@@ -5679,16 +5679,23 @@ histograms, txn log, TOC"); lab `174b2c9`, unchanged.
   stage 15 (a) left (whether its zero-copy streaming leaves sstables without `TOC.txt`, and whether it writes the
   missing one when it opens an sstable): no run is needed for the runbook. The runbook (section 1 item 0, and its
   reference) and `PREFLIGHT.md` now say that DSE 6.8 and 6.9 alike leave the file out and do not add it at their start:
-  for the owner's approval, as a correction of R11 (3).
+  for the owner's approval, as a correction of R11 (3). *Approved 2026-10-21 (3db).*
 
 **Follow-ups.**
-1. Code, queued for the next code round (stage 15 (a)): `NodeInspector.WITHOUT_TOC`'s "DSE 6.8.65 does not, and DSE
-   6.9 was not checked" becomes "neither DSE 6.8 nor 6.9 writes it at its start"; `withoutTocRemedy` (its text and
-   javadoc) names DSE's `Writing entire component DATA` line too (a whole sstable streamed with zero-copy has no
-   `TOC.txt` either) and drops "on DSE 6.8.65"; the javadoc of `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` ("inferred
-   from that failure … DSE's code was not read") cites the source confirmation; with the tests that assert the texts.
-   *Option for the owner, not decided:* the remedy could add that DSE's `nodetool verify` of the table writes the
-   missing `TOC.txt` (Q60.4 B.2), as a way to clear the warning; not run on our side.
+1. Code, queued for the next code round (stage 15 (a)): `NodeInspector.WITHOUT_TOC`'s "DSE 6.8.65 does not, and DSE 6.9
+   was not checked" becomes "neither DSE 6.8 nor 6.9 writes it at its start"; `withoutTocRemedy` (its text and javadoc)
+   names DSE's `Writing entire component DATA` line too (a whole sstable streamed with zero-copy has no `TOC.txt`
+   either) and drops "on DSE 6.8.65"; the javadoc of `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` ("inferred from that
+   failure … DSE's code was not read") cites the source confirmation; with the tests that assert the texts. *Option for
+   the owner, not decided:* the remedy could add that DSE's `nodetool verify` of the table writes the missing `TOC.txt`
+   (Q60.4 B.2), as a way to clear the warning; not run on our side. *Done 2026-10-21 (stage 15 (a), the A60 code round,
+   fork PRs #65 to #67, `e80d67ff11f`, `ed8f1fc6a4d` and `f4be43cff32`; decision 3db):* the three texts as asked, the
+   remedy also asking for the line for every such sstable of the table, as section 1 item 0 does; `nodetool verify` left
+   out of the remedy (the owner left it to this work: the remedy diagnoses and accepts, HCD 2.0 writes the file at its
+   first open, and the runbook has no such step); the histogram javadoc says which sums are lost in the order that does
+   not throw (only those of the sstables between the first one and the first longer histogram, Q60.2 A.2 step 3);
+   `WITHOUT_TOC`'s javadoc names L04's restart of DSE 6.8.65 beside Q60.4 B.3 and C, and leaves B.4 (the short `TOC.txt`
+   of an extra component's registration) as not covered (PR #67).
 2. Open, from A60 itself: the exact text of the JVM's index error (Q60.2; L04's log has it); what table loading does
    after an unknown operation name in a log file name (Q60.3 (e); L03 saw the start refused); which of DSE 6.9.26's two
    Java-version scripts runs first (Q60.3 (d) 5); whether a given JDK 8 build gives whole seconds (Q60.3 (d) 3; moot
@@ -5698,3 +5705,14 @@ histograms, txn log, TOC"); lab `174b2c9`, unchanged.
    `TOC.txt` that lists only those; whether this path is reachable for a received sstable, and what HCD 2.0 makes of
    such a short `TOC.txt` at its first start, is not known.
 4. No errata are sent to the collector for the "120 entries" note: it is a note on our numbers, corrected here.
+5. Open, a source point found at the review of the A60 code round (not sent to the collector now): the log level of
+   DSE's `Writing entire component <x> to <x> with length <x>` line (`ZeroCopySSTableWriter.java:299`, cited by Q60.4
+   A.2 without its level). The runbook's section 1 item 0, `PREFLIGHT.md` and the preflight's remedy look for it in
+   `debug.log` too because the level is not known; if it is INFO, `debug.log` can leave the three. To add to the next
+   source questionnaire.
+
+*Update (2026-10-21, decision 3db):* the owner approved, verbatim "approved", the two runbook corrections made after A60
+and the docs review rounds: section 1 item 0's `TOC.txt` passage (DSE 6.8 and 6.9 alike, the whole-sstable line beside
+the partial one, `system.log` or `debug.log`), correcting R11 (3); section 4's restore block and its undo, with the
+corrected removal paths, rewriting R11 (9). The owner left the two questions of the code round to this work ("let's ask
+Bob if you need it"); Q60.4 answers the one on `nodetool verify` from DSE's code, so no question goes to the collector.

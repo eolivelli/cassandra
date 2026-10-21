@@ -20,7 +20,7 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 | Change (`collect/REVIEW-ROUND3.md`) | Approved | Where (anchors of both files unless said) |
 |---|---|---|
 | R9: the INFO line of the extra TLS listener with its full ending, no caveat on older builds | 3cq | `s3b-step4`, `a9` (reference only: `RUNBOOK.md` quotes the line's start) |
-| R10 (1), with R11 (12): the build requirement is the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64, merged into `dse-to-cc5-integration` as `672ee826e0a`), which includes the transaction logs of 2026-10-20 and the cell count histogram of 2026-10-21 | 3cq | `header`, `s1-build` |
+| R10 (1), with R11 (12): the build requirement is the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64, merged into `dse-to-cc5-integration` as `672ee826e0a`; and, by the date alone, not by a decision, its A60 code round of the same day (fork PRs #65 to #67, merged into `dse-to-cc5-integration` as `51470627a8e` and `4fa9b316f2b`): the preflight texts of `SSTABLE_WITHOUT_TOC` and `MIXED_PHASE_MARKER` that `PREFLIGHT.md` describes; a build made earlier that day meets the date and prints the older texts, an open point for the owner), which includes the transaction logs of 2026-10-20 and the cell count histogram of 2026-10-21 | 3cq | `header`, `s1-build` |
 | R10 (2): the transaction logs `bb_txn_<type>_<id>.log` kept; the `find` for `bti-*_txn_*.log` before DSE starts; stop and report, completion by hand only with the upgrade owner's go-ahead (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s4-restore` |
 | R10 (3): a transaction log refused at DSE's start after a rollback, or at HCD 2.0's start after the flag drop (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s6-txn` (a new anchor), `s6` (the symptom table) |
 | R10 (4): the offline sstable tools with HCD 2.0's `DSE_6` `cassandra.yaml` (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s3b-tools` (a new anchor, after "Hints to DSE nodes") |
@@ -46,8 +46,8 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 | Correction | Rests on | Where |
 |---|---|---|
 | Withdrawn by 3cz before it was approved: DSE 6.9 on JDK 11 only; DSE 6.8 on JDK 11 (11.0.2+) or JDK 8 (8u151+); the JDK 8 update validated; an older JDK 8 build inferred, not validated | A60 Q60.3 (d) (start scripts of 6.8.65 and 6.9.26; the precision itself UNANSWERED from the source), Q60.3 (a) to (c) (`File.lastModified`, the latest time over every file, exact comparison in ms); L03 (DSE 6.8.65 on JDK 8 update 504 completed the logs) | none (removed) |
-| Zero-copy streaming leaves `TOC.txt` out, whole or partial, in DSE 6.8 and 6.9 alike (DSE 6.9 from DSE's code, not run), and DSE does not add it at its start (its `nodetool verify`, offline tools and backup service do); the `Writing entire component DATA` line accepted beside the partial one (its log level not checked) (a correction of R11 (3), awaiting approval) | A60 Q60.4; L04 (DSE 6.8.65) | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
-| The restore of section 4 as one bash block for the node, over every data directory (HCD 2.0 can flush system tables into any of them), refusing a `dirs` entry without `system_schema`, an empty `dirs` or a repeated entry (`dirs` compared with `data_file_directories` by the operator first), refusing a snapshot that is not the newest by its time, marking the restore done only when every move, copy and chown succeeded, its stops named; the undo of an interrupted restore, which deletes only the block's copies and keeps the quarantine while a file is left (a correction of R11 (9), awaiting approval) | the docs review rounds of 2026-10-21; the lab's `rollback-node.yml` restore task | `s4-restore`, `s4-step5` (reference) |
+| Zero-copy streaming leaves `TOC.txt` out, whole or partial, in DSE 6.8 and 6.9 alike (DSE 6.9 from DSE's code, not run), and DSE does not add it at its start (its `nodetool verify`, offline tools and backup service do); the `Writing entire component DATA` line accepted beside the partial one (its log level not checked) (a correction of R11 (3), approved by 3db) | A60 Q60.4; L04 (DSE 6.8.65); 3db | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
+| The restore of section 4 as one bash block for the node, over every data directory (HCD 2.0 can flush system tables into any of them), refusing a `dirs` entry without `system_schema`, an empty `dirs` or a repeated entry (`dirs` compared with `data_file_directories` by the operator first), refusing a snapshot that is not the newest by its time, marking the restore done only when every move, copy and chown succeeded, its stops named; the undo of an interrupted restore, which deletes only the block's copies and keeps the quarantine while a file is left (a correction of R11 (9), approved by 3db) | the docs review rounds of 2026-10-21; the lab's `rollback-node.yml` restore task; 3db | `s4-restore`, `s4-step5` (reference) |
 
 ## The header
 
@@ -57,7 +57,8 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
   2026-10-15), 3be (the echo change of 2026-10-13), 3am (the preflight's block on DSE's legacy TLS port); since
   version 2.1, 3cq (the work as of 2026-10-21). The lab rounds that ran earlier builds: A49 and A51 (builds of
   2026-10-08 and 2026-10-09), A56 and A57 (with 3be's change, without the fix of 2026-10-15), A58 (every change up to
-  2026-10-15); the M1 re-run on DSE 6.8.65 with the synced build, L04 (a local run, not credited, 3cu).
+  2026-10-15); the M1 re-run on DSE 6.8.65 with the synced build, L04 (a local run, not credited, 3cu). Which rounds
+  of 2026-10-21 the date takes in, and the open point on a build made earlier that day: the R10 (1) row above.
 - Scope: decision 3k (DSE 6.9 the target release; DSE 6.8.65 the development lab); A49, A51, A57, A58 (two data
   centers on DSE 6.9.26 without TLS, with `dc`, `rack` and `all`).
 - The banner: R-a to R-e (version 1.2 with the A59 changes, 3ci); stage 15 (a)'s two refusals in A.1 (R8).
@@ -201,7 +202,8 @@ In the order of the reference; anchors without ids are not listed.
 ### `s1-build`
 
 - R10 (1), R11 (12): the requirement moved to the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64),
-  past the date R10 proposed (2026-10-20); R9's caveat on the older INFO line ending dropped as moot.
+  past the date R10 proposed (2026-10-20); R9's caveat on the older INFO line ending dropped as moot. The A60 code
+  round of the same day and the open point on an earlier build of that day: the R10 (1) row above.
 - Stage 12b's code round of 2026-10-08, decision 3am: `INTERNODE_TLS` blocks on DSE 6.9.7+ without the legacy TLS port;
   `runbook_steps` entry `Section 1, internode TLS on DSE 6.9:`; the old "not validated in the lab" text.
 - Stage 14 (first code round, 2026-10-08): the forwarding fix; A49 and A51 checked it through every node.
@@ -617,6 +619,14 @@ In the order of the reference; anchors without ids are not listed.
   (the split) and 3cp (version 2.0 approved); version 2.1: 3cq (R9 to R11), 3cu and 3cv (no run credits, no ids).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited).
+- The sentence on the two corrections awaiting the upgrade owner's approval (`TOC.txt` in section 1 item 0, the restore
+  of section 4 as one block with its undo) removed: 3db approved them; version 2.1 now holds every correction approved
+  on 2026-10-21.
+
+### The reference's `history`
+
+- Version 2.1's last sentence, "Corrected the same day, awaiting the upgrade owner's approval: …", now says that the
+  upgrade owner approved those corrections that day: 3db.
 
 ### `SECURITY.md`
 
@@ -639,12 +649,17 @@ In the order of the reference; anchors without ids are not listed.
   development runs; "the first lab run with the synced build, on DSE 6.8.65, is next" was L04 (done on 2026-10-20, a
   local run, not credited: 3cu).
 - Section 8: the in-JVM tests of the `net/` rule (§1 of `plan/stages.md`): `MessageForwardingTest`, `GossipTest` and
-  `NativeMixedVersionTest`; the pull request that carries the general documents: decision 3cw.
+  `NativeMixedVersionTest`; the pull request that carries the general documents: decision 3cw. "The code rounds of
+  2026-10-21" not counted: stage 15 (a)'s next code round (fork PR #64) and its A60 code round (fork PRs #65 to #67).
 
 ### `PREFLIGHT.md`
 
 - `INTERNODE_TLS`'s message "also says what the lab validated": the lab rounds of the header's Validated matrix; now
   "what is validated".
+- `SSTABLE_WITHOUT_TOC` and `MIXED_PHASE_MARKER`: the texts of the required build since stage 15 (a)'s A60 code round
+  (fork PRs #65 to #67; A60 Q60.4, 3da, 3db), so the rows no longer note an older text; the approval note of the
+  `TOC.txt` correction removed by 3db; `SSTABLE_WITHOUT_TOC`'s remedy column asks for the line for every such sstable of
+  the table, as the remedy does since PR #65.
 
 ## The Header history of the reference before version 2.1
 

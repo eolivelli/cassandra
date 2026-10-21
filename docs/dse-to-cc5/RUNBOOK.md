@@ -1,9 +1,8 @@
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.1)
 
 > **Version 2.1: version 2.0, approved by the upgrade owner on 2026-10-20, with the corrections the upgrade owner
-> approved on 2026-10-21; not for production.** Later corrections of 2026-10-21 await the upgrade owner's approval:
-> `TOC.txt` in section 1 item 0 (also in `PREFLIGHT.md`), and the restore of section 4 as one block for the node, with
-> its undo. The versions and what each changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> approved on 2026-10-21; not for production.** The versions and what each changed are in the reference's
+> [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files, and HCD 2.0's own messages

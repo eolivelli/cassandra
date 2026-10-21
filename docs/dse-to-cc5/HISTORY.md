@@ -2576,3 +2576,60 @@ overwriting and keeps the quarantine while a file is left (both blocks not valid
 files a rollback removes (the metadata and hints directories, `<first data directory>/system/_paxos_repair_state/`),
 `PREFLIGHT.md`'s quarantine layout and its note that the runbook's marker rule applies over the required build's note,
 the milestones' gate clause out of the reference's header.
+
+## 2026-10-21 — Stage 15 (a)'s A60 code round; the two runbook corrections approved (3db)
+
+The owner approved, verbatim "approved", the two runbook corrections that awaited approval (3db): section 1 item 0's
+`TOC.txt` passage (DSE 6.8 and 6.9 alike; DSE's `Writing entire component DATA` line accepted beside the partial one, in
+`system.log` or `debug.log`), correcting R11 (3); section 4's restore block and its undo, with the corrected removal
+paths, rewriting R11 (9). The "awaiting the upgrade owner's approval" wording is gone from `RUNBOOK.md`'s status block
+(still version 2.1, with the corrections approved on 2026-10-21), from the reference's Header history and from
+`PREFLIGHT.md`. The owner left the two questions of the code round to us ("let's ask Bob if you need it"): A60 Q60.4
+already answers the one on DSE's `nodetool verify` from DSE's code, so no new question went to the collector.
+
+The code round (fork PRs #65, #66 and #67, branch `dse-to-cc5-s15-a60fixes` from `dse-to-cc5-s14-multidc` at
+`1c2f88fcf1e`; `e80d67ff11f`, PR #65, merged into `dse-to-cc5-s14-multidc` as `636ce3f06a6`; `ed8f1fc6a4d`, PR #66, the
+integration merge review's nits, merged as `58adf77b1b3`, both into `dse-to-cc5-integration` as `51470627a8e`;
+`f4be43cff32`, PR #67, a javadoc correction found by this docs round's review, merged as `27642b39fc5` and into
+`dse-to-cc5-integration` as `4fa9b316f2b`) made stage 15 (a)'s three queued items. `SSTABLE_WITHOUT_TOC` says "neither
+DSE 6.8 nor DSE 6.9 writes it at its start", and its remedy names the whole-sstable line beside the partial one and asks
+for the line for every such sstable of the table, as section 1 item 0 does; it does not name `nodetool verify` (the
+remedy diagnoses and accepts, HCD 2.0 writes the file at its first open anyway, and the runbook, which tells the
+operator to follow the remedy, has no such step). `MIXED_PHASE_MARKER` says to keep the marker, after the last rollback,
+while the node may be upgraded again, and to delete it at the flag drop or when the upgrade is abandoned for good
+(section 1 item 6); the finding code stays. The javadoc of `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` cites A60 Q60.1
+and Q60.2 instead of the inference from L04's failure. `WITHOUT_TOC`'s javadoc (PR #67) says that DSE 6.8.65 was seen
+leaving the file out at a restart (L04, finding 1), where PR #66 had said "not run on either", that DSE 6.9 rests on its
+code, and that DSE's registration of extra components (A60 Q60.4 B.4) is not covered. `PREFLIGHT.md`'s two rows lose
+their notes on the older texts of the required build. Open for the owner: the build requirement, "the whole DSE 6
+compatibility work as of 2026-10-21", is also met by a build made earlier that day, whose preflight prints the older
+texts; naming a later point is a runbook change (the reference's list of what the dated builds added would then gain
+this round's texts).
+
+Review: one round on the branch, no blocker, three minors (the sums lost in the order that does not throw are only those
+of the sstables between the first one and the first longer histogram; the remedy lacked the runbook's "every sstable";
+the docs follow-ups made here) and three nits (the javadocs name the tags A60 compared, 6.8.65 and 6.9.26; the log level
+of the whole-sstable line, answered by recording it as A60 review follow-up 5, open; "its archives" as in the runbook),
+all resolved or answered; one on the first merge into integration (the `PREFLIGHT.md` rows, made here; the remedy's
+count built from `WITHOUT_TOC_LISTED` and the javadoc wrapping, the code nits fixed in PR #66; `WITHOUT_TOC`'s plain
+"neither DSE 6.8 nor DSE 6.9" kept, answered: the operator's texts carry no sources, the javadoc says which half rests
+on what); one on PR #66 (a quoted DSE log line split by the wrapping, fixed; the startup check's `section 1 item 0`
+without a comma, left: no server log line changes in this round); three on this docs round (the first: two majors, the
+build requirement's date, now an open point for the owner, and PR #66's wrong "not run on either", fixed by PR #67, and
+five minors and eight nits; the second: three minors and five nits; the third: two minors and five nits; all fixed
+here); one on PR #67 (two minors: a relative clause on the wrong noun and an untraceable "why" in the commit message;
+four nits: the commit message's word order, the two javadocs citing L04's finding alike, the scope note on A60 Q60.4
+B.4, a line at exactly 120 columns needing no action; the five fixes folded into `f4be43cff32` before its push). Tests
+(JDK 17), the gate of 3ch and 3cx on the branch: the 76 unit classes, 882 tests, green but the class timeouts of
+`ConnectionTest` and `ProxyHandlerConnectionsTest`; the 26 DSE in-JVM classes, 47 tests, green (2 skipped by an
+`Assume`, by design); `Dse6InternodeTlsPortTest` green; `DsePreflightTest` (82 tests) green again on each later commit.
+On each merge into integration before its push: on `51470627a8e`, the 76 unit classes, 886 tests (4 more from the
+integration line's own preflight tests), green but `ConnectionTest` and `ProxyHandlerConnectionsTest`, killed by the
+class timeout as before (green alone: 11 tests in 562 s, 5 in 708 s), the 26 DSE in-JVM classes, 47 tests, green (2
+skipped by an `Assume`, by design), `Dse6InternodeTlsPortTest` green; on `4fa9b316f2b`, the 76 unit classes, 886 tests,
+green but `ConnectionTest` and `ProxyHandlerConnectionsTest`, killed by the class timeout as before (green alone: 11
+tests in 566 s, 5 in 708 s); the 26 DSE in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by design), three of
+them (`DseBatchlogStateTest`, `DsePaxosStateTest`, `MixedModeMultiDcPaxosTest`) run again alone: in the full run they
+could not bind `127.0.0.1:7012`, held by an in-JVM test of another checkout on the same machine, and they passed once it
+was free (the two `net` classes alone too); `Dse6InternodeTlsPortTest` green. Exceptions to "no stage merges with
+failing tests": the two `net` class timeouts, as before.

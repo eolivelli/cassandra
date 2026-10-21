@@ -2692,7 +2692,7 @@ section 3b and after the last rollback; the restore of section 4 table by table,
 `nodetool rebuild_view`, the transaction logs DSE completes and the check for those it would ignore; section 6's
 transaction log refused at a start; F2's WARN on a legacy log record; the INFO line of the extra TLS listener quoted
 with its full ending (section 3b step 4, appendix A.9). With version 2.1 the two files name no question, answer,
-decision or test of the project and credit no run. Corrected the same day, awaiting the upgrade owner's approval: the
+decision or test of the project and credit no run. Corrected, and approved by the upgrade owner, later the same day: the
 restore of section 4 as one block for the node, with its undo; `TOC.txt` in section 1 item 0 (DSE 6.8 and 6.9 alike
 leave it out after zero-copy streaming and do not add it at their start), with the `Writing entire component DATA` line
 accepted beside the partial one.
