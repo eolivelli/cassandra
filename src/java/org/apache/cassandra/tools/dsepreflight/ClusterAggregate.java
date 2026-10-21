@@ -57,7 +57,7 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
  * node a report lists as a DSE peer has a report of its own (a peer recorded with a release of this software is an
  * upgraded node and needs none); and every node has the same {@code storage_port} ({@code MIXED_STORAGE_PORTS}: DSE's
  * pre-4.0 messages carry addresses without a port, which HCD 2.0 completes with its own {@code storage_port}, runbook
- * section 3b step 3). It warns when the DSE nodes differ in their internode TLS settings ({@code internode_encryption},
+ * section 3b, step 3). It warns when the DSE nodes differ in their internode TLS settings ({@code internode_encryption},
  * {@code ssl_storage_port}), and when the reports record a node with more than one data center or rack, in its own
  * {@code nodes/local} and in the {@code nodes/peers} of the others ({@code TOPOLOGY_MISMATCH}). A node report whose
  * settings lack a port compares as the default of both products (its {@code cassandra.yaml} sets none; a report without

@@ -1130,9 +1130,9 @@ public class DsePreflightTest
                    "which writes an sstable without TOC.txt (DSE 6.8 and 6.9 alike; a partially streamed one also without Filter.db and " +
                    "Digest.crc32): if DSE's system.log or its archives have the line ZeroCopySSTableWriter ... Writing partial component " +
                    "DATA to <the sstable's Data.db file> (or, for an sstable streamed whole, ... Writing entire component DATA to <the " +
-                   "sstable's Data.db file> in system.log, debug.log or their archives) for every such sstable of the table (the finding " +
-                   "names the first 20; runbook section 1, item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an " +
-                   "sstable); otherwise look for an incomplete copy or restore, or a damaged disk");
+                   "sstable's Data.db file>) for every such sstable of the table (the finding names the first 20; runbook section 1, " +
+                   "item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an sstable); otherwise look for an incomplete " +
+                   "copy or restore, or a damaged disk");
     }
 
     @Test
