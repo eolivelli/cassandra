@@ -56,6 +56,7 @@ import org.apache.cassandra.io.sstable.SSTableTxnWriter;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.schema.CompressionParams;
+import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
@@ -82,6 +83,16 @@ public class DsePreflightTest
     private static final List<String> ROLE_KEY = List.of("role");
     private static final List<String> RESOURCE_KEY = List.of("resource");
     private static final String SIMPLE_STRATEGY = "org.apache.cassandra.locator.SimpleStrategy";
+    /**
+     * An id of the project's plan an operator cannot look up, which no text of the tool may hold: a decision ("decision
+     * 3i", "decisions 3i and 3l"), a collection answer or question ("A58", "A06.01", "Q48"), a proposed runbook change
+     * ("R10", "R-e") or a local run ("L04").
+     */
+    private static final Pattern PLAN_DECISION_ID = Pattern.compile("(?i:\\bdecisions? [0-9]+[a-z]*\\b)|\\b(A[0-9]{2,3}(\\.[0-9]+)?|Q[0-9]{2,3}|R[0-9]+|R-[a-z]|L[0-9]{2})\\b");
+    /** An absolute path, as the texts quote the node's directories and files: a slash at the start of a word. */
+    private static final Pattern MACHINE_PATH = Pattern.compile("(?<=^|[\\s(\"'=:])(/[^/\\s\"',;:()\\[\\]]+)+/?");
+    /** This machine's host name as the tool records it, as a whole name; null when the tool records none or "unknown". */
+    private static final Pattern HOST_NAME = hostNamePattern(DsePreflight.hostname());
 
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
@@ -142,8 +153,13 @@ public class DsePreflightTest
         {
             exitCode = DsePreflight.run(all.toArray(new String[0]), outStream, errStream);
         }
-        NodeReport report = Files.exists(json) ? ClusterAggregate.READER.readValue(Files.readAllBytes(json)) : null;
-        return new Run(exitCode, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8), report);
+        byte[] bytes = Files.exists(json) ? Files.readAllBytes(json) : null;
+        if (bytes != null)
+            assertNoPlanDecisionIds(new String(bytes, StandardCharsets.UTF_8));
+        NodeReport report = bytes == null ? null : ClusterAggregate.READER.readValue(bytes);
+        Run run = new Run(exitCode, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8), report);
+        assertNoPlanDecisionIds(run);
+        return run;
     }
 
     private Run run(DseNodeFixture node, String... extra) throws IOException
@@ -171,6 +187,71 @@ public class DsePreflightTest
         assertThat(run.report.result).isEqualTo(NodeReport.READY);
         assertThat(run.codes(Finding.Severity.BLOCKING)).isEmpty();
         return run;
+    }
+
+    /** The texts the tool prints say what to do and cite the runbook, never an id of the project's plan. */
+    private static void assertNoPlanDecisionIds(Run run)
+    {
+        assertNoPlanDecisionIds(run.out, run.err);
+        if (run.report == null)
+            return;
+        for (Finding finding : run.report.findings)
+            assertNoPlanDecisionIds(finding.message, finding.remedy == null ? "" : finding.remedy);
+    }
+
+    private static Pattern hostNamePattern(String hostname)
+    {
+        if (hostname.isBlank() || "unknown".equals(hostname))
+            return null;
+        return Pattern.compile("(?<![\\w.-])" + Pattern.quote(hostname) + "(?![\\w.-])");
+    }
+
+    /**
+     * What a run of the tool printed or wrote (its output, its error output, its JSON) holds no id of the plan; the
+     * paths and this machine's host name, which the texts quote and which are not the tool's words, are left out.
+     */
+    static void assertNoPlanDecisionIds(String... texts)
+    {
+        for (String text : texts)
+        {
+            String own = MACHINE_PATH.matcher(text).replaceAll("<path>");
+            if (HOST_NAME != null)
+                own = HOST_NAME.matcher(own).replaceAll("<host>");
+            assertThat(own).doesNotContainPattern(PLAN_DECISION_ID);
+        }
+    }
+
+    @Test
+    public void noTextOfTheToolHoldsAPlanDecisionId() throws IOException
+    {
+        // the string literals of the tool's sources, comments left out: the texts of findings no test reaches included;
+        // each literal on its own, so an id split across two literals of one text would escape (the runs above see it),
+        // and a char literal holding a quote ('"') pairs with the next quote of its line (harmless: it only adds text)
+        Pattern literal = Pattern.compile("\"(?:[^\"\\\\]|\\\\.)*\"");
+        List<String> found = new ArrayList<>();
+        int literals = 0;
+        try (Stream<Path> sources = Files.list(Path.of("src", "java", "org", "apache", "cassandra", "tools", "dsepreflight")))
+        {
+            for (Path source : sources.filter(p -> p.toString().endsWith(".java")).sorted().collect(Collectors.toList()))
+            {
+                List<String> lines = Files.readAllLines(source, StandardCharsets.UTF_8);
+                for (int i = 0; i < lines.size(); i++)
+                {
+                    String line = lines.get(i).trim();
+                    if (line.startsWith("*") || line.startsWith("/*") || line.startsWith("//"))
+                        continue;
+                    Matcher matcher = literal.matcher(line);
+                    while (matcher.find())
+                    {
+                        literals++;
+                        if (PLAN_DECISION_ID.matcher(matcher.group()).find())
+                            found.add(source.getFileName() + ":" + (i + 1) + ": " + matcher.group());
+                    }
+                }
+            }
+        }
+        assertThat(literals).isGreaterThan(500);
+        assertThat(found).isEmpty();
     }
 
     // ---- the nodes as DSE left them ----
@@ -214,12 +295,16 @@ public class DsePreflightTest
                                                        .doesNotContain("NODESYNC", "SNITCH", "IDENTITY_MISMATCH", "PENDING_HINTS",
                                                                        "LONE_WRITE_GRANT", "DSE_ONLY_PERMISSION", "DSE_ONLY_RESOURCE", "DELEGATION",
                                                                        "SSTABLE_WITHOUT_TOC", "NO_ROLE_PERMISSIONS", "TRIGGER");
-        assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema system_auth right before the tool");
+        assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema && nodetool flush system_auth " +
+                                                           "(two commands, one keyspace each) right before the tool (runbook " +
+                                                           "section 1, item 0)");
         assertThat(report.accessControls.authorizationEnabled).isTrue();
         assertThat(report.accessControls.rolePermissionsRows).isEqualTo(25);
         assertThat(run.messages("PROXY_GRANT")).contains("role 'cassandra' on roles/dseadmin: [PROXY.EXECUTE, PROXY.LOGIN]");
         assertThat(run.messages("VIEWS_HANDLED")).contains("lab.wide_by_v (hidden column .v)");
-        assertThat(run.messages("DSE_RELEASE")).contains("DSE 6.8 (6.8.65) is accepted");
+        assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.8 (6.8.65) is accepted; the runbook requires the latest DSE 6.8 or 6.9 patch " +
+                                                          "release, which this tool does not check (runbook section 1, \"Required DSE " +
+                                                          "release\"); DSE 6.9 is preferred (runbook appendix B)");
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) report.inputs.get("schema");
         assertThat((Integer) schema.get("keyspaces")).isGreaterThan(10);
@@ -252,7 +337,8 @@ public class DsePreflightTest
         assertThat(run.report.node.releaseVersion).isEqualTo(DseVersion.DSE_6_9_26.releaseVersion);
         assertThat(run.report.upgradePath.saiVersion).isEqualTo("ca");
         assertThat(run.report.upgradePath.settings).containsEntry("jvm-server.options", "-Dcassandra.sai.latest.version=ca");
-        assertThat(run.codes(Finding.Severity.INFO)).doesNotContain("DSE_RELEASE");
+        assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 6.9 (6.9.26) is accepted; the runbook requires the latest DSE 6.9 patch release, " +
+                                                          "which this tool does not check (runbook section 1, \"Required DSE release\")");
         // that node ran in another cluster, which the configuration of the 6.8.65 node does not describe
         assertThat(run.messages("IDENTITY_MISMATCH")).contains("Test Cluster");
     }
@@ -459,6 +545,10 @@ public class DsePreflightTest
         assertThat(run.findings("TDE_TABLE")).hasSize(2);
         assertThat(run.messages("TDE_TABLE")).contains("lab.secret (compression class org.apache.cassandra.io.compress.Encryptor)")
                                              .contains("system_info_encryption.enabled is true");
+        assertThat(run.messages("TDE_TABLE")).contains("encrypted (TDE) tables: lab.secret (compression class org.apache.cassandra.io.compress.Encryptor); " +
+                                                       "the upgrade applies to clusters without encrypted tables or views (runbook section 0)")
+                                             .contains("system_info_encryption.enabled is true in dse.yaml: DSE encrypts its system tables; encrypted " +
+                                                       "tables are out of scope of this upgrade (runbook section 0)");
     }
 
     @Test
@@ -541,7 +631,10 @@ public class DsePreflightTest
                        row("app", "search/lab/wide").with("permissions", Set.of("SEARCH.UPDATE")),
                        row("writer", "data/lab/wide").with("permissions", Set.of("UPDATE", "TRUNCATE")));
         Run run = assertReady(run(node));
-        assertThat(run.messages("LONE_WRITE_GRANT")).contains("role 'app' on data/lab/wide: UPDATE").doesNotContain("writer");
+        assertThat(run.messages("LONE_WRITE_GRANT")).startsWith("DSE UPDATE or TRUNCATE granted alone: ")
+                                                    .contains("role 'app' on data/lab/wide: UPDATE").doesNotContain("writer");
+        assertThat(run.findings("LONE_WRITE_GRANT").get(0).remedy).isEqualTo("GRANT MODIFY where the role should also have the other permission, or " +
+                                                                             "accept the loss (runbook, \"Security first\", rule 2)");
         assertThat(run.messages("DSE_ONLY_PERMISSION")).contains("role 'app' on data/lab: [BACKUP]");
         assertThat(run.messages("DSE_ONLY_RESOURCE")).contains("role 'app' on search/lab/wide: [SEARCH.UPDATE]");
         assertThat(run.messages("DELEGATION")).contains("role 'app' on data/lab: [SELECT]");
@@ -560,7 +653,11 @@ public class DsePreflightTest
         node.editPeers(peers -> peers.forEach(peer -> peer.put("release_version", "4.0.0.678")));
         Files.write(node.dseHome.resolve("ds_version.txt"), "DSVersion=6.7.8-0123abc\n".getBytes(StandardCharsets.UTF_8));
         Run run = assertBlocked(run(node), "DSE_RELEASE");
-        assertThat(run.messages("DSE_RELEASE")).contains("this node runs DSE 6.7.8 (release 4.0.0.678)");
+        assertThat(run.messages("DSE_RELEASE")).isEqualTo("this node runs DSE 6.7.8 (release 4.0.0.678); only DSE 6.8 and 6.9 are upgraded in place " +
+                                                          "to HCD 2.0 (6.9 preferred)");
+        assertThat(run.findings("DSE_RELEASE").get(0).remedy).isEqualTo("upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, " +
+                                                                        "following DataStax's procedure (runbook section 1, \"Required DSE " +
+                                                                        "release\")");
         assertThat(run.report.upgradePath.saiVersion).isNull();
     }
 
@@ -804,7 +901,9 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         node.editYaml("cassandra.yaml", yaml -> section(yaml, "transparent_data_encryption_options").put("enabled", true));
         Run run = assertBlocked(run(node), "TDE_COMMITLOG");
-        assertThat(run.messages("TDE_COMMITLOG")).contains("decision 3i");
+        assertThat(run.messages("TDE_COMMITLOG")).contains("encryption is out of scope of this upgrade (runbook section 0), and HCD 2.0's replay " +
+                                                           "of DSE's commit log and conversion of its hints were not validated with encrypted " +
+                                                           "files");
     }
 
     @Test
@@ -828,6 +927,20 @@ public class DsePreflightTest
         assertThat(run.messages("TIERED_STORAGE")).contains("materialized views using DSE tiered storage: lab.wide_by_v");
         assertThat(run.findings("TIERED_STORAGE").get(0).remedy).contains("ALTER MATERIALIZED VIEW ... WITH compaction = {'class': " +
                                                                           "'SizeTieredCompactionStrategy'}").doesNotContain("Unified");
+    }
+
+    @Test
+    public void anEncryptedViewBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
+                       row("lab", "wide_by_v").with("compression", Map.of("class", "org.apache.cassandra.io.compress.Encryptor",
+                                                                          "cipher_algorithm", "AES/ECB/PKCS5Padding")));
+        Run run = assertBlocked(run(node), "TDE_TABLE");
+        assertThat(run.messages("TDE_TABLE"))
+        .isEqualTo("encrypted (TDE) materialized views: lab.wide_by_v (compression class org.apache.cassandra.io.compress.Encryptor); the " +
+                   "upgrade applies to clusters without encrypted tables or views (runbook section 0)");
+        assertThat(run.findings("TDE_TABLE").get(0).remedy).startsWith("decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = ");
     }
 
     @Test
@@ -867,6 +980,77 @@ public class DsePreflightTest
         assertThat(foreignRun.report.upgradePath.runbookSteps)
             .anyMatch(s -> s.equals("Section 3a, P5 (sstable formats): move the files DSE 6 did not write out of the data directories once their data is " +
                                     "safe (see SSTABLE_FORMAT)"));
+    }
+
+    @Test
+    public void theRemedyOfAnSSTableWithoutTocNamesZeroCopyStreamingForBaAndBbSSTablesOnly() throws IOException
+    {
+        // big sstables only: an incomplete copy or a damaged disk, not DSE's zero-copy streaming
+        DseNodeFixture node = node();
+        Path legacy = Files.createDirectories(node.data.resolve("lab").resolve("legacy"));
+        Files.write(legacy.resolve("mc-1-big-Data.db"), new byte[0]);
+        Run bigOnly = assertBlocked(run(node), "SSTABLE_FORMAT");
+        assertThat(bigOnly.messages("SSTABLE_WITHOUT_TOC")).isEqualTo(NodeInspector.WITHOUT_TOC + ": lab.legacy: 1 (mc-1-big-Data.db)");
+        assertThat(bigOnly.findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
+        .isEqualTo("find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade");
+
+        // a bb sstable among them, as DSE's zero-copy streaming writes it (no TOC.txt): the streaming is named
+        Path table = Files.createDirectories(node.data.resolve("lab").resolve("wide-a6472ef0b80b11f1acb39d12a1a4d70a"));
+        Files.write(table.resolve("bb-3-bti-Data.db"), new byte[0]);
+        Files.write(table.resolve("bb-6-bti-Data.db"), new byte[0]);
+        Run mixed = assertBlocked(run(node), "SSTABLE_FORMAT");
+        // each one is named, to be matched with DSE's log line
+        assertThat(mixed.messages("SSTABLE_WITHOUT_TOC")).contains("lab.legacy: 1 (mc-1-big-Data.db)")
+                                                         .contains("lab.wide: 2 (bb-3-bti-Data.db, bb-6-bti-Data.db)");
+        assertThat(mixed.findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
+        .startsWith("find out why they have none before the upgrade; a likely cause right after a repair (runbook section 1, item 6, ")
+        .contains("DSE's zero-copy streaming");
+
+        // up to WITHOUT_TOC_LISTED names per table, then how many more
+        Path many = Files.createDirectories(node.data.resolve("lab").resolve("many-b6472ef0b80b11f1acb39d12a1a4d70a"));
+        List<String> names = new ArrayList<>();
+        for (int generation = 1; generation <= NodeInspector.WITHOUT_TOC_LISTED + 2; generation++)
+        {
+            Files.write(many.resolve("bb-" + generation + "-bti-Data.db"), new byte[0]);
+            names.add("bb-" + generation + "-bti-Data.db");
+        }
+        // by generation: bb-1 to bb-20 named, the last two counted
+        assertThat(assertBlocked(run(node), "SSTABLE_FORMAT").messages("SSTABLE_WITHOUT_TOC"))
+        .contains("lab.many: " + (NodeInspector.WITHOUT_TOC_LISTED + 2) + " (" + String.join(", ", names.subList(0, NodeInspector.WITHOUT_TOC_LISTED)) +
+                  " and 2 more)");
+        try (Stream<Path> files = Files.list(many))
+        {
+            for (Path file : files.collect(Collectors.toList()))
+                Files.delete(file);
+        }
+        Files.delete(many);
+
+        // ba, which DSE also streams with zero-copy (from b, before c): DSE's streaming is named
+        Files.delete(table.resolve("bb-3-bti-Data.db"));
+        Files.delete(table.resolve("bb-6-bti-Data.db"));
+        Files.write(table.resolve("ba-4-bti-Data.db"), new byte[0]);
+        assertThat(assertBlocked(run(node), "SSTABLE_FORMAT").findings("SSTABLE_WITHOUT_TOC").get(0).remedy).contains("DSE's zero-copy streaming");
+
+        // aa, which DSE does not stream with zero-copy: not named
+        Files.delete(table.resolve("ba-4-bti-Data.db"));
+        Files.write(table.resolve("aa-7-bti-Data.db"), new byte[0]);
+        assertThat(assertBlocked(run(node), "SSTABLE_FORMAT").findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
+        .isEqualTo("find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade");
+
+        // trie sstables DSE 6 does not write, a newer version or a non-numeric identifier: not DSE's streaming
+        Files.delete(table.resolve("aa-7-bti-Data.db"));
+        Files.write(table.resolve("ca-5-bti-Data.db"), new byte[0]);
+        Run newer = assertBlocked(run(node), "SSTABLE_FORMAT");
+        assertThat(newer.messages("SSTABLE_WITHOUT_TOC")).contains("lab.wide: 1 (ca-5-bti-Data.db)");
+        assertThat(newer.findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
+        .isEqualTo("find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade");
+        Files.delete(table.resolve("ca-5-bti-Data.db"));
+        String uuid = new UUIDBasedSSTableId(TimeUUID.Generator.nextTimeUUID()).toString();
+        Files.write(table.resolve("bb-" + uuid + "-bti-Data.db"), new byte[0]);
+        Run nonNumeric = assertBlocked(run(node), "SSTABLE_FORMAT");
+        assertThat(nonNumeric.messages("SSTABLE_WITHOUT_TOC")).contains("lab.wide: 1 (bb-" + uuid + "-bti-Data.db)");
+        assertThat(nonNumeric.findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
+        .isEqualTo("find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade");
     }
 
     @Test
@@ -937,7 +1121,44 @@ public class DsePreflightTest
         Run run = assertReady(run(node));
         assertThat(node.fingerprint()).as("the tool wrote to the node's files").isEqualTo(before);
         assertThat(toc).doesNotExist();
-        assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains(toc.getFileName().toString().replace("-TOC.txt", ""));
+        assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains(toc.getFileName().toString().replace("-TOC.txt", ""))
+                                                       .startsWith("sstables without a TOC.txt (HCD 2.0 writes the missing one when it opens them; " +
+                                                                   "DSE 6.8.65 does not, and DSE 6.9 was not checked): ");
+        assertThat(run.findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
+        .isEqualTo("find out why they have none before the upgrade; a likely cause right after a repair (runbook section 1, item 6, step 8 " +
+                   "of the order of work; with several data centers also item 7) or another streaming operation is DSE's zero-copy streaming, " +
+                   "which on DSE 6.8.65 writes an sstable without TOC.txt, Filter.db and Digest.crc32: if DSE's system.log or its rotated " +
+                   "archives have the line ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db file>, the " +
+                   "warning can be accepted (HCD 2.0 reads such an sstable); otherwise look for an incomplete copy or restore, or a damaged " +
+                   "disk");
+    }
+
+    @Test
+    public void theUpgradeMarkerIsANoteThatHoldsAfterTheLastRollbackToo() throws IOException
+    {
+        // the marker a rolled-back node keeps, whether other nodes still run HCD 2.0 or not: a note, not a finding that
+        // changes the result, and its text does not say that the cluster is mixed
+        DseNodeFixture node = node();
+        Path marker = node.metadata.resolve(DseUpgradeMarker.FILE_NAME);
+        Files.write(marker, "DSE 6 in-place upgrade in progress on this node since 2026-10-20T20:06:13.281Z\n".getBytes(StandardCharsets.UTF_8));
+        Run run = assertReady(run(node));
+        String text = "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or someone created it by " +
+                      "hand), and a rollback leaves it, in the mixed phase and after the last rollback alike; keep it while any node runs HCD " +
+                      "2.0 (runbook section 4) and delete it at the flag drop (runbook section 5, F2); while it exists, HCD 2.0 refuses to " +
+                      "start on this node with internode_compatibility_mode NONE (runbook appendix A.2)";
+        assertThat(run.findings("MIXED_PHASE_MARKER")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
+        assertThat(run.messages("MIXED_PHASE_MARKER")).isEqualTo(text + "; DSE does not read it");
+        assertThat(run.codes(Finding.Severity.INFO)).doesNotContain("UPGRADED_PEERS");
+
+        // an empty marker (made by hand, or left by a start killed between creating and writing it): the way back of a
+        // failed drain is named
+        Files.write(marker, new byte[0]);
+        assertThat(assertReady(run(node)).messages("MIXED_PHASE_MARKER"))
+        .isEqualTo(text + "; this one is empty: if HCD 2.0 has not started on this node since its drain, see runbook section 3b, way back 4; " +
+                   "DSE does not read it");
+
+        Files.delete(marker);
+        assertThat(assertReady(run(node)).codes(Finding.Severity.INFO)).doesNotContain("MIXED_PHASE_MARKER");
     }
 
     @Test
@@ -960,7 +1181,9 @@ public class DsePreflightTest
         DseNodeFixture node = node();
         DseFixtures.unpackCommitLogSegment(DseVersion.DSE_6_8_65, node.commitLog);
         Run run = assertReady(run(node));
-        assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema system_auth right before the tool");
+        assertThat(run.messages("SSTABLES_ONLY")).contains("run nodetool flush system_schema && nodetool flush system_auth " +
+                                                           "(two commands, one keyspace each) right before the tool (runbook " +
+                                                           "section 1, item 0)");
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("COMMITLOG_VERSION");
     }
 
@@ -1340,8 +1563,8 @@ public class DsePreflightTest
         assertThat(allRun.messages("INTERNODE_TLS"))
         .isEqualTo("DSE's cassandra.yaml sets internode_encryption: all (server_encryption_options): internode TLS between DSE and HCD 2.0 is " +
                    "validated on DSE 6.9.26 with all, rack and dc, in one data center and between two, and on DSE 6.8.65 with all in one " +
-                   "data center only; the runbook's header (its Validated and Not validated rows) and section 0 give the details and what " +
-                   "is not validated");
+                   "data center only; the runbook's header (its Validated matrix and its Not validated list) and section 0 give the details " +
+                   "and what is not validated");
         assertThat(allRun.findings("INTERNODE_TLS").get(0).remedy)
         .isEqualTo("carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
                    "(internode_encryption: all, optional, require_client_auth, require_endpoint_verification, keystore, keystore_password, " +

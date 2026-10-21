@@ -208,7 +208,8 @@ final class NodeInspector
         guarded("the commit log directory", this::inspectCommitLog);
         findings.add(info("SSTABLES_ONLY",
                           "system_schema and system_auth are read from their sstables, so changes a running DSE node has not flushed yet (a GRANT, a " +
-                          "RESTRICT, a schema change) are not seen: run nodetool flush system_schema system_auth right before the tool"));
+                          "RESTRICT, a schema change) are not seen: run nodetool flush system_schema && nodetool flush system_auth (two " +
+                          "commands, one keyspace each) right before the tool (runbook section 1, item 0)"));
         guarded("the metadata directory", this::inspectMetadataDirectory);
         if (live != null)
             guarded("the live state", this::inspectLive);
@@ -343,10 +344,16 @@ final class NodeInspector
         else if (sai == null)
             findings.add(blocking("DSE_RELEASE",
                                   "this node runs DSE " + local.dseVersion + " (release " + local.releaseVersion + "); only DSE 6.8 and 6.9 are upgraded in place " +
-                                  "to HCD 2.0 (6.9 is the target release)",
-                                  "upgrade every node to DSE 6.9 (or 6.8) first, following DataStax's procedure"));
+                                  "to HCD 2.0 (6.9 preferred)",
+                                  "upgrade every node to the latest DSE 6.9 (or 6.8) patch release first, following DataStax's procedure (runbook " +
+                                  "section 1, \"Required DSE release\")"));
         else if ("aa".equals(sai))
-            findings.add(info("DSE_RELEASE", "DSE 6.8 (" + local.dseVersion + ") is accepted; DSE 6.9 is the target release of the upgrade (decision 3k)"));
+            findings.add(info("DSE_RELEASE", "DSE 6.8 (" + dseVersionOrRelease() + ") is accepted; the runbook requires the latest DSE 6.8 or 6.9 " +
+                              "patch release, which this tool does not check (runbook section 1, \"Required DSE release\"); DSE 6.9 is " +
+                              "preferred (runbook appendix B)"));
+        else
+            findings.add(info("DSE_RELEASE", "DSE 6.9 (" + dseVersionOrRelease() + ") is accepted; the runbook requires the latest DSE 6.9 patch " +
+                              "release, which this tool does not check (runbook section 1, \"Required DSE release\")"));
 
         if (installed != null && local.dseVersion != null)
         {
@@ -358,6 +365,12 @@ final class NodeInspector
                                       "restart DSE so that the node runs the installed release (or reinstall the release it runs); every node must run one " +
                                       "release before the upgrade (runbook section 3a, P3)"));
         }
+    }
+
+    /** The DSE version {@code nodes/local} records, or its release when it records no DSE version. */
+    private String dseVersionOrRelease()
+    {
+        return local.dseVersion != null ? local.dseVersion : "release " + local.releaseVersion;
     }
 
     private void checkPeers()
@@ -469,8 +482,8 @@ final class NodeInspector
         if (isTrue(get(yaml, "transparent_data_encryption_options", "enabled")))
             findings.add(blocking("TDE_COMMITLOG",
                                   "transparent_data_encryption_options.enabled is true in DSE's cassandra.yaml: the commit log and hints DSE writes are encrypted; " +
-                                  "encryption is out of scope until the known TDE issues of HCD 2.0 are fixed (decision 3i), and HCD 2.0's replay of DSE's commit " +
-                                  "log and conversion of its hints (decision 3l) were not validated with encrypted files",
+                                  "encryption is out of scope of this upgrade (runbook section 0), and HCD 2.0's replay of DSE's commit log and " +
+                                  "conversion of its hints were not validated with encrypted files",
                                   "set enabled: false under transparent_data_encryption_options and restart DSE on every node, so that the segments and hints " +
                                   "it writes from then on are not encrypted, before the upgrade"));
 
@@ -478,8 +491,8 @@ final class NodeInspector
             return;
         if (isTrue(get(dse, "system_info_encryption", "enabled")))
             findings.add(blocking("TDE_TABLE",
-                                  "system_info_encryption.enabled is true in dse.yaml: DSE encrypts its system tables; encrypted tables are out of scope until " +
-                                  "the known TDE issues of HCD 2.0 are fixed (decision 3i, runbook section 0)",
+                                  "system_info_encryption.enabled is true in dse.yaml: DSE encrypts its system tables; encrypted tables are out of scope of " +
+                                  "this upgrade (runbook section 0)",
                                   "turn it off on DSE and rewrite the system tables (nodetool upgradesstables -a system) on every node before the upgrade"));
         if (isTrue(get(dse, "config_encryption_active")))
             findings.add(warning("CONFIG_ENCRYPTION",
@@ -784,7 +797,7 @@ final class NodeInspector
         }
         String validated = "internode TLS between DSE and HCD 2.0 is validated on DSE 6.9.26 with all, rack and dc, in one data center " +
                            "and between two, and on DSE 6.8.65 with all in one data center only; the runbook's header (its Validated " +
-                           "and Not validated rows) and section 0 give the details and what is not validated";
+                           "matrix and its Not validated list) and section 0 give the details and what is not validated";
         findings.add(warning("INTERNODE_TLS",
                              "DSE's cassandra.yaml sets internode_encryption: " + encryption + " (server_encryption_options): " + validated,
                              "carry the keys DSE sets in server_encryption_options into the cassandra.yaml of HCD 2.0 under the names it accepts " +
@@ -1060,15 +1073,18 @@ final class NodeInspector
         for (Map.Entry<String, Map<String, List<String>>> problem : formatProblemsFound.entrySet())
         {
             List<String> items = new ArrayList<>();
-            problem.getValue().forEach((table, files) -> items.add(table + ": " + files.size() + " (" + files.get(0) + (files.size() > 1 ? ", ..." : "") + ')'));
+            // the sstables without a TOC.txt of a table are named, up to WITHOUT_TOC_LISTED of them, so that each can be
+            // matched with DSE's log line the remedy cites (list() names the first LISTED tables)
+            boolean named = problem.getKey().equals(WITHOUT_TOC);
+            problem.getValue().forEach((table, files) -> items.add(table + ": " + files.size() + " (" + (named ? withoutTocNames(files)
+                                                                                                             : files.get(0) + (files.size() > 1 ? ", ..." : "")) + ')'));
             if (problem.getKey().equals(OLDER_TRIE))
             {
                 findings.add(info("OLDER_TRIE", problem.getKey() + ": " + list(items)));
             }
             else if (problem.getKey().equals(WITHOUT_TOC))
             {
-                findings.add(warning("SSTABLE_WITHOUT_TOC", problem.getKey() + ": " + list(items),
-                                     "find out why they have none (an incomplete copy, a damaged disk) before the upgrade"));
+                findings.add(warning("SSTABLE_WITHOUT_TOC", problem.getKey() + ": " + list(items), withoutTocRemedy(problem.getValue())));
             }
             else
             {
@@ -1086,6 +1102,70 @@ final class NodeInspector
                                  "stopped (restart DSE, which completes or rolls back its transactions, if it is not) before the node is upgraded"));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
+    }
+
+    /**
+     * The remedy of {@code SSTABLE_WITHOUT_TOC}. With an sstable among them in a version DSE streams with zero-copy
+     * ({@code ba} or {@code bb}: from {@code b}, before {@code c}, A16, A22), it names DSE's zero-copy streaming first,
+     * which writes an sstable with only its data, partition index, row index and statistics files and, for a compressed
+     * table, its compression info (DSE 6.8.65 in the repair of runbook section 1, item 6, local run L04), then an
+     * incomplete copy or restore, or a damaged disk; otherwise ({@code aa}, which DSE does not stream with zero-copy, {@code big}, newer or unknown sstables) only
+     * the latter.
+     */
+    private static String withoutTocRemedy(Map<String, List<String>> byTable)
+    {
+        boolean zeroCopy = byTable.values().stream().flatMap(List::stream).anyMatch(NodeInspector::isZeroCopyVersion);
+        if (!zeroCopy)
+            return "find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade";
+        return "find out why they have none before the upgrade; a likely cause right after a repair (runbook section 1, item 6, step 8 of " +
+               "the order of work; with several data centers also item 7) or another streaming operation is DSE's zero-copy streaming, " +
+               "which on DSE 6.8.65 writes an sstable without TOC.txt, Filter.db and Digest.crc32: if DSE's system.log or its rotated " +
+               "archives have the line ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db file>, the " +
+               "warning can be accepted (HCD 2.0 reads such an sstable); otherwise look for an incomplete copy or restore, or a damaged " +
+               "disk";
+    }
+
+    /** How many sstables without a TOC.txt {@code SSTABLE_WITHOUT_TOC} names per table. */
+    static final int WITHOUT_TOC_LISTED = 20;
+
+    /**
+     * The first {@link #WITHOUT_TOC_LISTED} of the sstables without a TOC.txt of a table, by generation (numeric ones
+     * first), then by name, and how many more there are.
+     */
+    private static String withoutTocNames(List<String> files)
+    {
+        List<String> sorted = new ArrayList<>(files);
+        sorted.sort(Comparator.comparingLong(NodeInspector::numericGeneration).thenComparing(Comparator.naturalOrder()));
+        if (sorted.size() <= WITHOUT_TOC_LISTED)
+            return String.join(", ", sorted);
+        return String.join(", ", sorted.subList(0, WITHOUT_TOC_LISTED)) + " and " + (sorted.size() - WITHOUT_TOC_LISTED) + " more";
+    }
+
+    /** The numeric generation of a {@code -Data.db} file name, or {@link Long#MAX_VALUE} when it has none. */
+    private static long numericGeneration(String fileName)
+    {
+        List<String> tokens = Splitter.on('-').splitToList(fileName);
+        if (tokens.size() != 4)
+            return Long.MAX_VALUE;
+        try
+        {
+            return Long.parseLong(tokens.get(1));
+        }
+        catch (NumberFormatException e)
+        {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    /**
+     * Whether a {@code -Data.db} file name is a trie sstable of DSE 6 in a version DSE streams with zero-copy: {@code bb},
+     * or an older trie version from {@code b} on ({@code ba}), the versions from {@code b} and before {@code c} (A22).
+     */
+    private static boolean isZeroCopyVersion(String fileName)
+    {
+        String problem = sstableProblem(fileName);
+        // sstableProblem has checked the name: its first token is the version
+        return problem == null || (problem.equals(OLDER_TRIE) && fileName.startsWith("b"));
     }
 
     /** The table of a table directory: {@code <table>} of {@code <table>-<id>}, or the name of a directory without an id. */
@@ -1114,8 +1194,9 @@ final class NodeInspector
         // or a compaction in progress is no finding. This scan is advisory, so a transaction log it cannot read (a DSE
         // operation this build does not know, a race with a commit) falls back to every Data.db file of the directory:
         // files in progress (DSE 6 writes bb sstables with numeric generations) can then only add TOC warnings, but an
-        // sstable an operation already replaced and not yet deleted is checked too, which the warning says. The schema
-        // read, which must be exact, refuses such a log instead (DseTableReader), as the startup of HCD 2.0 would
+        // sstable an operation already replaced and not yet deleted is checked too, which the TXN_LOG_UNREADABLE warning
+        // says. The schema read, which must be exact, refuses such a log instead (DseTableReader), as the startup of HCD 2.0
+        // would.
         List<File> committed;
         try
         {
@@ -1144,7 +1225,8 @@ final class NodeInspector
     static final String NEWER_BIG = "big sstables newer than me, which DSE 6 neither reads nor writes (written by another software into DSE's data directories)";
     static final String NEWER_TRIE = "trie sstables newer than bb, which DSE 6 does not write (written by another software into DSE's data directories)";
     static final String OLDER_TRIE = "trie sstables older than bb (written by DSE 6.0 to 6.7), which HCD 2.0 reads as they are";
-    static final String WITHOUT_TOC = "sstables without a TOC.txt (DSE and HCD 2.0 write the missing one when they open them)";
+    static final String WITHOUT_TOC = "sstables without a TOC.txt (HCD 2.0 writes the missing one when it opens them; DSE 6.8.65 does not, and " +
+                                      "DSE 6.9 was not checked)";
     /** The newest big version DSE 6 reads (A06.01; the startup checks of {@code DSE_6} use the same). */
     static final String DSE_6_MAX_BIG_VERSION = "me";
     static final String NON_NUMERIC_ID = "sstables with a non-numeric identifier, which DSE 6 does not write";
@@ -1388,8 +1470,14 @@ final class NodeInspector
         File directory = layout.metadataDirectory;
         File marker = new File(directory, DseUpgradeMarker.FILE_NAME);
         if (marker.exists())
-            findings.add(info("MIXED_PHASE_MARKER", "the upgrade marker " + marker + " exists: the cluster is in the mixed phase " +
-                                                    "(keep it while the cluster is mixed, runbook section 4)"));
+            findings.add(info("MIXED_PHASE_MARKER", "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or " +
+                                                    "someone created it by hand), and a rollback leaves it, in the mixed phase and after the last " +
+                                                    "rollback alike; keep it while any node runs HCD 2.0 (runbook section 4) and delete it at the " +
+                                                    "flag drop (runbook section 5, F2); while it exists, HCD 2.0 refuses to start on this node with " +
+                                                    "internode_compatibility_mode NONE (runbook appendix A.2)" +
+                                                    (marker.length() == 0 ? "; this one is empty: if HCD 2.0 has not started on this node since its " +
+                                                                            "drain, see runbook section 3b, way back 4" : "") +
+                                                    "; DSE does not read it"));
         File nodes = new File(directory, "nodes");
         boolean ranHcd = new File(directory, DsePeersRecord.FILE_NAME).exists();
         if (nodes.isDirectory())
