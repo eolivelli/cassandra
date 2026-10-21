@@ -1123,14 +1123,16 @@ public class DsePreflightTest
         assertThat(toc).doesNotExist();
         assertThat(run.messages("SSTABLE_WITHOUT_TOC")).contains(toc.getFileName().toString().replace("-TOC.txt", ""))
                                                        .startsWith("sstables without a TOC.txt (HCD 2.0 writes the missing one when it opens them; " +
-                                                                   "DSE 6.8.65 does not, and DSE 6.9 was not checked): ");
+                                                                   "neither DSE 6.8 nor DSE 6.9 writes it at its start): ");
         assertThat(run.findings("SSTABLE_WITHOUT_TOC").get(0).remedy)
         .isEqualTo("find out why they have none before the upgrade; a likely cause right after a repair (runbook section 1, item 6, step 8 " +
                    "of the order of work; with several data centers also item 7) or another streaming operation is DSE's zero-copy streaming, " +
-                   "which on DSE 6.8.65 writes an sstable without TOC.txt, Filter.db and Digest.crc32: if DSE's system.log or its rotated " +
-                   "archives have the line ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db file>, the " +
-                   "warning can be accepted (HCD 2.0 reads such an sstable); otherwise look for an incomplete copy or restore, or a damaged " +
-                   "disk");
+                   "which writes an sstable without TOC.txt (DSE 6.8 and 6.9 alike; a partially streamed one also without Filter.db and " +
+                   "Digest.crc32): if DSE's system.log or its archives have the line ZeroCopySSTableWriter ... Writing partial component " +
+                   "DATA to <the sstable's Data.db file> (or, for an sstable streamed whole, ... Writing entire component DATA to <the " +
+                   "sstable's Data.db file> in system.log, debug.log or their archives) for every such sstable of the table (the finding " +
+                   "names the first 20; runbook section 1, item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an " +
+                   "sstable); otherwise look for an incomplete copy or restore, or a damaged disk");
     }
 
     @Test
@@ -1144,8 +1146,9 @@ public class DsePreflightTest
         Run run = assertReady(run(node));
         String text = "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or someone created it by " +
                       "hand), and a rollback leaves it, in the mixed phase and after the last rollback alike; keep it while any node runs HCD " +
-                      "2.0 (runbook section 4) and delete it at the flag drop (runbook section 5, F2); while it exists, HCD 2.0 refuses to " +
-                      "start on this node with internode_compatibility_mode NONE (runbook appendix A.2)";
+                      "2.0 and, after the last rollback, while the node may be upgraded again (runbook section 4); delete it at the flag drop " +
+                      "(runbook section 5, F2) or when the upgrade is abandoned for good (runbook section 1, item 6); while it exists, HCD 2.0 " +
+                      "refuses to start on this node with internode_compatibility_mode NONE (runbook appendix A.2)";
         assertThat(run.findings("MIXED_PHASE_MARKER")).hasSize(1).allMatch(f -> f.severity == Finding.Severity.INFO);
         assertThat(run.messages("MIXED_PHASE_MARKER")).isEqualTo(text + "; DSE does not read it");
         assertThat(run.codes(Finding.Severity.INFO)).doesNotContain("UPGRADED_PEERS");
