@@ -5504,6 +5504,9 @@ round. Each sub-item names the `RUNBOOK.md` label it changes.
   internode TLS turned on with DSE's own procedure, before item 0; (12) the build requirement moved to the work as of
   2026-10-21 (fork PR #64 merged), no `tablehistograms` caveat; (13) settled by decision 3cu: the header credits no run
   and its Validated matrix and Not validated list keep their content; with decision 3cv neither file carries ids.*
+  *2026-10-21, decision 3dc: (12) and R10 (1) superseded: the build requirement names no date, the HCD 2.0 release
+  that contains the whole work (version 2.2 of both files); a build made earlier on 2026-10-21 is no longer an open
+  point.*
 
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
@@ -5709,10 +5712,67 @@ histograms, txn log, TOC"); lab `174b2c9`, unchanged.
    DSE's `Writing entire component <x> to <x> with length <x>` line (`ZeroCopySSTableWriter.java:299`, cited by Q60.4
    A.2 without its level). The runbook's section 1 item 0, `PREFLIGHT.md` and the preflight's remedy look for it in
    `debug.log` too because the level is not known; if it is INFO, `debug.log` can leave the three. To add to the next
-   source questionnaire.
+   source questionnaire. *Closed 2026-10-22 by A61 (the owner put the question to the collector directly on
+   2026-10-21): INFO, so the line is in `system.log`; `debug.log` left the remedy in the A61 code round (fork PR
+   #68) and the three documents in the docs round of decision 3dd (the A61 entry below).*
 
 *Update (2026-10-21, decision 3db):* the owner approved, verbatim "approved", the two runbook corrections made after A60
 and the docs review rounds: section 1 item 0's `TOC.txt` passage (DSE 6.8 and 6.9 alike, the whole-sstable line beside
 the partial one, `system.log` or `debug.log`), correcting R11 (3); section 4's restore block and its undo, with the
 corrected removal paths, rewriting R11 (9). The owner left the two questions of the code round to this work ("let's ask
 Bob if you need it"); Q60.4 answers the one on `nodetool verify` from DSE's code, so no question goes to the collector.
+
+## A61 — DSE source: zero-copy log levels, DSE's shipped logback.xml (received 2026-10-21, reviewed 2026-10-22)
+
+**Verdict: A61 answers Q61.1 to Q61.3 from DSE's source and holds up; no fix is asked of the collector.** Source only
+(decision 3bz). The owner gave the collector the three questions directly on 2026-10-21 ("let's ask bobo"), after A60
+review follow-up 5; there is no questionnaire file, and A61 copies the questions into its sections. Read in the
+collector's full clone by tag (DSE 6.9.26 at `fc0a495`, DSE 6.8.65 at `4a7b9eb`), not in the `0c77b67` working tree
+the A59 and A60 reviews accepted: A61 says why (that tree's `logback.xml` differs from the tag's in the console block
+only) and that nothing it states depends on the choice. Answer commit `74de9539d93` ("A61: DSE ZeroCopySSTableWriter log
+levels and default logback configuration"); lab `174b2c9`, unchanged.
+
+* **Q61.1 (the level).** Both `ZeroCopySSTableWriter` lines, `Writing entire component <x> to <x> with length <x>`
+  (line 299) and `Writing partial component <x> to <x> with length <x>` (line 309), are `info` calls on the class logger
+  (`org.apache.cassandra.streaming.ZeroCopySSTableWriter`), in every one of the 94 release tags 6.8.0 to 6.8.66 and
+  6.9.0 to 6.9.26 (at lines 299 and 309 from 6.8.9 on). No level guard: read in DSE 6.8.65 (a search of the file) and
+  DSE 6.9.26 (the method bodies); for the other 92 tags A61 infers it from the plain `info` calls its search found, and
+  says so. This agrees with A60 Q60.4 A.2's citation of line 299 and with L04, which saw the partial line, at line 309,
+  in DSE 6.8.65's `system.log`.
+* **Q61.2 (the shipped configuration).** The packages install `resources/cassandra/conf/logback.xml` as
+  `/etc/dse/cassandra/logback.xml`: `SYSTEMLOG` writes `system.log` behind a threshold filter at INFO; `DEBUGLOG` writes
+  `debug.log` with no filter, behind the asynchronous `ASYNCDEBUGLOG` that drops nothing; the root level is INFO;
+  `org.apache.cassandra` is set to DEBUG; no logger entry for the streaming or sstable packages or the class, in any of
+  the 94 tags. So `system.log` holds INFO and above, `debug.log` DEBUG and above for the `org.apache.cassandra` loggers.
+  Confidence MEDIUM for "the file a running node uses" (an operator can edit it), HIGH for the shipped text.
+* **Q61.3 (where the lines go).** Both lines go to `system.log` and to `debug.log` (and to the console) with the
+  shipped configuration; neither is DEBUG only.
+
+**What it settles.** A60 review follow-up 5 (closed above): the runbook's section 1 item 0, its reference and
+`PREFLIGHT.md` no longer send the operator to `debug.log` for the whole-sstable line, and no longer say that its level
+was not checked; the preflight's remedy already looks in `system.log` or its archives only (the A61 code round, fork PR
+#68, below). Decision 3dd records both, with the runbook corrections of the same docs round for the owner's approval.
+
+**Nits, not sent back (they change no fact).** (1) Q61.1 item 5 reports the guard search for DSE 6.8.65 only; the
+answer for DSE 6.9.26 rests on the method bodies it quotes, and its Notes give the reasoning for the other tags: the
+code round's javadoc keeps that distinction (`6f43eb04bc2`). (2) The file's own comment calls `debug.log` "all levels";
+A61's Q61.2 item 6 states the effective rule (DEBUG and above for the `org.apache.cassandra` loggers), which the javadoc
+follows (`1df2c5703ed`). (3) The questionnaire elided the end of line (b) with dots; A61 gives it (`with length <x>`),
+the same shape as line (a).
+
+**Note for the owner (no action proposed).** On a node whose `logback.xml` an operator edited to raise
+`org.apache.cassandra.streaming` (or the class) to WARN, neither line is logged, and the remedy's "otherwise" branch
+(an incomplete copy or restore, a damaged disk) is what the operator is left with; nothing in the shipped file does
+that, and A61 did not look at the JVM options files that could set `logback.root.level` (which does not affect these
+loggers, set to DEBUG through `org.apache.cassandra`).
+
+**The A61 code round** (stage 15 (a), fork PR #68, branch `dse-to-cc5-s15-a61fixes` from `dse-to-cc5-s14-multidc`;
+commits `258870fd6eb`, `d44b5ea5843`, `1df2c5703ed`, `6f43eb04bc2`; merged into `dse-to-cc5-s14-multidc` as
+`1763ce48b8d` and into `dse-to-cc5-integration` as `35d3571d472`, plus the integration commit `d7e0d3b8434`): the
+details are in `plan/stages.md`, stage 15 (a).
+
+**Follow-ups.**
+1. Code: done (the A61 code round).
+2. Docs: done in the docs round of decision 3dd (`RUNBOOK.md` and its reference section 1 item 0, `PREFLIGHT.md`'s
+   `SSTABLE_WITHOUT_TOC` row, `plan/runbook-sources.md`), the runbook text for the owner's approval.
+3. No question for the collector.

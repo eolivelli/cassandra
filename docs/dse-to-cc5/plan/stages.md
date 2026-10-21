@@ -929,6 +929,9 @@ data directory); it should say "with no problem other than this one for each dat
 
 ### Stage 13 — Docker-based upgrade tests in the private HCD repository (collector, after stage 12)
 
+*Update (2026-10-22, decision 3dd):* out of scope of the first version (the owner's scope of 2026-10-21); the stage
+stays where it is, not scheduled.
+
 The project owner's private machine holds Docker images of both HCD (Cassandra) and DSE. Once
 stages 0–12 are done, the collector codes container-based upgrade tests **in the private HCD
 repository**, not here. Our deliverable for that stage is a specification, not code:
@@ -1123,6 +1126,8 @@ of DSE's `FWD_TO`/`FWD_FRM` that the golden-bytes test needs; the in-JVM two-DC 
 audit (compression and TLS by data center); the multi-DC runbook sections reviewed by the owner. Scale testing (hundreds
 of nodes) is deferred until cloud VMs are available (decision 3ak). The first round of the collector (Q49, READY
 2026-10-08) runs the upgrade path without TLS; TLS by data center and the captures follow in a later round.
+*Update (2026-10-22, decision 3dd):* scale is out of scope of the first version (the owner's scope of 2026-10-21); the
+scale part stays where it is, not scheduled.
 
 *Status (2026-10-08), code round 1* (PR #43, branch `dse-to-cc5-s14-multidc`, `9527f65cd4`..`c6d0c48cf1`, merged into
 `dse-to-cc5-integration` as `8d27131132`; the audit is `plan/stage14-multidc-audit.md`): the code audit of the
@@ -1741,7 +1746,8 @@ Owner reminder of 2026-10-16: the sync with the latest `origin/main-5.0` (a merg
 (2026-10-19):* (a)'s merge and memtable pin went ahead of 14b, approved by the owner that day (decision 3cb); the rest
 of this stage still follows 14b. *Note (2026-10-20):* (a)'s code round and M1 re-run go ahead of 14b too (the update
 of 2026-10-20 in (a)); (b) to (f) still follow 14b. *Note (2026-10-20, decision 3ck):* (b) to (f), the TDE work, are
-parked by the owner until they take them up again; (a) goes on.
+parked by the owner until they take them up again; (a) goes on. *Note (2026-10-22, decision 3dd):* TDE is out of
+scope of the first version (the owner's scope of 2026-10-21); (b) to (f) stay where they are, not scheduled.
 
 *Note (2026-10-19, decision 3bv):* the collector now reads DSE's source only, and runtime questions are answered on a
 development machine of the owner's team (DSE 6.9.26, and DSE 6.8.65 on the same machine). *Decided the same day
@@ -2074,7 +2080,7 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   `StartupChecks`, keeps its missing comma, as this round changes no server log line, for the owner; `WITHOUT_TOC`'s
   unqualified "neither", below; the log level of DSE's whole-sstable line, A60 review follow-up 5, below), one needing
   no action (PR #67's review: a line at 120 columns) and the build requirement's date, an open point for the owner
-  (below). `SSTABLE_WITHOUT_TOC`: "(HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor DSE 6.9
+  (below; 3dc). `SSTABLE_WITHOUT_TOC`: "(HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor DSE 6.9
   writes it at its start)" (A60 Q60.4: the same code in DSE 6.8.65 and 6.9.26; L04 saw it on DSE 6.8.65); its remedy,
   with a `ba` or `bb` sstable among them, says that DSE's zero-copy streaming "writes an sstable without TOC.txt (DSE
   6.8 and 6.9 alike; a partially streamed one also without Filter.db and Digest.crc32)", accepts the partial line in
@@ -2116,9 +2122,41 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   build made earlier that day, before this round, whose preflight prints the older texts that `PREFLIGHT.md` no longer
   describes; whether the runbook should name a later point is a runbook change, for the owner's approval (then the
   reference's list of what the dated builds added, at section 1's "Build requirement", gains this round's texts too).
-  Left of (a): that point; the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case its
-  write-up leaves; L04's "Not covered"; A60's open items; and the refresh of the code-only view with the general
-  documents (3cw, a separate task).
+  *Settled the same day by decision 3dc: the runbook names no build date; the build required is the HCD 2.0 release
+  that contains the whole work (`RUNBOOK.md` version 2.2). Left for the release cut: the release's version number
+  in the header row and section 1, with how to read it from the tarball.*
+  Left of (a): the owner's confirmation of the wording written beyond 3dc; at the release cut, the release's version
+  number in the runbook's header and section 1 (3dc); the other two parts of the A39 review's follow-up 7; L03's "Not
+  covered" and the case its write-up leaves; L04's "Not covered"; A60's open items; and the refresh of the code-only
+  view with the general documents (3cw, a separate task).
+  *Done 2026-10-21 (the A61 code round, after A61; decision 3dd):* fork PR #68, branch `dse-to-cc5-s15-a61fixes` from
+  `dse-to-cc5-s14-multidc`, four commits: `258870fd6eb` (`SSTABLE_WITHOUT_TOC`'s remedy looks for both lines in
+  "DSE's system.log or its archives" only: "… Writing partial component DATA to <the sstable's Data.db file> (or, for an
+  sstable streamed whole, ... Writing entire component DATA to <the sstable's Data.db file>) for every such sstable of
+  the table …", the remedy's javadoc citing A61; the EC2 naming WARN of `StartupChecks` ends "(see the DSE 6 upgrade
+  runbook, section 1, item 0)", which closes the missing comma left for the owner by the A60 code round, the owner:
+  "fix it"; `ClusterAggregate`'s javadoc cites "section 3b, step 3"), `d44b5ea5843` (`checkInternodeTls`'s javadoc
+  cites the runbook's header in the form `check-runbook-split.sh` maps), `1df2c5703ed` (the remedy's javadoc:
+  `debug.log` holds DEBUG and above, not everything) and `6f43eb04bc2` (the javadoc: the INFO level read in every
+  release 6.8.0 to 6.9.26, the missing guard only in 6.8.65 and 6.9.26); merged into `dse-to-cc5-s14-multidc` as
+  `1763ce48b8d` and into `dse-to-cc5-integration` as `35d3571d472`, with one conflict, in `checkInternodeTls`'s javadoc,
+  resolved by keeping the integration line's version (stage 12b's blocking `INTERNODE_TLS`, which exists only there), so
+  `d44b5ea5843` has no effect on that line; then the integration commit `d7e0d3b8434`, the comma in stage 12b's javadoc
+  of `NodeInspector.legacyPortRestart` ("section 3b, step 3"). No server text but the EC2 WARN changes; with `NONE`
+  nothing changes (the remedy is a text of the preflight tool, the WARN is logged only in `DSE_6`). Tests on the branch
+  (JDK 17): `DsePreflightTest` (82), `Dse6StartupChecksTest` (31), `ClusterAggregateTest` (26) green; checkstyle and
+  `checkstyle-test` pass; `check-runbook-split.sh` passes. The gate of decisions 3ch and 3cx on the integration merge
+  before its push: the 76 unit classes of `plan/gate-3ch-unit-classes.txt`, 886 tests, green but `ConnectionTest` and
+  `ProxyHandlerConnectionsTest`, killed by the 480 s class timeout as before and green alone with a longer class
+  timeout (11 tests in 566 s, 5 in 708 s); the 26 DSE in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by
+  design); `Dse6InternodeTlsPortTest` green; `DseBatchlogStateTest`, `DsePaxosStateTest` and `Dse6InternodeTlsPortTest`
+  run again alone after another checkout on the same machine freed `127.0.0.1:7012`; checkstyle and
+  `check-runbook-split.sh` pass. Exceptions to "no stage merges with failing tests": the two `net` class timeouts, as
+  before. The docs that still named `debug.log` for the whole-sstable line (`RUNBOOK.md` and its reference section 1
+  item 0, `PREFLIGHT.md`, `plan/runbook-sources.md`) follow in the docs round of 3dd, the runbook text for the owner's
+  approval. A nit of this docs round's review, for the next code round: the javadoc of `withoutTocRemedy` has a line of
+  174 columns (`NodeInspector.java:1264` on `dse-to-cc5-integration`, from `6f43eb04bc2`), to reflow at 120. Left of
+  (a): the list above, the owner's approval of 3dd's runbook corrections, and that javadoc reflow.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -2341,6 +2379,8 @@ not; until stage 15, encrypted (TDE) tables are not.
    *Update (2026-10-07, owner):* the known TDE issues are fixed on `origin/main-5.0`; TDE support becomes stage 15
    (after stage 14), which starts with the sync with `origin/main-5.0`. The decision stands until stage 15's gate.
    *Update (2026-10-20, decision 3ck):* TDE (stage 15 (b) to (f)) is parked; the decision stands.
+   *Update (2026-10-22, decision 3dd):* out of scope of the first version (the owner's scope of 2026-10-21); it stays
+   where it is, not scheduled.
 3o. (2026-10-03) **`paxos_variant` is pinned to v1** (owner): DSE has no Paxos v2, so every upgraded node runs exactly
    `v1` for the whole mixed phase, and after the flag drop until DSE's Paxos state has expired (runbook §5; a rule of
    the runbook, not enforced in `NONE`). `DSE_6` refuses every other variant at startup and at runtime, including
@@ -2411,6 +2451,8 @@ not; until stage 15, encrypted (TDE) tables are not.
    (`main-5.0`) on its own branch; this project gets it through stage 15's sync and does not implement it. Runbook §0
    (and the header's scope): a DSE cluster that uses a KMIP key provider for TDE is not supported in this version
    (TDE as a whole is already out of scope, decision 3i).
+   *Update (2026-10-22, decision 3dd):* out of scope of the first version (the owner's scope of 2026-10-21); it stays
+   where it is, not scheduled. The user-facing documents say "out of scope of this version" for KMIP.
 3y. (2026-10-07) **Stage 15's sync is a merge, with no 6.9.26 lab re-run** (owner), verbatim: "no need to re-run. I
    think that you can merge, because rebasing all the patches will be a pain". Stage 15 (a) merges `origin/main-5.0`
    into `dse-to-cc5-integration` (and into the stage branches that need it) instead of rebasing the stage branches;
@@ -2556,7 +2598,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    the multi-DC runbook sections (the gate paragraph of stage 14 has it in full). The scale items of the audit (17,
    gossip and handshakes with hundreds of peers; 19, the time per node against `gc_grace_seconds` on a large cluster;
    the aggregate's time over real reports) wait until cloud VMs are available, after the team agrees on the design; no
-   synthetic benchmark is written now.
+   synthetic benchmark is written now. *Update (2026-10-22, decision 3dd):* out of scope of the first version (the
+   owner's scope of 2026-10-21); the scale part stays where it is, not scheduled.
 3al. (2026-10-08) **DSE's handshake ERROR lines at a rollback: expected** (owner, answering the observation of the
    two-DC development run on DSE 6.8.65, `HISTORY.md` 2026-10-08), verbatim: "ok". At each rollback the rolled-back DSE
    node logs one ERROR `Unexpected error while negotiating internode protocol handshake` (DSE's
@@ -3113,6 +3156,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    simplified Runbook and docs for my colleagues"): stage 15 (b) to (f) wait until the owner takes them up again, and
    decision 3i stands meanwhile (runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` unchanged). Stage 14b
    comes before the TDE work; stage 15 (a) is not parked.
+   *Update (2026-10-22, decision 3dd):* out of scope of the first version (the owner's scope of 2026-10-21); it stays
+   where it is, not scheduled.
 3cl. (2026-10-20) **Parallel lanes are allowed until the owner says otherwise** (owner, with the answers to stage
    14b's plan): independent work may run in parallel workers, each in its own worktree and on its own files (that day:
    the runbook changes of 3ci, `OVERVIEW.md`, stage 14b's check script and stage 15 (a)'s code round, its builds and
@@ -3234,6 +3279,64 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    Q60.4 already answers the first from DSE's code (DSE's `Verifier` writes a missing `TOC.txt`), so no new question
    goes to the collector. The code round puts "while the node may be upgraded again" in the note, as the runbook says
    (3da), and leaves `nodetool verify` out of the remedy (stage 15 (a), the A60 code round: the reasons).
+3dc. (2026-10-21) **No build date in the runbook** (owner, verbatim: "no need to specify any build date, anywhere. in
+   any case the runbook will be used only when the whole work is committed and a new release is cut."). The header's
+   "Build required" row and section 1's "Build requirement" of `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` name the HCD 2.0
+   release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on
+   JDK 17, without a date; every caveat on a build older than a date or than the required one goes, and so does the
+   reference's list of what each dated build added, kept for traceability in `plan/runbook-sources.md` ("Version 2.2:
+   the build dates removed"); the version history keeps its approval dates. Section 4's check for a transaction log
+   named `bti-*_txn_*.log` before DSE starts stays, the log now "not expected" rather than "from a build older than the
+   required one", with its reason (such a log comes only from HCD 2.0 run with a configuration other than `DSE_6`, such
+   as an offline tool run with another `cassandra.yaml`: section 3b, "Offline sstable tools"). The runbook becomes
+   version 2.2, in both files (`SECURITY.md`, `OVERVIEW.md` and `README.md` follow). This settles the open point of the
+   A60 code round (a build made earlier on 2026-10-21 met the date and printed the older preflight texts): the release
+   holds the whole work. It supersedes the dates of 3bl, 3bu, 3cd and 3cq (R10 (1), R11 (12)) and point (1) of 3cp;
+   `PREFLIGHT.md`, `SECURITY.md` and `OVERVIEW.md` named no build date (`OVERVIEW.md` §8's "as of 2026-10-20" dates a
+   measurement of the code, not a build, and stays). The other wording changed with it is written beyond the ruling, for
+   the owner's confirmation: "development builds of this work" for the validated runs; the reason given for a `bti-` log
+   in section 4; the batches sentence of section 3b; section 3b step 6c and the quick check of section 1 without an
+   older build to contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE note ("this work was
+   synced with") and appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not validated". The
+   version number 2.2 rests on the ruling (3cq counts the approved changes); the reference's Header history says that
+   the wording awaits the upgrade owner's confirmation. At the release cut, the header row and section 1 can name the
+   release's version number and how to read it from the tarball (a release task, stage 15 (a)).
+3dd. (2026-10-22) **A61 recorded and the A61 code round merged; the first version's scope stated as out of scope in the
+   user-facing documents; the runbook corrections of this docs round await the upgrade owner's approval.** (1) A61 (the
+   owner put the three questions to the collector directly on 2026-10-21; reviewed in `collect/REVIEW-ROUND3.md`): DSE
+   logs both `ZeroCopySSTableWriter` lines (`Writing entire component …`, `Writing partial component …`) at INFO, in
+   every release 6.8.0 to 6.9.26, and its shipped `logback.xml` writes INFO and above to `system.log`; A60 review
+   follow-up 5 is closed. (2) The A61 code round (stage 15 (a), fork PR #68, merged; the record is in stage 15 (a)):
+   `SSTABLE_WITHOUT_TOC`'s remedy looks for both lines in DSE's `system.log` or its archives only; the EC2 naming WARN
+   of the startup checks cites "section 1, item 0" with the comma (the owner, verbatim: "fix it"), and so do the
+   javadocs of `ClusterAggregate` and `NodeInspector.legacyPortRestart` ("section 3b, step 3"). (3) The owner's scope
+   for the first version (2026-10-21, verbatim: "TDE, docker tests and testing at scale are out of scope for now"): the
+   user-facing documents present TDE (with KMIP), the docker-based upgrade tests (stage 13) and the validation at scale
+   as out of scope of this version, never as pending work; in this plan stage 13, stage 14's scale part (3ak) and stage
+   15's TDE work (3ck) stay where they are, not scheduled. (4) The runbook corrections, both files, version 2.2 kept,
+   **awaiting the upgrade owner's approval** (the status block of `RUNBOOK.md` and the reference's Header history say
+   so): (a) section 1 item 0: the whole-sstable line is looked for in `system.log` or its archives, like the partial
+   one; "`debug.log` … its log level was not checked" goes (a correction of the text 3db approved; the reference says
+   that DSE logs both lines at INFO); (b) appendix A.2 of the reference quotes the EC2 naming WARN with "section 1, item
+   0", as the code now logs it; (c) section 0 and "Not validated": clusters of tens to hundreds of nodes "out of scope
+   of this version" where `RUNBOOK.md` said "deferred" and the reference "deferred until cloud VMs are available"; in
+   the reference, TDE "out of scope of this version" where it said "not supported yet" and "planned for a later
+   version", and "The upgrade of a cluster with TDE was not tested." in place of the known open TDE bugs of the
+   `main-5.0` code this work was synced with (that code already holds their fixes: 3i's update, stage 15 (a)), KMIP "out
+   of scope of this version" where it said "not supported in this version", "HCD 2.0 has no KMIP key provider yet" and
+   "expected in later `main-5.0` code", and the "Not validated" item "TDE." now "TDE and KMIP: out of scope of this
+   version (section 0)", as `RUNBOOK.md` now says; in `RUNBOOK.md`, section 0's TDE item is headed "No encrypted (TDE)
+   tables, no KMIP key provider: out of scope of this version." and its KMIP sentence ends "is out of scope of this
+   version", where they said "No encrypted (TDE) tables, no KMIP key provider." and "is not supported.", and its "Not
+   validated" item "TDE and KMIP: out of scope" gains "of this version". (5) Not runbook changes, made with them:
+   `PREFLIGHT.md`'s `SSTABLE_WITHOUT_TOC` remedy column in the words of the tool's remedy (no `debug.log`), its
+   `TDE_TABLE` row "out of scope of this upgrade", as its `system_info_encryption` finding says, where it said "for
+   now"; `OVERVIEW.md` §5 and §6 (an "Out of scope of this version" item: TDE and KMIP, upgrade tests with docker images
+   of DSE and HCD 2.0, validation at scale; TDE no longer "planned … but parked"; "deferred" gone), §6's status line on
+   the wording awaiting the owner, and §8's counts measured again as of 2026-10-21 (151 main files, +21,469/−539; 476
+   test files, +48,864/−290; `MetadataCollector` and its test in group 6); `README.md`'s scope note of 2026-10-15
+   follows 3cu (no run credited since version 2.1); `SECURITY.md` needed no change. `plan/runbook-sources.md`
+   lists the sources ("Corrections after A61 and the consistency pass").
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

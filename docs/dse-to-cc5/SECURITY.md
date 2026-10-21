@@ -1,6 +1,6 @@
 # Security: DSE access controls this software does not enforce
 
-**Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.1, with its reference
+**Read this before upgrading a DSE 6 cluster.** The runbook (`RUNBOOK.md`, version 2.2, with its reference
 `RUNBOOK-REFERENCE.md`) reproduces these rules in its section "Security first"; the preflight tool
 (`dsepreflight`, runbook section 1 item 0) blocks on every control of section 1 below and warns on those of section 2
 (except LDAP, Kerberos and LDAP role management, which block, `AUTH_SCHEME`), and an upgraded node refuses to start on

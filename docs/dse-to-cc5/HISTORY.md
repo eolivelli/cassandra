@@ -2633,3 +2633,77 @@ them (`DseBatchlogStateTest`, `DsePaxosStateTest`, `MixedModeMultiDcPaxosTest`) 
 could not bind `127.0.0.1:7012`, held by an in-JVM test of another checkout on the same machine, and they passed once it
 was free (the two `net` classes alone too); `Dse6InternodeTlsPortTest` green. Exceptions to "no stage merges with
 failing tests": the two `net` class timeouts, as before.
+
+## 2026-10-21 — No build date in the runbook; runbook 2.2 (3dc)
+
+The owner, verbatim: "no need to specify any build date, anywhere. in any case the runbook will be used only when the
+whole work is committed and a new release is cut." (decision 3dc). `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` become
+version 2.2: the header's "Build required" row and section 1's "Build requirement" name the tarball of the HCD 2.0
+release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on JDK
+17, without a date; the validated runs are said to have used development builds of this work. The caveats on builds
+older than a date go: the reference's list of what each dated build added (section 1), what older builds of the
+preflight print, the warning of a build older than 2026-10-08 (`s1-tls69`), the echo request not sent again before
+2026-10-13 (section 3b step 6c), the schema pull counts before 2026-10-02 (section 3b, "Expected load"); section 4's
+`find` for `bti-*_txn_*.log` stays, the log now "not expected", with its reason (such a log comes only from HCD 2.0 run
+with a configuration other than `DSE_6`, such as an offline tool run with another `cassandra.yaml`: section 3b, "Offline
+sstable tools"). Section 4 step 5 of the reference runs "the preflight tool of the required build (section 1, "Build
+requirement")", section 3b step 6c loses its "with the required build" in both files, the batches paragraph of section
+3b its pointer to the build requirement, "Not validated" its item "DSE 6.8 with the required build" (no validation run
+has used the release), and the reference's TDE note and appendix A their "this build" and "a build that meets the build
+requirement". The removed text is kept word for word in `plan/runbook-sources.md` ("Version 2.2: the build dates
+removed"). The version history keeps its approval dates; version 2.1's entry says "the build requirement raised" in
+place of its date. `OVERVIEW.md` section 6 and `SECURITY.md` follow (version 2.2; `OVERVIEW.md` §8's "as of 2026-10-20"
+is the date of a code measurement and stays); `PREFLIGHT.md` named no build date. The open point of the A60 code round,
+a build made earlier on 2026-10-21 that met the date and printed the older preflight texts, is closed (stage 15 (a),
+`collect/REVIEW-ROUND3.md` R11, `README.md`). `tools/check-runbook-split.sh` passes unchanged. Left for the owner: the
+confirmation of the wording written beyond the ruling ("development builds of this work" for the validated runs; the
+reason given for a `bti-` log in section 4; the batches sentence of section 3b; section 3b step 6c and the quick check
+of section 1 without an older build to contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE
+note ("this work was synced with") and appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not
+validated"); at the release cut, the header row and section 1 can name the release's version number and how to read it
+from the tarball (stage 15 (a), 3dc).
+
+## 2026-10-22 — A61 recorded; the A61 code round; the first version's scope; OVERVIEW and RUNBOOK refreshed (3dd)
+
+A61 (the collector, DSE's source; the owner put the three questions to the collector directly on 2026-10-21, so there
+is no questionnaire file) is reviewed in `collect/REVIEW-ROUND3.md` and holds up, no fix asked: DSE's
+`ZeroCopySSTableWriter` logs `Writing entire component …` and `Writing partial component …` (lines 299 and 309 from
+6.8.9 on) at INFO on the class logger in every release 6.8.0 to 6.9.26 (no level guard, read in 6.8.65 and 6.9.26),
+and the shipped `logback.xml` writes INFO and above to `system.log` and DEBUG and above for `org.apache.cassandra` to
+`debug.log`, so both lines are in both files. It agrees with L04 (the partial line in DSE 6.8.65's `system.log`) and
+closes A60 review follow-up 5. The A61 code round was merged before this docs round: fork PR #68, branch
+`dse-to-cc5-s15-a61fixes` (`258870fd6eb`, `d44b5ea5843`, `1df2c5703ed`, `6f43eb04bc2`), merged into
+`dse-to-cc5-s14-multidc` as `1763ce48b8d` and into `dse-to-cc5-integration` as `35d3571d472` (one javadoc conflict,
+the integration line's stage 12b version kept), plus the integration commit `d7e0d3b8434` (the comma in
+`legacyPortRestart`'s javadoc). `SSTABLE_WITHOUT_TOC`'s remedy looks for both lines in DSE's `system.log` or its
+archives only; the EC2 naming WARN cites "section 1, item 0" (the owner on the missing comma, verbatim: "fix it"); the
+javadocs of `ClusterAggregate` and `legacyPortRestart` cite "section 3b, step 3". Gate on the integration merge: the 76
+unit classes, 886 tests, green but `ConnectionTest` (11 tests in 566 s) and `ProxyHandlerConnectionsTest` (5 in 708 s),
+green alone with a longer class timeout; the 26 DSE in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by
+design); `Dse6InternodeTlsPortTest` green; `DseBatchlogStateTest`, `DsePaxosStateTest` and `Dse6InternodeTlsPortTest`
+re-run alone once another checkout had freed `127.0.0.1:7012`; checkstyle and `tools/check-runbook-split.sh` pass.
+
+Decision 3dd. The docs that still sent the operator to `debug.log` for the whole-sstable line, "its log level was not
+checked", follow the code: `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` section 1 item 0 (the reference adds that DSE logs
+both lines at INFO, which its shipped logging configuration writes to `system.log`), `PREFLIGHT.md`'s
+`SSTABLE_WITHOUT_TOC` remedy column (now in the words of the tool's remedy) and `plan/runbook-sources.md`. The
+reference's appendix A.2 quotes the EC2 naming WARN with the comma. The owner's scope for the first version
+(2026-10-21, verbatim: "TDE, docker tests and testing at scale are out of scope for now") is stated as out of scope,
+never as pending work: section 0 and "Not validated" of both runbook files (scale no longer "deferred", in the reference
+"until cloud VMs are available"; TDE no longer "not supported yet" and "planned for a later version"; KMIP no longer
+"expected in later `main-5.0` code", and in `RUNBOOK.md` no longer "not supported"; the reference's TDE item no longer
+gives open TDE bugs of the synced code as the reason it was not tested (that code holds their fixes); both "Not
+validated" lists say "TDE and KMIP: out of scope of this version"), `OVERVIEW.md` §5 and §6 (a new "Out of scope of this
+version" item: TDE and KMIP, upgrade tests with docker images of DSE and HCD 2.0, validation at scale), `PREFLIGHT.md`'s
+`TDE_TABLE` ("out of scope of this upgrade", as its `system_info_encryption` finding says). These runbook corrections
+keep version 2.2 and **await the upgrade owner's approval**: `RUNBOOK.md`'s status block and the reference's Header
+history say so. `OVERVIEW.md` §8's counts are measured again, as of 2026-10-21 after that day's code rounds, against the
+same merge base with `main-5.0`: 151 main files, +21,469/−539; 476 test files, +48,864/−290; 627 files, +70,333/−829
+(`MetadataCollector` and its test in group 6, the preflight's three classes and three tests in group 12, one test of
+group 2). `SECURITY.md` needed no change. `stages.md` (3dd, stage 15 (a)'s record of the A61 code round), `README.md`
+and `plan/runbook-sources.md` ("Corrections after A61 and the consistency pass") follow;
+`tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes. Left for the owner: the
+approval of 3dd's runbook corrections and the confirmation of the wording written beyond 3dc. Also in this round:
+`README.md`'s scope note of 2026-10-15 follows 3cu (the runbook credits no run since version 2.1, where it said "pending
+the owner's review of the runbook's credits"). Queued for the next code round (a nit of this round's review): the
+174-column javadoc line of `withoutTocRemedy` (`NodeInspector.java:1264` on `dse-to-cc5-integration`).
