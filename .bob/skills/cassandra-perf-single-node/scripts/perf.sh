@@ -132,7 +132,7 @@ cmd_setup() {   # <variant> <branch|sha>
 
 make_conf() {   # <variant> <confdir> [profile]
     local dst="$2" extra="${3:-}" k
-    rm -rf "$dst"; cp -a "$BUILDS/$1/conf" "$dst"
+    rm -rf "$dst"; mkdir -p "$(dirname "$dst")"; cp -a "$BUILDS/$1/conf" "$dst"
     sed -i \
         -e "s/^cluster_name: .*/cluster_name: 'perf'/" \
         -e "s/127.0.0.1:7000/127.0.0.1:$STORAGE_PORT/" \
