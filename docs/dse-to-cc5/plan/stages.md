@@ -54,12 +54,16 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
 * **`NONE` invariance**: every stage runs the existing unit tests of the packages it touches with
   the default configuration and must not change them; stages that touch `net/` also run
   `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
-* Every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`; DSE
-  constants live in `net/DseCompat.java` with a comment naming the answer id (A12, A19, …).
-  *Exception (2026-10-20, stage 15 (a)'s code round):* the on-disk half of the mode, which offline tools reading a
-  `DSE_6` yaml share while `isDse6CompatibilityMode()` is false for them, is gated by
-  `DatabaseDescriptor.isDse6SSTableOutput()` where a configuration setting cannot carry it (the transaction logs,
-  `DseTransactionLogs`).
+* Every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`; DSE constants live in
+  `net/DseCompat.java` with a comment naming the answer id (A12, A19, …). *Exception (2026-10-20, stage 15 (a)'s code
+  round):* the on-disk half of the mode, which offline tools reading a `DSE_6` yaml share while
+  `isDse6CompatibilityMode()` is false for them, is gated by `DatabaseDescriptor.isDse6SSTableOutput()` where a
+  configuration setting cannot carry it (the transaction logs, `DseTransactionLogs`; since 2026-10-21 also the cell
+  count histogram of the stats component, `MetadataCollector`). Since 2026-10-21 (stage 15 (a)'s next code round, for
+  the owner to confirm), the DSE constants of that on-disk half stay next to the code they shape: `DseTransactionLogs`'
+  operation types and `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS`, as other DSE constants outside `DseCompat` already
+  do (`StartupChecks.DSE_6_MAX_BIG_VERSION`, `NodeInspector.DSE_6_MAX_BIG_VERSION`); their comments name their source
+  (an answer, the fixtures or a local run).
 * Ported code keeps H's structure and names so that `git diff origin/hcd-1.2.3 -- <file>` stays
   readable; deliberate deviations from H are listed in the PR description (there are three:
   answer 11 directly instead of 10-then-11, fail fast instead of `PING_REQ` for unmappable verbs,
@@ -1594,7 +1598,7 @@ it (3cl); stage 15's TDE work is parked (3ck).
 *Update (2026-10-20, later):* stage 15 (a)'s code round is done (stage 15 (a), "Done" of the code round, decisions 3cm
 and 3cn): with it A58 follow-ups 14, 15, 17 and 19 and R-e's code part; the runbook changes it calls for, R9 and R10,
 are proposed to the owner. Next: stage 15 (a)'s M1 re-run, with stage 14b's lanes in parallel (stage 15's TDE work is
-parked, 3ck).
+parked, 3ck). *(Done 2026-10-20: L04, stage 15 (a); its code round followed on 2026-10-21.)*
 *Update (2026-10-20, the docs round of decision 3cp):* A59's review fixes ("A59: review fixes" and "A59: review fixes
 2") are checked, all eleven made (`collect/REVIEW-ROUND3.md`, A59 review), which closes A53 follow-up 3 and A58
 follow-ups 10 and 13 (what is left of 10 is follow-up 18); follow-up 17 was closed the same day by A59's addendum. The
@@ -1886,24 +1890,25 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   -Dtest.name=org.apache.cassandra.distributed.upgrade.<Test>
   -Dtest.jvm.args=-Dcassandra.test.dtest_jar_path=build/upstream-dtest-jars`; then `ant clean` and build with JDK 17
   again. The jars are not committed.
-  *Left of (a):* the M1 re-run on DSE 6.8.65 with the synced build (now with this round's changes), locally; the owner's
-  confirmation of `86abd26f366`, which goes beyond the follow-up's two planned outcomes (the rollback's delete list, or
-  a proof that only the in-JVM stop leaves a log), made under the round's brief "fix the test, or the product code if a
-  drain really can leave an unfinished compaction transaction that DSE 6 cannot handle"; the runbook changes R9 and R10,
-  proposed (`collect/REVIEW-ROUND3.md`); R-e's docs part in `RUNBOOK.md` (appendix A.11's check (1) for
-  `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy texts) *(done 2026-10-20, before stage
-  14b's split, with the Version and Status rows citing decision 3ci: `collect/REVIEW-ROUND3.md`, R-e)*; L03's "Not covered" (a compaction
-  that purged data, a log with records of another type than `compaction`, an unfinished log, several data directories
-  (not in this software's unit test either), an sstable with a temporary file, DSE 6.8 on an older JDK 8 build, other
-  DSE releases); and the case L03's write-up leaves: a stats file written again after a log's record makes DSE refuse
-  the log, and this software too after the flag drop (R10 has the remedies).
-  *Queued for the next code round (recorded 2026-10-20 with decision 3cp; code items, none made yet):* (1) the
-  preflight's `SSTABLES_ONLY` text, "run nodetool flush system_schema system_auth right before the tool"
-  (`NodeInspector`), is one command, which nodetool reads as a keyspace and a table: name the two commands,
-  `nodetool flush system_schema` and `nodetool flush system_auth`, as `RUNBOOK.md` section 1 and `PREFLIGHT.md` do, with
-  the two assertions of `DsePreflightTest` (the A39 review's follow-up 7, `collect/REVIEW-ROUND3.md`, recorded on
-  2026-10-04 and not made since); (2) decision ids in the texts the preflight prints, which an operator cannot look up:
-  in `NodeInspector`, `DSE_RELEASE` ("decision 3k"), `TDE_COMMITLOG` ("decision 3i", "decision 3l") and `TDE_TABLE`
+  *Left of (a), as of 2026-10-20:* the M1 re-run on DSE 6.8.65 with the synced build (now with this round's changes),
+  locally *(done 2026-10-20, L04, below)*; the owner's confirmation of `86abd26f366`, which goes beyond the follow-up's
+  two planned outcomes (the rollback's delete list, or a proof that only the in-JVM stop leaves a log), made under the
+  round's brief "fix the test, or the product code if a drain really can leave an unfinished compaction transaction that
+  DSE 6 cannot handle"; the runbook changes R9 and R10, proposed (`collect/REVIEW-ROUND3.md`); R-e's docs part in
+  `RUNBOOK.md` (appendix A.11's check (1) for `-Dcassandra.ssl_storage_port`, and the runbook's quotes of the new remedy
+  texts) *(done 2026-10-20, before stage 14b's split, with the Version and Status rows citing decision 3ci:
+  `collect/REVIEW-ROUND3.md`, R-e)*; L03's "Not covered" (a compaction that purged data, a log with records of another
+  type than `compaction`, an unfinished log, several data directories (not in this software's unit test either), an
+  sstable with a temporary file, DSE 6.8 on an older JDK 8 build, other DSE releases); and the case L03's write-up
+  leaves: a stats file written again after a log's record makes DSE refuse the log, and this software too after the flag
+  drop (R10 has the remedies).
+  *Queued for the next code round (recorded 2026-10-20 with decision 3cp; four items, three of them code; none made
+  then):* (1) the preflight's `SSTABLES_ONLY` text, "run nodetool flush system_schema system_auth right before the tool"
+  (`NodeInspector`), is one command, which nodetool reads as a keyspace and a table: name the two commands, `nodetool
+  flush system_schema` and `nodetool flush system_auth`, as `RUNBOOK.md` section 1 and `PREFLIGHT.md` do, with the two
+  assertions of `DsePreflightTest` (the A39 review's follow-up 7, `collect/REVIEW-ROUND3.md`, recorded on 2026-10-04 and
+  not made since); (2) decision ids in the texts the preflight prints, which an operator cannot look up: in
+  `NodeInspector`, `DSE_RELEASE` ("decision 3k"), `TDE_COMMITLOG` ("decision 3i", "decision 3l") and `TDE_TABLE`
   ("decision 3i"); in `SchemaInspector`, the two `TDE_TABLE` texts, for tables and for views ("decision 3i"), and
   `LONE_WRITE_GRANT` ("decision 3f"); lines 364, 487, 488 and 497 of `NodeInspector` and 374, 615 and 792 of
   `SchemaInspector` on `dse-to-cc5-integration` at the time of writing: cite the runbook section, or say nothing, with
@@ -1913,7 +1918,93 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   (3cp, point 3); (4) the two lines of the root `.gitignore` for the collector's working directory ("DSE source tree
   (collector workdir -- remove when done)" and `bdp/`), with the two blank lines before them: left out of the pull
   requests cut for HCD 2.0 (`OVERVIEW.md` section 8, group 15), and kept on this work's branches while the collector
-  reads DSE's code there.
+  reads DSE's code there. *(1) to (3) done 2026-10-21 (the next code round, below); (4) is not a code change and stays
+  as it is.*
+  *Done 2026-10-20 (the M1 re-run on DSE 6.8.65 with the synced build, locally; L04,
+  `collect/local/L04-m1-rerun-6865.md`):* three DSE 6.8.65 nodes on one host (one data center, three racks), the build
+  of `dse-to-cc5-integration` at `125c9a2d960` (the synced build plus the code round of 2026-10-20), `RUNBOOK.md` 2.0
+  followed by hand, with the lab's data set, a canary and the M1 checks. M1 is reached but for the capture items that
+  decision 3bz leaves to the collector's lab (the packet capture and the byte comparison of the handshake messages):
+  node 3, upgraded in `DSE_6`, `UN` on both products for 69 minutes, every node `UN` in every node's view in all 54
+  samples of 58 minutes; the handshake at 11 with LZ4, the schema freeze, the views, the counts at `ALL` through both
+  products, paging and `GROUP BY` across coordinators, LWTs, SAI and hints both ways green; the rollback green (the
+  Paxos steps, the restore, DSE's start, the counts, the repair on DSE); the default memtable `TrieMemtableStage2` in
+  use (decision 3cb). Beyond M1: a second node upgraded (DSE's hints for an upgraded node converted and delivered), both
+  rolled back, then node 3 upgraded and rolled back with `internode_encryption: all`, a rollback with TLS on DSE 6.8
+  that the runbook lists as not validated. Four findings for the code: (1) `SSTABLE_WITHOUT_TOC` said that DSE writes
+  the missing `TOC.txt`, which DSE 6.8.65 does not, and its remedy missed the usual cause, DSE's zero-copy streaming in
+  the repair of section 1 item 6; (2) an upgraded node waits 10 s at every start while two or more other nodes of its
+  data center run DSE (`StartupClusterConnectivityChecker`, code of `origin/main-5.0` from HCD-241, not of this work:
+  recorded, no change); (3) the `MIXED_PHASE_MARKER` note said "the cluster is in the mixed phase" after the last
+  rollback too; (4) sstables written in `DSE_6` carried a cell count histogram of 118 buckets (CASSANDRA-15164) where
+  DSE writes 114, and DSE 6.8.65's `nodetool tablehistograms` and insights reporting failed (`Index 115 out of bounds
+  for length 115`) after the rollbacks on tables holding sstables of both kinds. 13 runbook items (section 7), proposed
+  to the owner as R11 (`collect/REVIEW-ROUND3.md`), with what the run exercised of the header's Validated matrix and Not
+  validated list; R9 borne out (in `RUNBOOK.md` 2.0 both quotes stop at `…`, so R9 applies to `RUNBOOK-REFERENCE.md`
+  only); R10's checks held, but no drain met a compaction in flight, so its case is still not exercised.
+  *Done 2026-10-21 (the next code round: queued items (1) to (3), L04's findings 1, 3 and 4):* fork PR #64, branch
+  `dse-to-cc5-s15-m1fixes` from `dse-to-cc5-s14-multidc` (`1c16eebd227`), two commits, merged into
+  `dse-to-cc5-s14-multidc` as `1c2f88fcf1e` and into `dse-to-cc5-integration` as `672ee826e0a`; eight review rounds on
+  the branch and one on the merge. `ab92bd28d35`, the preflight's texts: `SSTABLES_ONLY` gives the runbook's two
+  commands ("run nodetool flush system_schema && nodetool flush system_auth (two commands, one keyspace each) right
+  before the tool (runbook section 1, item 0)"); no plan id in any text (`DSE_RELEASE` `accepted; the runbook requires
+  the latest DSE 6.8 or 6.9 patch release, which this tool does not check (runbook section 1, "Required DSE release");
+  DSE 6.9 is preferred (runbook appendix B)`, a like note for DSE 6.9, its blocking text "(6.9 preferred)" with a remedy
+  asking for the latest patch release, the `TDE_COMMITLOG` and `TDE_TABLE` texts "out of scope of this upgrade (runbook
+  section 0)" or "clusters without encrypted tables or views (runbook section 0)", `LONE_WRITE_GRANT`'s remedy citing
+  "Security first", rule 2), which the tests check in every run of the tool and in the string literals of its sources;
+  `INTERNODE_TLS` "the runbook's header (its Validated matrix and its Not validated list)" (on the integration line, in
+  the merge, where its per-release check holds the same text); `SSTABLE_WITHOUT_TOC` "(HCD 2.0 writes the missing one
+  when it opens them; DSE 6.8.65 does not, and DSE 6.9 was not checked)", naming such sstables (up to 20 per table), its
+  remedy naming DSE's zero-copy streaming and its log line when a `ba` or `bb` sstable, the versions whose format
+  supports DSE's zero-copy streaming (A16, A22), is among them; `MIXED_PHASE_MARKER` correct in the mixed phase and
+  after the last rollback (a rollback leaves the marker; keep it while any node runs HCD 2.0 and delete it at the flag
+  drop, as while it exists HCD 2.0 refuses to start on the node with `NONE`; for an empty marker, if HCD 2.0 has not
+  started since the drain, section 3b way back 4; DSE does not read it: what L04 proposes for an abandoned upgrade is
+  left to R11 (10)). `933a0cb7252`, finding 4: in `DSE_6` (`isDse6SSTableOutput()`, so the tools with a `DSE_6` yaml
+  too) the cell count histogram of a new sstable has DSE's 114 buckets, 115 entries on disk, the same offsets as six
+  DSE-written sstables of the fixtures (DSE 6.8.65 and 6.9.26); with `NONE`, 118 as before; the partition size histogram
+  already matched DSE's (150 buckets), and no other histogram of the stats component has a fixed bucket count (the
+  tombstone drop-time histogram carries its own); sstables an earlier build wrote in `DSE_6` keep 118 buckets until a
+  compaction rewrites them (R11 (12)). Tests, the gate of decision 3ch, on the branch (JDK 17): 152 unit classes, 2167
+  tests: the list is now recorded, `plan/gate-3ch-unit-classes.txt`, for the next rounds (the test classes changed since
+  this work's first base, `bd3b5037454`, and so also those the sync with `origin/main-5.0` changed, the SAI vector tests
+  among them; those of `io.sstable.metadata` and `tools.dsepreflight`; the DSE-named ones; `ConnectionTest` and
+  `ProxyHandlerConnectionsTest`); it holds every DSE unit class, but the previous round's list (152 classes, 1466 tests)
+  was not recorded, so the two cannot be compared class by class; run before the last review rounds, whose fixes touched
+  only the preflight's texts, its tests and javadocs (the eight test classes of the round's changes ran again on the
+  final commits, 147 tests, green): green but `ConnectionTest` and `ProxyHandlerConnectionsTest`, killed by the 480 s
+  class timeout as before (green alone: 11 tests in 555 s, 5 in 708 s), and `VectorSiftSmallTest` (one `testCompaction`
+  parameter at a recall of 0.97 where it must exceed 0.975, a different parameter each run). The branch changes no
+  behaviour of the code that test runs (with `NONE`, `MetadataCollector` builds the 118-bucket histogram as before, and
+  the other commit touches only the preflight tool). The base `1c16eebd227`, this work's line before the round (the test
+  was not run on `origin/main-5.0`), failed the same way in one of four runs alone, the branch in two of three full runs
+  and in both runs alone, a higher rate in these few runs that was not investigated further. Also: the 26 DSE in-JVM
+  classes, 47 tests, green (2 skipped by an `Assume`, by design), and `Dse6InternodeTlsPortTest` green. The same gate on
+  the merge into `dse-to-cc5-integration`, before its push: 152 unit classes, 2171 tests (4 more from the integration
+  line's own preflight tests of its per-release `INTERNODE_TLS` check), green but `ConnectionTest` and
+  `ProxyHandlerConnectionsTest`, killed by the class timeout as before (green alone: 11 tests in 566 s, 5 in 708 s), and
+  `VectorSiftSmallLegacyTest` (one `testCompaction` case at a recall of 0.97, the same test family, no code it runs
+  changed; green alone; not run on the base); the 26 DSE in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by
+  design), and `Dse6InternodeTlsPortTest` green. One review round on the merge: five findings, the merge message twice
+  and a test javadoc fixed in the merge (`DsePreflightTest` green again after it, 85 tests), `PREFLIGHT.md` and this
+  stage's queued items in this docs round. Exceptions to "no stage merges with failing tests": the two `net` class
+  timeouts (the classes cannot finish within the class timeout and pass alone) and the SAI vector recall failures, seen
+  on the base `1c16eebd227` too (this work's line before the round; not run on `origin/main-5.0`), with no change to the
+  code they run with `NONE`.
+  *Left of (a):* the owner's answers on R9, R10 and R11 (and on what L04 changes in the header); three answers of the
+  round and its review for the owner to confirm: `SSTABLE_WITHOUT_TOC` names at most 20 sstables per table, the finding
+  code `MIXED_PHASE_MARKER` stays although its note now covers the state after the last rollback too, and §1's exception
+  for the DSE constants of the on-disk half (a finding of the review of this round's docs); the other two parts of the
+  A39 review's follow-up 7 (stage 8's javadoc errata, a runbook note on health 0 in DSE's tools), open since 2026-10-04;
+  the owner's confirmation of `86abd26f366` (the transaction logs); L03's "Not covered", and the case its write-up
+  leaves (a stats file written again after a log's record, R10 (3)); a question for the collector (DSE's source: whether
+  a DSE 6.8 or 6.9 patch release other than 6.8.65 and 6.9.26, whose 114 buckets the fixtures show, writes another
+  bucket count, and whether DSE's table metrics add histograms up as the code before CASSANDRA-16259 did); a local run
+  on DSE 6.9.26 (decision 3bz): whether its zero-copy streaming leaves sstables without `TOC.txt`, as DSE 6.8.65's does,
+  and whether it writes the missing `TOC.txt` of an sstable when it opens it; L04's "Not covered", among them (the
+  capture items with the collector's lab, the seed case of section 3b step 5, a package install with systemd, the flag
+  drop and a full upgrade, several data centers, `dc` and `rack`, DSE 6.9).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
