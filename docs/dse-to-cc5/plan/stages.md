@@ -1938,12 +1938,13 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   requests cut for HCD 2.0 (`OVERVIEW.md` section 8, group 15), and kept on this work's branches while the collector
   reads DSE's code there. *(1) to (3) done 2026-10-21 (the next code round, below); (4) is not a code change and stays
   as it is.*
-  *Queued for the next code round (recorded 2026-10-21 with decision 3cq):* (1) the preflight's `MIXED_PHASE_MARKER`
-  note (`NodeInspector`, at the `MIXED_PHASE_MARKER` finding, line 1620 on `dse-to-cc5-integration` at the time of
-  writing). Fork PR #64 (`ab92bd28d35`) already made it right after the last rollback ("a rollback leaves it, in the
-  mixed phase and after the last rollback alike; keep it while any node runs HCD 2.0 … and delete it at the flag drop");
-  what it still lacks is R11 (10)'s abandoned upgrade: add "or when the upgrade is abandoned for good (runbook section
-  1, item 6)" after "delete it at the flag drop", with the assertion of `DsePreflightTest` on that text. (Whether it
+  *Queued for the next code round (recorded 2026-10-21 with decision 3cq; done 2026-10-21, the A60 code round, below,
+  the two options left to this work by 3db):* (1) the preflight's `MIXED_PHASE_MARKER` note (`NodeInspector`, at the
+  `MIXED_PHASE_MARKER` finding, line 1620 on `dse-to-cc5-integration` at the time of writing). Fork PR #64
+  (`ab92bd28d35`) already made it right after the last rollback ("a rollback leaves it, in the mixed phase and after
+  the last rollback alike; keep it while any node runs HCD 2.0 … and delete it at the flag drop"); what it still
+  lacks is R11 (10)'s abandoned upgrade: add "or when the upgrade is abandoned for good (runbook section 1, item 6)"
+  after "delete it at the flag drop", with the assertion of `DsePreflightTest` on that text. (Whether it
   should also say "and, after the last rollback, while the node may be upgraded again", as the runbook does, is the
   owner's call: its "keep it while any node runs HCD 2.0" does not say what to do then.) (2) The node report's
   `SSTABLE_WITHOUT_TOC` (`NodeInspector.WITHOUT_TOC`): "DSE 6.8.65 does not, and DSE 6.9 was not checked" becomes
@@ -1951,9 +1952,10 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   (`withoutTocRemedy`, text and javadoc) names DSE's `Writing entire component DATA` line too, a whole sstable streamed
   with zero-copy having no `TOC.txt` either, without "on DSE 6.8.65"; (3) the javadoc of
   `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS`, "inferred from that failure … DSE's code was not read", cites A60 Q60.1
-  and Q60.2; (1) and (2) each with the test that asserts the text. *Option for the owner, not decided:* its remedy could
-  add that DSE's `nodetool verify` of the table writes the missing `TOC.txt` (A60 Q60.4), a way to clear the warning
-  that was not run on our side. *Done 2026-10-20 (the M1 re-run on DSE 6.8.65 with the synced build, locally; L04,
+  and Q60.2; (1) and (2) each with the test that asserts the text. *Option for the owner, not decided (left to this
+  work by 3db, see the A60 code round below):* its remedy could add that DSE's `nodetool verify` of the table writes
+  the missing `TOC.txt` (A60 Q60.4), a way to clear the warning that was not run on our side.
+  *Done 2026-10-20 (the M1 re-run on DSE 6.8.65 with the synced build, locally; L04,
   `collect/local/L04-m1-rerun-6865.md`):* three DSE 6.8.65 nodes on one host (one data center, three racks), the build
   of `dse-to-cc5-integration` at `125c9a2d960` (the synced build plus the code round of 2026-10-20), `RUNBOOK.md` 2.0
   followed by hand, with the lab's data set, a canary and the M1 checks. M1 is reached but for the capture items that
@@ -2057,6 +2059,66 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   items: the exact text of the JVM's index error, what table loading does after an
   unknown operation name (L03 saw the start refused), which of DSE 6.9.26's two Java-version scripts runs first, and
   DSE's short `TOC.txt` after an extra component's registration on an sstable without one.
+  *Done 2026-10-21 (the A60 code round: the three queued items; decision 3db):* fork PRs #65, #66 and #67, branch
+  `dse-to-cc5-s15-a60fixes` from `dse-to-cc5-s14-multidc` (`1c2f88fcf1e`), three commits: `e80d67ff11f` (PR #65, the
+  texts, merged into `dse-to-cc5-s14-multidc` as `636ce3f06a6`), `ed8f1fc6a4d` (PR #66, the nits of the integration
+  merge's review: the remedy's count from `WITHOUT_TOC_LISTED`, javadoc wrapping; merged as `58adf77b1b3`, then into
+  `dse-to-cc5-integration` as `51470627a8e`) and `f4be43cff32` (PR #67, a finding of this docs round's review:
+  `WITHOUT_TOC`'s javadoc had said its claim was read in DSE's code and not run, where L04 restarted DSE 6.8.65 and saw
+  no `TOC.txt` written; now "seen on DSE 6.8.65 … DSE 6.9 from its code only"; merged as `27642b39fc5`, then into
+  `dse-to-cc5-integration` as `4fa9b316f2b`); no integration-only text in either merge. Review rounds: on the branch (no
+  blocker; three minors and three nits), on the first integration merge (one minor, the `PREFLIGHT.md` rows of this docs
+  round, and three nits), on PR #66's commit (two nits), on PR #67's commit (two minors and four nits), and three on
+  this docs round (two majors, five minors and eight nits; three minors and five nits; two minors and five nits); all
+  resolved but five: three answered (the startup check's log line `see the DSE 6 upgrade runbook, section 1 item 0`,
+  `StartupChecks`, keeps its missing comma, as this round changes no server log line, for the owner; `WITHOUT_TOC`'s
+  unqualified "neither", below; the log level of DSE's whole-sstable line, A60 review follow-up 5, below), one needing
+  no action (PR #67's review: a line at 120 columns) and the build requirement's date, an open point for the owner
+  (below). `SSTABLE_WITHOUT_TOC`: "(HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor DSE 6.9
+  writes it at its start)" (A60 Q60.4: the same code in DSE 6.8.65 and 6.9.26; L04 saw it on DSE 6.8.65); its remedy,
+  with a `ba` or `bb` sstable among them, says that DSE's zero-copy streaming "writes an sstable without TOC.txt (DSE
+  6.8 and 6.9 alike; a partially streamed one also without Filter.db and Digest.crc32)", accepts the partial line in
+  "DSE's system.log or its archives" or, "for an sstable streamed whole, ... Writing entire component DATA to <the
+  sstable's Data.db file> in system.log, debug.log or their archives", and asks for it "for every such sstable of the
+  table (the finding names the first 20; runbook section 1, item 0 lists them all)", as `RUNBOOK.md` section 1 item 0
+  does (the last clause from the review; the count built from `WITHOUT_TOC_LISTED` by PR #66, the printed text
+  unchanged). DSE's `nodetool verify` is not named in it (left to this work by 3db): the remedy diagnoses and accepts,
+  HCD 2.0 writes the file at its first open anyway, and the runbook, which tells the operator to follow the remedy, has
+  no such step, so it would become an action no run validated. `WITHOUT_TOC`'s unqualified "neither DSE 6.8 nor DSE 6.9"
+  stays (a nit of the merge's review, answered): DSE 6.8.65 was seen leaving the file out at a restart (L04) and the
+  code of both releases read (A60), and the operator's texts carry no sources; the javadoc says which half rests on
+  what. `MIXED_PHASE_MARKER`: "keep it while any node runs HCD 2.0 and, after the last rollback, while the node may be
+  upgraded again (runbook section 4); delete it at the flag drop (runbook section 5, F2) or when the upgrade is
+  abandoned for good (runbook section 1, item 6)", the empty marker's pointer to section 3b's way back 4 as before, the
+  finding code kept (3cs). The javadoc of `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` cites A60 Q60.1 (114 buckets in
+  each of the 94 releases DSE 6.8.0 to 6.8.66 and 6.9.0 to 6.9.26, CASSANDRA-15164's 118 in none) and Q60.2
+  (`TableMetrics.combineHistograms` has no equal-length check: it fails when a shorter histogram follows a longer one;
+  in the other order the counts of the sstables between the first one and the first longer histogram are lost, a
+  precision from the review). `DsePreflightTest` asserts the texts word for word (82 tests). Tests, the gate of
+  decisions 3ch and 3cx, on the branch (JDK 17): the 76 unit classes of `plan/gate-3ch-unit-classes.txt`, 882 tests,
+  green but `ConnectionTest` and `ProxyHandlerConnectionsTest`, killed by the 480 s class timeout as before; the 26 DSE
+  in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by design); `Dse6InternodeTlsPortTest` green; run on the
+  commit before the review's fixes, which touched only the texts, their test and javadocs (`DsePreflightTest` green
+  again on each later commit). The same gate on each merge into `dse-to-cc5-integration` before its push: on
+  `51470627a8e`, the 76 unit classes, 886 tests (4 more from the integration line's own preflight tests), green but
+  `ConnectionTest` and `ProxyHandlerConnectionsTest`, killed by the class timeout as before (green alone: 11 tests in
+  562 s, 5 in 708 s), the 26 DSE in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by design),
+  `Dse6InternodeTlsPortTest` green; on `4fa9b316f2b`, the 76 unit classes, 886 tests, green but `ConnectionTest` and
+  `ProxyHandlerConnectionsTest`, killed by the class timeout as before (green alone: 11 tests in 566 s, 5 in 708 s); the
+  26 DSE in-JVM classes, 47 tests, green (2 skipped by an `Assume`, by design), three of them (`DseBatchlogStateTest`,
+  `DsePaxosStateTest`, `MixedModeMultiDcPaxosTest`) run again alone: in the full run they could not bind
+  `127.0.0.1:7012`, held by an in-JVM test of another checkout on the same machine, and they passed once it was free
+  (the two `net` classes alone too); `Dse6InternodeTlsPortTest` green. Exceptions to "no stage merges with failing
+  tests": the two `net` class timeouts, as before. No change with `NONE` (the preflight tool is not the server; the
+  other change is a javadoc). The review's nit on the level of DSE's `Writing entire component` line (why the runbook
+  and the remedy name `debug.log` too) is an open source point of A60's review (follow-up 5), not a question sent now.
+  Open for the owner: the build requirement, "the whole DSE 6 compatibility work as of 2026-10-21", is also met by a
+  build made earlier that day, before this round, whose preflight prints the older texts that `PREFLIGHT.md` no longer
+  describes; whether the runbook should name a later point is a runbook change, for the owner's approval (then the
+  reference's list of what the dated builds added, at section 1's "Build requirement", gains this round's texts too).
+  Left of (a): that point; the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case its
+  write-up leaves; L04's "Not covered"; A60's open items; and the refresh of the code-only view with the general
+  documents (3cw, a separate task).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3161,6 +3223,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    marker after the last rollback kept while the node may be upgraded again and deleted when the upgrade is abandoned
    for good (L04's proposal, R11 (10)); section 3b step 3 keeping `-Dcassandra.trie_index_format_version=bb`, with the
    reason (R11 (5)); the completion of a transaction log by hand only with the upgrade owner's go-ahead (R10 (2), (3)).
+3db. (2026-10-21) **The two runbook corrections after A60 are approved** (owner, verbatim: "approved"): (1) the
+   `TOC.txt` passage of section 1 item 0 (DSE 6.8 and 6.9 alike; DSE's whole-sstable line `Writing entire component
+   DATA` accepted beside the partial one, in `system.log` or `debug.log`), correcting R11 (3); (2) section 4's restore
+   block and its undo, with the corrected removal paths, rewriting R11 (9). The "awaiting the upgrade owner's approval"
+   wording leaves `RUNBOOK.md`'s status block, the reference's Header history and `PREFLIGHT.md` (no ids there, 3cv);
+   `RUNBOOK.md` stays version 2.1, with the corrections approved on 2026-10-21. The owner left the two questions of the
+   A60 code round to this work (verbatim: "let's ask Bob if you need it"): whether `SSTABLE_WITHOUT_TOC`'s remedy names
+   DSE's `nodetool verify`, and whether `MIXED_PHASE_MARKER`'s note says "while the node may be upgraded again". A60
+   Q60.4 already answers the first from DSE's code (DSE's `Verifier` writes a missing `TOC.txt`), so no new question
+   goes to the collector. The code round puts "while the node may be upgraded again" in the note, as the runbook says
+   (3da), and leaves `nodetool verify` out of the remedy (stage 15 (a), the A60 code round: the reasons).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
