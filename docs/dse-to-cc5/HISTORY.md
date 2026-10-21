@@ -2485,7 +2485,7 @@ this docs round); the merge gate of 3ch runs this work's own test classes, not t
 vector tests are not run for this work (3cx; the owner: running them "seems a waste of time and resources"). The
 transaction log change `86abd26f366` is not confirmed by these answers and stays open.
 
-`RUNBOOK.md` is version 2.1 (1,423 lines, 121,611 bytes; 1,330 lines as approved in 2.0): the build requirement is the
+`RUNBOOK.md` is version 2.1 (1,427 lines, 122,010 bytes; 1,330 lines as approved in 2.0): the build requirement is the
 work as of 2026-10-21, after stage 15 (a)'s next code round (fork PR #64), so R10 (1)'s date is superseded, R9's caveat
 on older builds is moot and R11 (12) needs no `tablehistograms` caveat, with the required build's `DSE_RELEASE` note as
 a quick check; DSE 6.8 on JDK 11 or a JDK 8 build with the fix of JDK-8177809 (R10 (6), inferred, not validated); step
@@ -2497,7 +2497,7 @@ sstable tools with the `DSE_6` yaml; the upgrade marker at way back 4 and after 
 may be upgraded again, deleted when the upgrade is abandoned for good); the restore of section 4 table by table with a
 command block (marked not validated as written), `nodetool rebuild_view`, the transaction logs kept and the `find` for
 those DSE would ignore; a new section 6 entry for a transaction log refused at a start (anchor `s6-txn`), and an anchor
-`s3b-tools` for the tools paragraph; F2's WARN on a legacy log record. `RUNBOOK-REFERENCE.md` (3,001 lines) carries the
+`s3b-tools` for the tools paragraph; F2's WARN on a legacy log record. `RUNBOOK-REFERENCE.md` (3,003 lines) carries the
 same changes with their rationale, R9's full INFO line in section 3b step 4 and appendix A.9, a new header (the
 Validated matrix of `RUNBOOK.md` with the detail of each case, the Not validated list), a short version history in place
 of the old Header history, and Appendix R's rows and reasons for version 2.1 ("validation detail" for "lab evidence";
@@ -2526,3 +2526,53 @@ vector recall failures of the last round are outside this work. `collect/REVIEW-
 dated notes; `README.md`'s status says version 2.1. Next: the owner's confirmation of the transaction log change, the
 local run on DSE 6.9.26 of the two `TOC.txt` questions, and the refresh of the code-only view with the general documents
 (3cw); stage 15's TDE work stays parked (3ck).
+
+## 2026-10-21 — A60 reviewed; `86abd26f366` confirmed, no JDK for DSE in the runbook, choices approved (3cy to 3da)
+
+A60 (the collector's source answer to Q60, commit `f3bc98ec90b`) is reviewed in `collect/REVIEW-ROUND3.md` and holds
+up against the fixtures, L03, L04, fork PR #64 and `86abd26f366`: DSE writes the cell count histogram with 114 buckets
+(115 entries) in all 94 releases 6.8.0 to 6.9.26 (A60's "119 or 120 entries" corrected: the sstables HCD 2.0 wrote in
+`DSE_6` before `933a0cb7252` had 119); DSE's table metrics throw when a 115-entry histogram follows a longer one and
+silently sum wrong in the other order; a remove record's time is the latest `File.lastModified` over every file of the
+sstable, `TOC.txt` and temporary files included, compared exactly in milliseconds (the departure on temporary files
+that `LogRecord` records is confirmed); DSE accepts 22 operation names, of which this software uses 21 and never writes
+the 22nd; zero-copy streaming never writes `TOC.txt`, whole or partial, DSE's start does not add it, and `nodetool
+verify`, the offline tools and the backup service do, in DSE 6.8 and 6.9 alike. Unanswered from the source: the JVM's
+exact index message, what table loading does after an unknown operation name (L03 saw the start refused), which of DSE
+6.9.26's two Java-version scripts runs first, and the JDK 8 precision (moot since 3cz); for the record, the short
+`TOC.txt` DSE writes when it registers an extra component on an sstable without one. A60 closes the question to the
+collector of stage 15 (a) and makes the local run on DSE 6.9.26 on `TOC.txt` unnecessary.
+
+The owner's answers of the same day: `86abd26f366` confirmed (3cy), so the transaction log change is no longer open; no
+JDK for DSE in the runbook (3cz: "do not care about the JDK-8177809 … DSE users already run DSE on a supported JDK"), so
+R10 (6)'s JDK line and the correction drafted after A60 are removed from both runbook files and A60's JDK point is moot;
+the choices this docs round made where R11 left room approved (3da: the marker rule after the last rollback, step 3
+keeping the trie property with its reason, the by-hand completion of a transaction log only with the upgrade owner's
+go-ahead). Two runbook corrections await the owner's approval (`RUNBOOK.md`, still version 2.1, says so in its status
+block): the restore of section 4 as one block for the node, with its undo (below); and section 1 item 0 (and its
+reference, and `PREFLIGHT.md`'s row): DSE 6.8 and 6.9 alike leave `TOC.txt` out after zero-copy streaming, whole or
+partial, and do not add it at their start, DSE's `Writing entire component DATA` line accepted beside the partial one (a
+correction of R11 (3)). Queued for the next code round (stage 15 (a)): `MIXED_PHASE_MARKER`'s note, which fork PR #64
+already made right after the last rollback, still lacks R11 (10)'s abandoned upgrade (whether it should also say "while
+the node may be upgraded again" is the owner's call); `SSTABLE_WITHOUT_TOC`'s "DSE 6.9 was not checked" becomes "neither
+DSE 6.8 nor 6.9 writes it at its start", and its remedy names the `Writing entire component DATA` line too (an option
+for the owner, not decided: name DSE's `nodetool verify`); the javadoc of `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS`
+cites A60.
+
+Review rounds before the push: a fourth, on the round-3 fixes of runbook 2.1 (`97d544de862`), one major and eleven
+minors and nits; a fifth, on this follow-up, four majors and eighteen minors and nits; a sixth, two majors (the newest
+snapshot chosen by its time, not its name; the new restore listed as awaiting approval) and thirteen minors and nits; a
+seventh, on those fixes and the owner's answers, two majors (a data directory left out of `dirs`; the restore marked
+done after a failed move or copy) and ten minors and nits; an eighth, on those fixes, seven minors and ten nits; a
+ninth, on those, three minors and five nits; a tenth, on those, four nits; all findings fixed. The main change they
+brought: the restore of section 4 is one bash block for all the data directories of the node, which refuses a snapshot
+that is not the newest by its time, empties every `system` and `system_schema` table directory of every data directory
+(HCD 2.0 can flush system tables into any of them), refuses a `dirs` entry without `system_schema`, an empty `dirs` or a
+repeated entry (the operator compares `dirs` with `data_file_directories` before running it), marks the restore done
+only when every move, copy and chown succeeded and names its stops apart (done, interrupted, a move, copy or chown
+failed, an earlier rollback's quarantine to delete or move outside the quarantine directory and the data directories);
+its undo, for an interrupted restore only, deletes only the block's copies, moves the quarantined files back without
+overwriting and keeps the quarantine while a file is left (both blocks not validated as written). Also: the paths of the
+files a rollback removes (the metadata and hints directories, `<first data directory>/system/_paxos_repair_state/`),
+`PREFLIGHT.md`'s quarantine layout and its note that the runbook's marker rule applies over the required build's note,
+the milestones' gate clause out of the reference's header.

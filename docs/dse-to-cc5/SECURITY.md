@@ -55,8 +55,8 @@ warns with the code in brackets (it blocks on LDAP and Kerberos, `AUTH_SCHEME`, 
 | DSE-only resources (for example `search/…`, `rpc/…`, `authentication_schemes/…`) [`DSE_ONLY_RESOURCE`] | Ignored, with one WARN per resource type (`Ignoring the grants to role '<role>' on resource '<resource>' found in system_auth.role_permissions: resources of type …`). | Check that no application relies on them. |
 | DSE authentication and role management: `DseAuthenticator`, `DseRoleManager`, `DseAuthorizer` [`AUTH_CONFIG_CHANGE`, `AUTH_SCHEME`] | Not in this software. With the internal scheme only, the roles and grants in `system_auth` are kept and the classes change: `PasswordAuthenticator`, `CassandraRoleManager`, `CassandraAuthorizer` (the preflight's "Settings to carry"). LDAP or Kerberos schemes, or `role_management_options.mode: ldap`, block the upgrade. `authentication_options.transitional_mode` other than `disabled` warns (`TRANSITIONAL_MODE`): HCD 2.0 lets no client in without a valid login. | Move every role to internal authentication on DSE before the upgrade; set the classes of the preflight report in HCD 2.0's `cassandra.yaml`. |
 
-The rule: the `UPDATE` + `TRUNCATE` pair becomes `MODIFY`; a single one is never
-widened to `MODIFY` (security first: no access is granted that DSE did not grant).
+The rule: the `UPDATE` + `TRUNCATE` pair becomes `MODIFY`; a single one is never widened to `MODIFY`
+(security first: no access is granted that DSE did not grant).
 
 ## 3. During the mixed phase
 

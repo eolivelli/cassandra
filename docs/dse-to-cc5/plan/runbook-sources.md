@@ -21,11 +21,11 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 |---|---|---|
 | R9: the INFO line of the extra TLS listener with its full ending, no caveat on older builds | 3cq | `s3b-step4`, `a9` (reference only: `RUNBOOK.md` quotes the line's start) |
 | R10 (1), with R11 (12): the build requirement is the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64, merged into `dse-to-cc5-integration` as `672ee826e0a`), which includes the transaction logs of 2026-10-20 and the cell count histogram of 2026-10-21 | 3cq | `header`, `s1-build` |
-| R10 (2): the transaction logs `bb_txn_<type>_<id>.log` kept; the `find` for `bti-*_txn_*.log` before DSE starts; stop and report, completion by hand only with the upgrade owner's go-ahead (rests on `86abd26f366`, not yet confirmed: 3cq) | 3cq | `s4-restore` |
-| R10 (3): a transaction log refused at DSE's start after a rollback, or at HCD 2.0's start after the flag drop (rests on `86abd26f366`, not yet confirmed: 3cq) | 3cq | `s6-txn` (a new anchor), `s6` (the symptom table) |
-| R10 (4): the offline sstable tools with HCD 2.0's `DSE_6` `cassandra.yaml` (rests on `86abd26f366`, not yet confirmed: 3cq) | 3cq | `s3b-tools` (a new anchor, after "Hints to DSE nodes") |
-| R10 (5): the WARN `Found a legacy log record …` after the flag drop (rests on `86abd26f366`, not yet confirmed: 3cq) | 3cq | `s5-f2` |
-| R10 (6): DSE 6.8 on JDK 11 or on a JDK 8 build with the fix of JDK-8177809 (L03's "Not covered") | 3cq | `s1-release` |
+| R10 (2): the transaction logs `bb_txn_<type>_<id>.log` kept; the `find` for `bti-*_txn_*.log` before DSE starts; stop and report, completion by hand only with the upgrade owner's go-ahead (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s4-restore` |
+| R10 (3): a transaction log refused at DSE's start after a rollback, or at HCD 2.0's start after the flag drop (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s6-txn` (a new anchor), `s6` (the symptom table) |
+| R10 (4): the offline sstable tools with HCD 2.0's `DSE_6` `cassandra.yaml` (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s3b-tools` (a new anchor, after "Hints to DSE nodes") |
+| R10 (5): the WARN `Found a legacy log record …` after the flag drop (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s5-f2` |
+| R10 (6): DSE 6.8 on JDK 11 or on a JDK 8 build with the fix of JDK-8177809 (L03's "Not covered") | 3cq; removed by 3cz | none: the runbook names no JDK for DSE |
 | R10 (7), R11 (13): the Version and Status rows | 3cq, 3cu | `RUNBOOK.md`'s status block (version 2.1); the reference's `history`, rewritten without ids (the old text is below) |
 | R11 (1): step 2b's restart only when steps 0 and 1 changed a file | 3cq | `s1-order-2b`, `brief` |
 | R11 (2): the schema version in each JSON report's `node.schema_version` | 3cq | `s1-item0` |
@@ -40,6 +40,14 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 | R11 (11): internode TLS turned on with DSE's own procedure, before item 0 | 3cq | `s0`, `s1-tls69` (reference) |
 | R11 (12): no `tablehistograms` caveat: the build requirement includes the fix (`933a0cb7252`) | 3cq | `header`, `s1-build`; `a11`, `b` (reference: the texts once quoted as a newer build's are the required build's) |
 | R11 (13): the header credits no run (L04 not credited); Validated and Not validated unchanged in content | 3cu | `header`, `validated`, `not-validated` |
+
+## Corrections after A60 and the docs review rounds (2026-10-21)
+
+| Correction | Rests on | Where |
+|---|---|---|
+| Withdrawn by 3cz before it was approved: DSE 6.9 on JDK 11 only; DSE 6.8 on JDK 11 (11.0.2+) or JDK 8 (8u151+); the JDK 8 update validated; an older JDK 8 build inferred, not validated | A60 Q60.3 (d) (start scripts of 6.8.65 and 6.9.26; the precision itself UNANSWERED from the source), Q60.3 (a) to (c) (`File.lastModified`, the latest time over every file, exact comparison in ms); L03 (DSE 6.8.65 on JDK 8 update 504 completed the logs) | none (removed) |
+| Zero-copy streaming leaves `TOC.txt` out, whole or partial, in DSE 6.8 and 6.9 alike (DSE 6.9 from DSE's code, not run), and DSE does not add it at its start (its `nodetool verify`, offline tools and backup service do); the `Writing entire component DATA` line accepted beside the partial one (its log level not checked) (a correction of R11 (3), awaiting approval) | A60 Q60.4; L04 (DSE 6.8.65) | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
+| The restore of section 4 as one bash block for the node, over every data directory (HCD 2.0 can flush system tables into any of them), refusing a `dirs` entry without `system_schema`, an empty `dirs` or a repeated entry (`dirs` compared with `data_file_directories` by the operator first), refusing a snapshot that is not the newest by its time, marking the restore done only when every move, copy and chown succeeded, its stops named; the undo of an interrupted restore, which deletes only the block's copies and keeps the quarantine while a file is left (a correction of R11 (9), awaiting approval) | the docs review rounds of 2026-10-21; the lab's `rollback-node.yml` restore task | `s4-restore`, `s4-step5` (reference) |
 
 ## The header
 

@@ -38,8 +38,7 @@ In detail:
   placement identical through DSE and HCD 2.0 for keyspaces with replication factor 1 and 2; the NodeSync procedure of
   section 1 item 6 (the flag off on every user table and every table of DSE's keyspaces, kept across a DSE restart,
   then the full repair, which covered them all; the statements typed out, not generated); the flag drop with the client
-  traffic taken off before each drain (no refused and no failed request) and F3 with its `system_distributed` repair;
-  the milestones' gate met with four documented exceptions, none a fault of HCD 2.0.
+  traffic taken off before each drain (no refused and no failed request) and F3 with its `system_distributed` repair.
 - **Internode TLS in one data center, DSE 6.9.26:** `all` with the configuration of section 3b step 3, and again with
   DSE's `enable_legacy_ssl_storage_port` and HCD 2.0's `legacy_ssl_storage_port_enabled` changed on the running nodes
   (DSE's `false` with HCD 2.0's `true`, then both `true`); `rack` (three racks of one node: every pair encrypted) and
@@ -549,13 +548,7 @@ this version; check DataStax's release notes for a newer patch release). The pro
 finish it (every node on the same release, `dse -v`) before anything below. These releases have DSE's persistent hint
 window, which section 3b ("Expected load") and section 4 ("Time limit") rely on; leave `hint_window_persistent_enabled`
 unset or `true` in DSE's `cassandra.yaml` (if it is set to `false`, remove the line with the changes of step 2b of the
-order of work). No tool checks the patch release: check `dse -v` on every node. On DSE 6.8, DSE runs on JDK 11 or on a
-JDK 8 build with the fix of JDK-8177809 (`java -version` as DSE's OS user shows the JDK, not whether a JDK 8 build has
-the fix). The transaction logs HCD 2.0 writes in `DSE_6` carry their file times to the millisecond, and DSE compares
-them with the times its JDK gives without truncating them; a JDK 8 build without that fix gives file times in whole
-seconds, so a rolled-back DSE 6.8 node on it refuses those logs *(inferred from DSE's code, not validated)*. If DSE 6.8
-runs on such a build, or you cannot tell, move it to JDK 11 or a newer JDK 8 build with DSE's own procedure before item
-0, or report to the upgrade owner.
+order of work). No tool checks the patch release: check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use an HCD 2.0 build that includes the whole DSE 6 compatibility work as of
 2026-10-21, after its sync with the `main-5.0` code line, run on JDK 17 (header, "Build required"): every text, check,
@@ -723,11 +716,15 @@ Then section 3 for the first node.
    particular lone UPDATE/TRUNCATE grants, proxy grants (applications must stop using proxy login), pending hints, and
    the snitch and security classes to carry. A table whose sstables lack a `TOC.txt` file is reported as a **warning
    only** (`SSTABLE_WITHOUT_TOC`, at most 20 sstables named per table): find out why before upgrading that node. After a
-   repair or another streaming operation the usual cause is DSE's zero-copy streaming, which on DSE 6.8.65 writes
-   sstables without `TOC.txt`, `Filter.db` and `Digest.crc32` (HCD 2.0 reads them; DSE 6.9 was not checked): accept the
-   warning when DSE's `system.log` or its archives have
-   `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` for every sstable of that
-   table without `TOC.txt` (the finding names the first 20;
+   repair or another streaming operation the usual cause is DSE's zero-copy streaming, which writes sstables without
+   `TOC.txt` (and, when it sends only part of an sstable, without `Filter.db` and `Digest.crc32`), in DSE 6.8 and 6.9
+   alike (DSE 6.9 from DSE's code, not run); DSE does not add the missing `TOC.txt` at its start (its `nodetool verify`,
+   its offline sstable tools and its backup service do, when they open such an sstable); HCD 2.0 reads such sstables:
+   accept the warning when DSE's `system.log` or its archives have
+   `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an sstable
+   streamed whole, `… Writing entire component DATA to …` in `system.log`, `debug.log` or their archives: its log level
+   was not checked) for every sstable of that table without
+   `TOC.txt` (the finding names the first 20;
    `for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all). The full
    repair of item 6 comes after this item, so expect the warning again at P0 of the first node. Otherwise look for an
    incomplete copy or restore, or a damaged disk, as its remedy says. Keep each node's report: its "Settings to carry"
@@ -1580,17 +1577,17 @@ drained.
      all) although the node holds its Paxos state means the replication or the data center is wrong: check them;
    * `system` looks restored: if the restore below already ran (out of order), pass
      `--paxos-dir <quarantine>/<snapshot>/<n>/system/paxos-<id>` (`<snapshot>` being the snapshot's name,
-     `pre-cc5-<timestamp>`; `<quarantine>/<snapshot>/<n>` is the quarantine the
-     restore of this rollback used for data directory `<n>`; pass the table directory itself, holding HCD 2.0's
-     `*-Data.db` files, never `<quarantine>/<snapshot>/<n>` or its `system`) for each data directory whose quarantined
-     `system/paxos-<id>` holds `*-Data.db` files (check with `ls`; each flush or compaction of `system.paxos` writes to
-     one data directory, so some may hold none); the tool reads only the directories given, reports one with no
-     `system.paxos` sstable as a problem (exit 1) and, when it finds one, names the `paxos-<id>` directory to pass
-     instead. Make sure the snapshot is still at `<data dir>/system/paxos-<id>/snapshots/pre-cc5-<timestamp>` (the tool
-     looks for it only there; the restore keeps it there). If the restore did not run (HCD 2.0 wrote no `system.paxos`
-     sstable on this node), pass `--not-restored`. `system` looks partly restored: a restore in progress or interrupted
-     (finish it and pass `--paxos-dir`), or snapshot sstables HCD 2.0 dropped as fully expired without writing any (pass
-     `--not-restored`). Check that every directory passed has its own line, with its sstable count, under
+     `pre-cc5-<timestamp>`; `<quarantine>/<snapshot>/<n>` is the quarantine the restore of this rollback used for data
+     directory `<n>`; pass the table directory itself, holding HCD 2.0's `*-Data.db` files, never
+     `<quarantine>/<snapshot>/<n>` or its `system`) for each data directory whose quarantined `system/paxos-<id>` holds
+     `*-Data.db` files (check with `ls`; each flush or compaction of `system.paxos` writes to one data directory, so
+     some may hold none); the tool reads only the directories given, reports one with no `system.paxos` sstable as a
+     problem (exit 1) and, when it finds one, names the `paxos-<id>` directory to pass instead. Make sure the snapshot
+     is still at `<data dir>/system/paxos-<id>/snapshots/pre-cc5-<timestamp>` (the tool looks for it only there; the
+     restore keeps it there). If the restore did not run (HCD 2.0 wrote no `system.paxos` sstable on this node), pass
+     `--not-restored`. `system` looks partly restored: a restore interrupted (undo it and run the block of the restore
+     again, below, then pass `--paxos-dir`), or snapshot sstables HCD 2.0 dropped as fully expired without writing any
+     (pass `--not-restored`). Check that every directory passed has its own line, with its sstable count, under
      `system.paxos directories read:` in the report. If no quarantined `system/paxos-<id>` holds a `*-Data.db` file
      (confirm with `ls`), pass each of them: the only problems left must be one per data directory, each saying that its
      `system/paxos-<id>` quarantine holds no system.paxos sstable and that this problem needs no other action, and no
@@ -1617,84 +1614,134 @@ drained.
 6. <a id="s4-step6"></a>Run `/tmp/paxos-reads.cql` (the SERIAL reads) through another node, and
    `/tmp/paxos-reads-local-serial.cql` (the LOCAL_SERIAL reads) through another node of this node's data center, in both
    cases a DSE node while one exists (only a DSE coordinator is validated; when no DSE node is left in this node's data
-   center, an upgraded node of it *(not validated)*): `cqlsh <node> -f <file>`, as a role with
-   `SELECT` on the tables, with every other replica up. `cqlsh -f` goes on after a failed statement: check its output
-   for errors (Unavailable, timeouts, `CasWriteUnknownResult`) and run the failed reads again until every read has
-   succeeded; do not start DSE before. A file starting with `-- INCOMPLETE:` (partitions left out, reads to check or
-   problems; see the report) or `-- NOTE:` (nothing left out here; the other file or the report needs attention) belongs
-   to a run that exited 1: handle the report as in step 5; after an exit 1 accepted in step 5, run the files of that
-   run. A read that returns `(0 rows)` has succeeded: partitions without a row (empty proposals) are listed too. The
-   replication rules the tool applies: no read is needed where every quorum used on the table includes all the other
-   replicas (a total replication factor of 2 for tables written at `SERIAL`, a local one of 2 for tables written at
-   `LOCAL_SERIAL`; with several data centers these rules are covered by unit tests only, the validated runs having three
-   replicas in each data center); a total replication factor of 1, or a local one of 1 for tables written at
-   `LOCAL_SERIAL`, cannot be protected: the node is the whole quorum, so the Paxos state of its upgrade is lost at the
-   rollback and an open snapshot proposal can replay over newer data.
+   center, an upgraded node of it *(not validated)*): `cqlsh <node> -f <file>`, as a role with `SELECT` on the tables,
+   with every other replica up. `cqlsh -f` goes on after a failed statement: check its output for errors (Unavailable,
+   timeouts, `CasWriteUnknownResult`) and run the failed reads again until every read has succeeded; do not start DSE
+   before. A file starting with `-- INCOMPLETE:` (partitions left out, reads to check or problems; see the report) or
+   `-- NOTE:` (nothing left out here; the other file or the report needs attention) belongs to a run that exited 1:
+   handle the report as in step 5; after an exit 1 accepted in step 5, run the files of that run. A read that returns
+   `(0 rows)` has succeeded: partitions without a row (empty proposals) are listed too. The replication rules the tool
+   applies: no read is needed where every quorum used on the table includes all the other replicas (a total replication
+   factor of 2 for tables written at `SERIAL`, a local one of 2 for tables written at `LOCAL_SERIAL`; with several data
+   centers these rules are covered by unit tests only, the validated runs having three replicas in each data center); a
+   total replication factor of 1, or a local one of 1 for tables written at `LOCAL_SERIAL`, cannot be protected: the
+   node is the whole quorum, so the Paxos state of its upgrade is lost at the rollback and an open snapshot proposal can
+   replay over newer data.
 
 <a id="s4-restore"></a>**Then restore and start DSE.** Restore the `system` and `system_schema` tables of each data
 directory from the `pre-cc5-<timestamp>` snapshot taken at this node's last upgrade (the newest; the one step 5 read),
 table by table: in each table directory, move the files HCD 2.0 left into a quarantine of their own
-(`<quarantine>/pre-cc5-<timestamp>/<n>/system/<table directory>`,
-`<quarantine>/pre-cc5-<timestamp>/<n>/system_schema/<table directory>`, `<n>` being the number of the data directory, so
-that each data directory gets its own quarantine; the tool of step 5 reads `system.paxos` only from a
-`<...>/system/paxos-<id>` layout; keep the quarantine until DSE runs) and copy the snapshot's files in, keeping the
-snapshot in the table directory, where step 5's tool reads it (a re-upgrade adds its own snapshot beside it, so several
-can exist); a table directory without that snapshot (HCD 2.0's own tables, which DSE does not have) is only emptied into
-the quarantine, and DSE ignores it. Restore only once per rollback: never over an existing quarantine, which would move
-the restored files over the ones HCD 2.0 left. As root, for each data directory (`<DSE's OS user>` being `cassandra` for
-a package install) *(not validated as written)*:
+(`<quarantine>/pre-cc5-<timestamp>/<n>/<keyspace>/<table directory>`, `<n>` being the data directory's position in
+`data_file_directories`; the tool of step 5 reads `system.paxos` only from a `<...>/system/paxos-<id>` layout; keep the
+quarantine until DSE runs) and copy the snapshot's files in, keeping the snapshot in the table directory, where step 5's
+tool reads it (a re-upgrade adds its own snapshot beside it, so several can exist); a table directory without that
+snapshot (HCD 2.0's own tables, which DSE does not have) is only emptied into the quarantine, and DSE ignores it.
+Restore only once per rollback: a second run would move the restored files over the ones HCD 2.0 left (the block below
+refuses it). As root, in bash, once for the node (`<DSE's OS user>` being `cassandra` for a package install;
+`<quarantine>` an absolute path on the node's own disk, outside DSE's data directories; `dirs` every data directory of
+DSE, in the order of `data_file_directories`) *(not validated as written)*:
    ```
-   snap=pre-cc5-<timestamp>; q=<quarantine>/$snap/<n>
-   if ls -d <quarantine>/*/<n> >/dev/null 2>&1; then echo "STOP: a quarantine of this data directory exists"
-   elif ! cd <data directory>; then echo "STOP: no such data directory"
-   elif [ -z "$(find system system_schema -maxdepth 3 -path "*/snapshots/$snap" -print -quit)" ]; then
-     echo "STOP: no table directory here has the snapshot $snap"
+   snap=pre-cc5-<timestamp>; Q=<quarantine>/$snap; dirs=(<each data directory, in data_file_directories order>)
+   bad=$(for dd in "${dirs[@]}"; do [ -d "$dd/system_schema" ] || echo "$dd"; done
+         [ ${#dirs[@]} -gt 0 ] || echo "(empty dirs)"
+         [ ${#dirs[@]} -eq 0 ] || [ "$(realpath -m -- "${dirs[@]}" | sort -u | wc -l)" -eq ${#dirs[@]} ] ||
+           echo "(a directory listed twice)")
+   newest=$(for dd in "${dirs[@]}"; do printf '%s\n' "$dd"/system_schema/*/snapshots/pre-cc5-*; done |
+            xargs -r -d '\n' ls -td 2>/dev/null | head -n 1 | sed 's|.*/||')
+   if [ -n "$bad" ]; then echo "STOP: check dirs: $bad"
+   elif [ "$snap" != "$newest" ]; then echo "STOP: the newest snapshot is '$newest'"
+   elif [ -e "$Q/.restored" ]; then echo "STOP: this rollback's restore is done: $Q"
+   elif [ -e "$Q" ]; then echo "STOP: this rollback's restore was interrupted: undo it, then run this again: $Q"
+   elif ls -d <quarantine>/pre-cc5-* 2>/dev/null; then echo "STOP: an earlier rollback's quarantine (above)"
+   elif ! mkdir -p "$Q"; then echo "STOP: cannot create $Q"
    else
-     mkdir -p "$q"; count=0
-     for d in system/*/ system_schema/*/; do
-       [ -d "$d" ] || continue; d=${d%/}; mkdir -p "$q/$d"
-       find "$d" -maxdepth 1 -type f -exec mv {} "$q/$d/" \;
-       if [ -d "$d/snapshots/$snap" ]; then
-         cp -p "$d/snapshots/$snap"/* "$d/"; rm -f "$d/manifest.json" "$d/schema.cql"; count=$((count+1))
-       fi
+     n=0; ok=1
+     for dd in "${dirs[@]}"; do
+       n=$((n+1))
+       for d in "$dd"/system/*/ "$dd"/system_schema/*/; do
+         [ -d "$d" ] || continue; d=${d%/}; t="$Q/$n/${d#"$dd"/}"
+         mkdir -p "$t" || { ok=0; continue; }
+         find "$d" -maxdepth 1 -type f -exec mv {} "$t/" \;
+         if [ -n "$(find "$d" -maxdepth 1 -type f -print -quit)" ]; then ok=0; continue; fi
+         if [ -d "$d/snapshots/$snap" ]; then
+           cp -p "$d/snapshots/$snap"/* "$d/" || ok=0; rm -f "$d/manifest.json" "$d/schema.cql"
+         fi
+       done
+       chown -R <DSE's OS user>: "$dd/system" "$dd/system_schema" || ok=0
      done
-     chown -R <DSE's OS user>: system system_schema "$q"
-     echo "restored $count table directories"; ls system_schema/tables-*/
+     if [ "$ok" = 1 ]; then
+       touch "$Q/.restored"; for dd in "${dirs[@]}"; do ls "$dd"/system_schema/tables-*/; done
+     else echo "STOP: a move, a copy or a chown failed: undo, fix, run again"; fi
    fi
    ```
-`<quarantine>` is an absolute path; the snapshot's name, `pre-cc5-<timestamp>`, gives each rollback its own quarantine,
-and the block stops while a quarantine of the data directory exists, from this rollback or an earlier one (move an
-earlier one elsewhere once that rollback is done; undo a wrong restore, as below, before running the block again). The
-last `ls` must list the snapshot's sstables of `system_schema.tables` in at least one data directory (in another it can
-be empty). A STOP changes nothing; "no table directory here has the snapshot" with the right snapshot name means this
-data directory holds no file of those keyspaces: skip it. To undo a restore made from a wrong snapshot, delete every
-file at the top level of each table directory of `system` and `system_schema` (all came from the snapshot) and move back
-those of `$q/<keyspace>/<table directory>/`, then remove `$q`. The snapshot's `manifest.json` and `schema.cql` are not
-table files: the block removes their copies. Then remove the files HCD 2.0 left (paths relative to DSE's base data
-directory, `/var/lib/cassandra` for a package install; its commit log segments `commitlog/CommitLog-7-*.log`, flushed by
-the successful drain of step 4: DSE refuses them, `Unsupported commit log version 7`; `commitlog/*.log.replayed`; its
-hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`, `saved_caches/*`,
-`data/system/_paxos_repair_state/` (in the data directory that holds it; the block has moved its files into the
-quarantine), `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`, `metadata/dse-peers-seen`,
-`metadata/dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints, `metadata/nodes/local` and
-`metadata/nodes/peers` (no DSE segment `CommitLog-680-*` can be in the commit log directory: DSE cannot have run since
-the upgrade), and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left in the table directories of
-the other keyspaces: in `DSE_6` HCD 2.0, the node and the offline tools, names its transaction logs for DSE and writes
-their remove records with the update time DSE checks, and DSE completes such a log at its start. Then
-`find <DSE's data directories> -name 'bti-*_txn_*.log' -not -path '<quarantine>/*'` must print nothing (the exclusion
-matters when the quarantine is inside a data directory): such a log comes from a build older than the required one, and
-DSE ignores it, loading the sstables its transaction made obsolete next to the new ones. If it prints a log, stop and
-report before starting DSE; only with the upgrade owner's go-ahead, complete it by hand as DSE would: when its last line
-starts with `COMMIT:`, delete the files of each sstable a `REMOVE:` line names, then the log; otherwise the files of
-each sstable an `ADD:` line names, then the log. *Not validated: a drain or a crash that leaves a transaction log (no
-validated drain met a compaction in flight).* Restore DSE's configuration; remove
-`/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run `systemctl daemon-reload && systemctl enable dse` and start
-DSE. **With internode TLS on DSE 6.9 and without DSE's legacy TLS port** (the setting section 1 requires was not
-applied): before starting DSE, step T0 at the end of this section; as soon as DSE has started, T1 to T3; then the rest
-of the restore below. **With several data centers**, finish the data center of the rolled-back node before any node of
-another data center is upgraded (section 3, "Order across data centers"). **After the last rollback with internode TLS
-on DSE 6.9**, with or without that port: every DSE node is restarted before any repair or other operation (the end of
-this section).
+Each table directory's files go to `<quarantine>/pre-cc5-<timestamp>/<n>/<keyspace>/<table directory>`, `<n>` being the
+data directory's position in `dirs`, from 1. Before running it, compare `dirs` with `data_file_directories` in DSE's
+`cassandra.yaml`: every data directory, once, in that order. The last `ls` must list the snapshot's sstables of
+`system_schema.tables` in at least one data directory (in the others it may list only `snapshots`, nothing, or an `ls`
+error); if it does not, or if a data directory was left out of `dirs`, do not start DSE: `rm -f "$Q/.restored"`, run the
+undo below with the same `dirs`; then, if `dirs` was wrong, correct it and run the block again, and if it was right,
+stop and report. The block marks the restore done only when every move, copy and chown succeeded; "a move, a copy or a
+chown failed" (a full disk, for example): undo, fix the cause, run it again (a table directory whose files could not all
+be moved gets no copy). The block changes nothing when it stops (at most an empty `<quarantine>`, with any parent
+directories it created, is left): on a directory of `dirs` that holds no `system_schema`, an empty `dirs` or a directory
+listed twice; on a snapshot that is not the newest by its time (it names the newest: if that is the snapshot of this
+node's last upgrade, set `snap` to it and run again; if it is empty, meaning no snapshot was found, or names another
+snapshot: stop and report); on this rollback's restore, done (do not run it again) or interrupted (undo it as below,
+then run it again); on an earlier rollback's quarantine, which it lists: that rollback's DSE has run since, so delete
+it, or move it outside `<quarantine>` and outside DSE's data directories, then run the block again; when it cannot
+create the quarantine (fix the cause, then run it again). To undo an interrupted restore, with the same `snap`, `Q` and
+`dirs` (it deletes the copies the block made, never a file that is also the snapshot's, moves the quarantined files back
+and removes the quarantine once it is empty) *(not validated)*:
+   ```
+   if [ ! -d "$Q" ] || [ -e "$Q/.restored" ]; then echo "STOP: no interrupted restore at $Q"
+   else
+     n=0
+     for dd in "${dirs[@]}"; do
+       n=$((n+1))
+       for t in "$Q/$n"/system/*/ "$Q/$n"/system_schema/*/; do
+         [ -d "$t" ] || continue; t=${t%/}; d="$dd/${t#"$Q/$n"/}"
+         if [ -d "$d/snapshots/$snap" ]; then
+           for f in "$d/snapshots/$snap"/*; do
+             c="$d/${f##*/}"; if [ -e "$c" ] && ! [ "$c" -ef "$f" ]; then rm -f "$c"; fi
+           done
+         fi
+         find "$t" -maxdepth 1 -type f -exec mv -n {} "$d/" \;
+       done
+     done
+     if [ -z "$(find "$Q" -type f -print -quit)" ]; then rm -r "$Q"; echo "undone"
+     else echo "STOP: files left in $Q"; fi
+   fi
+   ```
+On "files left": for a file of `$Q` whose namesake is already back in its table directory (a move between file systems
+interrupted, for example), compare the two with `cmp`: identical, delete the one in `$Q`; the one in `$Q` shorter and
+`cmp` reporting EOF on it (a partial copy), delete the one in `$Q`; the one in the table directory shorter and `cmp`
+reporting EOF on it, delete that one; otherwise stop and report. Then run the undo again. (When `<quarantine>` is on
+another file system than a data directory, each move is a copy, and a second run of the undo can delete, as a copy, a
+file that is also in the snapshot; the block copies it back when it runs again.) The snapshot's `manifest.json` and
+`schema.cql` are not table files: the block removes their copies. Then remove the files HCD 2.0 left (paths relative to
+DSE's base data directory, `/var/lib/cassandra` for a package install; its commit log segments
+`commitlog/CommitLog-7-*.log`, flushed by the successful drain of step 4: DSE refuses them,
+`Unsupported commit log version 7`; `commitlog/*.log.replayed`; its hints `hints/*-2.hints`, `hints/*-2.crc32`,
+`hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has
+moved its files into the quarantine), `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`,
+`metadata/dse-peers-seen`, `metadata/dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints,
+`metadata/nodes/local` and `metadata/nodes/peers` (no DSE segment `CommitLog-680-*` can be in the commit log directory:
+DSE cannot have run since the upgrade), and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left
+in the table directories of the other keyspaces: in `DSE_6` HCD 2.0, the node and the offline tools, names its
+transaction logs for DSE and writes their remove records with the update time DSE checks, and DSE completes such a log
+at its start. Then `find <DSE's data directories> -name 'bti-*_txn_*.log' -not -path '<quarantine>/*'` must print
+nothing: such a log comes from a build older than the required one, and DSE ignores it, loading the sstables its
+transaction made obsolete next to the new ones. If it prints a log, stop and report before starting DSE; only with the
+upgrade owner's go-ahead, complete it by hand as DSE would: when its last line starts with `COMMIT:`, delete the files
+of each sstable a `REMOVE:` line names, then the log; otherwise the files of each sstable an `ADD:` line names, then the
+log. *Not validated: a drain or a crash that leaves a transaction log (no validated drain met a compaction in flight).*
+Restore DSE's configuration; remove `/etc/systemd/system/dse.service.d/hcd-upgraded.conf`, run
+`systemctl daemon-reload && systemctl enable dse` and start DSE. **With internode TLS on DSE 6.9 and without DSE's
+legacy TLS port** (the setting section 1 requires was not applied): before starting DSE, step T0 at the end of this
+section; as soon as DSE has started, T1 to T3; then the rest of the restore below. **With several data centers**, finish
+the data center of the rolled-back node before any node of another data center is upgraded (section 3, "Order across
+data centers"). **After the last rollback with internode TLS on DSE 6.9**, with or without that port: every DSE node is
+restarted before any repair or other operation (the end of this section).
 
 <a id="s4-logs"></a>**What to expect in the logs at DSE's start.** The rolled-back node logs at most one ERROR
 `Unexpected error while negotiating internode protocol handshake` (DSE's `InboundHandshakeHandler`) per upgraded node,
@@ -1708,13 +1755,13 @@ another DSE node.
 
 Materialized views: rebuild them on that node, `nodetool rebuild_view <keyspace> <base table> <view>` for each view (DSE
 6.8.65's command also takes several views of one base table; it does not clear existing view data). The rebuild stays as
-a precaution: view rows written by `INSERT` on DSE and only rewritten by HCD 2.0's compaction were
-read by DSE as live; view rows that a base `UPDATE` created, and view rows HCD 2.0 itself generated from base writes,
-were not tested. SAI: nothing to do if the version was pinned (section 2). Batchlog entries left at the stop are lost
-to DSE (step 0 makes sure there are none), and LWT rounds that never reached a quorum are lost. Restoring `system` also
-restores `system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest without error; steps 5 and 6
-above prevent the two anomalies of "Then complete the node's open Paxos rounds", validated on one data center and on two
-(not tested: lost promises, an HCD 2.0 coordinator for the reads; the open rounds of real client traffic were read in a
+a precaution: view rows written by `INSERT` on DSE and only rewritten by HCD 2.0's compaction were read by DSE as live;
+view rows that a base `UPDATE` created, and view rows HCD 2.0 itself generated from base writes, were not tested. SAI:
+nothing to do if the version was pinned (section 2). Batchlog entries left at the stop are lost to DSE (step 0 makes
+sure there are none), and LWT rounds that never reached a quorum are lost. Restoring `system` also restores
+`system.paxos`, completely: no row HCD 2.0 wrote survives, and DSE reads the rest without error; steps 5 and 6 above
+prevent the two anomalies of "Then complete the node's open Paxos rounds", validated on one data center and on two (not
+tested: lost promises, an HCD 2.0 coordinator for the reads; the open rounds of real client traffic were read in a
 validated rollback, and no client read was wrong). Keep `metadata/dse-upgrade-in-progress`: DSE does not read it, and
 while it exists HCD 2.0 refuses to start on the node with `NONE` (appendix A.2), the guard against starting HCD 2.0
 without `DSE_6` on files DSE may still need. Keep it while any node runs HCD 2.0 and, after the last rollback, while the
@@ -1724,12 +1771,12 @@ the rolled-back node: its restored `cassandra.yaml` is the backup taken before t
 Then check, with the node on DSE: P1, P2 and P4 (section 3a), table counts at ALL (with several data centers, also at
 `LOCAL_QUORUM` through a node of each data center), serial reads of a few LWT partitions through every node, and no
 ERROR in its `system.log` since DSE started other than the handshake lines expected above. Each DSE node then delivers
-to it the hints it held for the node, up to about three hours of them (section 3b, "Expected load"); DSE sends them
-only once the node is `UN` with DSE's schema version (P2), at its `hinted_handoff_throttle_in_kb` (expected from DSE's
-rule of sending hints to peers with its own schema version; not tested). Before any other node is upgraded or rolled
-back, run the `ls` line of section 3b on each DSE node of every data center with the host id of this node until it
-prints nothing; if a DSE node's files for it do not shrink between two checks 10 minutes apart, report to the upgrade
-owner. The node can be upgraded again later with section 3 (a new snapshot).
+to it the hints it held for the node, up to about three hours of them (section 3b, "Expected load"); DSE sends them only
+once the node is `UN` with DSE's schema version (P2), at its `hinted_handoff_throttle_in_kb` (expected from DSE's rule
+of sending hints to peers with its own schema version; not tested). Before any other node is upgraded or rolled back,
+run the `ls` line of section 3b on each DSE node of every data center with the host id of this node until it prints
+nothing; if a DSE node's files for it do not shrink between two checks 10 minutes apart, report to the upgrade owner.
+The node can be upgraded again later with section 3 (a new snapshot).
 
 <a id="s4-tls"></a>**With internode TLS on DSE 6.9** (the client port kept closed by T0 and T1). Section 1 requires
 DSE's legacy TLS port on every DSE node, and with it T0 to T3 do not apply (the restart of every DSE node after the last
@@ -2635,17 +2682,20 @@ and appendices A.11 and B.
 Approved by the upgrade owner on 2026-10-20.
 
 **Version 2.1** (2026-10-21): the corrections approved by the upgrade owner on 2026-10-21, in both files. The build
-requirement moved to the work as of 2026-10-21 (section 1, "Build requirement"); DSE 6.8's JDK (section 1, "Required
-DSE release"); the restart of step 2b only when steps 0 and 1 changed a file; where the schema version is read
-(section 1 item 0); `SSTABLE_WITHOUT_TOC` after a repair, at item 0 and P0, and `PENDING_HINTS` at P0; section 0's
-internode TLS turned on with DSE's own procedure before item 0; the keys of the shipped `conf/cassandra.yaml` and
-`-Dcassandra.trie_index_format_version` in section 3b step 3; the WARNs expected at an upgraded node's start (step 4)
-and the proxy-grant WARN ("Security first", rule 2); step 5's seed condition; the offline sstable tools with the
-`DSE_6` configuration (section 3b); the upgrade marker at the way back of section 3b and after the last rollback; the
-restore of section 4 table by table, with its commands, `nodetool rebuild_view`, the transaction logs DSE completes and
-the check for those it would ignore; section 6's transaction log refused at a start; F2's WARN on a legacy log record;
-the INFO line of the extra TLS listener quoted with its full ending (section 3b step 4, appendix A.9). With version 2.1
-the two files name no question, answer, decision or test of the project and credit no run.
+requirement moved to the work as of 2026-10-21 (section 1, "Build requirement"); the restart of step 2b only when steps
+0 and 1 changed a file; where the schema version is read (section 1 item 0); `SSTABLE_WITHOUT_TOC` after a repair, at
+item 0 and P0, and `PENDING_HINTS` at P0; section 0's internode TLS turned on with DSE's own procedure before item 0;
+the keys of the shipped `conf/cassandra.yaml` and `-Dcassandra.trie_index_format_version` in section 3b step 3; the
+WARNs expected at an upgraded node's start (step 4) and the proxy-grant WARN ("Security first", rule 2); step 5's seed
+condition; the offline sstable tools with the `DSE_6` configuration (section 3b); the upgrade marker at the way back of
+section 3b and after the last rollback; the restore of section 4 table by table, with its commands,
+`nodetool rebuild_view`, the transaction logs DSE completes and the check for those it would ignore; section 6's
+transaction log refused at a start; F2's WARN on a legacy log record; the INFO line of the extra TLS listener quoted
+with its full ending (section 3b step 4, appendix A.9). With version 2.1 the two files name no question, answer,
+decision or test of the project and credit no run. Corrected the same day, awaiting the upgrade owner's approval: the
+restore of section 4 as one block for the node, with its undo; `TOC.txt` in section 1 item 0 (DSE 6.8 and 6.9 alike
+leave it out after zero-copy streaming and do not add it at their start), with the `Writing entire component DATA` line
+accepted beside the partial one.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
@@ -2755,7 +2805,6 @@ Columns:
 |---|---|---|
 | `s1` | Heading | [s1](RUNBOOK.md#s1) |
 | `s1-release` | Required DSE release; `dse -v` on every node | [s1-release](RUNBOOK.md#s1-release) |
-| `s1-release` | DSE 6.8's JDK: JDK 11 or a JDK 8 build with the fix of JDK-8177809 | [s1-release](RUNBOOK.md#s1-release); why stays here |
 | `s1-build` | Build requirement | [s1-build](RUNBOOK.md#s1-build) |
 | `s1-build` | What each dated build added | reference only: applies only to builds older than the requirement |
 | `s1-build` | A quick check of a tarball; what older builds print | [s1-build](RUNBOOK.md#s1-build) for the quick check, the `DSE_RELEASE` note, the required build's `INTERNODE_TLS` text and aggregate line; what older builds print stays here (builds older than the requirement) |

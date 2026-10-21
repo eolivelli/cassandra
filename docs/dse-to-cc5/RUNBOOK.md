@@ -1,11 +1,13 @@
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.1)
 
 > **Version 2.1: version 2.0, approved by the upgrade owner on 2026-10-20, with the corrections the upgrade owner
-> approved on 2026-10-21; not for production.** The versions and what each changed are in the reference's
-> [Header history](RUNBOOK-REFERENCE.md#history). This is the operator's text: what to do, how to check it, and when to
-> stop. Each section ends with a "Details" link to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the
-> rationale, the edge cases and the detail of what was validated. Section, item, step and check numbers are the same in
-> both files, and HCD 2.0's own messages cite them.
+> approved on 2026-10-21; not for production.** Later corrections of 2026-10-21 await the upgrade owner's approval:
+> `TOC.txt` in section 1 item 0 (also in `PREFLIGHT.md`), and the restore of section 4 as one block for the node, with
+> its undo. The versions and what each changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
+> to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
+> what was validated. Section, item, step and check numbers are the same in both files, and HCD 2.0's own messages
+> cite them.
 
 | | |
 |---|---|
@@ -251,11 +253,7 @@ the upgrade: as of this version **DSE 6.8.66 or DSE 6.9.26** (check DataStax's r
 cluster runs an older release, first upgrade DSE with DSE's own procedure and finish it (`dse -v` gives the same release
 on every node) before anything below. Leave `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml`
 (if it is `false`, remove the line with the changes of step 2b of the order of work). No tool checks the patch release:
-check `dse -v` on every node. On DSE 6.8, DSE runs on JDK 11 or on a JDK 8 build with the fix of JDK-8177809 (file times
-to the millisecond; `java -version` as DSE's OS user shows the JDK, not whether a JDK 8 build has the fix): with an
-older JDK 8 build a rolled-back DSE 6.8 node refuses the transaction logs HCD 2.0 wrote *(inferred from DSE's code, not
-validated)*. If DSE 6.8 runs on such a build, or you cannot tell, move it to JDK 11 or a newer JDK 8 build with DSE's
-own procedure before item 0, or report to the upgrade owner.
+check `dse -v` on every node.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 build of the header's "Build required": every text, check,
 override and `nodetool compatstatus` line quoted here comes from it. A quick check of a tarball: in the output of
@@ -346,10 +344,11 @@ compares against it). Do not start the upgrade while any node or the aggregate r
 with the "What to do" line it prints. Read every warning (lone UPDATE/TRUNCATE grants, proxy grants, pending hints, the
 snitch and security classes to carry); a table whose sstables lack a `TOC.txt` file is a warning only
 (`SSTABLE_WITHOUT_TOC`): find out why before upgrading that node. After a repair or another streaming operation the
-usual cause is DSE's zero-copy streaming, which on DSE 6.8.65 writes sstables without `TOC.txt`: accept the warning when
-DSE's `system.log` or its archives have
-`ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` for every sstable of that
-table without `TOC.txt` (the finding names the first 20;
+usual cause is DSE's zero-copy streaming, which writes sstables without `TOC.txt` (DSE 6.8 and 6.9 alike, DSE 6.9 from
+DSE's code, not run; DSE does not add the file at its start): accept the warning when DSE's `system.log` or its archives
+have `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an sstable
+streamed whole, `… Writing entire component DATA to …` in `system.log`, `debug.log` or their archives: its log level was
+not checked) for every sstable of that table without `TOC.txt` (the finding names the first 20;
 `for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all) (the full
 repair of item 6 comes after this item, so expect it again at P0 of the first node); otherwise do what its remedy says.
 Keep each report: its "Settings to carry" and "SAI on-disk version to pin" feed section 2 and section 3b step 3. The
@@ -922,43 +921,93 @@ local one of 1 for `LOCAL_SERIAL`, cannot be protected: the Paxos state of the n
 
 <a id="s4-restore"></a>**Then restore and start DSE.** Restore the `system` and `system_schema` tables of each data
 directory from the newest `pre-cc5-<timestamp>` snapshot, table by table: in each table directory, move the files HCD
-2.0 left into a quarantine of their own (`<quarantine>/pre-cc5-<timestamp>/<n>/system/<table directory>`,
-`<quarantine>/pre-cc5-<timestamp>/<n>/system_schema/…`; keep it until DSE runs) and copy the snapshot's files in,
-keeping the snapshot; a table directory without that snapshot (HCD 2.0's own tables) is only emptied into the
-quarantine. Restore only once per rollback: never over an existing quarantine. As root, for each data directory (`<n>`
-its number, so that each gets its own quarantine; `<DSE's OS user>` being `cassandra` for a package install) *(not
-validated as written)*:
+2.0 left into a quarantine of their own (`<quarantine>/pre-cc5-<timestamp>/…`; keep it until DSE runs) and copy the
+snapshot's files in, keeping the snapshot; a table directory without that snapshot (HCD 2.0's own tables) is only
+emptied into the quarantine. Restore only once per rollback. As root, in bash, once for the node (`<DSE's OS user>`
+being `cassandra` for a package install; `<quarantine>` an absolute path on the node's own disk, outside DSE's data
+directories; `dirs` every data directory of DSE, in the order of `data_file_directories`) *(not validated as written)*:
    ```
-   snap=pre-cc5-<timestamp>; q=<quarantine>/$snap/<n>
-   if ls -d <quarantine>/*/<n> >/dev/null 2>&1; then echo "STOP: a quarantine of this data directory exists"
-   elif ! cd <data directory>; then echo "STOP: no such data directory"
-   elif [ -z "$(find system system_schema -maxdepth 3 -path "*/snapshots/$snap" -print -quit)" ]; then
-     echo "STOP: no table directory here has the snapshot $snap"
+   snap=pre-cc5-<timestamp>; Q=<quarantine>/$snap; dirs=(<each data directory, in data_file_directories order>)
+   bad=$(for dd in "${dirs[@]}"; do [ -d "$dd/system_schema" ] || echo "$dd"; done
+         [ ${#dirs[@]} -gt 0 ] || echo "(empty dirs)"
+         [ ${#dirs[@]} -eq 0 ] || [ "$(realpath -m -- "${dirs[@]}" | sort -u | wc -l)" -eq ${#dirs[@]} ] ||
+           echo "(a directory listed twice)")
+   newest=$(for dd in "${dirs[@]}"; do printf '%s\n' "$dd"/system_schema/*/snapshots/pre-cc5-*; done |
+            xargs -r -d '\n' ls -td 2>/dev/null | head -n 1 | sed 's|.*/||')
+   if [ -n "$bad" ]; then echo "STOP: check dirs: $bad"
+   elif [ "$snap" != "$newest" ]; then echo "STOP: the newest snapshot is '$newest'"
+   elif [ -e "$Q/.restored" ]; then echo "STOP: this rollback's restore is done: $Q"
+   elif [ -e "$Q" ]; then echo "STOP: this rollback's restore was interrupted: undo it, then run this again: $Q"
+   elif ls -d <quarantine>/pre-cc5-* 2>/dev/null; then echo "STOP: an earlier rollback's quarantine (above)"
+   elif ! mkdir -p "$Q"; then echo "STOP: cannot create $Q"
    else
-     mkdir -p "$q"; count=0
-     for d in system/*/ system_schema/*/; do
-       [ -d "$d" ] || continue; d=${d%/}; mkdir -p "$q/$d"
-       find "$d" -maxdepth 1 -type f -exec mv {} "$q/$d/" \;
-       if [ -d "$d/snapshots/$snap" ]; then
-         cp -p "$d/snapshots/$snap"/* "$d/"; rm -f "$d/manifest.json" "$d/schema.cql"; count=$((count+1))
-       fi
+     n=0; ok=1
+     for dd in "${dirs[@]}"; do
+       n=$((n+1))
+       for d in "$dd"/system/*/ "$dd"/system_schema/*/; do
+         [ -d "$d" ] || continue; d=${d%/}; t="$Q/$n/${d#"$dd"/}"
+         mkdir -p "$t" || { ok=0; continue; }
+         find "$d" -maxdepth 1 -type f -exec mv {} "$t/" \;
+         if [ -n "$(find "$d" -maxdepth 1 -type f -print -quit)" ]; then ok=0; continue; fi
+         if [ -d "$d/snapshots/$snap" ]; then
+           cp -p "$d/snapshots/$snap"/* "$d/" || ok=0; rm -f "$d/manifest.json" "$d/schema.cql"
+         fi
+       done
+       chown -R <DSE's OS user>: "$dd/system" "$dd/system_schema" || ok=0
      done
-     chown -R <DSE's OS user>: system system_schema "$q"
-     echo "restored $count table directories"; ls system_schema/tables-*/
+     if [ "$ok" = 1 ]; then
+       touch "$Q/.restored"; for dd in "${dirs[@]}"; do ls "$dd"/system_schema/tables-*/; done
+     else echo "STOP: a move, a copy or a chown failed: undo, fix, run again"; fi
    fi
    ```
-`<quarantine>` is an absolute path; the snapshot's name, `pre-cc5-<timestamp>`, gives each rollback its own quarantine,
-and the block stops while a quarantine of the data directory exists, from this rollback or an earlier one (move an
-earlier one elsewhere once that rollback is done; undo a wrong restore, as below, before running the block again). The
-last `ls` must list the snapshot's sstables of `system_schema.tables` in at least one data directory (in another it can
-be empty). A STOP changes nothing; "no table directory here has the snapshot" with the right snapshot name means this
-data directory holds no file of those keyspaces: skip it. To undo a restore made from a wrong snapshot, delete every
-file at the top level of each table directory of `system` and `system_schema` (all came from the snapshot) and move back
-those of `$q/<keyspace>/<table directory>/`, then remove `$q`. Then remove what HCD 2.0 left (paths relative to DSE's
-base data directory, `/var/lib/cassandra` for a package install): `commitlog/CommitLog-7-*.log`,
-`commitlog/*.log.replayed`, its hints `hints/*-2.hints`, `hints/*-2.crc32`, `hints/*-2-Statistics.hints`,
-`saved_caches/*`, `data/system/_paxos_repair_state/` (in the data directory that holds it; the block has moved its files
-into the quarantine), `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`,
+Each table directory's files go to `<quarantine>/pre-cc5-<timestamp>/<n>/<keyspace>/<table directory>`, `<n>` being the
+data directory's position in `dirs`, from 1. Before running it, compare `dirs` with `data_file_directories` in DSE's
+`cassandra.yaml`: every data directory, once, in that order. The last `ls` must list the snapshot's sstables of
+`system_schema.tables` in at least one data directory (in the others it may list only `snapshots`, nothing, or an `ls`
+error); if it does not, or if a data directory was left out of `dirs`, do not start DSE: `rm -f "$Q/.restored"`, run the
+undo below with the same `dirs`; then, if `dirs` was wrong, correct it and run the block again, and if it was right,
+stop and report. The block marks the restore done only when every move, copy and chown succeeded; "a move, a copy or a
+chown failed" (a full disk, for example): undo, fix the cause, run it again (a table directory whose files could not all
+be moved gets no copy). The block changes nothing when it stops (at most an empty `<quarantine>`, with any parent
+directories it created, is left): on a directory of `dirs` that holds no `system_schema`, an empty `dirs` or a directory
+listed twice; on a snapshot that is not the newest by its time (it names the newest: if that is the snapshot of this
+node's last upgrade, set `snap` to it and run again; if it is empty, meaning no snapshot was found, or names another
+snapshot: stop and report); on this rollback's restore, done (do not run it again) or interrupted (undo it as below,
+then run it again); on an earlier rollback's quarantine, which it lists: that rollback's DSE has run since, so delete
+it, or move it outside `<quarantine>` and outside DSE's data directories, then run the block again; when it cannot
+create the quarantine (fix the cause, then run it again). To undo an interrupted restore, with the same `snap`, `Q` and
+`dirs` (it deletes the copies the block made, never a file that is also the snapshot's, moves the quarantined files back
+and removes the quarantine once it is empty) *(not validated)*:
+   ```
+   if [ ! -d "$Q" ] || [ -e "$Q/.restored" ]; then echo "STOP: no interrupted restore at $Q"
+   else
+     n=0
+     for dd in "${dirs[@]}"; do
+       n=$((n+1))
+       for t in "$Q/$n"/system/*/ "$Q/$n"/system_schema/*/; do
+         [ -d "$t" ] || continue; t=${t%/}; d="$dd/${t#"$Q/$n"/}"
+         if [ -d "$d/snapshots/$snap" ]; then
+           for f in "$d/snapshots/$snap"/*; do
+             c="$d/${f##*/}"; if [ -e "$c" ] && ! [ "$c" -ef "$f" ]; then rm -f "$c"; fi
+           done
+         fi
+         find "$t" -maxdepth 1 -type f -exec mv -n {} "$d/" \;
+       done
+     done
+     if [ -z "$(find "$Q" -type f -print -quit)" ]; then rm -r "$Q"; echo "undone"
+     else echo "STOP: files left in $Q"; fi
+   fi
+   ```
+On "files left": for a file of `$Q` whose namesake is already back in its table directory (a move between file systems
+interrupted, for example), compare the two with `cmp`: identical, delete the one in `$Q`; the one in `$Q` shorter and
+`cmp` reporting EOF on it (a partial copy), delete the one in `$Q`; the one in the table directory shorter and `cmp`
+reporting EOF on it, delete that one; otherwise stop and report. Then run the undo again. (When `<quarantine>` is on
+another file system than a data directory, each move is a copy, and a second run of the undo can delete, as a copy, a
+file that is also in the snapshot; the block copies it back when it runs again.)
+Then remove what HCD 2.0 left (paths relative to DSE's base data directory, `/var/lib/cassandra` for a package install):
+`commitlog/CommitLog-7-*.log`, `commitlog/*.log.replayed`, its hints `hints/*-2.hints`, `hints/*-2.crc32`,
+`hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has
+moved its files into the quarantine), `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`,
 `metadata/dse-peers-seen`, `metadata/dse-peers-seen.tmp`; keep the `bb` sstables, DSE's own hints,
 `metadata/nodes/local` and `metadata/nodes/peers`, and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a
 crash left in the table directories of the other keyspaces (DSE completes them at its start; such a log: not validated).

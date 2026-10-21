@@ -77,10 +77,14 @@ carry no ids (3cv): `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVI
 to do and what is validated without them, `plan/runbook-sources.md` keeps the sources of each section, and check (g) of
 `tools/check-runbook-split.sh` keeps the ids out. The integration pull request carries `RUNBOOK.md` and `SECURITY.md`,
 and the code-only view the general documents (3cw); the gate of 3ch runs this work's own 76 test classes, not those
-changed only upstream (3cx). Next: the owner's confirmation of the transaction log change, the queued text change of the
-preflight's `MIXED_PHASE_MARKER` note (an abandoned upgrade), the local run on DSE 6.9.26 of the two `TOC.txt`
-questions, and the refresh of the code-only view with the general documents (3cw); stage 15's TDE work is parked (3ck).
-This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
+changed only upstream (3cx). Next (the transaction log change confirmed, 3cy; no JDK for DSE in the runbook, 3cz; the
+docs round's choices approved, 3da): the owner's approval of two runbook corrections, `TOC.txt` after A60 and the
+restore of section 4 as one block for the node, with its undo, after the docs review rounds of 2026-10-21; the
+three queued code changes (the preflight's `MIXED_PHASE_MARKER` for an abandoned upgrade, its `SSTABLE_WITHOUT_TOC` for
+DSE 6.9 and the whole-sstable line, the javadoc of the histogram constant), after A60, which answered the `TOC.txt` and
+histogram questions from DSE's source; and the refresh of the code-only view with the general documents (3cw); stage
+15's TDE work is parked (3ck). This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md`
+has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

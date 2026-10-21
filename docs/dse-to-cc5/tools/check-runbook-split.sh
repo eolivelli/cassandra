@@ -47,8 +47,8 @@
 # label in the right section of today's RUNBOOK.md; (b), (e) and (f) run on today's RUNBOOK.md, (b) and (d) on the draft
 # step inventory (plan/runbook-split-inventory.md of a ref before the split, rows checked against ANCHORS; the split
 # moved it into the reference's Appendix R and removed the file, so --pre-split stops with exit 2 on a docs ref without
-# it). (c) needs the reference and (g) the documents after the split: both are skipped. KEEP=1 in the
-# environment keeps the directory of the intermediate files and prints its path.
+# it). (c) needs the reference and (g) the documents after the split: both are skipped. KEEP=1 in the environment keeps
+# the directory of the intermediate files and prints its path.
 #
 # Usage: check-runbook-split.sh [--docs <ref>] [--code <ref>] [--pre-split] [--inventory <path>]
 #   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, PREFLIGHT.md and OVERVIEW.md
