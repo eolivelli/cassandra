@@ -59,14 +59,17 @@ public class MetadataCollector implements PartitionStatisticsCollector
     private long currentPartitionCells = 0;
 
     /**
-     * The bucket count of the cell count histogram DSE 6 writes, the count before CASSANDRA-15164: DSE 6.8.65 and
-     * 6.9.26 write 115 entries (114 bucket offsets and the overflow bucket) in {@code Statistics.db}, as the sstables
-     * they wrote under {@code test/data/dse-compat} show, where this software writes 119. After a rollback, DSE
-     * 6.8.65's {@code nodetool tablehistograms} and insights reporting failed with {@code Index 115 out of bounds for
-     * length 115} on a table holding sstables of both lengths (local run L04, finding 4): DSE adds the histograms of
-     * a table's sstables up as the code before CASSANDRA-16259 did, which fails when a shorter histogram follows a
-     * longer one (inferred from that failure and its frame {@code TableMetrics.combineHistograms(TableMetrics.java:533)};
-     * DSE's code was not read).
+     * The bucket count of the cell count histogram DSE 6 writes, the count before CASSANDRA-15164: DSE's
+     * {@code MetadataCollector.defaultCellPerPartitionCountHistogram} asks for 114 buckets, 115 entries (114 bucket
+     * offsets and the overflow bucket) in {@code Statistics.db}, in each of the 94 releases DSE 6.8.0 to 6.8.66 and
+     * 6.9.0 to 6.9.26, and CASSANDRA-15164's 118 is in none of them (A60 Q60.1; the sstables DSE 6.8.65 and 6.9.26
+     * wrote under {@code test/data/dse-compat} agree); outside {@code DSE_6} this software writes 118 buckets, 119
+     * entries. DSE adds the histograms of a table's sstables up in {@code TableMetrics.combineHistograms}, the code
+     * before CASSANDRA-16259, with no check that they have the same length (A60 Q60.2): when a shorter histogram
+     * follows a longer one it fails, as DSE 6.8.65's {@code nodetool tablehistograms} and insights reporting did after
+     * a rollback with {@code Index 115 out of bounds for length 115} on a table holding sstables of both lengths (local
+     * run L04, finding 4); in the other order it does not fail, but the counts of the sstables between the first one and
+     * the first longer histogram are lost (A60 Q60.2 A.2).
      */
     static final int DSE_6_CELL_COUNT_BUCKETS = 114;
 

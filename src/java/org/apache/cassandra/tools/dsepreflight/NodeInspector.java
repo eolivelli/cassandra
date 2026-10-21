@@ -1107,10 +1107,13 @@ final class NodeInspector
     /**
      * The remedy of {@code SSTABLE_WITHOUT_TOC}. With an sstable among them in a version DSE streams with zero-copy
      * ({@code ba} or {@code bb}: from {@code b}, before {@code c}, A16, A22), it names DSE's zero-copy streaming first,
-     * which writes an sstable with only its data, partition index, row index and statistics files and, for a compressed
-     * table, its compression info (DSE 6.8.65 in the repair of runbook section 1, item 6, local run L04), then an
-     * incomplete copy or restore, or a damaged disk; otherwise ({@code aa}, which DSE does not stream with zero-copy, {@code big}, newer or unknown sstables) only
-     * the latter.
+     * which writes no TOC.txt for an sstable it receives, whole or in part, and DSE's start does not add the file (A60
+     * Q60.4: the same code in DSE 6.8.65 and 6.9.26, Q60.4 C; seen on DSE 6.8.65 after the repair of runbook section 1,
+     * item 6, local run L04): a partially streamed sstable is logged by {@code ZeroCopySSTableWriter} as "Writing partial component DATA"
+     * and also lacks its filter and digest, a whole one as "Writing entire component DATA" (A60 Q60.4 A.2; the level of
+     * that line was not checked, hence debug.log beside system.log, as runbook section 1 item 0 says); then an
+     * incomplete copy or restore, or a damaged disk; otherwise ({@code aa}, which DSE does not stream with zero-copy,
+     * {@code big}, newer or unknown sstables) only the latter.
      */
     private static String withoutTocRemedy(Map<String, List<String>> byTable)
     {
@@ -1119,10 +1122,12 @@ final class NodeInspector
             return "find out why they have none (an incomplete copy or restore, a damaged disk) before the upgrade";
         return "find out why they have none before the upgrade; a likely cause right after a repair (runbook section 1, item 6, step 8 of " +
                "the order of work; with several data centers also item 7) or another streaming operation is DSE's zero-copy streaming, " +
-               "which on DSE 6.8.65 writes an sstable without TOC.txt, Filter.db and Digest.crc32: if DSE's system.log or its rotated " +
-               "archives have the line ZeroCopySSTableWriter ... Writing partial component DATA to <the sstable's Data.db file>, the " +
-               "warning can be accepted (HCD 2.0 reads such an sstable); otherwise look for an incomplete copy or restore, or a damaged " +
-               "disk";
+               "which writes an sstable without TOC.txt (DSE 6.8 and 6.9 alike; a partially streamed one also without Filter.db and " +
+               "Digest.crc32): if DSE's system.log or its archives have the line ZeroCopySSTableWriter ... Writing partial component " +
+               "DATA to <the sstable's Data.db file> (or, for an sstable streamed whole, ... Writing entire component DATA to <the " +
+               "sstable's Data.db file> in system.log, debug.log or their archives) for every such sstable of the table (the finding " +
+               "names the first 20; runbook section 1, item 0 lists them all), the warning can be accepted (HCD 2.0 reads such an " +
+               "sstable); otherwise look for an incomplete copy or restore, or a damaged disk";
     }
 
     /** How many sstables without a TOC.txt {@code SSTABLE_WITHOUT_TOC} names per table. */
@@ -1225,8 +1230,9 @@ final class NodeInspector
     static final String NEWER_BIG = "big sstables newer than me, which DSE 6 neither reads nor writes (written by another software into DSE's data directories)";
     static final String NEWER_TRIE = "trie sstables newer than bb, which DSE 6 does not write (written by another software into DSE's data directories)";
     static final String OLDER_TRIE = "trie sstables older than bb (written by DSE 6.0 to 6.7), which HCD 2.0 reads as they are";
-    static final String WITHOUT_TOC = "sstables without a TOC.txt (HCD 2.0 writes the missing one when it opens them; DSE 6.8.65 does not, and " +
-                                      "DSE 6.9 was not checked)";
+    /** Neither DSE 6.8 nor DSE 6.9 writes a missing TOC.txt at its start (A60 Q60.4 B.3; the same code in DSE 6.8.65 and 6.9.26, C). */
+    static final String WITHOUT_TOC = "sstables without a TOC.txt (HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor " +
+                                      "DSE 6.9 writes it at its start)";
     /** The newest big version DSE 6 reads (A06.01; the startup checks of {@code DSE_6} use the same). */
     static final String DSE_6_MAX_BIG_VERSION = "me";
     static final String NON_NUMERIC_ID = "sstables with a non-numeric identifier, which DSE 6 does not write";
@@ -1472,9 +1478,11 @@ final class NodeInspector
         if (marker.exists())
             findings.add(info("MIXED_PHASE_MARKER", "the upgrade marker " + marker + " exists: HCD 2.0 writes it at its first start in DSE_6 mode (or " +
                                                     "someone created it by hand), and a rollback leaves it, in the mixed phase and after the last " +
-                                                    "rollback alike; keep it while any node runs HCD 2.0 (runbook section 4) and delete it at the " +
-                                                    "flag drop (runbook section 5, F2); while it exists, HCD 2.0 refuses to start on this node with " +
-                                                    "internode_compatibility_mode NONE (runbook appendix A.2)" +
+                                                    "rollback alike; keep it while any node runs HCD 2.0 and, after the last rollback, while the " +
+                                                    "node may be upgraded again (runbook section 4); delete it at the flag drop (runbook section 5, " +
+                                                    "F2) or when the upgrade is abandoned for good (runbook section 1, item 6); while it exists, " +
+                                                    "HCD 2.0 refuses to start on this node with internode_compatibility_mode NONE (runbook " +
+                                                    "appendix A.2)" +
                                                     (marker.length() == 0 ? "; this one is empty: if HCD 2.0 has not started on this node since its " +
                                                                             "drain, see runbook section 3b, way back 4" : "") +
                                                     "; DSE does not read it"));
