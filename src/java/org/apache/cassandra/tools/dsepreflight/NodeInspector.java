@@ -899,7 +899,7 @@ final class NodeInspector
     /**
      * How DSE's {@code enable_legacy_ssl_storage_port} takes effect: a restart of each DSE node that did not run with it,
      * one at a time, before the first upgrade (runbook section 1), or, once a peer runs HCD 2.0 ({@code UPGRADED_PEERS}),
-     * after reporting to the upgrade owner, as runbook section 3b step 3 says.
+     * after reporting to the upgrade owner, as runbook section 3b, step 3 says.
      */
     private String legacyPortRestart()
     {
