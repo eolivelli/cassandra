@@ -1113,10 +1113,10 @@ final class NodeInspector
      * item 6, and at its restart, local run L04, finding 1): a partially streamed sstable is logged by
      * {@code ZeroCopySSTableWriter} as "Writing partial component DATA" and also lacks its filter and digest, a whole
      * one as "Writing entire component DATA" (A60 Q60.4 A.2). Both lines are logged at INFO, with no guard, by the class
-     * logger; DSE's shipped logback.xml sends INFO and above to system.log (threshold INFO) and everything to debug.log,
-     * in every DSE release 6.8.0 to 6.9.26 (A61 Q61.1 to Q61.3), so the remedy sends the operator to system.log or its
-     * archives only. Then it names an incomplete copy or restore, or a damaged disk; otherwise ({@code aa}, which DSE
-     * does not stream with zero-copy, {@code big}, newer or unknown sstables) only these two causes.
+     * logger; DSE's shipped logback.xml sends INFO and above to system.log and DEBUG and above to debug.log, in every
+     * DSE release 6.8.0 to 6.9.26 (A61 Q61.1 to Q61.3), so the remedy sends the operator to system.log or its archives
+     * only. Then it names an incomplete copy or restore, or a damaged disk; otherwise ({@code aa}, which DSE does not
+     * stream with zero-copy, {@code big}, newer or unknown sstables) only these two causes.
      */
     private static String withoutTocRemedy(Map<String, List<String>> byTable)
     {
