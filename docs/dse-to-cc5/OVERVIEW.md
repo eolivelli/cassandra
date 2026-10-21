@@ -1,7 +1,7 @@
 # Overview: the in-place upgrade from DSE 6.8/6.9 to HCD 2.0
 
 This page explains the design in one read, for people who did not follow the project. The operator procedure is
-[RUNBOOK.md](RUNBOOK.md), with its full text, the lab evidence and the rationale in
+[RUNBOOK.md](RUNBOOK.md), with its reference, the rationale, the edge cases and what was validated, in
 [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md); the security rules are [SECURITY.md](SECURITY.md).
 
 ## 1. What it is
@@ -140,24 +140,25 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 - **Serial reads under contention.** A `SERIAL` or `LOCAL_SERIAL` read coordinated by an upgraded node can fail with
   a `WriteTimeout` (write type `CAS`) where DSE answers a `ReadTimeout`. Applications that handle one must handle the
   other the same way.
-- **Not validated at scale.** The labs have three and six nodes; tens to hundreds of nodes are deferred.
+- **Not validated at scale.** The test clusters have three and six nodes; tens to hundreds of nodes are deferred.
 
 ## 6. Status
 
-- **Runbook version 2.0**, **not for production**: a short operator runbook, the same procedure as version 1.2
-  (approved by the upgrade owner) plus the corrections made since, with the same section numbers. Version 2.0
-  itself was approved by the upgrade owner on 2026-10-20. [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) keeps
-  version 1.2's full text with the corrections since, with the lab evidence, as the reference.
-- **Validated on DSE 6.9.26**, in a separate test lab: one data center of three nodes, and two data centers of
-  three nodes each, with internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full
-  rolling upgrade, rollbacks and the flag drop all ran there.
-- **Development runs on DSE 6.8.65**, on the team's own lab, in one and two data centers: the full rolling upgrade,
-  the flag drop and rollbacks.
+- **Runbook version 2.1**, **not for production**: the short operator runbook, version 2.0 (approved by the
+  upgrade owner on 2026-10-20) with the corrections the upgrade owner approved on 2026-10-21.
+  [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure,
+  the rationale, the edge cases and what was validated.
+- **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
+  internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade,
+  rollbacks and the flag drop all ran.
+- **Validated on DSE 6.8.65**, in one data center: without internode TLS the full rolling upgrade, the flag drop and
+  rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded. In two data centers, development
+  runs only.
 - **Not validated:** scale; several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's
   header lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
 - **The build.** The DSE 6 compatibility work is synced with the latest `main-5.0`. Its default memtable is pinned to
-  `TrieMemtableStage2`, as HCD 2.0's packages (docker images and tarball) are. The lab results above were taken with
-  builds from before the sync. The first lab run with the synced build, on DSE 6.8.65, is next.
+  `TrieMemtableStage2`, as HCD 2.0's packages (docker images and tarball) are. The validated results above were
+  taken with earlier builds of this work; no validation run has used the build the runbook requires yet.
 
 ## 7. Tools
 
@@ -172,20 +173,21 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 
 ## 8. Code areas and future pull requests
 
-The product code of this work is one large change on top of `main-5.0`. The groups below cut it into pull requests
-(or groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of
-the code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base
-with `main-5.0`, without the project documentation (`docs/` and `AGENTS.md`), as of 2026-10-20, after that day's code
-round. `RUNBOOK.md` and `SECURITY.md`, the two documents the code-only view of this work carries with the code
-(1,330 and 80 lines here), are not counted either; which pull request carries them is still open. Every changed
-file is counted once, in one group. "Main files" are everything outside `test/`; "test files" are everything under
-`test/`. Java classes are named by their path under `src/java/org/apache/cassandra/`, for example `net/Message`;
-other files by their path from the top of the repository. "Needs" lists the groups whose main code a group uses;
-the groups its tests also use are in parentheses. A later code round may still add a few files.
+The product code of this work is one large change on top of `main-5.0`. The groups below cut it into pull requests (or
+groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of the
+code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base with
+`main-5.0`, without the project documentation (`docs/` and `AGENTS.md`), as of 2026-10-20, after that day's code round
+(the code round of 2026-10-21, which changed `MetadataCollector`, the preflight tool and their tests, is not counted
+here). The general documents are not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull
+request, and the code-only view of this work is to carry `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md`, so that its
+readers have the context. Every changed file is counted once, in one group. "Main files" are everything outside `test/`;
+"test files" are everything under `test/`. Java classes are named by their path under `src/java/org/apache/cassandra/`,
+for example `net/Message`; other files by their path from the top of the repository. "Needs" lists the groups whose main
+code a group uses; the groups its tests also use are in parentheses. A later code round may still add a few files.
 
 | # | Group | What it does | Main code | Main files | Test files | Needs | Risk for `NONE` mode |
 |---|---|---|---|---|---|---|---|
-| 1 | Test fixtures | Files from real DSE 6.8.65 and 6.9.26 nodes (sstables, schema, node files, commit log, hints, Paxos and gossip state, handshake bytes), the DSE configuration the lab rendered, and their loader. | `test/data/dse-compat/`, `test/unit/…/dsecompat/DseFixtures` | 0 | 367, +9,680/−0 | – | None: test files only. |
+| 1 | Test fixtures | Files from real DSE 6.8.65 and 6.9.26 nodes (sstables, schema, node files, commit log, hints, Paxos and gossip state, handshake bytes), the DSE configuration of the test clusters, and their loader. | `test/data/dse-compat/`, `test/unit/…/dsecompat/DseFixtures` | 0 | 367, +9,680/−0 | – | None: test files only. |
 | 2 | The mode and its configuration | The `internode_compatibility_mode` setting and its checks, its system properties, the shared DSE constants, the counters of refused requests, and the default memtable pin. | `config/InternodeCompatibilityMode`, `config/DatabaseDescriptor`, `config/Config`, `config/CassandraRelevantProperties`, `net/DseCompat`, `net/DseCompatRefusals`, `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `conf/jvm-server.options` | 9, +745/−4 | 8, +886/−0 | – | The checks act only in `DSE_6`. The default memtable changes for every node that uses the shipped `conf/cassandra.yaml`; it can be its own small pull request. |
 | 3 | Handshake and legacy framing | The pre-4.0 three-message handshake, the unframed and LZ4 frame codecs, the choice of dialect for each peer, the message types DSE knows, the TLS ports DSE uses, and the record of the DSE peers seen. | `net/HandshakeProtocol`, `net/InboundConnectionInitiator`, `net/OutboundConnectionInitiator`, `net/FrameDecoderLegacy*`, `net/FrameEncoderLegacy*`, `net/MessagingService`, `net/Verb`, `net/DsePeers`, `net/DseDialectVersions`, `service/DsePeersRecord` | 23, +2,711/−39 | 7, +4,316/−21 | 2 (1) | Shared path: connection setup. The pre-4.0 branches run only in `DSE_6`. |
 | 4 | Message codec, serializers and view rows | The pre-4.0 message header and parameters, the version 11 branches of the serializers, and DSE's hidden view columns on the wire and in sstable headers. | `net/Message`, `net/ParamType`, `db/ReadResponse`, `db/filter/ColumnFilter`, `db/filter/DataLimits`, `db/view/DseView*`, `db/SerializationHeader` | 27, +2,696/−122 | 13, +5,080/−51 | 2, 3 (1, 6, 9) | Shared path: the serializers. The version 11 branches run only for DSE peers. In every mode, the sstable reader resolves and the writer drops DSE's hidden view columns: nothing changes without DSE's view sstables. |
@@ -216,15 +218,15 @@ In the main code, one call goes against this order: the gossip code (group 9) re
 guards of group 10. That one line can land with group 10. In the tests, group 4's serialization audit also uses the
 message helpers of groups 6 and 9.
 
-**How `NONE` mode stays unchanged.** `NONE` is the default, and every HCD 2.0 cluster that never ran DSE runs in it.
-The plan's rule is that every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`.
-Each pull request runs the existing unit tests of the packages it touches, with the default configuration, and must
-not change them. Those that touch `net/` also run the in-JVM tests `MessageForwardingTest`, `GossipTest` and
-`NativeMixedVersionTest`. Some paths run in `NONE` too, by design: the guards and the startup checks while a DSE peer
-is known or recorded, the new keyspace list, the reading of DSE's hidden view columns and of DSE's grants, and the
-bookkeeping of the DSE peer list in gossip. Without DSE data or DSE peers they change nothing. The one change for
-every node is the default memtable of the shipped `conf/cassandra.yaml`, pinned to `TrieMemtableStage2` as HCD 2.0's
-packages are. The "shared path" entries above are where a reviewer should look hardest.
+**How `NONE` mode stays unchanged.** `NONE` is the default, and every HCD 2.0 cluster that never ran DSE runs in it. The
+plan's rule is that every guarded entry point calls one static, `DatabaseDescriptor.isDse6CompatibilityMode()`. Each
+pull request runs the existing unit tests of the packages it touches, with the default configuration, and must not
+change them. Those that touch `net/` also run the existing in-JVM tests of message forwarding, gossip and mixed native
+protocol versions. Some paths run in `NONE` too, by design: the guards and the startup checks while a DSE peer is known
+or recorded, the new keyspace list, the reading of DSE's hidden view columns and of DSE's grants, and the bookkeeping of
+the DSE peer list in gossip. Without DSE data or DSE peers they change nothing. The one change for every node is the
+default memtable of the shipped `conf/cassandra.yaml`, pinned to `TrieMemtableStage2` as HCD 2.0's packages are. The
+"shared path" entries above are where a reviewer should look hardest.
 
 ## 9. Where to read next
 

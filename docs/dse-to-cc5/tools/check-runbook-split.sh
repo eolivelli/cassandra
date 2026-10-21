@@ -14,7 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Checks the runbook split of stage 14b (plan/stages.md, decision 3cj): the short RUNBOOK.md and RUNBOOK-REFERENCE.md.
+# Checks the runbook split of stage 14b (plan/stages.md, decision 3cj): the short RUNBOOK.md and RUNBOOK-REFERENCE.md,
+# and (since 2026-10-21, decision 3cv) that the user-facing documents carry no id of the project.
 # Read-only: it reads the files with git show and git grep from the refs given, never from the working tree, and builds
 # nothing.
 #   (a) every runbook citation in src/java and test (and in SECURITY.md and PREFLIGHT.md) maps, through CITATIONS
@@ -32,11 +33,13 @@
 #       at <...>, at [ and ] and at the ellipses (U+2026 and "..."), is found in src/java (a report, still noisy: the
 #       code fills in with {} what the runbook writes out, and pads column output);
 #   (f) the length of each section of RUNBOOK.md against the plan's targets (a report);
-#   (g) the reference, without its anchors (and the lines only they filled), its title, its banner, its header's Version
-#       and Status rows, "## Header history" and "## Appendix R", is the base RUNBOOK.md without its title and those two
-#       rows, once the base has stage 15 (a)'s change (appendix A's preamble and A.1's heading, the plan's heading note;
-#       both shown apart), compared paragraph by paragraph, line breaks aside; and the paragraphs of the reference's
-#       Header history ("**Version.**" and "**Status.**") are the base's Version and Status rows, word for word.
+#   (g) no id of the project in the five user-facing files, RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, OVERVIEW.md
+#       and PREFLIGHT.md (ID_PATTERNS below): no question (Q48, Q59.2), answer (A58, A06.01), decision ("decision 3i",
+#       "(3ak)", ", 3al"), local run (L04, L10), milestone (M1, M5b), stage ("stage 14", "stages 1"), test class (a name
+#       ending in Test), runbook change (R-a, R11) or lab round ("the collector", "lab round"), and, as (b) checks for
+#       the two runbook files, no SHA and no PR number in the other three; the sections 3a and 3b are no decision ids,
+#       nor a value after a colon such as `max_hint_window: 3h`. (Until 2026-10-21 (g) compared the reference with the
+#       runbook of version 1.2 word for word; the reference has carried the approved corrections since, and no ids.)
 # It exits 1 when (a), (b), (c), (d) or (g) fails, 2 on a usage or git error (a ref or file missing, no code to scan),
 # 0 otherwise.
 #
@@ -44,32 +47,27 @@
 # label in the right section of today's RUNBOOK.md; (b), (e) and (f) run on today's RUNBOOK.md, (b) and (d) on the draft
 # step inventory (plan/runbook-split-inventory.md of a ref before the split, rows checked against ANCHORS; the split
 # moved it into the reference's Appendix R and removed the file, so --pre-split stops with exit 2 on a docs ref without
-# it); (g), with --base, reports the differences between the base RUNBOOK.md and the docs ref's. (c) needs the reference
-# and is skipped. KEEP=1 in the environment keeps the directory of the intermediate files and prints its path.
+# it). (c) needs the reference and (g) the documents after the split: both are skipped. KEEP=1 in the environment keeps
+# the directory of the intermediate files and prints its path.
 #
-# Usage: check-runbook-split.sh [--docs <ref>] [--code <ref>] [--base <ref>] [--pre-split] [--inventory <path>]
+# Usage: check-runbook-split.sh [--docs <ref>] [--code <ref>] [--pre-split] [--inventory <path>]
 #   --docs  the ref holding docs/dse-to-cc5/RUNBOOK.md, RUNBOOK-REFERENCE.md, SECURITY.md, PREFLIGHT.md and OVERVIEW.md
 #           (default eolivelli/dse-to-cc5)
 #   --code  the ref holding src/java and test (default eolivelli/dse-to-cc5-integration)
-#   --base  the ref of the RUNBOOK.md the reference was copied from (after R-a to R-e), for (g) (default 3a547110f81,
-#           the commit "DSE 6 compatibility docs: runbook change R-e (-Dcassandra.ssl_storage_port), before the split"
-#           of dse-to-cc5: find it by that subject if a rebase changed its hash)
 #   --pre-split (or --inventory-only)  the checks before the split, as above
 #   --inventory  the draft inventory's path in the docs ref, for --pre-split
 #                (default docs/dse-to-cc5/plan/runbook-split-inventory.md)
 # Example, from any checkout of the repository, after git fetch eolivelli:
 #   docs/dse-to-cc5/tools/check-runbook-split.sh
-#   docs/dse-to-cc5/tools/check-runbook-split.sh --docs HEAD --code <ref> --base <ref of the runbook before the split>
+#   docs/dse-to-cc5/tools/check-runbook-split.sh --docs HEAD --code <ref>
 #   docs/dse-to-cc5/tools/check-runbook-split.sh --pre-split --docs <ref before the split>
 # (end of usage)
 set -u -o pipefail
 
 DOCS=eolivelli/dse-to-cc5
 CODE=eolivelli/dse-to-cc5-integration
-BASE=3a547110f81
 PRE=0
 INVENTORY=docs/dse-to-cc5/plan/runbook-split-inventory.md
-BASE_SET=0
 usage() {
   if [ "$1" = 0 ]; then sed -n '/^# Usage:/,/^# (end of usage)/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   else sed -n '/^# Usage:/,/^# (end of usage)/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; fi
@@ -80,7 +78,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --docs) need "$@"; DOCS=$2; shift 2 ;;
     --code) need "$@"; CODE=$2; shift 2 ;;
-    --base) need "$@"; BASE=$2; BASE_SET=1; shift 2 ;;
     --inventory) need "$@"; INVENTORY=$2; shift 2 ;;
     --pre-split|--inventory-only) PRE=1; shift ;;
     -h|--help) usage 0 ;;
@@ -90,11 +87,9 @@ done
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel) || exit 2
 G() { git -C "$REPO" "$@"; }
-[ "$PRE" = 1 ] && [ "$BASE_SET" = 0 ] && BASE=
-for r in "$DOCS" "$CODE" ${BASE:+"$BASE"}; do
+for r in "$DOCS" "$CODE"; do
   G rev-parse -q --verify "$r^{commit}" > /dev/null || { echo "not a commit: $r" >&2; exit 2; }
 done
-if [ "$PRE" = 0 ] && [ -z "$BASE" ]; then echo "--base must name a ref after the split (check (g))" >&2; exit 2; fi
 T=$(mktemp -d) || exit 2
 if [ -n "${KEEP:-}" ]; then echo "intermediate files in $T" >&2; else trap 'rm -rf "$T"' EXIT; fi
 # gshow <ref> <path> <file>: the file at that ref, or exit 2.
@@ -179,6 +174,7 @@ s3b-auth-start|Starting an upgraded node while other replicas are down|scheme|s3
 s3b-seeds|Seeds|scheme|s3b
 s3b-load|Expected load during the mixed phase|scheme|s3b
 s3b-hints|Hints to DSE nodes|accepted|s3b
+s3b-tools|Offline sstable tools|accepted|s3b
 s4|4. Rolling a node back to DSE|scheme|-
 s4-time|Time limit|scheme|s4
 s4-hints|First drain this node's hints|accepted|s4
@@ -208,6 +204,7 @@ s6|6. Troubleshooting|scheme|-
 s6-paxos|Cannot decode system.paxos|accepted|s6
 s6-variant|requires paxos_variant v1|accepted|s6
 s6-batch|of system.batches|accepted|s6
+s6-txn|Unexpected files detected|accepted|s6
 s6-tls-dn|After a rollback with internode TLS|accepted|s6
 a|Appendix A|accepted|-
 a1|A.1 |scheme|a
@@ -237,11 +234,14 @@ EOF
 # dse-to-cc5-integration (2026-10-20) and the runbook mentions of SECURITY.md. Every citation found there:
 #   by number, after "runbook" ("runbook section 3a, P3", "upgrade runbook, section 4, step 6", "runbook (section 4)",
 #     "section 4 of the runbook", "runbook appendix A"), or as a runbook_steps text ("Section 1, item 0 (EC2 names): ...");
-#   by name: "Required DSE release", "Internode TLS on DSE 6.9", "Stopping a node", "Security first", "Starting an
-#     upgraded node while other replicas are down", "step 2b of the order of work", "the runbook's header (its
-#     Validated and Not validated rows) and section 0", "the rollback procedure of the runbook", "the DSE 6 upgrade
-#     runbook", "the preflight section of the upgrade runbook";
-#   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...);
+#   by name: "Required DSE release", "Internode TLS on DSE 6.9", "Stopping a node", "Security first" (also as
+#     'runbook, "Security first", rule 2'), "Starting an upgraded node while other replicas are down", "step 2b of the
+#     order of work", "the runbook's header (its Validated matrix and its Not validated list) and section 0" (since
+#     2026-10-21; before, "(its Validated and Not validated rows)"), "the rollback procedure of the runbook", "the DSE 6
+#     upgrade runbook", "the preflight section of the upgrade runbook";
+#   in prose: the remaining phrases below (the runbook's preflight, remedy, replication rules, ...), and two phrases of
+#     DsePreflightTest's javadocs about the tool's texts ("cite the runbook", "a proposed runbook change"), which cite
+#     no part of it;
 #   in PREFLIGHT.md, which cites only the runbook's sections (its "Sections cited are those of RUNBOOK.md"), every
 #     "section N[, item X | step(s) X [and Y] | PX [to PY] [and PZ] | TX | FX | "<heading>" | order of work step X]" and
 #     appendix, with or without "runbook" before it, and the named headings above, but "section N below" or "above",
@@ -286,7 +286,10 @@ stopping a node|stop|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest
 security first|security|SEC
 starting an upgraded node while other replicas are down|s3b-auth-start|SEC
 step 2b of the order of work|s1-order-2b|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest
-runbook's header its validated and not validated rows and section 0|validated not-validated s0|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest
+runbook's header its validated matrix and its not validated list and section 0|validated not-validated s0|S:tools/dsepreflight/NodeInspector; T:DsePreflightTest
+runbook security first|security|S:tools/dsepreflight/SchemaInspector (LONE_WRITE_GRANT's remedy); T:DsePreflightTest
+cite the runbook|-|T:DsePreflightTest (a javadoc on the tool's texts)
+proposed runbook change|-|T:DsePreflightTest (a javadoc on the plan ids no text may hold)
 rollback procedure of the runbook|s4|S:service/Dse6AccessControlCheck, Dse6NonCoreTraces; T:dsecompat tests, Dse6AccessControlCheckTest, Dse6NonCoreTracesTest, Dse6IndexClassesTest; SEC
 dse 6 upgrade runbook|-|S:config/InternodeCompatibilityMode, service/Dse6NonCoreTraces, Dse6SaiVersionPin, StartupChecks; T:several
 preflight section of the upgrade runbook|s1-item0|S:tools/dsepreflight/DsePreflight (usage)
@@ -332,7 +335,8 @@ BEGIN {
   PD = "(sections? [0-9][a-z]?(,? (items? [0-9][0-9a-z]*|steps? [0-9][0-9a-z]*( and [0-9][0-9a-z]*)?|p[0-9]( to p[0-9])?( and p[0-9])?|[tf][0-9]|\"[^\"]+\"|order of work step [0-9][a-z]?))?|appendix [a-c](\\.[0-9]+)?)"
   n = split("\"required dse release\"|\"internode tls on dse 6\\.9\"|\"stopping a node\"|\"security first\"|" \
             "\"starting an upgraded node while other replicas are down\"|step 2b of the order of work|" \
-            "runbook's header \\(its validated and not validated rows\\) and section 0|rollback procedure of the runbook|" \
+            "runbook's header \\(its validated matrix and its not validated list\\) and section 0|" \
+            "runbook, \"security first\"|cite the runbook|proposed runbook change|rollback procedure of the runbook|" \
             "dse 6 upgrade runbook|preflight section of the upgrade runbook|runbook's preflight|runbook drains dse|" \
             "replication rules of the runbook|as the runbook prescribes|the runbook requires|the runbook passes|" \
             "as the runbook quotes it|step of the upgrade runbook|runbook's remedy|runbook keeps paxos_variant v1|" \
@@ -666,56 +670,36 @@ awk 'BEGIN {
              printf "  %-16s %5d%s\n", c, len[c], w }
            printf "  %-16s %5d / 900%s; %d bytes / 81920%s\n", "total", NR, (NR > 900) ? "  WARN" : "", bytes, (bytes > 81920) ? "  WARN" : "" }' "$T/short.md"
 
-# (g) the reference against the base RUNBOOK.md.
-strip() { # file -> the text compared: no anchors (a line only they filled is dropped), of the part before the first
-          # "## " only the header table's rows but Version and Status, no Header history or Appendix R, appendix A's
-          # preamble paragraph and A.1's heading replaced by markers, no trailing blanks, and the empty lines at the end
-          # of the file dropped
-  awk 'function out(s) { if (s == "") { blanks++; return } while (blanks > 0) { print ""; blanks-- } print s }
-       /^[ \t]*```/ { fence = !fence }
-       { had = ($0 ~ /<a id="/); gsub(/<a id="[^"]*"><\/a>/, ""); sub(/[ \t]+$/, ""); if (had && $0 == "") next }
-       !fence && /^## / { body = 1; skip = ($0 ~ /^## (Header history|Appendix R)/); apre = ($0 ~ /^## Appendix A/); }
-       !body { if ($0 ~ /^\| / && $0 !~ /^\| (Version|Status) \|/ && $0 !~ /^\| \| \|$/) out($0); next }
-       skip { next }
-       { out($0) }' "$1" |
-  # stage 15 (a)'s change applied to the base (a no-op on the reference), then one line per paragraph
-  sed -e 's/^The refusals of stages 1, 2 and 9 and the texts/The refusals of stages 1, 2, 9 and 15 (a) and the texts/' \
-      -e 's/^\(### A\.1 Configuration of the mode\) (stage 1), refused at startup$/\1 (stages 1 and 15 (a)), refused at startup/' |
-  awk '/^[ \t]*```/ { if (p != "") print p; p = ""; print; fence = !fence; next }
-       fence { print; next }
-       /^$/ || /^\|/ || /^#/ { if (p != "") print p; p = ""; print; next }
-       /^[ \t]*([-*+] |[0-9]+[a-z]?\. |>)/ { if (p != "") print p; p = $0; next }
-       { sub(/^[ \t]+/, "", $0); p = (p == "") ? $0 : p " " $0 }
-       END { if (p != "") print p }'
-}
-# The Version and Status rows of the base, and the paragraphs of the reference's Header history under "**Version.**" and
-# "**Status.**", as words, one per line.
-rows_words() { awk -v r="$2" 'index($0, "| " r " | ") == 1 { s = substr($0, length(r) + 6); sub(/ \|[ \t]*$/, "", s); print s }' "$1" | tr -s ' \t' '\n\n'; }
-hist_words() { awk -v r="$2" '/^## / { h = ($0 ~ /Header history/) } h && /^\*\*[A-Za-z ]+\.\*\*$/ { p = ($0 == "**" r ".**"); next } h && p' "$1" | tr -s ' \t' '\n\n' | grep -v '^$'; }
-if [ -n "$BASE" ]; then
-  gshow "$BASE" "$D/RUNBOOK.md" "$T/base.md"
-  if [ "$PRE" = 0 ]; then echo "== (g) RUNBOOK-REFERENCE.md against $BASE:RUNBOOK.md"; other="$T/ref.md"
-  else echo "== (g) $DOCS:RUNBOOK.md against $BASE:RUNBOOK.md (a report before the split)"; other="$T/short.md"; fi
-  strip "$T/base.md" > "$T/g.base"
-  strip "$other" > "$T/g.other"
-  if diff -u "$T/g.base" "$T/g.other" > "$T/g.diff"; then echo "  no difference (paragraph by paragraph, line breaks aside)"
-  elif [ "$PRE" = 0 ]; then fail "the text differs from the base (diff -u base other, one line per paragraph, cut at 160 characters):"; sed 's/^/    /' "$T/g.diff" | cut -c1-164 | head -100
-  else echo "  differences (one line per paragraph, cut at 160 characters):"; sed 's/^/    /' "$T/g.diff" | cut -c1-164 | head -100; fi
-  if [ "$PRE" = 0 ]; then
-    for r in Version Status; do
-      rows_words "$T/base.md" "$r" > "$T/g.row"
-      hist_words "$T/ref.md" "$r" > "$T/g.hist"
-      if [ -s "$T/g.row" ] && cmp -s "$T/g.row" "$T/g.hist"; then echo "  Header history, $r: the base's $r row word for word ($(wc -l < "$T/g.row") words)"
-      else fail "Header history, $r: not the base's $r row word for word (first difference: $(diff "$T/g.row" "$T/g.hist" | head -3 | paste -sd ' ' -))"; fi
-    done
-  fi
-  for f in base.md "$(basename "$other")"; do
-    sed 's/<a id="[^"]*"><\/a>//g' "$T/$f" > "$T/g.show"
-    echo "  in $f: $(grep -m1 '^### A\.1 ' "$T/g.show")"
-    echo "    $(awk '/^The refusals of stages/ { p = 1 } p && /^[ \t]*$/ { exit } p' "$T/g.show" | head -2 | paste -sd ' ' - | cut -c1-150)"
-  done
-else
-  echo "== (g) skipped: no --base"
+# (g) no id of the project in the five user-facing files. ID_PATTERNS: kind@extended regular expression (GNU grep -E).
+# A decision id stands after "decision(s) ", or after a space that does not follow a colon, an opening parenthesis or a
+# comma, so `max_hint_window: 3h` is not one; 3a and 3b are the runbook's sections.
+cat > "$T/idpatterns" <<'EOF'
+question@\bQ[0-9]{2}(\.[0-9]+)?\b
+answer@\bA[0-9]{2}(\.[0-9]+)?\b
+local run@\bL[0-9]{2}\b
+milestone@\bM[1-5][a-z]?\b
+decision@\b[Dd]ecisions? [0-9]+[a-z]*\b
+decision@(^|[^:] |[(,])3([c-z]|[a-z]{2})\b
+stage@\b[Ss]tages? [0-9]+[a-z]?\b
+test class@\b[A-Z][A-Za-z0-9]*Test\b
+runbook change@\bR-[a-e]\b|\bR[0-9]{1,2}\b
+lab round@\b(collector|lab rounds?|our lab|the lab's)\b
+EOF
+if [ "$PRE" = 1 ]; then echo "== (g) skipped with --pre-split: the documents before the split held ids"; else
+echo "== (g) no project ids, PR numbers or SHAs in the user-facing files"
+for f in short.md ref.md security.md overview.md preflight.md; do
+  case "$f" in short.md) name=RUNBOOK.md ;; ref.md) name=RUNBOOK-REFERENCE.md ;; security.md) name=SECURITY.md ;;
+    overview.md) name=OVERVIEW.md ;; *) name=PREFLIGHT.md ;; esac
+  : > "$T/g.out"
+  while IFS='@' read -r kind re; do
+    # a decision id is reported as its id alone, so that "decision 3m" is one finding for both decision patterns
+    grep -n -o -E -e "$re" "$T/$f" | while IFS=: read -r n m; do
+      [ "$kind" = decision ] && m=${m##*[ (,]}; echo "$name:$n: $kind: $m"; done >> "$T/g.out"
+  done < "$T/idpatterns"
+  case "$f" in short.md|ref.md) ;; *) check_b "$T/$f" "$name" >> "$T/g.out" ;; esac
+  sort -t: -k2,2n -k3 -u "$T/g.out" -o "$T/g.out"
+  if [ -s "$T/g.out" ]; then while read -r l; do fail "$l"; done < "$T/g.out"; else echo "  $name: none"; fi
+done
 fi
 
 echo "== $([ "$FAIL" = 0 ] && echo PASS || echo FAIL)"

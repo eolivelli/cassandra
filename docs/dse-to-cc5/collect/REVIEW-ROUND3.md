@@ -5320,6 +5320,9 @@ the brief of the code round ("fix the test, or the product code if a drain reall
 transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), "Left of (a)").
 
 **Runbook follow-ups of stage 15 (a)'s code round (R9, R10).** *Proposed on 2026-10-20, for the owner; not made.*
+*Approved by the owner on 2026-10-21 ("aproved", decision 3cq) and made the same day in `RUNBOOK.md` (version 2.1)
+and `RUNBOOK-REFERENCE.md`; `plan/runbook-sources.md` says where each sub-item landed. The change of `86abd26f366`
+behind R10 is not confirmed by that approval (stage 15 (a), "Left of (a)").*
 
 * **R9.** The INFO line of the extra TLS listener, quoted in section 3b step 4 (the paragraph "With internode TLS …
   expect at start the INFO") and in appendix A.9 (its INFO bullet): the quote ends "because DSE 6 nodes connect to this
@@ -5337,6 +5340,8 @@ transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), 
   8) found the INFO line of its build (the required build plus stage 15 (a)'s code round of 2026-10-20, which brought
   the new ending) word for word as R9 proposes; the ending of a 2026-10-19 build, which the header's "Build required"
   row still accepts and which R9's caveat is about, was not checked (no such build ran), so that caveat stays.
+  *Done 2026-10-21 (decision 3cq): the reference quotes the new ending in section 3b step 4 and appendix A.9; the
+  caveat is dropped, the build requirement having moved to the work as of 2026-10-21 (R11 (12)).*
 * **R10.** Transaction logs at the rollback (L03): (1) the header's "Build required" row and section 1's "Build
   requirement" name the whole work as of 2026-10-20, after stage 15 (a)'s code round, whose change for the rollback is
   that HCD 2.0 in `DSE_6`, the node and the offline tools, writes transaction logs that DSE completes at its start
@@ -5375,8 +5380,19 @@ transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), 
   on JDK 11). But the major compaction L04 started one second before each drain had finished before the drain began,
   so no drain met a compaction in flight: the case R10 guards against, a log left by a drain or a crash, is still not
   exercised.
+  *Done 2026-10-21 (decision 3cq), in both files unless said: (1) superseded by R11 (12), the build requirement the work
+  as of 2026-10-21 (`header`, `s1-build`); (2) `s4-restore`, the completion by hand only with the upgrade owner's
+  go-ahead, the case of a drain that leaves a log marked not validated (reference); (3) a new anchor `s6-txn`, with a
+  row in section 6's table; (4) a paragraph "Offline sstable tools" in section 3b (a new anchor, `s3b-tools`); (5) F2
+  (`s5-f2`); (6) section 1's "Required DSE release" (`s1-release`): DSE 6.8 on JDK 11 or on a JDK 8 build with the fix
+  of JDK-8177809, inferred from DSE's code, not validated; (7) `RUNBOOK.md`'s status block and the reference's Header
+  history, without ids (decision 3cv).* *2026-10-21, after A60 (review below): (6) is not decidable from DSE's source
+  (the JDK decides it); removed from the runbook by decision 3cz (no JDK for DSE in the runbook). The change of
+  `86abd26f366` behind R10 is confirmed (decision 3cy).*
 
 **Runbook follow-ups of L04, the M1 re-run on DSE 6.8.65 (R11).** *Proposed on 2026-10-21, for the owner; not made.*
+*Approved by the owner on 2026-10-21 ("aproved", decision 3cq), all thirteen sub-items, and made the same day in
+`RUNBOOK.md` (version 2.1) and `RUNBOOK-REFERENCE.md` (below, "Done").*
 L04 (`collect/local/L04-m1-rerun-6865.md`, section 7) followed `RUNBOOK.md` 2.0 by hand on three DSE 6.8.65 nodes of
 one host, with the required build plus stage 15 (a)'s code round of 2026-10-20: a local run (decision 3bz), not a lab
 round. Each sub-item names the `RUNBOOK.md` label it changes.
@@ -5473,6 +5489,21 @@ round. Each sub-item names the `RUNBOOK.md` label it changes.
   not exercised). Also run on DSE 6.8.65: the conversion and delivery of DSE's hints for an upgraded node. Options:
   leave the header as it is and credit L04 in the reference's history; or narrow the "Not validated" entries above and
   add "(local run)" to the matrix cells L04 adds to. Either way the runbook changes need the owner's approval.
+
+  *Done 2026-10-21 (decision 3cq; `plan/runbook-sources.md` lists the anchors):* (1) step 2b: no restart when steps 0
+  and 1 changed no file (and the brief's phase 1); (2) item 0: each JSON report's `node.schema_version`; (3) item 0 and
+  P0: `SSTABLE_WITHOUT_TOC` after a repair, DSE's zero-copy streaming and its log line; (4) step 3: set the keys where
+  the shipped file has them, uncomment the commented ones, `paxos_variant: v1` added or left out; (5) step 3 keeps
+  `-Dcassandra.trie_index_format_version=bb`, saying that `DSE_6` sets the value itself and that the line keeps it after
+  the flag drop; (6) step 5: the DSE nodes whose seed list names the upgraded node; (7) step 4: the WARNs expected at
+  every start, and the proxy-grant WARN in "Security first" rule 2 (and appendix A.3 of the reference); (8) P0:
+  `PENDING_HINTS`; (9) section 4: the restore table by table with a command block (the method of `rollback-node.yml`),
+  marked not validated as written, `nodetool rebuild_view`, and the reference's reason narrowed; (10) section 4 and item
+  6: the marker kept while the node may be upgraded again, deleted when the upgrade is abandoned for good (L04's
+  proposal), and way back 4: an empty marker removed only if the node never ran HCD 2.0 before; (11) section 0:
+  internode TLS turned on with DSE's own procedure, before item 0; (12) the build requirement moved to the work as of
+  2026-10-21 (fork PR #64 merged), no `tablehistograms` caveat; (13) settled by decision 3cu: the header credits no run
+  and its Validated matrix and Not validated list keep their content; with decision 3cv neither file carries ids.*
 
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
@@ -5596,3 +5627,74 @@ timeout plus the 1 s gossip interval), as Q59.5 states them. *Done 2026-10-20, a
   and `MIXED_STORAGE_PORTS` remedies, in section 1 and appendices A.11 and B, marked as texts of a build newer than the
   build requirement (unit tests only), the required build's texts said beside them, A58 follow-up 17's text of what was
   read in DSE's code included; the build requirement, R9 and R10 unchanged.*
+
+## A60 — DSE source: histogram size and sum, transaction log, `TOC.txt` (received and reviewed 2026-10-21)
+
+**Verdict: A60 answers Q60.1 to Q60.4 from DSE's source (DSE 6.9.26 at `0c77b67`, DSE 6.8.65 by its tag) and holds up
+against our evidence; one figure of its notes is wrong (120 entries), and four sub-points are UNANSWERED from the
+source, as A60's closing paragraph says (its Completeness row counts two).** Source only (decision 3bz). Checked against
+the fixtures (the six DSE-written sstables of `test/data/dse-compat` that stage 15 (a)'s next code round compared: 114
+buckets, 115 entries each), L03, L04, the code of fork PR #64 (`933a0cb7252`, `ab92bd28d35`) and `86abd26f366`
+(`DseTransactionLogs` and `LogRecord` on `dse-to-cc5-integration`). Answer commit `f3bc98ec90b` ("A60: source
+histograms, txn log, TOC"); lab `174b2c9`, unchanged.
+
+* **Q60.1 (114 buckets).** Confirmed: `defaultCellPerPartitionCountHistogram` asks for 114 buckets, 115 counters on
+  disk, in all 94 release tags 6.8.0 to 6.9.26 (and the 618 remote branches named for 6.8 or 6.9); CASSANDRA-15164's
+  118 is in none. This agrees with the fixtures and with `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` of
+  `933a0cb7252`, so decision 3ct's constant needs no per-release table. Erratum (A60's note): "the lab's files with 119
+  or 120 entries": the sstables HCD 2.0 wrote in `DSE_6` before `933a0cb7252` had 118 buckets, **119 entries** (L04
+  section 5); no sstable of ours had 120 (the "119 or 120" came from the hedge of Q60.2's question, not from a file).
+* **Q60.2 (the sum of the table metrics).** Confirmed and extended: `combineHistograms` (the code before
+  CASSANDRA-16259, the same in all 94 tags) throws `Index 115 out of bounds for length 115` when a 115-entry array
+  follows a longer one, as L04 saw on DSE 6.8.65; in the other order it does not throw but **silently gives wrong sums**
+  (the first sstable's counts are kept, those of the sstables between it and the first longer array are lost); the set
+  is unordered. Three readers: `nodetool tablehistograms` (the first bad table ends the command), the insights reporter
+  (one metric lost per cycle, the WARN `Error reporting:` every cycle, as L04 saw) and the histogram snapshot tables
+  (the table's row not written). Reads, compaction and loading are not affected (per-sstable uses only). DSE 6.9.26
+  behaves the same. For this work: sstables a build with `933a0cb7252` writes in `DSE_6` have 115 entries, so neither
+  the crash nor the wrong sums arise; sstables an earlier build wrote in `DSE_6` keep 119 entries until a compaction
+  rewrites them, outside the build requirement since decision 3cq. The exact text of the JVM's message is UNANSWERED
+  from the source (it is the JVM's, not DSE's); L04's log has it.
+* **Q60.3 (the transaction log).** Confirmed: a remove record's update time is the latest `File.lastModified` (the
+  `java.io.File` API) over every file whose name has the sstable's prefix, the stats file, `TOC.txt` and temporary
+  (`.tmp`) files included, compared exactly, in milliseconds, at DSE's start; a mismatch with an on-disk time above zero
+  refuses the start, as L03 saw (unless only the log's last record is bad and the file counts of the others match: then
+  DSE accepts the log with a warning). This agrees with `86abd26f366` (the stats file included in `DSE_6`) and confirms
+  the departure that `LogRecord`'s javadoc records (temporary files left out by this software, taken in by DSE, so a
+  temporary stats file left by a crash makes DSE refuse the log: L03's "Not covered", still not run). The JDK 8
+  precision point is **UNANSWERED** from the source: DSE's code does not decide it, the JDK does; the only version rule
+  in the source is the start scripts' floor for DSE 6.8.65, Java 8 update 151 or Java 11.0.2. For DSE 6.9.26,
+  `cassandra-env.sh` accepts only Java 11 (its `jvm-dependent.sh` keeps the old Java 8 text; which runs first is
+  UNANSWERED). The point is moot: decision 3cz removes any JDK for DSE from the runbook (the owner: DSE users already
+  run DSE on a supported JDK), and with it R10 (6)'s JDK line. Operation names: DSE accepts 22; the 21 of
+  `DseTransactionLogs.DSE_OPERATION_TYPES` are all among them, and the 22nd, `downgradesstables`, has no type in this
+  software, which therefore never writes it: no change. What table loading does after an unknown name is UNANSWERED from
+  the source; L03 saw DSE 6.9.26 and 6.8.65 refuse to start with `Invalid fileName for operation type: <type>`, which
+  this software avoids by writing `compaction` in place of a name DSE does not accept.
+* **Q60.4 (`TOC.txt`).** Confirmed and extended: zero-copy streaming never writes `TOC.txt` (whole or partial sstables;
+  partial ones also lack `Filter.db` and `Digest.crc32`), as L04 saw on DSE 6.8.65; DSE's start does not create a
+  missing one (the server lists components by name, and `TOC.txt` is not a required component); of the reads, only
+  `SSTable.componentsFor`, used by `Verifier` (`nodetool verify`), the offline sstable tools and the backup service,
+  writes it (see also follow-up 3); DSE 6.8.65 and 6.9.26 do not differ. This answers the local run on DSE 6.9.26 that
+  stage 15 (a) left (whether its zero-copy streaming leaves sstables without `TOC.txt`, and whether it writes the
+  missing one when it opens an sstable): no run is needed for the runbook. The runbook (section 1 item 0, and its
+  reference) and `PREFLIGHT.md` now say that DSE 6.8 and 6.9 alike leave the file out and do not add it at their start:
+  for the owner's approval, as a correction of R11 (3).
+
+**Follow-ups.**
+1. Code, queued for the next code round (stage 15 (a)): `NodeInspector.WITHOUT_TOC`'s "DSE 6.8.65 does not, and DSE
+   6.9 was not checked" becomes "neither DSE 6.8 nor 6.9 writes it at its start"; `withoutTocRemedy` (its text and
+   javadoc) names DSE's `Writing entire component DATA` line too (a whole sstable streamed with zero-copy has no
+   `TOC.txt` either) and drops "on DSE 6.8.65"; the javadoc of `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` ("inferred
+   from that failure … DSE's code was not read") cites the source confirmation; with the tests that assert the texts.
+   *Option for the owner, not decided:* the remedy could add that DSE's `nodetool verify` of the table writes the
+   missing `TOC.txt` (Q60.4 B.2), as a way to clear the warning; not run on our side.
+2. Open, from A60 itself: the exact text of the JVM's index error (Q60.2; L04's log has it); what table loading does
+   after an unknown operation name in a log file name (Q60.3 (e); L03 saw the start refused); which of DSE 6.9.26's two
+   Java-version scripts runs first (Q60.3 (d) 5); whether a given JDK 8 build gives whole seconds (Q60.3 (d) 3; moot
+   since decision 3cz).
+3. Open, for the record (Q60.4 B.4, not traced by the collector): DSE's registration of extra components, for example
+   at an SAI index build, appends to `TOC.txt` only the new components, so on an sstable without `TOC.txt` it creates a
+   `TOC.txt` that lists only those; whether this path is reachable for a received sstable, and what HCD 2.0 makes of
+   such a short `TOC.txt` at its first start, is not known.
+4. No errata are sent to the collector for the "120 entries" note: it is a note on our numbers, corrected here.
