@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.HelpFormatter;
@@ -453,7 +454,8 @@ public final class DsePreflight
     }
 
     /** The host name, from the kernel where Linux tells it (no name lookup), else from the local address. */
-    private static String hostname()
+    @VisibleForTesting
+    static String hostname()
     {
         try
         {

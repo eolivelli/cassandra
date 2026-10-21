@@ -26,6 +26,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
@@ -74,6 +75,8 @@ public class InternodeCompatibilityModeToolTest
             // the gate of the on-disk half, which names and writes the transaction logs as DSE 6 completes them
             // (DseTransactionLogsTest covers what follows from it)
             assertThat(DatabaseDescriptor.isDse6SSTableOutput()).isTrue();
+            // so the sstables a tool writes carry DSE 6's cell count histogram (MetadataCollectorDse6Test covers the rest)
+            assertThat(MetadataCollector.defaultStatsMetadata().estimatedCellPerPartitionCount.getBucketOffsets()).hasSize(114);
             assertThat(TRIE_INDEX_FORMAT_VERSION.getString()).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(BtiFormat.getInstance().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.getSelectedSSTableFormat().getLatestVersion().version).isEqualTo(InternodeCompatibilityMode.DSE_6_TRIE_INDEX_FORMAT_VERSION);

@@ -370,8 +370,8 @@ final class SchemaInspector
                                   "and remove tiered_storage_options from dse.yaml"));
         if (!encrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
-                                  "encrypted (TDE) tables: " + list(encrypted) + "; the upgrade applies to clusters without encrypted tables until the " +
-                                  "known TDE issues of HCD 2.0 are fixed (decision 3i, runbook section 0)",
+                                  "encrypted (TDE) tables: " + list(encrypted) + "; the upgrade applies to clusters without encrypted tables or views " +
+                                  "(runbook section 0)",
                                   "decrypt them on DSE (ALTER TABLE ... WITH compression = {'class': 'LZ4Compressor'}, then nodetool upgradesstables -a " +
                                   "on every node) before the upgrade"));
         if (!unloadableClasses.isEmpty())
@@ -612,7 +612,8 @@ final class SchemaInspector
                                   "'LeveledCompactionStrategy'} (both strategies exist in DSE and in HCD 2.0) on DSE"));
         if (!viewsEncrypted.isEmpty())
             findings.add(blocking("TDE_TABLE",
-                                  "encrypted (TDE) materialized views: " + list(viewsEncrypted) + " (decision 3i, runbook section 0)",
+                                  "encrypted (TDE) materialized views: " + list(viewsEncrypted) + "; the upgrade applies to clusters without encrypted " +
+                                  "tables or views (runbook section 0)",
                                   "decrypt them on DSE (ALTER MATERIALIZED VIEW ... WITH compression = {'class': 'LZ4Compressor'}, then nodetool " +
                                   "upgradesstables -a on every node) before the upgrade"));
         if (!unloadable.isEmpty())
@@ -789,9 +790,10 @@ final class SchemaInspector
                                  "grant AUTHORIZE to the roles that must keep granting, once the upgrade is complete"));
         if (!lone.isEmpty())
             findings.add(warning("LONE_WRITE_GRANT",
-                                 "DSE UPDATE or TRUNCATE granted alone (decision 3f): " + list(lone) + "; HCD 2.0 has MODIFY only, which grants both, so it " +
+                                 "DSE UPDATE or TRUNCATE granted alone: " + list(lone) + "; HCD 2.0 has MODIFY only, which grants both, so it " +
                                  "drops these grants rather than widen them, and the roles lose them",
-                                 "GRANT MODIFY where the role should also have the other permission, or accept the loss"));
+                                 "GRANT MODIFY where the role should also have the other permission, or accept the loss (runbook, \"Security first\", " +
+                                 "rule 2)"));
         if (!unknownPermissions.isEmpty())
             findings.add(warning("DSE_ONLY_PERMISSION",
                                  "DSE permissions HCD 2.0 does not have, which it ignores: " + list(unknownPermissions),
