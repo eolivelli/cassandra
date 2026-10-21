@@ -2633,3 +2633,32 @@ them (`DseBatchlogStateTest`, `DsePaxosStateTest`, `MixedModeMultiDcPaxosTest`) 
 could not bind `127.0.0.1:7012`, held by an in-JVM test of another checkout on the same machine, and they passed once it
 was free (the two `net` classes alone too); `Dse6InternodeTlsPortTest` green. Exceptions to "no stage merges with
 failing tests": the two `net` class timeouts, as before.
+
+## 2026-10-21 — No build date in the runbook; runbook 2.2 (3dc)
+
+The owner, verbatim: "no need to specify any build date, anywhere. in any case the runbook will be used only when the
+whole work is committed and a new release is cut." (decision 3dc). `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` become
+version 2.2: the header's "Build required" row and section 1's "Build requirement" name the tarball of the HCD 2.0
+release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on JDK
+17, without a date; the validated runs are said to have used development builds of this work. The caveats on builds
+older than a date go: the reference's list of what each dated build added (section 1), what older builds of the
+preflight print, the warning of a build older than 2026-10-08 (`s1-tls69`), the echo request not sent again before
+2026-10-13 (section 3b step 6c), the schema pull counts before 2026-10-02 (section 3b, "Expected load"); section 4's
+`find` for `bti-*_txn_*.log` stays, the log now "not expected", with its reason (such a log comes only from HCD 2.0 run
+with a configuration other than `DSE_6`, such as an offline tool run with another `cassandra.yaml`: section 3b, "Offline
+sstable tools"). Section 4 step 5 of the reference runs "the preflight tool of the required build (section 1, "Build
+requirement")", section 3b step 6c loses its "with the required build" in both files, the batches paragraph of section
+3b its pointer to the build requirement, "Not validated" its item "DSE 6.8 with the required build" (no validation run
+has used the release), and the reference's TDE note and appendix A their "this build" and "a build that meets the build
+requirement". The removed text is kept word for word in `plan/runbook-sources.md` ("Version 2.2: the build dates
+removed"). The version history keeps its approval dates; version 2.1's entry says "the build requirement raised" in
+place of its date. `OVERVIEW.md` section 6 and `SECURITY.md` follow (version 2.2; `OVERVIEW.md` §8's "as of 2026-10-20"
+is the date of a code measurement and stays); `PREFLIGHT.md` named no build date. The open point of the A60 code round,
+a build made earlier on 2026-10-21 that met the date and printed the older preflight texts, is closed (stage 15 (a),
+`collect/REVIEW-ROUND3.md` R11, `README.md`). `tools/check-runbook-split.sh` passes unchanged. Left for the owner: the
+confirmation of the wording written beyond the ruling ("development builds of this work" for the validated runs; the
+reason given for a `bti-` log in section 4; the batches sentence of section 3b; section 3b step 6c and the quick check
+of section 1 without an older build to contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE
+note ("this work was synced with") and appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not
+validated"); at the release cut, the header row and section 1 can name the release's version number and how to read it
+from the tarball (stage 15 (a), 3dc).

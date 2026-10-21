@@ -144,10 +144,10 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 
 ## 6. Status
 
-- **Runbook version 2.1**, **not for production**: the short operator runbook, version 2.0 (approved by the
-  upgrade owner on 2026-10-20) with the corrections the upgrade owner approved on 2026-10-21.
-  [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure,
-  the rationale, the edge cases and what was validated.
+- **Runbook version 2.2**, **not for production**: the short operator runbook, version 2.0 (approved by the upgrade
+  owner on 2026-10-20) with the corrections the upgrade owner approved on 2026-10-21; version 2.2 names the HCD 2.0
+  release required, without a build date. [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same
+  section numbers: the full procedure, the rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
   internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade,
   rollbacks and the flag drop all ran.
@@ -156,9 +156,10 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   runs only.
 - **Not validated:** scale; several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's
   header lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
-- **The build.** The DSE 6 compatibility work is synced with the latest `main-5.0`. Its default memtable is pinned to
-  `TrieMemtableStage2`, as HCD 2.0's packages (docker images and tarball) are. The validated results above were
-  taken with earlier builds of this work; no validation run has used the build the runbook requires yet.
+- **The build.** The runbook requires the HCD 2.0 release that contains the whole DSE 6 compatibility work, including
+  its sync with the `main-5.0` code line. Its default memtable is pinned to `TrieMemtableStage2`, as HCD 2.0's packages
+  (docker images and tarball) are. The validated results above were taken with development builds of this work; no
+  validation run has used that release yet.
 
 ## 7. Tools
 

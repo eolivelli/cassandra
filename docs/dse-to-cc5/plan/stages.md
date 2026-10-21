@@ -2074,7 +2074,7 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   `StartupChecks`, keeps its missing comma, as this round changes no server log line, for the owner; `WITHOUT_TOC`'s
   unqualified "neither", below; the log level of DSE's whole-sstable line, A60 review follow-up 5, below), one needing
   no action (PR #67's review: a line at 120 columns) and the build requirement's date, an open point for the owner
-  (below). `SSTABLE_WITHOUT_TOC`: "(HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor DSE 6.9
+  (below; 3dc). `SSTABLE_WITHOUT_TOC`: "(HCD 2.0 writes the missing one when it opens them; neither DSE 6.8 nor DSE 6.9
   writes it at its start)" (A60 Q60.4: the same code in DSE 6.8.65 and 6.9.26; L04 saw it on DSE 6.8.65); its remedy,
   with a `ba` or `bb` sstable among them, says that DSE's zero-copy streaming "writes an sstable without TOC.txt (DSE
   6.8 and 6.9 alike; a partially streamed one also without Filter.db and Digest.crc32)", accepts the partial line in
@@ -2116,9 +2116,13 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   build made earlier that day, before this round, whose preflight prints the older texts that `PREFLIGHT.md` no longer
   describes; whether the runbook should name a later point is a runbook change, for the owner's approval (then the
   reference's list of what the dated builds added, at section 1's "Build requirement", gains this round's texts too).
-  Left of (a): that point; the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case its
-  write-up leaves; L04's "Not covered"; A60's open items; and the refresh of the code-only view with the general
-  documents (3cw, a separate task).
+  *Settled the same day by decision 3dc: the runbook names no build date; the build required is the HCD 2.0 release
+  that contains the whole work (`RUNBOOK.md` version 2.2). Left for the release cut: the release's version number
+  in the header row and section 1, with how to read it from the tarball.*
+  Left of (a): the owner's confirmation of the wording written beyond 3dc; at the release cut, the release's version
+  number in the runbook's header and section 1 (3dc); the other two parts of the A39 review's follow-up 7; L03's "Not
+  covered" and the case its write-up leaves; L04's "Not covered"; A60's open items; and the refresh of the code-only
+  view with the general documents (3cw, a separate task).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3234,6 +3238,28 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    Q60.4 already answers the first from DSE's code (DSE's `Verifier` writes a missing `TOC.txt`), so no new question
    goes to the collector. The code round puts "while the node may be upgraded again" in the note, as the runbook says
    (3da), and leaves `nodetool verify` out of the remedy (stage 15 (a), the A60 code round: the reasons).
+3dc. (2026-10-21) **No build date in the runbook** (owner, verbatim: "no need to specify any build date, anywhere. in
+   any case the runbook will be used only when the whole work is committed and a new release is cut."). The header's
+   "Build required" row and section 1's "Build requirement" of `RUNBOOK.md` and `RUNBOOK-REFERENCE.md` name the HCD 2.0
+   release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on
+   JDK 17, without a date; every caveat on a build older than a date or than the required one goes, and so does the
+   reference's list of what each dated build added, kept for traceability in `plan/runbook-sources.md` ("Version 2.2:
+   the build dates removed"); the version history keeps its approval dates. Section 4's check for a transaction log
+   named `bti-*_txn_*.log` before DSE starts stays, the log now "not expected" rather than "from a build older than the
+   required one", with its reason (such a log comes only from HCD 2.0 run with a configuration other than `DSE_6`, such
+   as an offline tool run with another `cassandra.yaml`: section 3b, "Offline sstable tools"). The runbook becomes
+   version 2.2, in both files (`SECURITY.md`, `OVERVIEW.md` and `README.md` follow). This settles the open point of the
+   A60 code round (a build made earlier on 2026-10-21 met the date and printed the older preflight texts): the release
+   holds the whole work. It supersedes the dates of 3bl, 3bu, 3cd and 3cq (R10 (1), R11 (12)) and point (1) of 3cp;
+   `PREFLIGHT.md`, `SECURITY.md` and `OVERVIEW.md` named no build date (`OVERVIEW.md` §8's "as of 2026-10-20" dates a
+   measurement of the code, not a build, and stays). The other wording changed with it is written beyond the ruling, for
+   the owner's confirmation: "development builds of this work" for the validated runs; the reason given for a `bti-` log
+   in section 4; the batches sentence of section 3b; section 3b step 6c and the quick check of section 1 without an
+   older build to contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE note ("this work was
+   synced with") and appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not validated". The
+   version number 2.2 rests on the ruling (3cq counts the approved changes); the reference's Header history says that
+   the wording awaits the upgrade owner's confirmation. At the release cut, the header row and section 1 can name the
+   release's version number and how to read it from the tarball (a release task, stage 15 (a)).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

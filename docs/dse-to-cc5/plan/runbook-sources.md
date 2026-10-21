@@ -20,7 +20,7 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 | Change (`collect/REVIEW-ROUND3.md`) | Approved | Where (anchors of both files unless said) |
 |---|---|---|
 | R9: the INFO line of the extra TLS listener with its full ending, no caveat on older builds | 3cq | `s3b-step4`, `a9` (reference only: `RUNBOOK.md` quotes the line's start) |
-| R10 (1), with R11 (12): the build requirement is the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64, merged into `dse-to-cc5-integration` as `672ee826e0a`; and, by the date alone, not by a decision, its A60 code round of the same day (fork PRs #65 to #67, merged into `dse-to-cc5-integration` as `51470627a8e` and `4fa9b316f2b`): the preflight texts of `SSTABLE_WITHOUT_TOC` and `MIXED_PHASE_MARKER` that `PREFLIGHT.md` describes; a build made earlier that day meets the date and prints the older texts, an open point for the owner), which includes the transaction logs of 2026-10-20 and the cell count histogram of 2026-10-21 | 3cq | `header`, `s1-build` |
+| R10 (1), with R11 (12): the build requirement is the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64, merged into `dse-to-cc5-integration` as `672ee826e0a`; and, by the date alone, not by a decision, its A60 code round of the same day (fork PRs #65 to #67, merged into `dse-to-cc5-integration` as `51470627a8e` and `4fa9b316f2b`): the preflight texts of `SSTABLE_WITHOUT_TOC` and `MIXED_PHASE_MARKER` that `PREFLIGHT.md` describes; a build made earlier that day meets the date and prints the older texts, an open point for the owner, settled by 3dc: no build date since version 2.2), which includes the transaction logs of 2026-10-20 and the cell count histogram of 2026-10-21 | 3cq | `header`, `s1-build` |
 | R10 (2): the transaction logs `bb_txn_<type>_<id>.log` kept; the `find` for `bti-*_txn_*.log` before DSE starts; stop and report, completion by hand only with the upgrade owner's go-ahead (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s4-restore` |
 | R10 (3): a transaction log refused at DSE's start after a rollback, or at HCD 2.0's start after the flag drop (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s6-txn` (a new anchor), `s6` (the symptom table) |
 | R10 (4): the offline sstable tools with HCD 2.0's `DSE_6` `cassandra.yaml` (rests on `86abd26f366`, confirmed by 3cy) | 3cq | `s3b-tools` (a new anchor, after "Hints to DSE nodes") |
@@ -49,6 +49,134 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 | Zero-copy streaming leaves `TOC.txt` out, whole or partial, in DSE 6.8 and 6.9 alike (DSE 6.9 from DSE's code, not run), and DSE does not add it at its start (its `nodetool verify`, offline tools and backup service do); the `Writing entire component DATA` line accepted beside the partial one (its log level not checked) (a correction of R11 (3), approved by 3db) | A60 Q60.4; L04 (DSE 6.8.65); 3db | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
 | The restore of section 4 as one bash block for the node, over every data directory (HCD 2.0 can flush system tables into any of them), refusing a `dirs` entry without `system_schema`, an empty `dirs` or a repeated entry (`dirs` compared with `data_file_directories` by the operator first), refusing a snapshot that is not the newest by its time, marking the restore done only when every move, copy and chown succeeded, its stops named; the undo of an interrupted restore, which deletes only the block's copies and keeps the quarantine while a file is left (a correction of R11 (9), approved by 3db) | the docs review rounds of 2026-10-21; the lab's `rollback-node.yml` restore task; 3db | `s4-restore`, `s4-step5` (reference) |
 
+## Version 2.2: the build dates removed
+
+Decision 3dc (2026-10-21; owner, verbatim: "no need to specify any build date, anywhere. in any case the runbook will be
+used only when the whole work is committed and a new release is cut."): the header's "Build required" row and section
+1's "Build requirement" name the HCD 2.0 release that contains the whole DSE 6 compatibility work, including its sync
+with the `main-5.0` code line, run on JDK 17, without a date, in both files (version 2.2). It settles the open point of
+the A60 code round on the R10 (1) row above. What changed, with the removed text of `RUNBOOK-REFERENCE.md` word for word
+as it stood at version 2.1 (in `RUNBOOK.md`, the header row and the opening sentence of `s1-build` were rewritten the
+same way, and its shorter forms of the same caveats went); the text with the dates in place is that of `dse-to-cc5`
+before this change, `74de9539d93` (the five user-facing files are the same at `abb1f229966`):
+`git show 74de9539d93:docs/dse-to-cc5/RUNBOOK-REFERENCE.md`. The wording written beyond the ruling, for the owner's
+confirmation: "development builds of this work" for the validated runs; the reason given for a `bti-` log in section 4;
+the batches sentence of section 3b; section 3b step 6c and the quick check of section 1 without an older build to
+contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE note ("this work was synced with") and
+appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not validated".
+
+- `header`, "Build required": "An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of
+  2026-10-21, after its sync with the `main-5.0` code line, run on JDK 17 (section 1, "Build requirement", lists what
+  each dated build added). No validation run has used such a build yet: the validated runs below used earlier builds of
+  this work." (`RUNBOOK.md`: the same without "lists what each dated build added"), now "The tarball of the HCD 2.0
+  release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on JDK
+  17 (section 1, "Build requirement"). No validation run has used that release yet: the validated runs below used
+  development builds of this work." "Earlier builds of this work" is "development builds of this work" in `validated`
+  too, and in `OVERVIEW.md` section 6.
+- `s1-build`: "Use an HCD 2.0 build that includes the whole DSE 6 compatibility work as of 2026-10-21, after its sync
+  with the `main-5.0` code line, run on JDK 17 (header, "Build required"): every text, check, override and
+  `nodetool compatstatus` line that this runbook quotes comes from it. Passages of this runbook that say what "an
+  earlier build" does describe builds older than the change each passage names. What the dated builds of this work
+  added, newest first (a build that meets the requirement has all of it):", then the list below; now "Use the HCD 2.0
+  release that contains the whole DSE 6 compatibility work, including its sync with the `main-5.0` code line, run on JDK
+  17 (header, "Build required"; the required build below): every text, check, override and `nodetool compatstatus` line
+  that this runbook quotes comes from it." (`RUNBOOK.md`: "Use the HCD 2.0 build of the header's "Build required""
+  became "Use the HCD 2.0 release of the header's "Build required" (the required build below)"). The quick check of a
+  tarball: "This shows only that the tool has the rollback mode and the `--paxos-dir` check, not the other fixes." is
+  now "This shows only that the tarball has the rollback mode and the `--paxos-dir` check; it does not identify the
+  release." (`RUNBOOK.md`: "(this shows only some of the fixes)" is now "(this shows only that the tarball has the
+  rollback mode and the `--paxos-dir` check; it does not identify the release)"). Removed: "an earlier build prints no
+  such note on DSE 6.9, and on DSE 6.8 one that cites an internal identifier. On a node installed from an older build,
+  take the tool from a tarball of a build that meets this requirement: it only reads files."; "a build of 2026-10-15 or
+  earlier still says that it is validated in one data center only, and one older than 2026-10-08 that it is not
+  validated: the header and section 0 supersede them."; "a build older than 2026-10-08 lists no data center."
+  (`RUNBOOK.md`: "On a node installed from an older build, take the preflight tool from a tarball of the required build:
+  it only reads files.")
+- `s1-tls69`: "(a build older than 2026-10-08 only warns)", on the preflight's check of `enable_legacy_ssl_storage_port`
+  (stage 12b, 2026-10-08, made it blocking).
+- `s3b-batches`: "HCD 2.0 replays any it finds (section 1, build requirement; section 6 if one cannot be decoded)",
+  whose pointer led to the removed list ("earlier": the batchlog fix), is now "HCD 2.0 replays any it finds, including
+  those DSE stored in its own format (section 6 if one cannot be decoded)".
+- `s3b-step6c`: "Builds older than 2026-10-13 do not send the echo request again, and such a view can stay until a
+  restart." (decision 3be, the echo change of 2026-10-13); "With the required build an unanswered or failed echo request
+  is sent again to any peer" is now "An upgraded node sends an unanswered or failed echo request again to any peer"
+  (reference), and "Not expected with the required build" "Not expected" (`RUNBOOK.md`): with no older build to contrast
+  with, the qualifier went.
+- `s3b-load`: "With builds since 2026-10-02, expect a few per DSE node at each node start" (now "Expect a few per DSE
+  node at each node start") and "(builds before 2026-10-02 saw about two thousand per hour on DSE 6.9)" (the schema pull
+  answers of 2026-10-02).
+- `s4-restore`: the `find` for `bti-*_txn_*.log` stays (decisions 3cq, R10 (2), and 3cy); "such a log comes from a build
+  older than the required one" is now "such a log is not expected (in `DSE_6` the node, and the offline tools run with
+  its `cassandra.yaml`, name their logs for DSE; such a log comes only from HCD 2.0 run with a configuration other than
+  `DSE_6`, such as an offline tool run with another `cassandra.yaml`: section 3b, "Offline sstable tools")" in
+  `RUNBOOK.md` and, in the reference, whose sentence before already says how `DSE_6` names the logs, "such a log is not
+  expected (it comes only from HCD 2.0 run with a configuration other than `DSE_6`, such as an offline tool run with
+  another `cassandra.yaml`: section 3b, "Offline sstable tools")" (the transaction logs named for DSE in `DSE_6` since
+  2026-10-20, `86abd26f366`; the reference's `s3b-tools` says what another configuration names).
+- `s4-step5` (reference): "run the preflight tool of a tarball of a build that meets the build requirement of section 1
+  in its rollback mode" is now "run the preflight tool of the required build (section 1, "Build requirement") in its
+  rollback mode", as `RUNBOOK.md` says ("the preflight tool of the required build"). Throughout, "the required build"
+  names the HCD 2.0 release of "Build required", and "the required release" stays the DSE release of section 1.
+- `not-validated`: "DSE 6.8 with the required build" removed from both files: no validation run has used the release, on
+  DSE 6.8 or 6.9, as the header says (the item meant that DSE 6.8 had not run with the build then required; L04 later
+  ran its mixed phase and rollbacks on DSE 6.8.65).
+- `s0` (reference, TDE): "The `main-5.0` code line (HCD 2.0) this build is based on had known open TDE bugs" is now "The
+  `main-5.0` code (HCD 2.0) this work was synced with had known open TDE bugs".
+- `a` (reference): "quoted from the HCD 2.0 source of a build that meets the build requirement of section 1" is now
+  "quoted from the HCD 2.0 source of the required build (section 1, "Build requirement")".
+- Appendix R: the reason "applies only to builds older than the requirement" and the row "What each dated build added";
+  the rows of `header`, `s1-build` (the quick check) and `s3b-step6c` no longer name what older builds do or print (the
+  `s1-build` row names what stays in the reference).
+- The Header history: version 2.1's "The build requirement moved to the work as of 2026-10-21" is now "The build
+  requirement raised"; version 2.2 added (3dc).
+
+What the dated builds of this work added, newest first, as section 1 of the reference listed it:
+
+- 2026-10-21: the preflight's texts: `SSTABLES_ONLY` names two flush commands, one keyspace each; no text holds an
+  internal identifier; `SSTABLE_WITHOUT_TOC` names DSE's zero-copy streaming as the usual cause and lists
+  at most 20 sstables per table; `MIXED_PHASE_MARKER` is right after the last rollback too; the node report's
+  `INTERNODE_TLS` points to the header's Validated matrix and Not validated list. In `DSE_6` (the node, and the offline
+  tools run with a `DSE_6` `cassandra.yaml`), new sstables carry DSE's cell count histogram (114 buckets), so that DSE's
+  `nodetool tablehistograms` and its insights reporting work on a rolled-back node (sstables an earlier build wrote in
+  `DSE_6` keep the longer histogram until a compaction rewrites them);
+- 2026-10-20: in `DSE_6`, the node and the offline tools write transaction logs that DSE completes at its start (named
+  `bb_txn_<type>_<id>.log`, their remove records with the update time DSE checks); the INFO line of the extra TLS
+  listener ends with what each DSE release dials (section 3b step 4); the preflight's remedies ask to check DSE's JVM
+  options for `-Dcassandra.storage_port` and `-Dcassandra.ssl_storage_port` (appendix A.11) and say that DSE 6.9.0 to
+  6.9.6 dial `ssl_storage_port` on every encrypted connection, as DSE 6.8 does; the default memtable of
+  `conf/cassandra_latest.yaml` pinned to `TrieMemtableStage2` as well;
+- 2026-10-19: the sync with the `main-5.0` code line, the default memtable of `conf/cassandra.yaml` pinned to
+  `TrieMemtableStage2`, and the two refusals in `DSE_6` of a custom compression selector and of `flush_compression`
+  `adaptive` or `none` (appendix A.1); the aggregate's `INTERNODE_TLS` remedy gives the port each product dials with
+  internode TLS, by DSE release; two DEBUG texts of the pre-4.0 handshake name DSE 6.8.65;
+- 2026-10-16: `dsepreflight --aggregate` blocks `MIXED_STORAGE_PORTS` when the DSE nodes differ in `storage_port`, and
+  compares neither `storage_port` nor the internode TLS settings of a report whose `cassandra.yaml` it could not read
+  (appendix A.11; without it, the aggregate does not compare `storage_port` and counts such a report as
+  `internode_encryption: none`); the node report's `INTERNODE_TLS` points to this runbook's header and section 0;
+- 2026-10-15: with several data centers, an upgraded node that forwards a DSE coordinator's write keeps DSE's request
+  for a failure answer (`CAL_BAC`, the param DSE writes after its padded list of targets, `FWD_TO`; without the fix the
+  node took the padding for a further param and never read that request: a write whose failures leave the consistency
+  level unreachable then times out at the DSE coordinator instead of failing at once; no data is lost and no answer is
+  wrong). Validated: such writes through HCD 2.0 forwarders failed at once at the DSE coordinators, the forwarder
+  passing DSE's request on when the refusing replica was a target;
+- 2026-10-13: an upgraded node sends an unanswered or failed echo request again, to any peer, so a late echo answer no
+  longer leaves the peer `DN` on that node until a restart (section 3b step 6c);
+- 2026-10-08: with several data centers, an upgraded node that forwards a DSE coordinator's write into its data center
+  sends each target the message id DSE listed for it (without it, the writes coordinated by DSE that need more than one
+  acknowledgement from a data center an upgraded node forwards into time out: `ALL`, `EACH_QUORUM`, `QUORUM` where the
+  other data centers cannot make the quorum, counters with a DSE leader at those levels; validated through every
+  node); `dsepreflight --aggregate` lists the nodes by data center and rack and warns `TOPOLOGY_MISMATCH` (appendix
+  A.11); `INTERNODE_TLS` blocks on DSE 6.9.7+ without DSE's legacy TLS port;
+- 2026-10-07: with internode encryption on, HCD 2.0 in `DSE_6` mode listens with TLS on `ssl_storage_port` for the DSE
+  nodes and dials each DSE node on the port its release listens on (without it, the configuration of section 0 fails in
+  at least one direction with any DSE version), and `dsepreflight` warns `EC2_NAMING` and `INTERNODE_TLS`;
+- earlier: `dsepreflight` has the `--paxos-rollback` mode a rollback needs (section 4, step 5), reports a `--paxos-dir`
+  that holds no `system.paxos` sstable as a problem (exit 1), and states that problem correctly when there are several
+  data directories; HCD 2.0 replays the batches DSE leaves in `system.batches` (without it, one such batch stops the
+  batchlog replay of the node for good, and the batches ahead of it are re-sent every cycle); HCD 2.0 reads the Paxos
+  state DSE leaves in `system.paxos` (without it, LWTs fail on partitions that took an LWT while any of their replicas
+  ran DSE, within `gc_grace_seconds`).
+
 ## The header
 
 ### `header`
@@ -59,6 +187,8 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
   2026-10-08 and 2026-10-09), A56 and A57 (with 3be's change, without the fix of 2026-10-15), A58 (every change up to
   2026-10-15); the M1 re-run on DSE 6.8.65 with the synced build, L04 (a local run, not credited, 3cu). Which rounds
   of 2026-10-21 the date takes in, and the open point on a build made earlier that day: the R10 (1) row above.
+  Since version 2.2, 3dc: no build date, the HCD 2.0 release that contains the whole work ("Version 2.2: the
+  build dates removed", above).
 - Scope: decision 3k (DSE 6.9 the target release; DSE 6.8.65 the development lab); A49, A51, A57, A58 (two data
   centers on DSE 6.9.26 without TLS, with `dc`, `rack` and `all`).
 - The banner: R-a to R-e (version 1.2 with the A59 changes, 3ci); stage 15 (a)'s two refusals in A.1 (R8).
@@ -80,6 +210,8 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
   data center; decision 3t's write timeout), A57 (`rack`), A58 (`all`; the write failing behind upgraded forwarders;
   the handshakes captured).
 - DSE 6.8.65, two data centers: the development runs of 2026-10-08 and 2026-10-09 (decision 3k).
+- Since version 2.2, 3dc: "development builds of this work", where it said "earlier builds of this work": "Version 2.2:
+  the build dates removed", above.
 
 ### `not-validated`
 
@@ -101,6 +233,8 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 - DSE 6.8 items: decision 3k.
 - The bytes of DSE's `internode_compression: dc` framing: A49, A51, A57 (DSE's LZ4 rule in its logs), A58 (the first
   messages captured).
+- Since version 2.2, 3dc: "DSE 6.8 with the required build" removed (no validation run has used the release): "Version
+  2.2: the build dates removed", above.
 
 ## The sections
 
@@ -190,6 +324,8 @@ In the order of the reference; anchors without ids are not listed.
 - Decision 3p: a schema change through a DSE node is not prevented and not reported automatically.
 - A39: a `CREATE TABLE` through DSE with one upgraded node: reads and writes of the new table fail through an upgraded
   coordinator and at `ALL`.
+- Since version 2.2, 3dc: the reference's TDE note says "this work was synced with", where it said "this build is based
+  on": "Version 2.2: the build dates removed", above.
 
 ### `s1-release`
 
@@ -204,6 +340,8 @@ In the order of the reference; anchors without ids are not listed.
 - R10 (1), R11 (12): the requirement moved to the work as of 2026-10-21 (stage 15 (a)'s next code round, fork PR #64),
   past the date R10 proposed (2026-10-20); R9's caveat on the older INFO line ending dropped as moot. The A60 code
   round of the same day and the open point on an earlier build of that day: the R10 (1) row above.
+- Since version 2.2, 3dc: no date, the release; the list of what each dated build added and what older builds printed
+  moved: "Version 2.2: the build dates removed", above.
 - Stage 12b's code round of 2026-10-08, decision 3am: `INTERNODE_TLS` blocks on DSE 6.9.7+ without the legacy TLS port;
   `runbook_steps` entry `Section 1, internode TLS on DSE 6.9:`; the old "not validated in the lab" text.
 - Stage 14 (first code round, 2026-10-08): the forwarding fix; A49 and A51 checked it through every node.
@@ -227,6 +365,8 @@ In the order of the reference; anchors without ids are not listed.
 - Decisions 3ab and 3ad: DSE's legacy TLS port required on DSE 6.9 with internode TLS.
 - Stage 12b's code round of 2026-10-08, decision 3am: the preflight blocks without it; blocking only in unit tests.
 - A44, A50 (DSE 6.9.26, `rack`): the rolled-back node seen `DN` until a DSE restart.
+- Since version 2.2, 3dc: the caveat on a build older than 2026-10-08 (it only warned) moved: "Version 2.2: the build
+  dates removed", above.
 - A48 (one run; 22 s), A50 (7 s): with the port, the rolled-back node `UN` at once; A50's refusals after the last
   rollback, decision 3ao (restart every DSE node after the last rollback).
 - A44 (config c3), A48, A50: the mixed phase with DSE's `true` and HCD 2.0's `true`/`false`; A57, A58: `rack` and `all`
@@ -296,6 +436,8 @@ In the order of the reference; anchors without ids are not listed.
 ### `s3b-batches`
 
 - A41: DSE 6.9.26's nodetool has `replaybatchlog`.
+- Since version 2.2, 3dc: the pointer to section 1's build requirement (the batchlog fix in its list) replaced
+  by what HCD 2.0 replays: "Version 2.2: the build dates removed", above.
 
 ### `s3b-wayback`
 
@@ -351,6 +493,10 @@ In the order of the reference; anchors without ids are not listed.
 - A55: a late echo answer made on purpose twice, the peer marked up about 18 s after the delay ended, without a
   restart, behind "not validated beyond that test made on purpose".
 - A54: once, on an older build, during a stall of the lab host (out of memory), such a view stayed until a restart.
+- Since version 2.2, 3dc: the caveat on builds older than 2026-10-13 moved: "Version 2.2: the build dates removed",
+  above.
+- Since version 2.2, 3dc: "An upgraded node sends …", where it said "With the required build …" (reference);
+  `RUNBOOK.md` "Not expected", where it said "Not expected with the required build".
 
 ### `s3b-auth-start`
 
@@ -370,6 +516,8 @@ In the order of the reference; anchors without ids are not listed.
 
 - A44 (DSE 6.9.26, a build with the gossip fix of 2026-10-02): 6 schema pulls after the upgraded node's start, none in
   the following hour; builds before that fix about two thousand per hour.
+- Since version 2.2, 3dc: "with builds since 2026-10-02" and the count before it moved: "Version 2.2: the build dates
+  removed", above.
 - A49 (two data centers): about three pulls per DSE node at each upgraded node's start (15 with five DSE peers, down
   to 3; node 4 10 with three), none afterwards; the last DSE node held five hints files, 18 to 22 KB and 187 to 235
   hints each, at the lab's load (counts dropped).
@@ -400,6 +548,9 @@ In the order of the reference; anchors without ids are not listed.
 - Development runs on DSE 6.8.65 (2026-10-09, four rollbacks, 59 to 90 partitions) and A51 (DSE 6.9.26, two rollbacks,
   62 and 90 partitions): the path before the restore on two data centers, 47 of 47 checks after each.
 - A51: one keyspace written at `SERIAL`, one at `LOCAL_SERIAL`, each passed with its own `--serial-consistency` level.
+- Since version 2.2, 3dc (reference): "the preflight tool of the required build (section 1, "Build requirement")", where
+  it said "of a tarball of a build that meets the build requirement of section 1": "Version 2.2: the build dates
+  removed", above.
 
 ### `s4-step6`
 
@@ -414,6 +565,10 @@ In the order of the reference; anchors without ids are not listed.
 - R10 (2), L03: the `bb_txn_<type>_<id>.log` transaction logs DSE completes at its start, the `find` for
   `bti-*_txn_*.log` and the completion by hand; L04 section 8: no drain met a compaction in flight (the case still not
   exercised).
+- Since version 2.2, 3dc: such a log "is not expected", the node and the offline tools run with the `DSE_6`
+  `cassandra.yaml` naming their logs for DSE, such a log coming only from HCD 2.0 run with a configuration other than
+  `DSE_6`, such as an offline tool run with another `cassandra.yaml` (`s3b-tools`), where it came "from a build older
+  than the required one": "Version 2.2: the build dates removed", above.
 
 ### `s4-logs`
 
@@ -534,6 +689,8 @@ In the order of the reference; anchors without ids are not listed.
 ### `a`
 
 - Stages 1, 2, 9 and 15 (a): the stages whose refusals appendix A quotes (preamble).
+- Since version 2.2, 3dc: appendix A quotes "the required build", where it said "a build that meets the build
+  requirement of section 1": "Version 2.2: the build dates removed", above.
 
 ### `a1`
 
@@ -615,10 +772,13 @@ In the order of the reference; anchors without ids are not listed.
 
 ### `RUNBOOK.md`, its status block
 
-- Version 2.0, "the same procedure as version 1.2 plus the corrections R-a to R-e": decisions 3ci (R-a to R-e), 3cj
-  (the split) and 3cp (version 2.0 approved); version 2.1: 3cq (R9 to R11), 3cu and 3cv (no run credits, no ids).
+- Version 2.0, "the same procedure as version 1.2 plus the corrections R-a to R-e": decisions 3ci (R-a to R-e), 3cj (the
+  split) and 3cp (version 2.0 approved); version 2.1: 3cq (R9 to R11), 3cu and 3cv (no run credits, no ids); version
+  2.2: 3dc (no build date; the wording written beyond the ruling awaits the owner's confirmation, as the status block
+  says).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
-  yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited).
+  yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
+  release".
 - The sentence on the two corrections awaiting the upgrade owner's approval (`TOC.txt` in section 1 item 0, the restore
   of section 4 as one block with its undo) removed: 3db approved them; version 2.1 now holds every correction approved
   on 2026-10-21.
@@ -627,6 +787,7 @@ In the order of the reference; anchors without ids are not listed.
 
 - Version 2.1's last sentence, "Corrected the same day, awaiting the upgrade owner's approval: …", now says that the
   upgrade owner approved those corrections that day: 3db.
+- Version 2.2, and version 2.1's "build requirement raised" in place of its date: 3dc.
 
 ### `SECURITY.md`
 
@@ -651,6 +812,9 @@ In the order of the reference; anchors without ids are not listed.
 - Section 8: the in-JVM tests of the `net/` rule (§1 of `plan/stages.md`): `MessageForwardingTest`, `GossipTest` and
   `NativeMixedVersionTest`; the pull request that carries the general documents: decision 3cw. "The code rounds of
   2026-10-21" not counted: stage 15 (a)'s next code round (fork PR #64) and its A60 code round (fork PRs #65 to #67).
+- Section 6, "The build": the release the runbook requires, and the validated results taken with development
+  builds of this work, where it said "earlier builds" and "the build the runbook requires": 3dc. Section 8's "as of
+  2026-10-20" dates the measurement of the code, not a build, and stays.
 
 ### `PREFLIGHT.md`
 

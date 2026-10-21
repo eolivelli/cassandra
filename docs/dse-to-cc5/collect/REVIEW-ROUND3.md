@@ -5504,6 +5504,9 @@ round. Each sub-item names the `RUNBOOK.md` label it changes.
   internode TLS turned on with DSE's own procedure, before item 0; (12) the build requirement moved to the work as of
   2026-10-21 (fork PR #64 merged), no `tablehistograms` caveat; (13) settled by decision 3cu: the header credits no run
   and its Validated matrix and Not validated list keep their content; with decision 3cv neither file carries ids.*
+  *2026-10-21, decision 3dc: (12) and R10 (1) superseded: the build requirement names no date, the HCD 2.0 release
+  that contains the whole work (version 2.2 of both files); a build made earlier on 2026-10-21 is no longer an open
+  point.*
 
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
