@@ -50,7 +50,20 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   or when every failure is explained and recorded (in this plan and in `HISTORY.md`); a failure
   so recorded is an exception to the rule above, and is named as one in both. The upgrade tests
   that need upstream Cassandra 4.0 or 4.1 dtest jars (the four of decision 3cg among them) are
-  not part of this gate, nor of any other test run of this work (decision 3co).
+  not part of this gate, nor of any other test run of this work (decision 3co). *Since 2026-10-21 (decision 3cx):*
+  the gate's unit test classes are those of `plan/gate-3ch-unit-classes.txt`: the test classes this work changed in
+  `dse-to-cc5-integration` against its merge base with `origin/main-5.0`, those whose name contains `Dse`, those of
+  `io.sstable.metadata` and `tools.dsepreflight`, `ConnectionTest` and `ProxyHandlerConnectionsTest` (76 classes on
+  2026-10-21). Test classes changed only upstream, by a merge of `origin/main-5.0`, are not part of the gate; DSE has
+  no vector support, so the SAI vector tests are not run for this work. The recall failures of `VectorSiftSmallTest`
+  and `VectorSiftSmallLegacyTest` in stage 15 (a)'s next code round are outside this work, with no further runs (the
+  owner: running vector tests "seems a waste of time and resources").
+* *Since 2026-10-21 (decisions 3cu and 3cv):* the five user-facing documents, `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`,
+  `SECURITY.md`, `OVERVIEW.md` and `PREFLIGHT.md`, name no question, answer, decision, local run, lab round or
+  milestone, stage, test class, runbook change, pull request or commit of this work, and credit no run; they state
+  what to do, why it is safe and what is or is not validated. `plan/runbook-sources.md` keeps the sources of each part
+  (a change to these documents adds its sources there), and `tools/check-runbook-split.sh` (check (g)) keeps the ids
+  out. The plan, the collection files, `README.md`, `HISTORY.md` and the code's comments keep their ids.
 * **`NONE` invariance**: every stage runs the existing unit tests of the packages it touches with
   the default configuration and must not change them; stages that touch `net/` also run
   `test-jvm-dtest-some` for `MessageForwardingTest`, `GossipTest`, `NativeMixedVersionTest`.
@@ -59,11 +72,11 @@ Two read-only surveys of H and M (2026-09-25) settle the size of the wire work:
   round):* the on-disk half of the mode, which offline tools reading a `DSE_6` yaml share while
   `isDse6CompatibilityMode()` is false for them, is gated by `DatabaseDescriptor.isDse6SSTableOutput()` where a
   configuration setting cannot carry it (the transaction logs, `DseTransactionLogs`; since 2026-10-21 also the cell
-  count histogram of the stats component, `MetadataCollector`). Since 2026-10-21 (stage 15 (a)'s next code round, for
-  the owner to confirm), the DSE constants of that on-disk half stay next to the code they shape: `DseTransactionLogs`'
-  operation types and `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS`, as other DSE constants outside `DseCompat` already
-  do (`StartupChecks.DSE_6_MAX_BIG_VERSION`, `NodeInspector.DSE_6_MAX_BIG_VERSION`); their comments name their source
-  (an answer, the fixtures or a local run).
+  count histogram of the stats component, `MetadataCollector`). Since 2026-10-21 (stage 15 (a)'s next code round,
+  confirmed by the owner the same day: decision 3ct), the DSE constants of that on-disk half stay next to the code they
+  shape: `DseTransactionLogs`' operation types and `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS`, as other DSE constants
+  outside `DseCompat` already do (`StartupChecks.DSE_6_MAX_BIG_VERSION`, `NodeInspector.DSE_6_MAX_BIG_VERSION`); their
+  comments name their source (an answer, the fixtures or a local run).
 * Ported code keeps H's structure and names so that `git diff origin/hcd-1.2.3 -- <file>` stays
   readable; deliberate deviations from H are listed in the PR description (there are three:
   answer 11 directly instead of 10-then-11, fail fast instead of `PING_REQ` for unmappable verbs,
@@ -1708,6 +1721,11 @@ is accepted; (3) the code's wording goes to the next code round, a queued item (
 round"), with no change to the runbook. The status wording of `RUNBOOK.md` (its status block), `RUNBOOK-REFERENCE.md`
 (the paragraph "The split" of Header history), `OVERVIEW.md` (section 6) and `README.md` now says approved;
 `tools/check-runbook-split.sh` still passes. Stage 14b is done.
+*Update (2026-10-21, decision 3cv):* the reference is no longer version 1.2's text word for word: it carries the
+approved corrections and no ids, so check (g) of `tools/check-runbook-split.sh` now checks that the five user-facing
+documents hold no id of the project (questions, answers, decisions, local runs, milestones, stages, test classes,
+runbook changes, lab rounds, pull requests, SHAs); `--base` is gone. Appendix R's reasons say "validation detail" where
+they said "lab evidence", and its rows follow version 2.1 (the anchors `s6-txn` and `s3b-tools` added).
 
 ### Stage 15 — Sync with `origin/main-5.0`, then TDE in the upgrade (after stage 14; collection, code, lab)
 
@@ -1920,6 +1938,12 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   requests cut for HCD 2.0 (`OVERVIEW.md` section 8, group 15), and kept on this work's branches while the collector
   reads DSE's code there. *(1) to (3) done 2026-10-21 (the next code round, below); (4) is not a code change and stays
   as it is.*
+  *Queued for the next code round (recorded 2026-10-21 with decision 3cq):* the preflight's `MIXED_PHASE_MARKER` note
+  (`NodeInspector`, at the `MIXED_PHASE_MARKER` finding, line 1620 on `dse-to-cc5-integration` at the time of writing)
+  says "keep it while any node runs HCD 2.0 … and delete it at the flag drop", which covers neither the state after
+  the last rollback nor an abandoned upgrade: say "keep it while any node runs HCD 2.0 and, after the last rollback,
+  while the node may be upgraded again; delete it at the flag drop, or when the upgrade is abandoned for good (runbook
+  section 1, item 6)", as the runbook 2.1 says, with the assertion of `DsePreflightTest` on that text.
   *Done 2026-10-20 (the M1 re-run on DSE 6.8.65 with the synced build, locally; L04,
   `collect/local/L04-m1-rerun-6865.md`):* three DSE 6.8.65 nodes on one host (one data center, three racks), the build
   of `dse-to-cc5-integration` at `125c9a2d960` (the synced build plus the code round of 2026-10-20), `RUNBOOK.md` 2.0
@@ -2005,6 +2029,15 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   and whether it writes the missing `TOC.txt` of an sstable when it opens it; L04's "Not covered", among them (the
   capture items with the collector's lab, the seed case of section 3b step 5, a package install with systemd, the flag
   drop and a full upgrade, several data centers, `dc` and `rack`, DSE 6.9).
+  *Update (2026-10-21, the docs round of decisions 3cq to 3cx):* R9, R10 and R11 are approved and made, `RUNBOOK.md`
+  version 2.1 (3cq; R11 (13) settled by 3cu); the three answers of the round are confirmed (3cr, 3cs, 3ct); the
+  user-facing documents carry no ids (3cv), with `plan/runbook-sources.md` for the sources and check (g) of
+  `tools/check-runbook-split.sh` for the rule; the gate list is rebuilt from this work's own test classes, 76 (3cx).
+  Left of (a) now: the owner's confirmation of `86abd26f366` (the transaction logs); the queued text change of
+  `MIXED_PHASE_MARKER` (above); the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case
+  its write-up leaves (R10 (3) is in the runbook: section 6, `s6-txn`); the question for the collector on DSE's cell
+  count histogram; the local run on DSE 6.9.26 (zero-copy streaming and `TOC.txt`); L04's "Not covered"; and the refresh
+  of the code-only view with the general documents (3cw, a separate task).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -2992,7 +3025,9 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    reference "the text of version 1.2 (with R-a to R-e), kept as the reference"; (4) the reference is today's text word
    for word, plus anchors, a banner, the header reflowed and Appendix R; (5) the way back after a failed drain stays in
    the short runbook, about 40 lines, marked not validated. The document for the owner's colleagues is Markdown,
-   `OVERVIEW.md`. The plan, its gate and its commits: stage 14b.
+   `OVERVIEW.md`. The plan, its gate and its commits: stage 14b. *Points (2), (3) and (4) superseded on 2026-10-21 by
+   3cq and 3cv: the reference keeps no ids either, carries the approved corrections since version 1.2, and `RUNBOOK.md`
+   is version 2.1.*
 3ck. (2026-10-20) **TDE is parked** (owner, verbatim: "let's park TDE for now, I want to start on preparing the
    simplified Runbook and docs for my colleagues"): stage 15 (b) to (f) wait until the owner takes them up again, and
    decision 3i stands meanwhile (runbook §0 and the preflight's `TDE_TABLE` and `TDE_COMMITLOG` unchanged). Stage 14b
@@ -3034,6 +3069,63 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    node report's `INTERNODE_TLS`, and `DsePreflightTest`) is queued for the next code round, the runbook unchanged
    (stage 15 (a), "Queued for the next code round"). The status wording of `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`,
    `OVERVIEW.md` and `README.md` says it is approved.
+3cq. (2026-10-21) **The runbook changes R9, R10 and R11 are approved** (owner, verbatim: "aproved";
+   `collect/REVIEW-ROUND3.md`, stage 15 (a)'s code round and L04). Made the same day in `RUNBOOK.md`, which becomes
+   version 2.1 (the minor version counts the approved changes after version 2.0), and in `RUNBOOK-REFERENCE.md`;
+   `plan/runbook-sources.md` says where each sub-item landed. The choices the items left open, made in that docs round:
+   R11 (12) moves the build requirement to the work as of 2026-10-21, after stage 15 (a)'s next code round (fork PR
+   #64, merged into `dse-to-cc5-integration` as `672ee826e0a`), so the runbook has no `tablehistograms` caveat, R10
+   (1)'s date (the work as of 2026-10-20) is superseded and R9's caveat on builds before 2026-10-20 is dropped; R11 (10)
+   keeps the upgrade marker after the last rollback while the node may be upgraded again and deletes it when the
+   upgrade is abandoned for good (L04's proposal; the preflight's `MIXED_PHASE_MARKER` note, "keep it while any node
+   runs HCD 2.0 … delete it at the flag drop", does not cover an abandoned upgrade: a text change queued for the next
+   code round, stage 15 (a)), and at section 3b's way back 4 removes an empty
+   marker only when the node never ran HCD 2.0 before (no `pre-cc5-<timestamp>` snapshot older than step 1's, no
+   earlier upgrade in the upgrade records); R11 (5) keeps `-Dcassandra.trie_index_format_version=bb` in step 3 and
+   says why (`DSE_6` sets the value itself; the line keeps it after the flag drop); R11 (1): no restart at step 2b when
+   steps 0 and 1 changed no file; R11 (9): the restore table by table with a command block (the method of the lab's
+   `rollback-node.yml` and of L04), marked not validated as written; R10 (2) and (3): the completion of a transaction
+   log by hand only with the upgrade owner's go-ahead; R10 (6): DSE 6.8 on JDK 11 or on a JDK 8 build with the fix of
+   JDK-8177809, in section 1's "Required DSE release", marked inferred from DSE's code, not validated. Not part of this
+   approval: the change of `86abd26f366` (HCD 2.0's transaction logs in `DSE_6`), which the owner has not confirmed yet
+   (stage 15 (a), "Left of (a)"); if it is reverted, the runbook passages that rest on it change with it: the
+   transaction logs kept at the restore and the `find` for older ones (section 4), the entry `s6-txn` (section 6), F2's
+   WARN on a legacy log record and the offline sstable tools paragraph (section 3b).
+3cr. (2026-10-21) **`SSTABLE_WITHOUT_TOC` names at most 20 sstables per table** (owner, verbatim: "sounds good"), as
+   stage 15 (a)'s next code round made it (`NodeInspector.WITHOUT_TOC_LISTED`).
+3cs. (2026-10-21) **The finding code `MIXED_PHASE_MARKER` keeps its name** (owner, verbatim: "okay"), although its note
+   now covers the state after the last rollback too.
+3ct. (2026-10-21) **The DSE constants of the on-disk half stay next to their code** (owner, verbatim: "okay"), as §1's
+   exception says: `MetadataCollector.DSE_6_CELL_COUNT_BUCKETS` and `DseTransactionLogs`' operation types, not in
+   `DseCompat`.
+3cu. (2026-10-21) **The runbooks credit no runs** (owner, verbatim: "no need to mention the runs in runbooks, they are
+   not useful for the audience of the runbook (the operators that will execute the operations do not care about how they
+   have been decided and writtern or tested). please have a look and remove references to specific IDs of tests of
+   decisions"). Settles R11 (13): the header does not credit L04, and its Validated matrix and Not validated list keep
+   their content; the reference's credits of the lab rounds and local runs become plain statements of what is and is not
+   validated.
+3cv. (2026-10-21) **The user-facing documents carry no ids** (owner, verbatim: "in user facing docs: RUNBOOK, SECURITY,
+   OVERVIEW... let's not reference to question/decision/tests ids. they are not meaniful for the audience"). Applied to
+   `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVIEW.md` and `PREFLIGHT.md` (§1): no question, answer,
+   decision, local run, lab round or milestone, stage, test class, runbook change, pull request or commit; section,
+   item, step and check labels, anchors and preflight finding codes stay. So the reference does not name decision 3cp
+   either; its Header history becomes a short version history, and the old one moves, word for word, to
+   `plan/runbook-sources.md`, which maps each section to the decisions, answers and runs behind it. Check (g) of
+   `tools/check-runbook-split.sh`, which compared the reference with version 1.2 word for word, now checks that the
+   five documents hold no such id. Supersedes points (2), (3) and (4) of 3cj, with 3cq.
+3cw. (2026-10-21) **The integration pull request carries `RUNBOOK.md` and `SECURITY.md`, and the code-only view the
+   general documents** (owner, verbatim: "these should be in the integration PR, but let's also add the general docs
+   (RUNBOOK, SECURITY, OVERVIEW) in the code-only branch, so that it is easier to grab the context for the readers").
+   `OVERVIEW.md` §8 says so; the code-only view (`dse-code-extract`) is refreshed with `RUNBOOK.md`, `SECURITY.md` and
+   `OVERVIEW.md` in a separate task after this docs round.
+3cx. (2026-10-21) **The gate of 3ch runs this work's own test classes** (owner, on the SAI vector tests: running them
+   "seems a waste of time and resources"). `plan/gate-3ch-unit-classes.txt` is rebuilt from the test classes changed in
+   `dse-to-cc5-integration` against its merge base with `origin/main-5.0` (not against this work's first base, which
+   pulled in the test classes changed only by the merge of `origin/main-5.0`, the SAI `VectorSiftSmall*` classes among
+   them), plus the classes whose name contains `Dse`, those of `io.sstable.metadata` and `tools.dsepreflight`,
+   `ConnectionTest` and `ProxyHandlerConnectionsTest`: 76 classes, where the list of stage 15 (a)'s next code round had
+   152. DSE has no vector support; the `VectorSiftSmallTest` and `VectorSiftSmallLegacyTest` recall failures of that
+   round are outside this work, with no further runs (§1).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

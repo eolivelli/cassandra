@@ -2471,3 +2471,58 @@ an sstable it opens. Next: the owner's answers on R9, R10 and R11, on the transa
 three answers of the round (the 20 names per table, the finding code `MIXED_PHASE_MARKER`, the DSE constants of the
 on-disk half next to their code), and the local run on DSE 6.9.26 of the two `TOC.txt` questions; stage 15's TDE work
 stays parked (3ck).
+
+## 2026-10-21 — Runbook 2.1 (R9 to R11), no ids in the user-facing documents, the gate list rebuilt (3cq to 3cx)
+
+The owner's answers of 2026-10-21, recorded as decisions 3cq to 3cx (`plan/stages.md` §5): R9, R10 and R11 approved
+("aproved", 3cq); `SSTABLE_WITHOUT_TOC` names at most 20 sstables per table (3cr), `MIXED_PHASE_MARKER` keeps its name
+(3cs) and the DSE constants of the on-disk half stay next to their code, §1's exception (3ct); the runbooks credit no
+runs (3cu, which settles R11 (13): the header's Validated matrix and Not validated list keep their content, L04 is not
+credited); the user-facing documents carry no question, answer, decision, run, stage, test, runbook-change, pull request
+or commit ids (3cv); the integration pull request carries `RUNBOOK.md` and `SECURITY.md`, and the code-only view the
+general documents, `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md` (3cw, the refresh of that view a separate task after
+this docs round); the merge gate of 3ch runs this work's own test classes, not those changed only upstream, and the SAI
+vector tests are not run for this work (3cx; the owner: running them "seems a waste of time and resources"). The
+transaction log change `86abd26f366` is not confirmed by these answers and stays open.
+
+`RUNBOOK.md` is version 2.1 (1,423 lines, 121,611 bytes; 1,330 lines as approved in 2.0): the build requirement is the
+work as of 2026-10-21, after stage 15 (a)'s next code round (fork PR #64), so R10 (1)'s date is superseded, R9's caveat
+on older builds is moot and R11 (12) needs no `tablehistograms` caveat, with the required build's `DSE_RELEASE` note as
+a quick check; DSE 6.8 on JDK 11 or a JDK 8 build with the fix of JDK-8177809 (R10 (6), inferred, not validated); step
+2b's restart only when steps 0 and 1 changed a file; `node.schema_version`; `SSTABLE_WITHOUT_TOC` after a repair (item
+0, P0) and `PENDING_HINTS` at P0; internode TLS turned on with DSE's own procedure before item 0; the keys of the
+shipped `conf/cassandra.yaml` and why step 3 keeps `-Dcassandra.trie_index_format_version=bb`; the WARNs expected at
+every start of an upgraded node and the proxy-grant WARN of "Security first"; step 5's seed condition; the offline
+sstable tools with the `DSE_6` yaml; the upgrade marker at way back 4 and after the last rollback (kept while the node
+may be upgraded again, deleted when the upgrade is abandoned for good); the restore of section 4 table by table with a
+command block (marked not validated as written), `nodetool rebuild_view`, the transaction logs kept and the `find` for
+those DSE would ignore; a new section 6 entry for a transaction log refused at a start (anchor `s6-txn`), and an anchor
+`s3b-tools` for the tools paragraph; F2's WARN on a legacy log record. `RUNBOOK-REFERENCE.md` (3,001 lines) carries the
+same changes with their rationale, R9's full INFO line in section 3b step 4 and appendix A.9, a new header (the
+Validated matrix of `RUNBOOK.md` with the detail of each case, the Not validated list), a short version history in place
+of the old Header history, and Appendix R's rows and reasons for version 2.1 ("validation detail" for "lab evidence";
+rows for `s6-txn` and `s3b-tools`).
+
+The id scrub (3cv), by `tools/check-runbook-split.sh`'s new check (g) on the files before and after: `RUNBOOK.md` 5 ids
+to 0 (the R-a to R-e of the status block, "lab round"), `RUNBOOK-REFERENCE.md` 658 to 0 (answers 303, decisions 181,
+stages 53, lab rounds 51, milestones 23, questions 20, local runs 15, runbook changes 12; counted once per line),
+`SECURITY.md` 19 to 0, `OVERVIEW.md` 3 to 0 (the three in-JVM test names of §8), `PREFLIGHT.md` none (one "what the lab
+validated" reworded); the wording of how things were decided or tested became plain statements of what is and is not
+validated, and run statistics and run dates went. The sources are kept in the new `plan/runbook-sources.md` (841 lines):
+where each sub-item of R9 to R11 landed, the ids behind each anchor with what they supported, those of the other
+documents, and the reference's old Header history word for word. Check (g), which compared the reference with version
+1.2 word for word, now fails on any such id, pull request number or SHA in the five documents (and `--base` is gone);
+(a) to (f) pass, with the citations of the preflight texts of 2026-10-21 added to its table (the header's "Validated
+matrix and Not validated list", `runbook, "Security first", rule 2`, two javadoc phrases of `DsePreflightTest`) and the
+anchors `s6-txn` and `s3b-tools`. `OVERVIEW.md` §8 says which pull requests carry the general documents (3cw);
+`PREFLIGHT.md` drops the texts of builds older than the requirement and follows the runbook on the marker.
+
+`plan/gate-3ch-unit-classes.txt` is rebuilt (3cx): the test classes changed in `dse-to-cc5-integration` against its
+merge base with `origin/main-5.0` (`de679319333`, CNDB-18499), those whose name contains `Dse`, those of
+`io.sstable.metadata` and `tools.dsepreflight`, `ConnectionTest` and `ProxyHandlerConnectionsTest`: 76 classes, against
+152 in the list of fork PR #64, which counted from this work's first base and so took in the 76 test classes changed
+only by the merge of `origin/main-5.0` (the SAI `VectorSiftSmall*` classes among them). §1 records the rule and that the
+vector recall failures of the last round are outside this work. `collect/REVIEW-ROUND3.md` closes R9, R10 and R11 with
+dated notes; `README.md`'s status says version 2.1. Next: the owner's confirmation of the transaction log change, the
+local run on DSE 6.9.26 of the two `TOC.txt` questions, and the refresh of the code-only view with the general documents
+(3cw); stage 15's TDE work stays parked (3ck).

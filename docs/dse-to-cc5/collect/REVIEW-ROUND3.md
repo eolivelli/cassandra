@@ -5320,6 +5320,9 @@ the brief of the code round ("fix the test, or the product code if a drain reall
 transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), "Left of (a)").
 
 **Runbook follow-ups of stage 15 (a)'s code round (R9, R10).** *Proposed on 2026-10-20, for the owner; not made.*
+*Approved by the owner on 2026-10-21 ("aproved", decision 3cq) and made the same day in `RUNBOOK.md` (version 2.1)
+and `RUNBOOK-REFERENCE.md`; `plan/runbook-sources.md` says where each sub-item landed. The change of `86abd26f366`
+behind R10 is not confirmed by that approval (stage 15 (a), "Left of (a)").*
 
 * **R9.** The INFO line of the extra TLS listener, quoted in section 3b step 4 (the paragraph "With internode TLS …
   expect at start the INFO") and in appendix A.9 (its INFO bullet): the quote ends "because DSE 6 nodes connect to this
@@ -5337,6 +5340,8 @@ transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), 
   8) found the INFO line of its build (the required build plus stage 15 (a)'s code round of 2026-10-20, which brought
   the new ending) word for word as R9 proposes; the ending of a 2026-10-19 build, which the header's "Build required"
   row still accepts and which R9's caveat is about, was not checked (no such build ran), so that caveat stays.
+  *Done 2026-10-21 (decision 3cq): the reference quotes the new ending in section 3b step 4 and appendix A.9; the
+  caveat is dropped, the build requirement having moved to the work as of 2026-10-21 (R11 (12)).*
 * **R10.** Transaction logs at the rollback (L03): (1) the header's "Build required" row and section 1's "Build
   requirement" name the whole work as of 2026-10-20, after stage 15 (a)'s code round, whose change for the rollback is
   that HCD 2.0 in `DSE_6`, the node and the offline tools, writes transaction logs that DSE completes at its start
@@ -5375,8 +5380,17 @@ transaction that DSE 6 cannot handle"), for the owner to confirm (stage 15 (a), 
   on JDK 11). But the major compaction L04 started one second before each drain had finished before the drain began,
   so no drain met a compaction in flight: the case R10 guards against, a log left by a drain or a crash, is still not
   exercised.
+  *Done 2026-10-21 (decision 3cq), in both files unless said: (1) superseded by R11 (12), the build requirement the work
+  as of 2026-10-21 (`header`, `s1-build`); (2) `s4-restore`, the completion by hand only with the upgrade owner's
+  go-ahead, the case of a drain that leaves a log marked not validated (reference); (3) a new anchor `s6-txn`, with a
+  row in section 6's table; (4) a paragraph "Offline sstable tools" in section 3b (a new anchor, `s3b-tools`); (5) F2
+  (`s5-f2`); (6) section 1's "Required DSE release" (`s1-release`): DSE 6.8 on JDK 11 or on a JDK 8 build with the fix
+  of JDK-8177809, inferred from DSE's code, not validated; (7) `RUNBOOK.md`'s status block and the reference's Header
+  history, without ids (decision 3cv).*
 
 **Runbook follow-ups of L04, the M1 re-run on DSE 6.8.65 (R11).** *Proposed on 2026-10-21, for the owner; not made.*
+*Approved by the owner on 2026-10-21 ("aproved", decision 3cq), all thirteen sub-items, and made the same day in
+`RUNBOOK.md` (version 2.1) and `RUNBOOK-REFERENCE.md` (below, "Done").*
 L04 (`collect/local/L04-m1-rerun-6865.md`, section 7) followed `RUNBOOK.md` 2.0 by hand on three DSE 6.8.65 nodes of
 one host, with the required build plus stage 15 (a)'s code round of 2026-10-20: a local run (decision 3bz), not a lab
 round. Each sub-item names the `RUNBOOK.md` label it changes.
@@ -5473,6 +5487,21 @@ round. Each sub-item names the `RUNBOOK.md` label it changes.
   not exercised). Also run on DSE 6.8.65: the conversion and delivery of DSE's hints for an upgraded node. Options:
   leave the header as it is and credit L04 in the reference's history; or narrow the "Not validated" entries above and
   add "(local run)" to the matrix cells L04 adds to. Either way the runbook changes need the owner's approval.
+
+  *Done 2026-10-21 (decision 3cq; `plan/runbook-sources.md` lists the anchors):* (1) step 2b: no restart when steps 0
+  and 1 changed no file (and the brief's phase 1); (2) item 0: each JSON report's `node.schema_version`; (3) item 0 and
+  P0: `SSTABLE_WITHOUT_TOC` after a repair, DSE's zero-copy streaming and its log line; (4) step 3: set the keys where
+  the shipped file has them, uncomment the commented ones, `paxos_variant: v1` added or left out; (5) step 3 keeps
+  `-Dcassandra.trie_index_format_version=bb`, saying that `DSE_6` sets the value itself and that the line keeps it after
+  the flag drop; (6) step 5: the DSE nodes whose seed list names the upgraded node; (7) step 4: the WARNs expected at
+  every start, and the proxy-grant WARN in "Security first" rule 2 (and appendix A.3 of the reference); (8) P0:
+  `PENDING_HINTS`; (9) section 4: the restore table by table with a command block (the method of `rollback-node.yml`),
+  marked not validated as written, `nodetool rebuild_view`, and the reference's reason narrowed; (10) section 4 and item
+  6: the marker kept while the node may be upgraded again, deleted when the upgrade is abandoned for good (L04's
+  proposal), and way back 4: an empty marker removed only if the node never ran HCD 2.0 before; (11) section 0:
+  internode TLS turned on with DSE's own procedure, before item 0; (12) the build requirement moved to the work as of
+  2026-10-21 (fork PR #64 merged), no `tablehistograms` caveat; (13) settled by decision 3cu: the header credits no run
+  and its Validated matrix and Not validated list keep their content; with decision 3cv neither file carries ids.*
 
 **Decision 3bv's proposals** (stages.md, 3bv: DSE 6.8.65's runtime questions answered on the development machine; the
 collector's lab for what one machine cannot run; stage 15's collection (b) and lab (f)). *Closed 2026-10-19 by decision
