@@ -105,7 +105,8 @@ In detail:
 <a id="not-validated"></a>**Not validated** (each also marked where it applies; passages that apply only with several
 data centers and were not validated are marked *(several data centers: not validated)*):
 - More than three nodes in a data center or six in all, and scale: tens to hundreds of nodes (gossip and handshakes with
-  hundreds of peers, the time per node against `gc_grace_seconds`, the hints held per DSE node).
+  hundreds of peers, the time per node against `gc_grace_seconds`, the hints held per DSE node), out of scope of this
+  version.
 - The rack rule (racks of two nodes ran with three replicas per data center, so every node held every key) and replica
   placement on keyspaces of replication factor 1 and 2 with several data centers (in-JVM tests only, with HCD 1.2
   standing in for DSE).
@@ -134,7 +135,7 @@ data centers and were not validated are marked *(several data centers: not valid
   `-Dcassandra.ssl_storage_port` part of appendix A.11's check by hand (1) (run with the `storage_port` pattern only).
 - EC2 snitches (no test cluster ran on EC2; section 1 item 0), `Ec2MultiRegionSnitch` across regions with its private
   and broadcast addresses, and `prefer_local` reconnection to a private address (each test node had one address).
-- TDE.
+- TDE and KMIP: out of scope of this version (section 0).
 - A rollback while every seed a DSE node lists runs HCD 2.0, and a DSE node that is not itself a seed in that state (a
   DSE node that is not a seed rolled back while its data center's seed ran HCD 2.0 and the other data center's seed
   ran DSE rejoined); a data center down or unreachable during the mixed phase (section 3 forbids any upgrade step
@@ -395,10 +396,10 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
   validated with several data centers (the header lists every item): a rollback with `rack` or `all` between data
   centers, section 1 item 7 on a cluster that already holds roles and data, replica placement on keyspaces of
   replication factor 1 and 2, a DSE node started or rolled back while every seed it lists runs HCD 2.0, `prefer_local`,
-  `Ec2MultiRegionSnitch`, and scale. The validation at scale (the validated clusters have three and six nodes;
-  production clusters tens to hundreds) is deferred until cloud VMs are available. Racks of more than one node have not
-  exercised the rack rule in a validated run (with three racks of one node a rack-aware placement takes the same
-  replicas as `SimpleStrategy`; with three replicas in a data center of three nodes every node holds every key); in-JVM
+  `Ec2MultiRegionSnitch`, and scale. Validation at scale (the validated clusters have three and six nodes; production
+  clusters have tens to hundreds) is out of scope of this version. Racks of more than one node have not exercised the
+  rack rule in a validated run (with three racks of one node a rack-aware placement takes the same replicas as
+  `SimpleStrategy`; with three replicas in a data center of three nodes every node holds every key); in-JVM
   tests exercise it, with HCD 1.2 standing in for DSE, on two replicas per data center in racks of two nodes and of one,
   and also cover replication factor 2 on `SimpleStrategy` and replication factor 1 in a data center. The preflight tool
   lists the nodes by data center and warns `TOPOLOGY_MISMATCH` when the reports record a node with more than one data
@@ -415,16 +416,14 @@ request, unlike a refused one, may have run, so retrying it is safe only for an 
   upgraded node that is up and keeps them all until it is itself upgraded, so its hints directory can grow for the
   whole mixed phase. The preflight tool does not check the patch release; the operator does (`dse -v`).
 
-* **Encrypted (TDE) tables are not supported yet.** The `main-5.0` code (HCD 2.0) this work was synced with had known
-  open TDE bugs, so the upgrade of a cluster with TDE could not be tested; they are fixed in later `main-5.0` code, and
-  TDE in the upgrade is planned for a later version. This procedure applies only to clusters without encrypted tables
-  and with `transparent_data_encryption_options` disabled; the preflight tool blocks on both (`TDE_TABLE`,
-  `TDE_COMMITLOG`). Check on a DSE node that no table and no materialized view uses the `Encryptor` compression class,
-  or any class whose name contains `Encrypt` (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;`
-  and `SELECT keyspace_name, view_name, compression FROM system_schema.views;`). **In particular, a DSE cluster that
-  uses a KMIP key provider for TDE is not supported in this version**: HCD 2.0 has no KMIP key provider yet. KMIP
-  support is expected in later `main-5.0` code; until then it stays out of scope even when TDE without KMIP becomes
-  supported. The checks above find every encrypted table, whatever its key provider.
+* **Encrypted (TDE) tables are out of scope of this version.** The upgrade of a cluster with TDE was not tested. This
+  procedure applies only to clusters without encrypted tables and with `transparent_data_encryption_options` disabled;
+  the preflight tool blocks on both (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table and no
+  materialized view uses the `Encryptor` compression class, or any class whose name contains `Encrypt`
+  (`SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and
+  `SELECT keyspace_name, view_name, compression FROM system_schema.views;`). **In particular, a DSE cluster that uses a
+  KMIP key provider for TDE is out of scope of this version**: the `main-5.0` code this work was synced with has no KMIP
+  key provider. The checks above find every encrypted table, whatever its key provider.
 
 * **Internode TLS and compression.** The validated runs used `internode_compression: dc` (the default of both
   products; HCD 2.0 compresses nothing inside one data center with it; DSE asks for LZ4 across data centers and for
@@ -672,9 +671,9 @@ Then section 3 for the first node.
    its offline sstable tools and its backup service do, when they open such an sstable); HCD 2.0 reads such sstables:
    accept the warning when DSE's `system.log` or its archives have
    `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an sstable
-   streamed whole, `… Writing entire component DATA to …` in `system.log`, `debug.log` or their archives: its log level
-   was not checked) for every sstable of that table without
-   `TOC.txt` (the finding names the first 20;
+   streamed whole, `… Writing entire component DATA to <that sstable's Data.db file>`; DSE logs both lines at INFO,
+   which its shipped logging configuration writes to `system.log`) for every sstable of that table without `TOC.txt`
+   (the finding names the first 20;
    `for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all). The full
    repair of item 6 comes after this item, so expect the warning again at P0 of the first node. Otherwise look for an
    incomplete copy or restore, or a damaged disk, as its remedy says. Keep each node's report: its "Settings to carry"
@@ -2206,7 +2205,7 @@ Ec2MultiRegionSnitch> names this node's data center <dc> and rack <rack> with ec
 DSE 6 always used the legacy EC2 names (data center us-east and rack 1a for the zone us-east-1a), so the data center
 and rack checks refuse the start of a node that ran DSE, unless cassandra.ignore_dc and cassandra.ignore_rack are set.
 Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in cassandra-rackdc.properties (see the DSE 6 upgrade runbook,
-section 1 item 0)`, followed by the upstream refusal of the changed data center or rack — set what it says (section 1
+section 1, item 0)`, followed by the upstream refusal of the changed data center or rack — set what it says (section 1
 item 0) and start again; do not use `ignore_dc` or `ignore_rack`.
 
 ### <a id="a3"></a>A.3 DSE access controls (`SECURITY.md`), refused at startup
@@ -2649,7 +2648,13 @@ compatibility work, without a build date, and the notes on what earlier builds o
 files; the item on DSE 6.8 with the required build removed from "Not validated" (no validation run has used the
 release); the validated runs said to have used development builds of this work; section 4's check for a `bti-`
 transaction log is kept, such a log not expected (section 3b, "Offline sstable tools"). Approved by the upgrade owner on
-2026-10-21 (the ruling; the wording written beyond it awaits the upgrade owner's confirmation).
+2026-10-21 (the ruling; the wording written beyond it awaits the upgrade owner's confirmation). Corrected on 2026-10-22,
+awaiting the upgrade owner's approval: in section 1 item 0, DSE's `Writing entire component DATA` line is looked for in
+`system.log` or its archives only, like the partial one (DSE logs both at INFO); appendix A.2 quotes the EC2 naming
+WARN with "section 1, item 0", as HCD 2.0 now logs it; section 0 and "Not validated" call TDE, KMIP and clusters of
+tens to hundreds of nodes out of scope of this version, where they said "not supported", "not supported yet",
+"planned for a later version", "expected" or "deferred"; the reference's section 0 no longer gives open TDE bugs as the
+reason the upgrade with TDE was not tested.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

@@ -6,9 +6,10 @@ Cassandra" shipped as HCD 2.0) possible, and about automating it.
 
 **Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
 
-Status (2026-10-21): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
+Status (2026-10-22): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
-approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db) and no build date (decision 3dc);
+approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
+the corrections after A61, awaiting the owner's approval (decision 3dd);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -86,17 +87,25 @@ queued code changes: the preflight's `MIXED_PHASE_MARKER` for an abandoned upgra
 again, its `SSTABLE_WITHOUT_TOC` for DSE 6.8 and 6.9 with the whole-sstable line (without DSE's `nodetool verify`, left
 to this work by 3db), the javadoc of the histogram constant citing A60. Then the owner ruled that the runbook names no
 build date (3dc): the build required is the HCD 2.0 release that contains the whole work, `RUNBOOK.md` and its reference
-became version 2.2, and the open point on a build made earlier on 2026-10-21 is closed. Next: the owner's confirmation
-of the wording written beyond 3dc; at the release cut, the release's version number in the runbook's header and section
-1; the refresh of the code-only view with the general documents (3cw); stage 15's TDE work is parked (3ck). This branch
-holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
+became version 2.2, and the open point on a build made earlier on 2026-10-21 is closed. A61 (DSE's source, asked by the
+owner directly) showed that DSE logs both zero-copy lines at INFO, in `system.log`; the A61 code round (fork PR #68)
+dropped `debug.log` from `SSTABLE_WITHOUT_TOC`'s remedy and put the comma in the EC2 naming WARN's "section 1, item 0";
+the docs round of 3dd followed it in the runbook, its reference and `PREFLIGHT.md`, presented TDE, the docker-based
+upgrade tests and the validation at scale as out of scope of the first version (the owner's scope of 2026-10-21), and
+refreshed `OVERVIEW.md` (its code counts as of 2026-10-21). Next: the owner's confirmation of the wording written beyond
+3dc and approval of 3dd's runbook corrections; at the release cut, the release's version number in the runbook's header
+and section 1; the refresh of the code-only view with the general documents (3cw); stage 15's TDE work is parked (3ck)
+and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds the
+documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
 `plan/stages.md`. *Since 2026-10-10 (runbook 1.1, decision 3au):* one or more data centers, validated on two data
 centers of DSE 6.9.26 without internode TLS and with `internode_encryption: dc`; still not for production, and scale
 is deferred (decision 3ak). *Since 2026-10-15 (A57):* also with `rack`, through the second data center's upgrade and the
-flag drop (pending the owner's review of the runbook's credits).
+flag drop (the runbook credits no run since version 2.1, decision 3cu). *Since 2026-10-21 (the owner's scope, decision
+3dd):* TDE (with KMIP), the docker-based upgrade tests (stage 13) and the validation at scale are out of scope of the
+first version.
 
 ## Scope in one sentence
 

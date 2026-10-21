@@ -46,7 +46,7 @@ R-a to R-e and R9 to R11 the runbook changes of `collect/REVIEW-ROUND3.md`.
 | Correction | Rests on | Where |
 |---|---|---|
 | Withdrawn by 3cz before it was approved: DSE 6.9 on JDK 11 only; DSE 6.8 on JDK 11 (11.0.2+) or JDK 8 (8u151+); the JDK 8 update validated; an older JDK 8 build inferred, not validated | A60 Q60.3 (d) (start scripts of 6.8.65 and 6.9.26; the precision itself UNANSWERED from the source), Q60.3 (a) to (c) (`File.lastModified`, the latest time over every file, exact comparison in ms); L03 (DSE 6.8.65 on JDK 8 update 504 completed the logs) | none (removed) |
-| Zero-copy streaming leaves `TOC.txt` out, whole or partial, in DSE 6.8 and 6.9 alike (DSE 6.9 from DSE's code, not run), and DSE does not add it at its start (its `nodetool verify`, offline tools and backup service do); the `Writing entire component DATA` line accepted beside the partial one (its log level not checked) (a correction of R11 (3), approved by 3db) | A60 Q60.4; L04 (DSE 6.8.65); 3db | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
+| Zero-copy streaming leaves `TOC.txt` out, whole or partial, in DSE 6.8 and 6.9 alike (DSE 6.9 from DSE's code, not run), and DSE does not add it at its start (its `nodetool verify`, offline tools and backup service do); the `Writing entire component DATA` line accepted beside the partial one (a correction of R11 (3), approved by 3db; its "in `system.log`, `debug.log` or their archives, its log level not checked" became "in `system.log` or its archives" with 3dd, below) | A60 Q60.4; L04 (DSE 6.8.65); 3db; A61, 3dd | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
 | The restore of section 4 as one bash block for the node, over every data directory (HCD 2.0 can flush system tables into any of them), refusing a `dirs` entry without `system_schema`, an empty `dirs` or a repeated entry (`dirs` compared with `data_file_directories` by the operator first), refusing a snapshot that is not the newest by its time, marking the restore done only when every move, copy and chown succeeded, its stops named; the undo of an interrupted restore, which deletes only the block's copies and keeps the quarantine while a file is left (a correction of R11 (9), approved by 3db) | the docs review rounds of 2026-10-21; the lab's `rollback-node.yml` restore task; 3db | `s4-restore`, `s4-step5` (reference) |
 
 ## Version 2.2: the build dates removed
@@ -177,6 +177,19 @@ What the dated builds of this work added, newest first, as section 1 of the refe
   state DSE leaves in `system.paxos` (without it, LWTs fail on partitions that took an LWT while any of their replicas
   ran DSE, within `gc_grace_seconds`).
 
+## Corrections after A61 and the consistency pass (2026-10-22, awaiting the owner's approval)
+
+Decision 3dd. Version 2.2 kept; the status block of `RUNBOOK.md` and the reference's Header history say that these
+corrections await the upgrade owner's approval. The removed text is quoted in each row.
+
+| Correction | Rests on | Where |
+|---|---|---|
+| The whole-sstable line looked for in `system.log` or its archives, like the partial one: both files lose "in `system.log`, `debug.log` or their archives: its log level was not checked" (and the `…` after "DATA to", now the sstable's `Data.db` file, as in the remedy); the reference gains "DSE logs both lines at INFO, which its shipped logging configuration writes to `system.log`" | A61 Q61.1 to Q61.3; the A61 code round (fork PR #68, `258870fd6eb`); L04 (the partial line in DSE 6.8.65's `system.log`) | `s1-item0` (both files); `PREFLIGHT.md`, `SSTABLE_WITHOUT_TOC` |
+| The EC2 naming WARN quoted with "section 1, item 0", as `StartupChecks` logs it since `258870fd6eb` (the owner: "fix it") | the A61 code round | `a2` (reference only: `RUNBOOK.md` quotes the WARN's start) |
+| Scale out of scope of this version: `RUNBOOK.md` loses "Validation at scale (tens to hundreds of nodes) is deferred.", replaced in section 0 by "Clusters of tens to hundreds of nodes are out of scope of this version: not validated.", the reference "is deferred until cloud VMs are available", replaced by "Validation at scale (the validated clusters have three and six nodes; production clusters have tens to hundreds) is out of scope of this version."; both "Not validated" lists say "out of scope of this version" | the owner's scope of 2026-10-21 ("TDE, docker tests and testing at scale are out of scope for now"); 3ak | `s0`, `not-validated` (both files) |
+| TDE and KMIP out of scope of this version, in the reference: the heading "Encrypted (TDE) tables are not supported yet." and "The `main-5.0` code (HCD 2.0) this work was synced with had known open TDE bugs, so the upgrade of a cluster with TDE could not be tested; they are fixed in later `main-5.0` code, and TDE in the upgrade is planned for a later version." go, replaced by "The upgrade of a cluster with TDE was not tested." (the code this work was synced with already holds the TDE fixes, 3i's update and stage 15 (a)); "is not supported in this version**: HCD 2.0 has no KMIP key provider yet. KMIP support is expected in later `main-5.0` code; until then it stays out of scope even when TDE without KMIP becomes supported." becomes "is out of scope of this version**: the `main-5.0` code this work was synced with has no KMIP key provider."; "Not validated"'s "TDE." becomes "TDE and KMIP: out of scope of this version (section 0)." | the same scope; 3i, 3x, 3ck | `s0`, `not-validated` (reference) |
+| TDE and KMIP out of scope of this version, in `RUNBOOK.md`: section 0's heading "No encrypted (TDE) tables, no KMIP key provider." gains ": out of scope of this version", its "A cluster that uses a KMIP key provider is not supported." ends "is out of scope of this version."; "Not validated"'s "TDE and KMIP: out of scope" gains "of this version", the reference's words | the same scope; 3i, 3x | `s0`, `not-validated` (`RUNBOOK.md`) |
+
 ## The header
 
 ### `header`
@@ -235,6 +248,8 @@ What the dated builds of this work added, newest first, as section 1 of the refe
   messages captured).
 - Since version 2.2, 3dc: "DSE 6.8 with the required build" removed (no validation run has used the release): "Version
   2.2: the build dates removed", above.
+- 3dd (awaiting approval): scale, TDE and KMIP "out of scope of this version": "Corrections after A61 and the
+  consistency pass", above.
 
 ## The sections
 
@@ -326,6 +341,9 @@ In the order of the reference; anchors without ids are not listed.
   coordinator and at `ALL`.
 - Since version 2.2, 3dc: the reference's TDE note says "this work was synced with", where it said "this build is based
   on": "Version 2.2: the build dates removed", above.
+- 3dd (awaiting approval): scale, TDE and KMIP "out of scope of this version" (the owner's scope of 2026-10-21), where
+  the text resting on 3ak, 3i and 3x said "deferred", "not supported yet" and "expected": "Corrections after A61 and
+  the consistency pass", above.
 
 ### `s1-release`
 
@@ -380,6 +398,8 @@ In the order of the reference; anchors without ids are not listed.
 - R11 (2): `node.schema_version` in the JSON reports (L04 section 7 item 2).
 - R11 (3): the `SSTABLE_WITHOUT_TOC` cause, DSE 6.8.65's zero-copy streaming (L04 section 7 item 3, section 9 finding
   1); at most 20 sstables per table (the round of fork PR #64, confirmed by the owner 2026-10-21).
+- 3dd (awaiting approval): both zero-copy lines at INFO, so in `system.log` (A61 Q61.1 to Q61.3); `debug.log` and "its
+  log level was not checked" removed: "Corrections after A61 and the consistency pass", above.
 
 ### `s1-order-2b`
 
@@ -700,6 +720,7 @@ In the order of the reference; anchors without ids are not listed.
 ### `a2`
 
 - Stage 2: the startup checks.
+- 3dd (awaiting approval): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
 
 ### `a3`
 
@@ -775,7 +796,7 @@ In the order of the reference; anchors without ids are not listed.
 - Version 2.0, "the same procedure as version 1.2 plus the corrections R-a to R-e": decisions 3ci (R-a to R-e), 3cj (the
   split) and 3cp (version 2.0 approved); version 2.1: 3cq (R9 to R11), 3cu and 3cv (no run credits, no ids); version
   2.2: 3dc (no build date; the wording written beyond the ruling awaits the owner's confirmation, as the status block
-  says).
+  says); "and the corrections of 2026-10-22 await the upgrade owner's approval": 3dd.
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -788,6 +809,7 @@ In the order of the reference; anchors without ids are not listed.
 - Version 2.1's last sentence, "Corrected the same day, awaiting the upgrade owner's approval: …", now says that the
   upgrade owner approved those corrections that day: 3db.
 - Version 2.2, and version 2.1's "build requirement raised" in place of its date: 3dc.
+- Version 2.2's "Corrected on 2026-10-22, awaiting the upgrade owner's approval: …": 3dd.
 
 ### `SECURITY.md`
 
@@ -814,7 +836,17 @@ In the order of the reference; anchors without ids are not listed.
   2026-10-21" not counted: stage 15 (a)'s next code round (fork PR #64) and its A60 code round (fork PRs #65 to #67).
 - Section 6, "The build": the release the runbook requires, and the validated results taken with development
   builds of this work, where it said "earlier builds" and "the build the runbook requires": 3dc. Section 8's "as of
-  2026-10-20" dates the measurement of the code, not a build, and stays.
+  2026-10-20" dates the measurement of the code, not a build, and stays (2026-10-21 since 3dd, below).
+- 3dd: section 5's TDE item "Out of scope of this version", where it said "TDE support in the upgrade is planned
+  ([plan/stages.md](plan/stages.md)) but parked for now" (3ck), and its scale item "out of scope of this
+  version", where it said "deferred" (3ak); section 6's new item "Out of scope of this version" (TDE and KMIP,
+  the docker-based upgrade tests of stage 13, scale; the owner's scope of 2026-10-21), "scale" out of its "Not
+  validated" item, and the runbook line's "some of its wording awaits the upgrade owner's confirmation" (3dc) and "and
+  the corrections of 2026-10-22 await the upgrade owner's approval" (3dd).
+  Section 8's counts measured again as of 2026-10-21, after the code rounds of that day (fork PRs #64 to #68: the
+  preflight tool, `MetadataCollector`, their tests): `MetadataCollector` and `MetadataCollectorDse6Test` in group 6,
+  the preflight's three classes and three tests in group 12, `InternodeCompatibilityModeToolTest` in group 2; the
+  merge base with `main-5.0` is `de679319333`, as on 2026-10-20.
 
 ### `PREFLIGHT.md`
 
@@ -824,6 +856,9 @@ In the order of the reference; anchors without ids are not listed.
   (fork PRs #65 to #67; A60 Q60.4, 3da, 3db), so the rows no longer note an older text; the approval note of the
   `TOC.txt` correction removed by 3db; `SSTABLE_WITHOUT_TOC`'s remedy column asks for the line for every such sstable of
   the table, as the remedy does since PR #65.
+- 3dd: `SSTABLE_WITHOUT_TOC`'s remedy column in the words of the remedy since the A61 code round (fork PR #68): both
+  lines in `system.log` or its archives, no `debug.log` and no "its log level not checked" (A61); `TDE_TABLE`'s "out
+  of scope of this upgrade", the words of its `system_info_encryption` finding, where it said "for now".
 
 ## The Header history of the reference before version 2.1
 

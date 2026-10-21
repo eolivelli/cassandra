@@ -130,8 +130,8 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
   for the upgrade.
 - **DSE core only.** DSE Search, Graph, Analytics, DSEFS/CFS and Advanced Replication are not supported.
 - **The latest DSE 6.8 or 6.9 patch release only.** Older releases must first be upgraded with DSE's own procedure.
-- **No encrypted (TDE) tables, and no KMIP key provider.** The preflight tool blocks on TDE. TDE support in the
-  upgrade is planned ([plan/stages.md](plan/stages.md)) but parked for now.
+- **No encrypted (TDE) tables, and no KMIP key provider.** Out of scope of this version. The preflight tool
+  blocks on TDE.
 - **No schema, role, grant or topology change** from the preflight to the flag drop, and no repair except the full
   repair right before the first node.
 - **A deadline.** The whole mixed phase, the flag drop and its repair must finish within the smallest
@@ -140,22 +140,26 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 - **Serial reads under contention.** A `SERIAL` or `LOCAL_SERIAL` read coordinated by an upgraded node can fail with
   a `WriteTimeout` (write type `CAS`) where DSE answers a `ReadTimeout`. Applications that handle one must handle the
   other the same way.
-- **Not validated at scale.** The test clusters have three and six nodes; tens to hundreds of nodes are deferred.
+- **Not validated at scale.** The test clusters have three and six nodes; clusters of tens to hundreds of nodes are
+  out of scope of this version.
 
 ## 6. Status
 
 - **Runbook version 2.2**, **not for production**: the short operator runbook, version 2.0 (approved by the upgrade
   owner on 2026-10-20) with the corrections the upgrade owner approved on 2026-10-21; version 2.2 names the HCD 2.0
-  release required, without a build date. [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same
-  section numbers: the full procedure, the rationale, the edge cases and what was validated.
+  release required, without a build date; some of its wording awaits the upgrade owner's confirmation, and the
+  corrections of 2026-10-22 await the upgrade owner's approval. [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its
+  reference, with the same section numbers: the full procedure, the rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
   internode TLS off and with `internode_encryption` set to `dc`, `rack` and `all`. The full rolling upgrade,
   rollbacks and the flag drop all ran.
 - **Validated on DSE 6.8.65**, in one data center: without internode TLS the full rolling upgrade, the flag drop and
   rollbacks; with `internode_encryption: all`, the mixed phase with one node upgraded. In two data centers, development
   runs only.
-- **Not validated:** scale; several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's
-  header lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
+- **Not validated:** several data centers on DSE 6.8; some rollback cases with internode TLS. The runbook's header
+  lists every item, under ["Not validated"](RUNBOOK.md#not-validated).
+- **Out of scope of this version:** TDE (and KMIP), upgrade tests with docker images of DSE and HCD 2.0, and
+  validation at scale (tens to hundreds of nodes).
 - **The build.** The runbook requires the HCD 2.0 release that contains the whole DSE 6 compatibility work, including
   its sync with the `main-5.0` code line. Its default memtable is pinned to `TrieMemtableStage2`, as HCD 2.0's packages
   (docker images and tarball) are. The validated results above were taken with development builds of this work; no
@@ -177,9 +181,8 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 The product code of this work is one large change on top of `main-5.0`. The groups below cut it into pull requests (or
 groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of the
 code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base with
-`main-5.0`, without the project documentation (`docs/` and `AGENTS.md`), as of 2026-10-20, after that day's code round
-(the code rounds of 2026-10-21, which changed `MetadataCollector`, the preflight tool and their tests, are not counted
-here). The general documents are not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull
+`main-5.0`, without the project documentation (`docs/` and `AGENTS.md`), as of 2026-10-21, after that day's code
+rounds. The general documents are not counted either: `RUNBOOK.md` and `SECURITY.md` go with the integration pull
 request, and the code-only view of this work is to carry `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md`, so that its
 readers have the context. Every changed file is counted once, in one group. "Main files" are everything outside `test/`;
 "test files" are everything under `test/`. Java classes are named by their path under `src/java/org/apache/cassandra/`,
@@ -189,21 +192,21 @@ code a group uses; the groups its tests also use are in parentheses. A later cod
 | # | Group | What it does | Main code | Main files | Test files | Needs | Risk for `NONE` mode |
 |---|---|---|---|---|---|---|---|
 | 1 | Test fixtures | Files from real DSE 6.8.65 and 6.9.26 nodes (sstables, schema, node files, commit log, hints, Paxos and gossip state, handshake bytes), the DSE configuration of the test clusters, and their loader. | `test/data/dse-compat/`, `test/unit/…/dsecompat/DseFixtures` | 0 | 367, +9,680/−0 | – | None: test files only. |
-| 2 | The mode and its configuration | The `internode_compatibility_mode` setting and its checks, its system properties, the shared DSE constants, the counters of refused requests, and the default memtable pin. | `config/InternodeCompatibilityMode`, `config/DatabaseDescriptor`, `config/Config`, `config/CassandraRelevantProperties`, `net/DseCompat`, `net/DseCompatRefusals`, `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `conf/jvm-server.options` | 9, +745/−4 | 8, +886/−0 | – | The checks act only in `DSE_6`. The default memtable changes for every node that uses the shipped `conf/cassandra.yaml`; it can be its own small pull request. |
+| 2 | The mode and its configuration | The `internode_compatibility_mode` setting and its checks, its system properties, the shared DSE constants, the counters of refused requests, and the default memtable pin. | `config/InternodeCompatibilityMode`, `config/DatabaseDescriptor`, `config/Config`, `config/CassandraRelevantProperties`, `net/DseCompat`, `net/DseCompatRefusals`, `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `conf/jvm-server.options` | 9, +745/−4 | 8, +889/−0 | – | The checks act only in `DSE_6`. The default memtable changes for every node that uses the shipped `conf/cassandra.yaml`; it can be its own small pull request. |
 | 3 | Handshake and legacy framing | The pre-4.0 three-message handshake, the unframed and LZ4 frame codecs, the choice of dialect for each peer, the message types DSE knows, the TLS ports DSE uses, and the record of the DSE peers seen. | `net/HandshakeProtocol`, `net/InboundConnectionInitiator`, `net/OutboundConnectionInitiator`, `net/FrameDecoderLegacy*`, `net/FrameEncoderLegacy*`, `net/MessagingService`, `net/Verb`, `net/DsePeers`, `net/DseDialectVersions`, `service/DsePeersRecord` | 23, +2,711/−39 | 7, +4,316/−21 | 2 (1) | Shared path: connection setup. The pre-4.0 branches run only in `DSE_6`. |
 | 4 | Message codec, serializers and view rows | The pre-4.0 message header and parameters, the version 11 branches of the serializers, and DSE's hidden view columns on the wire and in sstable headers. | `net/Message`, `net/ParamType`, `db/ReadResponse`, `db/filter/ColumnFilter`, `db/filter/DataLimits`, `db/view/DseView*`, `db/SerializationHeader` | 27, +2,696/−122 | 13, +5,080/−51 | 2, 3 (1, 6, 9) | Shared path: the serializers. The version 11 branches run only for DSE peers. In every mode, the sstable reader resolves and the writer drops DSE's hidden view columns: nothing changes without DSE's view sstables. |
 | 5 | DSE node files and features outside DSE core | The import of DSE's node metadata, the traces of DSE workloads and features outside DSE core, and DSE's index classes loaded as no-op indexes. | `nodes/CC4NodesFileReader`, `nodes/CC4UpgradeNodesPersistence`, `nodes/DseNodesFiles`, `service/Dse6NonCoreTraces`, `index/SecondaryIndexManager` | 10, +1,649/−15 | 6, +2,180/−0 | 2 (1, 3) | Shared path: the import of node files, also used by upgrades from HCD 1.x. |
-| 6 | Data written by DSE, and logs DSE reads | Replays DSE's commit log, converts and delivers DSE's hints, replays DSE's batchlog and reads DSE's Paxos state; names and writes the sstable transaction logs as DSE 6 reads them, so that a node rolled back to DSE completes them. | `hints/DseHintsConverter`, `hints/HintsDispatcher`, `db/commitlog/CommitLog`, `batchlog/BatchlogManager`, `service/paxos/uncommitted/PaxosRows`, `db/lifecycle/DseTransactionLogs`, `db/lifecycle/LogFile`, `db/lifecycle/LogRecord` | 16, +1,333/−36 | 12, +5,175/−0 | 2 (1) | Shared paths: commit log replay, hints, batchlog and the sstable transaction logs. The DSE branches run only on DSE's files and records; the transaction logs get DSE 6's file names, and their remove records the stats file's time, only in `DSE_6` (for the node and for the offline tools). |
+| 6 | Data written by DSE, and logs and statistics DSE reads | Replays DSE's commit log, converts and delivers DSE's hints, replays DSE's batchlog and reads DSE's Paxos state; names and writes the sstable transaction logs as DSE 6 reads them, so that a node rolled back to DSE completes them; writes the cell count histogram of new sstables with DSE 6's bucket count. | `hints/DseHintsConverter`, `hints/HintsDispatcher`, `db/commitlog/CommitLog`, `batchlog/BatchlogManager`, `service/paxos/uncommitted/PaxosRows`, `db/lifecycle/DseTransactionLogs`, `db/lifecycle/LogFile`, `db/lifecycle/LogRecord`, `io/sstable/metadata/MetadataCollector` | 17, +1,362/−36 | 13, +5,367/−0 | 2 (1) | Shared paths: commit log replay, hints, batchlog, the sstable transaction logs and the sstable statistics. The DSE branches run only on DSE's files and records; the transaction logs get DSE 6's file names, and their remove records the stats file's time, and new sstables DSE 6's histogram size, only in `DSE_6` (for the node and for the offline tools). |
 | 7 | DSE keyspaces in the schema | Loads DSE's own keyspaces, those with `LocalStrategy` included, and defers the system-table additions DSE lacks. | `schema/DseSystemKeyspaces`, `schema/Schema`, `schema/SchemaConstants`, `schema/SchemaKeyspace`, `db/Keyspace`, `tracing/TraceKeyspace` | 9, +196/−10 | 3, +785/−3 | 2 (1, 3, 5) | Shared path: a new list of the keyspaces that own token ranges, used by bootstrap, pending ranges, repair, size estimates and many `StorageService` operations. It is the same list as before when no keyspace uses `LocalStrategy`, and DSE's two such keyspaces are accepted in every mode. |
 | 8 | Auth and DSE access controls | Reads DSE's permission names and resources, drops DSE-only grants, and refuses to start on `RESTRICT` and row-level access control. | `auth/CassandraAuthorizer`, `auth/AuthConfig`, `auth/Resources`, `service/Dse6AccessControlCheck` | 4, +1,590/−67 | 5, +2,479/−0 | 2, 7 | Shared path: `CassandraAuthorizer`. In every mode it reads DSE's grants of `UPDATE` and `TRUNCATE` as `MODIFY`; only DSE, and this software in `DSE_6` mode, write them. |
 | 9 | Gossip | DSE's gossip states and their numbering, the echo retries to DSE nodes, and the gossip exchange with DSE peers. | `gms/DseGossipStates`, `gms/DseEchoRetries`, `gms/EndpointState`, `gms/Gossiper`, `gms/GossipDigestAck` | 11, +1,173/−144 | 6, +2,525/−212 | 2, 3, 10 (1) | Shared path: the gossip state serializer and the digest handlers. |
 | 10 | Operational guards and the schema freeze | Refuses schema changes, topology changes, repair, import and similar operations during the upgrade, and the reads DSE cannot serve. | `service/DseUpgradeGuards`, `service/DseReadGuard`, `service/StorageService`, `service/StorageProxy`, `cql3/statements/schema/AlterSchemaStatement` | 11, +843/−22 | 7, +1,440/−1 | 2, 3, 4, 7, 8, 9 | Calls on shared entry points. The guards also act in `NONE` while a DSE peer is known; they are inert in a cluster that never ran DSE. |
 | 11 | Startup checks | Refuses `DSE_6` on a node that already ran without it, without the SAI pin, or with a DSE version to gossip that it may not use; warns about EC2 names that differ from DSE's; refuses `NONE` while a DSE peer or the upgrade marker remains. | `service/StartupChecks`, `service/Dse6SaiVersionPin`, `service/DseUpgradeMarker`, `service/CassandraDaemon`, `locator/Ec2Snitch` | 5, +1,061/−74 | 3, +1,300/−0 | 2, 3, 4, 5, 6, 8 (1) | Runs in `NONE` too. Inert on a node that never saw DSE. |
-| 12 | The preflight tool | `dsepreflight`: the offline check of a DSE node, the cluster aggregate and the Paxos rollback listing. | the `tools/dsepreflight/*` classes, the `tools/bin/dsepreflight` script | 13, +6,731/−1 | 5, +5,452/−0 | 2, 3, 4, 5, 7, 8, 11 (1) | None: a new offline tool. |
+| 12 | The preflight tool | `dsepreflight`: the offline check of a DSE node, the cluster aggregate and the Paxos rollback listing. | the `tools/dsepreflight/*` classes, the `tools/bin/dsepreflight` script | 13, +6,839/−1 | 5, +5,685/−0 | 2, 3, 4, 5, 7, 8, 11 (1) | None: a new offline tool. |
 | 13 | `nodetool compatstatus` | The operator's view of the mode, the peers and the refusals, and the JMX attributes behind it. | `tools/nodetool/CompatStatus`, `tools/NodeProbe`, `net/MessagingServiceMBeanImpl` | 5, +523/−1 | 1, +444/−0 | 2, 3, 5, 8, 11 | None: a new command and new read-only attributes. |
 | 14 | In-JVM tests and build | Mixed-cluster tests with HCD 1.2 nodes standing in for DSE, their harness, and the build and CI targets that run them. | `test/distributed/…/dsecompat/`, `build.xml`, `.build/run-tests.sh`, `test/bin/build-hcd12-dtest-jar.sh` | 5, +73/−4 | 32, +6,694/−2 | all | Every in-JVM test node now runs two DSE startup checks (`Instance`), and the existing `jvm-dtest` split leaves out the new tests, which get their own target. |
 | 15 | Misc | `.gitignore` and `.gitmodules`: the HCD 1.2 jar's build directory, a local working directory and this project's lab submodule. | `.gitignore`, `.gitmodules` | 2, +8/−0 | 0 | – | None. Only `build-hcd12/` belongs in an HCD 2.0 pull request, with group 14. |
-| | **Total** | | | **150, +21,332/−539** | **475, +48,436/−290** | | **625 files, +69,768/−829**, as the diff reports. |
+| | **Total** | | | **151, +21,469/−539** | **476, +48,864/−290** | | **627 files, +70,333/−829**, as the diff reports. |
 
 The test data holds 232 binary files; `git diff --numstat` counts no lines for them. A few files hold changes of
 several groups and would be split by hunk across pull requests: above all `service/StorageService` (guards, the new

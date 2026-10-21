@@ -1,9 +1,10 @@
 # <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.2)
 
 > **Version 2.2: version 2.0, approved by the upgrade owner on 2026-10-20, with the corrections the upgrade owner
-> approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date, and some of its wording
-> awaits the upgrade owner's confirmation; not for production.** The versions and what each changed are in the
-> reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date; some of its wording
+> awaits the upgrade owner's confirmation, and the corrections of 2026-10-22 await the upgrade owner's approval; not
+> for production.** The versions and what each changed are in the reference's
+> [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files, and HCD 2.0's own messages
@@ -36,7 +37,8 @@ and no wrong read.
 
 <a id="not-validated"></a>**Not validated** (the header's Not validated row; each also marked where it applies; details:
 [reference](RUNBOOK-REFERENCE.md#not-validated)):
-- More than three nodes in a data center or six in all; clusters of tens to hundreds of nodes ([section 0](#s0)).
+- More than three nodes in a data center or six in all; clusters of tens to hundreds of nodes, out of scope of this
+  version ([section 0](#s0)).
 - The rack rule (not exercised); replica placement with replication factor 1 or 2 with several data centers
   (in-JVM tests only).
 - Internode TLS on DSE 6.8 beyond the mixed phase with `all` in one data center (one node upgraded, no rollback);
@@ -60,7 +62,7 @@ and no wrong read.
 - The generator of section 1 item 6 ([item 6](#s1-item6)).
 - How long DSE keeps endpoint grouping on ([step 6b](#s3b-step6b)); the bytes of DSE's `internode_compression: dc`
   framing between data centers; the schema-pull counts per DSE node ([Expected load](#s3b-load)).
-- TDE and KMIP: out of scope ([section 0](#s0)).
+- TDE and KMIP: out of scope of this version ([section 0](#s0)).
 
 ## <a id="brief"></a>The procedure in brief
 
@@ -201,19 +203,19 @@ Details: [reference, "Stopping a node"](RUNBOOK-REFERENCE.md#stop).
   system keyspaces on `NetworkTopologyStrategy` with replicas in every data center, and repaired, before the preflight
   (section 1 item 7); one data center at a time, the seeds last in each; a data center with a rolled-back node finished
   before any other node is upgraded; no step while a data center is down (section 3, "Order across data centers").
-  Validation at scale (tens to hundreds of nodes) is deferred. Passages that apply only with several data centers and
-  were not validated are marked *(several data centers: not validated)*.
+  Clusters of tens to hundreds of nodes are out of scope of this version: not validated. Passages that apply only with
+  several data centers and were not validated are marked *(several data centers: not validated)*.
 * **Only DSE core.** No DSE Search, Graph, Analytics, DSEFS/CFS or Advanced Replication: remove them on DSE (appendix
   B).
 * **Only the latest DSE 6.8 or 6.9 patch release** (section 1, "Required DSE release"; `dse -v`). Older releases are out
   of scope: before DSE 6.8.65 and 6.9.23 DSE has no persistent hint window and its hints for upgraded nodes grow for the
   whole mixed phase. The preflight does not check the patch release.
-* **No encrypted (TDE) tables, no KMIP key provider.** Only clusters without encrypted tables and with
-  `transparent_data_encryption_options` disabled; the preflight blocks on both (`TDE_TABLE`, `TDE_COMMITLOG`). Check on
-  a DSE node that no table or view uses the `Encryptor` compression class, or any class whose name contains `Encrypt`:
-  `SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and
+* **No encrypted (TDE) tables, no KMIP key provider: out of scope of this version.** Only clusters without encrypted
+  tables and with `transparent_data_encryption_options` disabled; the preflight blocks on both (`TDE_TABLE`,
+  `TDE_COMMITLOG`). Check on a DSE node that no table or view uses the `Encryptor` compression class, or any class whose
+  name contains `Encrypt`: `SELECT keyspace_name, table_name, compression FROM system_schema.tables;` and
   `SELECT keyspace_name, view_name, compression FROM system_schema.views;`. A cluster that uses a KMIP key provider is
-  not supported.
+  out of scope of this version.
 * **Internode TLS and compression.** `internode_compression` `dc` or `all` both ran. With internode TLS (any
   `internode_encryption` but `none`): on HCD 2.0 carry DSE's `server_encryption_options` keys and `ssl_storage_port`,
   and keep `legacy_ssl_storage_port_enabled: false` (section 3b step 3); on DSE 6.9 set
@@ -344,10 +346,10 @@ with the "What to do" line it prints. Read every warning (lone UPDATE/TRUNCATE g
 snitch and security classes to carry); a table whose sstables lack a `TOC.txt` file is a warning only
 (`SSTABLE_WITHOUT_TOC`): find out why before upgrading that node. After a repair or another streaming operation the
 usual cause is DSE's zero-copy streaming, which writes sstables without `TOC.txt` (DSE 6.8 and 6.9 alike, DSE 6.9 from
-DSE's code, not run; DSE does not add the file at its start): accept the warning when DSE's `system.log` or its archives
-have `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an sstable
-streamed whole, `… Writing entire component DATA to …` in `system.log`, `debug.log` or their archives: its log level was
-not checked) for every sstable of that table without `TOC.txt` (the finding names the first 20;
+DSE's code, not run; DSE does not add the file at its start): accept the warning when DSE's `system.log` or its
+archives have `ZeroCopySSTableWriter … Writing partial component DATA to <that sstable's Data.db file>` (or, for an
+sstable streamed whole, `… Writing entire component DATA to <that sstable's Data.db file>`) for every sstable of that
+table without `TOC.txt` (the finding names the first 20;
 `for f in <table directory>/*-Data.db; do [ -e "${f%Data.db}TOC.txt" ] || echo "$f"; done` lists them all) (the full
 repair of item 6 comes after this item, so expect it again at P0 of the first node); otherwise do what its remedy says.
 Keep each report: its "Settings to carry" and "SAI on-disk version to pin" feed section 2 and section 3b step 3. The
