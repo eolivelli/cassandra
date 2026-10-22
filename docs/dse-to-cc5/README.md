@@ -13,9 +13,9 @@ the corrections after A61 (decision 3dd), all approved (the wording written beyo
 2026-10-22, decision 3de); `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo,
 3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06,
 stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and
-stage 15 (a)'s sync with `origin/main-5.0`, its code rounds of 2026-10-20 and 2026-10-21 and its second sync of
-2026-10-22), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and on
-DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several
+stage 15 (a)'s sync with `origin/main-5.0`, its code rounds of 2026-10-20 and 2026-10-21 and its second and third syncs
+of 2026-10-22), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and
+on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several
 data centers) is complete with A58: the cross-DC handshake captured, a DSE coordinator's write failing at once behind
 HCD 2.0 forwarders, and internode TLS `all` across data centers to the flag drop (decision 3bn), on the first build that
 met the runbook's build requirement as of 2026-10-15; the owner approved the runbook's changes after it (decisions 3bo
@@ -99,12 +99,16 @@ refreshed `OVERVIEW.md` (its code counts as of 2026-10-21). On 2026-10-22 the ow
 read path, merged without conflicts, the new merge base `890bab186fb`; the 174-column javadoc line of `withoutTocRemedy`
 rewrapped), its gate green on the integration merge, no M1 re-run on DSE 6.8.65 owed for it (the owner: "skip"); the
 memtable pin is out of the user-facing documents, `OVERVIEW.md` §8 included (the owner: not relevant to this work, "a
-temporary hack for performance", 3de (4)), its reason kept in `plan/stages.md` (3cb); `OVERVIEW.md`'s code counts are
-as of 2026-10-22, against the new merge base. The code-only view (fork PR #45) was refreshed on 2026-10-22 onto the new
-merge base, with 3de's documents. Next: at the release cut, the release's version number in the runbook's header and
-section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are stage 13 and the
-validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md`
-has the details.
+temporary hack for performance", 3de (4)), its reason kept in `plan/stages.md` (3cb); the code-only view (fork PR #45)
+was refreshed on 2026-10-22 onto the merge base of the second sync (`890bab186fb`), with 3de's documents. The owner then
+asked for a third sync with `main-5.0` (3dg, the owner: "Please merge latest commits so that the diffs are better."):
+fork PR #74 (CNDB-19877, the OpOrder unlinking and the memtable recycling state, merged without conflicts, the new merge
+base `8cccc5f3ed9`), its gate green on the integration merge; `OVERVIEW.md`'s code counts, measured again against it,
+are unchanged; the M1 re-run on DSE 6.8.65 after it is the owner's decision, the reason for skipping it after the second
+sync not holding for this one. The code-only view is still there. Next: at the release cut, the release's version number
+in the runbook's header and section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are
+stage 13 and the validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation;
+`HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

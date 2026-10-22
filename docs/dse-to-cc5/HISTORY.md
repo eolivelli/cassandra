@@ -2832,3 +2832,41 @@ Decision 3df records the skill; `OVERVIEW.md` §8's counts leave `.bob/` out wit
 
 `AGENTS.md` is unchanged: `.bob/` reaches `dse-to-cc5-integration` with the next docs merge, as `AGENTS.md` does, and
 the code-only view leaves `.bob/` out.
+
+## 2026-10-22 — The third sync with `main-5.0`: CNDB-19877, OpOrder unlinking and memtable recycling (3dg)
+
+The owner, verbatim: "Please merge latest commits so that the diffs are better." (decision 3dg): fork PR #74, branch
+`dse-to-cc5-sync-main-5.0-3` from `dse-to-cc5-s14-multidc`, the merge `9d1a02c7dbe` of `eolivelli/main-5.0` at
+`8cccc5f3ed9` (equal to `origin/main-5.0`): two commits of CNDB-19877, `3bd35e6554f` (OpOrder groups unlinked strictly
+in order, each claimed by one thread, with both links of an unlinked group cleared, so that a group still referenced no
+longer keeps every later group reachable) and `8cccc5f3ed9` (a new `Memtable.writeComplete`, called by the flush once
+its write barrier has expired; the trie memtables, `TrieMemtableStage2` included, then drop the recycling pipeline of
+their tries and the OpOrder barriers it holds). Merged without conflicts: of the seventeen files of the two commits the
+DSE work changes only `ColumnFamilyStore`, far from the flush hunk, and no DSE code uses `OpOrder`, the trie memory
+managers or a `Memtable` implementation of its own; the `trie_stage2` default of `conf/cassandra.yaml` and
+`conf/cassandra_latest.yaml` kept (3cb). Merged into `dse-to-cc5-s14-multidc` as `b82bd7f4b32` and into
+`dse-to-cc5-integration` as `74fa381df81`. The merge base with `main-5.0` is now `8cccc5f3ed9` (it was `890bab186fb`).
+Unlike the previous sync's read-path change, this one reaches every node: the OpOrder change applies to every OpOrder
+(writes, the flush barrier, reads, commit log segment appends, hints buffers), and `stopRecycling` runs on every flush
+of a `TrieMemtableStage2` table. Both are memory and garbage collection changes, with no change to what is read, written
+or sent, in every mode.
+
+Gate on the integration merge, green (JDK 17): the 76 gate unit classes, the 9 trie and memtable classes of the previous
+sync and the 4 test classes of the two commits (`OpOrderTest`, `StopRecyclingTest`, `MemoryAllocationStrategyTest`,
+`CellReuseTest`), 89 classes, 1100 tests (13 skipped, as before: 8 by `MemtableThreadedTest`'s `skiplist_sharded`
+assumption, 5 an ignored reproduction method times the allocation types), `ConnectionTest` and
+`ProxyHandlerConnectionsTest` run alone with a 30-minute class timeout; the burn test `LongOpOrderTest` that the first
+commit changes (five minutes); the 26 DSE in-JVM classes, 47 tests (2 long-standing `@Ignore`);
+`Dse6InternodeTlsPortTest`; the `NONE` invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and
+`NativeMixedVersionTest`; checkstyle. On the sync branch itself: the four test classes of the two commits and
+`DefaultMemtableConfigurationTest`, 21 tests, and checkstyle. No package-wide run. Stage 15 (a) records it.
+
+Left for the owner: stage 15 (a)'s M1 re-run on DSE 6.8.65 with the synced build. The owner skipped it for the previous
+sync (3de (5)), and the reason recorded then (nodes on the shipped default memtable did not take that change) does not
+hold for this one, which every node takes; whether to run it or skip it again is the owner's decision.
+
+`OVERVIEW.md` §8's counts are measured again as of 2026-10-22 against the new merge base, as before (`git diff
+--numstat` without `docs/`, `AGENTS.md` and `.bob/`): 151 main files, +21,470/−539; 476 test files, +48,864/−290; 627
+files, +70,334/−829, unchanged, since the merge brings only upstream code; §8 now says "after the third merge of
+`main-5.0`". The code-only view (fork PR #45) is still on the old merge base `890bab186fb`; it is refreshed only when
+the owner asks. `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.

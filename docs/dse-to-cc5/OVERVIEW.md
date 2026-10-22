@@ -181,7 +181,7 @@ The product code of this work is one large change on top of `main-5.0`. The grou
 groups of pull requests) that an HCD 2.0 code reviewer can take one at a time. They follow the natural seams of the
 code. The counts come from `git diff --numstat` between the integration branch of this work and its merge base with
 `main-5.0`, without the project documentation and tooling (`docs/`, `AGENTS.md` and `.bob/`), as of 2026-10-22, after
-the second merge of `main-5.0` into this work. The general documents are not counted either: `RUNBOOK.md` and
+the third merge of `main-5.0` into this work. The general documents are not counted either: `RUNBOOK.md` and
 `SECURITY.md` go with the integration pull request, and the code-only view of this work carries `RUNBOOK.md`,
 `SECURITY.md` and `OVERVIEW.md`, so that its readers have the context. Every changed file is counted once, in one group.
 "Main files" are everything outside `test/`; "test files" are everything under `test/`. Java classes are named by their

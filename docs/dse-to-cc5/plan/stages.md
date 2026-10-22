@@ -1761,16 +1761,16 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   with the planned port of this work to another repository (owner, 2026-10-06; for that reason the runbook carries no
   commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM suites, the `NONE`
   invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build (not owed for the second sync: decision 3de
-  (5)), before any TDE work; the runbook's build requirement (§1) and its header row "Build required" are re-dated to
-  the synced build. The 6.9.26 results (A41, A42) were taken with a build before the sync; the collector does not re-run
-  them with the synced build (decision 3y). No lab run on DSE 6.8.66, the 6.8 release the runbook now requires (decision
-  3w), is planned: 6.8.65 is enough for the first version (decision 3z). KMIP comes with the sync once `origin/main-5.0`
-  has it (a separate initiative on its own branch, decision 3x); it is not implemented in this project. *Decided
-  2026-10-19 (decision 3cb):* the merge sets the default memtable in `conf/cassandra.yaml` to `TrieMemtableStage2`,
-  which HCD 2.0's docker images and tarball pin (the owner reports bugs in the latest `TrieMemtable`):
-  `memtable: configurations: default: inherits: trie_stage2`, where `origin/main-5.0` has `inherits: skiplist`. The
-  change applies with `NONE` too; the M1 re-run after the sync is the first lab run with it, and an in-JVM `DSE_6` run
-  with it is added to the suites above.
+  (5); for the third sync, open for the owner: 3dg), before any TDE work; the runbook's build requirement (§1) and its
+  header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42) were taken with a build
+  before the sync; the collector does not re-run them with the synced build (decision 3y). No lab run on DSE 6.8.66, the
+  6.8 release the runbook now requires (decision 3w), is planned: 6.8.65 is enough for the first version (decision 3z).
+  KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative on its own branch, decision 3x); it is
+  not implemented in this project. *Decided 2026-10-19 (decision 3cb):* the merge sets the default memtable in
+  `conf/cassandra.yaml` to `TrieMemtableStage2`, which HCD 2.0's docker images and tarball pin (the owner reports bugs
+  in the latest `TrieMemtable`): `memtable: configurations: default: inherits: trie_stage2`, where `origin/main-5.0` has
+  `inherits: skiplist`. The change applies with `NONE` too; the M1 re-run after the sync is the first lab run with it,
+  and an in-JVM `DSE_6` run with it is added to the suites above.
   *Done 2026-10-19 (the merge and the pin; approved by the owner the same day, decision 3cb):* fork PR #60, branch
   `dse-to-cc5-sync-main-5.0` from `dse-to-cc5-s14-multidc`: the merge `bf6201f3f26` of `origin/main-5.0` up to
   "CNDB-18499: Fix AbstractCommitLogSegmentManager interrupting discardAvailableSegment (#2683)", its tip as fetched on
@@ -2186,6 +2186,26 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   (3dc); the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case its write-up leaves;
   L04's "Not covered"; A60's open items. The code-only view was refreshed onto the new merge base on 2026-10-22, with
   decision 3de's documents (3de (6)).
+  *Done 2026-10-22 (the third sync with `main-5.0`; the owner: "Please merge latest commits so that the diffs are
+  better.", decision 3dg):* fork PR #74, branch `dse-to-cc5-sync-main-5.0-3` from `dse-to-cc5-s14-multidc`: the merge
+  `9d1a02c7dbe` of `eolivelli/main-5.0` at `8cccc5f3ed9`, CNDB-19877 (two commits: the OpOrder unlinking that clears the
+  next link of an unlinked group, and `Memtable.writeComplete`, with which the trie memtables drop their recycling state
+  once a flush's write barrier has expired; `eolivelli/main-5.0` equal to `origin/main-5.0`), without conflicts,
+  `conf/cassandra.yaml` and `conf/cassandra_latest.yaml` keeping `default: inherits: trie_stage2`; merged into
+  `dse-to-cc5-s14-multidc` as `b82bd7f4b32` and into `dse-to-cc5-integration` as `74fa381df81`. The merge base with
+  `main-5.0` is now `8cccc5f3ed9` (it was `890bab186fb`). Unlike the previous sync's read-path change, this one reaches
+  every node: every OpOrder and every flush, and with the shipped default memtable, `TrieMemtableStage2`, the drop of
+  the recycling state on every flush; it changes memory and garbage collection only, in every mode. With `NONE` nothing
+  of this work changes (the merge brings upstream code only). The gate of decisions 3ch and 3cx on the integration merge
+  before its push, green (JDK 17): the 76 unit classes of `plan/gate-3ch-unit-classes.txt`, the 9 trie and memtable
+  classes of the second sync and the 4 test classes of CNDB-19877 (`OpOrderTest`, `StopRecyclingTest`,
+  `MemoryAllocationStrategyTest`, `CellReuseTest`), 89 classes, 1100 tests (13 skipped, as before), `ConnectionTest` and
+  `ProxyHandlerConnectionsTest` run alone with a 30-minute class timeout; the burn test `LongOpOrderTest` (five
+  minutes); the 26 DSE in-JVM classes, 47 tests (2 long-standing `@Ignore`); `Dse6InternodeTlsPortTest`; the `NONE`
+  invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. No
+  package-wide run. Left of (a), besides the list above: the M1 re-run on DSE 6.8.65 with this synced build, the owner's
+  decision (3dg): the reason recorded for skipping it after the second sync (3de (5)) does not hold for this one. The
+  code-only view is still on the old merge base; it is refreshed only when the owner asks.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3432,6 +3452,17 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    tooling, not product code: it reaches `dse-to-cc5-integration` with the next docs merge, as `AGENTS.md` does, the
    code-only view leaves it out, and `OVERVIEW.md` §8's counts leave it out with `docs/` and `AGENTS.md`. Details in
    `HISTORY.md` (2026-10-22).
+3dg. (2026-10-22) **The third sync with `main-5.0`** (owner, verbatim: "Please merge latest commits so that the diffs
+   are better."): fork PR #74, branch `dse-to-cc5-sync-main-5.0-3`, the merge `9d1a02c7dbe` of `eolivelli/main-5.0` at
+   `8cccc5f3ed9` (CNDB-19877: the OpOrder unlinking and the memtable recycling state; equal to `origin/main-5.0`),
+   without conflicts, the `trie_stage2` default of `conf/cassandra.yaml` and `conf/cassandra_latest.yaml` kept; merged
+   into `dse-to-cc5-s14-multidc` as `b82bd7f4b32` and into `dse-to-cc5-integration` as `74fa381df81`. The merge base
+   with `main-5.0` is now `8cccc5f3ed9` (it was `890bab186fb`). The record and its gate are in stage 15 (a).
+   `OVERVIEW.md` §8's counts, measured again against the new merge base, are unchanged (151 main files, +21,470/−539;
+   476 test files, +48,864/−290; 627 files, +70,334/−829). Open, for the owner: stage 15 (a)'s M1 re-run on DSE 6.8.65
+   after this sync. The reason recorded with 3de (5), which skipped it for the second sync (nodes on the shipped default
+   memtable did not take that change), does not hold for this one, which reaches every node (every OpOrder, every flush
+   of a `TrieMemtableStage2` table). Details in `HISTORY.md` (2026-10-22).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
