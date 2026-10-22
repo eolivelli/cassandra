@@ -2707,3 +2707,47 @@ approval of 3dd's runbook corrections and the confirmation of the wording writte
 `README.md`'s scope note of 2026-10-15 follows 3cu (the runbook credits no run since version 2.1, where it said "pending
 the owner's review of the runbook's credits"). Queued for the next code round (a nit of this round's review): the
 174-column javadoc line of `withoutTocRemedy` (`NodeInspector.java:1264` on `dse-to-cc5-integration`).
+
+## 2026-10-22 — Runbook 2.2 approved; the second sync with `main-5.0`; no memtable pin in the user-facing docs (3de)
+
+The owner, verbatim "approved", on the wording written beyond 3dc (its seven points) and, verbatim "approved", on 3dd's
+runbook corrections (decision 3de (1)). The "awaiting" wording leaves `RUNBOOK.md`'s status block (version 2.2 "was
+approved by the upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included"), the reference's
+Header history (version 2.2 approved on 2026-10-21 for the ruling and on 2026-10-22 for the wording written beyond it;
+the corrections of 2026-10-22 approved the same day), `OVERVIEW.md` §6, `README.md` and `plan/runbook-sources.md`; in
+`plan/stages.md` 3dc, 3dd and stage 15 (a)'s lists of what is left say that it was approved. The runbook stays version
+2.2, which the approval completes.
+
+The owner, verbatim "let's do both", on the javadoc reflow left of stage 15 (a) and a second sync with `main-5.0` (3de
+(2)): fork PR #70, branch `dse-to-cc5-sync-main-5.0-2` from `dse-to-cc5-s14-multidc`, the merge `0e02410b8a0` of
+`eolivelli/main-5.0` at `890bab186fb` (CNDB-19778, the TrieMemtable read path; equal to `origin/main-5.0`), without
+conflicts, the `trie_stage2` default of `conf/cassandra.yaml` kept, and `1eea19b1095`, `withoutTocRemedy`'s 174-column
+javadoc line rewrapped at 120 columns; merged into `dse-to-cc5-s14-multidc` as `9879321f2c8` and into
+`dse-to-cc5-integration` as `a64baec4b8f`. The merge base with `main-5.0` is now `890bab186fb` (it was `de679319333`).
+Gate on the integration merge, green (JDK 17): the 76 gate unit classes and 9 trie and memtable classes, 85 classes,
+1081 tests (13 skipped: 8 by `MemtableThreadedTest`'s `skiplist_sharded` assumption, 5 an ignored reproduction method
+times the allocation types), `ConnectionTest` and `ProxyHandlerConnectionsTest` run alone with a 30-minute class
+timeout; the 26 DSE in-JVM classes, 47 tests (2 long-standing `@Ignore`); `Dse6InternodeTlsPortTest`; the `NONE`
+invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. A unit run of
+four packages (`db.rows`, `db.partitions`, `db.memtable`, `db.filter`, 43 classes) was stopped at the owner's request
+("no need to rerun so many tests") after 11 green classes. Stage 15 (a) records it.
+
+The owner on the `trie_stage2` pin in `conf/cassandra.yaml`, verbatim: "the temporary hack of pinning TrieMemtableStage2
+is due to the fact that we are aware of some performance regression with the default TrieMemtable implementation. This
+hack will be removed once all the fixes are in place. HCD 2.0 currently forces the stage2 implementation." (3de (3),
+recorded at 3cb). Two more points, decided by the owner the same day: the M1 re-run on DSE 6.8.65 that stage 15 (a) asks
+after a sync, verbatim "skip", is not owed for this one-commit sync (nodes on the shipped default memtable,
+`TrieMemtableStage2`, do not use the changed read path, and its other change only drops the complex deletions of dropped
+columns, as sstable reads already did; 3de (5)); and, on whether the runbook should tell operators to keep the shipped
+`default: inherits: trie_stage2` entry, verbatim: "ignore the trie_stage2 in the RUNBOOK, it is not relevant to this
+work. it is relevant only when we want to compare performance (that is outside the scope of this work)" (3de (4)). The
+user-facing documents now say nothing about the memtable pin: `OVERVIEW.md` drops it from §6 ("The build"), from group 2
+of §8 and from "How `NONE` mode stays unchanged"; the reference's Header history drops it from version 1.2's revision of
+2026-10-20; `RUNBOOK.md`, `SECURITY.md` and `PREFLIGHT.md` did not name it. Only the note at 3cb keeps it.
+
+`OVERVIEW.md` §8's counts are measured again as of 2026-10-22 against the new merge base (3de (6)): 151 main files,
++21,470/−539; 476 test files, +48,864/−290; 627 files, +70,334/−829; the one line more is `1eea19b1095`'s, in group 12
+(13 main files, +6,840/−1). The code-only view (fork PR #45, branch `dse-to-cc5-code-only`) was refreshed with the
+general documents (3cw) on 2026-10-22, before this round, from `dse-to-cc5-integration` at `bb62837c003`, on the old
+merge base: its documents still hold the "awaiting" wording and the memtable pin, which its next refresh, when the owner
+asks, removes. `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
