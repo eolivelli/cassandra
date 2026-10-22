@@ -98,13 +98,13 @@ refreshed `OVERVIEW.md` (its code counts as of 2026-10-21). On 2026-10-22 the ow
 15 (a) and a second sync with `main-5.0` (3de, the owner: "let's do both"): fork PR #70 (CNDB-19778, the TrieMemtable
 read path, merged without conflicts, the new merge base `890bab186fb`; the 174-column javadoc line of `withoutTocRemedy`
 rewrapped), its gate green on the integration merge, no M1 re-run on DSE 6.8.65 owed for it (the owner: "skip"); the
-memtable pin is out of the user-facing documents (the owner: not relevant to this work), its reason kept in
-`plan/stages.md` (3cb); `OVERVIEW.md`'s code counts are as of 2026-10-22, against the new merge base. Next: at the
-release cut, the release's version number in the runbook's header and section 1; a refresh of the code-only view (fork
-PR #45), when the owner asks: it was refreshed with the general documents (3cw) on 2026-10-22, before 3de, on the old
-merge base `de679319333`, so its documents still hold the "awaiting" wording and the memtable pin; stage 15's TDE work
-is parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch
-holds the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
+memtable pin is out of the user-facing documents, `OVERVIEW.md` §8 included (the owner: not relevant to this work, "a
+temporary hack for performance", 3de (4)), its reason kept in `plan/stages.md` (3cb); `OVERVIEW.md`'s code counts are
+as of 2026-10-22, against the new merge base. The code-only view (fork PR #45) was refreshed on 2026-10-22 onto the new
+merge base, with 3de's documents. Next: at the release cut, the release's version number in the runbook's header and
+section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are stage 13 and the
+validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation; `HISTORY.md`
+has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of

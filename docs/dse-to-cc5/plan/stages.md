@@ -2184,8 +2184,8 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   need to rerun so many tests") after 11 green classes. No M1 re-run on DSE 6.8.65 for this sync (the owner: "skip",
   decision 3de (5)). Left of (a): at the release cut, the release's version number in the runbook's header and section 1
   (3dc); the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case its write-up leaves;
-  L04's "Not covered"; A60's open items; and, when the owner asks, a refresh of the code-only view onto the new merge
-  base (its refresh with the general documents of 3cw was made on 2026-10-22, before decision 3de).
+  L04's "Not covered"; A60's open items. The code-only view was refreshed onto the new merge base on 2026-10-22, with
+  decision 3de's documents (3de (6)).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3280,7 +3280,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `RUNBOOK.md`, `SECURITY.md` and `OVERVIEW.md` in a separate task after this docs round. *Done 2026-10-22 (the same
    branch and pull request, from `dse-to-cc5-integration` at `bb62837c003`, on the merge base `de679319333`): the view
    carries `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVIEW.md`, `PREFLIGHT.md`, `README.md`,
-   `HISTORY.md`, `plan/stages.md` and the design notes they link to; its documents predate decision 3de.*
+   `HISTORY.md`, `plan/stages.md` and the design notes they link to; those documents predated decision 3de. Refreshed
+   again on 2026-10-22 onto the new merge base `890bab186fb`, with decision 3de's documents (3de (6)).*
 3cx. (2026-10-21) **The gate of 3ch runs this work's own test classes** (owner, on the SAI vector tests: running them
    "seems a waste of time and resources"). `plan/gate-3ch-unit-classes.txt` is rebuilt from the test classes changed in
    `dse-to-cc5-integration` against its merge base with `origin/main-5.0` (not against this work's first base, which
@@ -3407,16 +3408,22 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    itself, its comment in `conf/cassandra.yaml` and `conf/cassandra_latest.yaml` (3cm) and
    `DefaultMemtableConfigurationTest` stay. So `OVERVIEW.md` §8, the guide for code reviewers, deliberately leaves out
    the one change of group 2 that applies in `NONE` mode too (the default memtable of the two shipped files); whether §8
-   may keep one neutral sentence on it is a question for the owner. (5) The owner, verbatim "skip", on stage 15 (a)'s M1
-   re-run on DSE 6.8.65 after a sync, for this one-commit sync: it is not owed. Nodes on the shipped default memtable,
-   `TrieMemtableStage2`, do not use the changed read path, and its other change only drops the complex deletions of
-   dropped columns, as sstable reads already did. (6) `OVERVIEW.md` §8's counts measured again as of 2026-10-22 against
-   the new merge base, as before (`git diff --numstat` without `docs/` and `AGENTS.md`): 151 main files, +21,470/−539;
-   476 test files, +48,864/−290; 627 files, +70,334/−829; the one line more is `1eea19b1095`'s, in group 12 (13 main
-   files, +6,840/−1). The code-only view (fork PR #45, branch `dse-to-cc5-code-only`) was refreshed with the general
-   documents (3cw) on 2026-10-22, before this decision, from `dse-to-cc5-integration` at `bb62837c003`, on the old merge
-   base `de679319333`: its documents still hold the "awaiting" wording of (1) and the memtable pin of (4), which its
-   next refresh, onto the new merge base, removes; it is refreshed only when the owner asks.
+   may keep one neutral sentence on it is a question for the owner. *Settled on 2026-10-22: the owner, verbatim "no
+   need to mention the change to the default memtable because it is a temporary hack for performance"; §8 keeps no
+   sentence on it.* (5) The owner, verbatim "skip", on stage 15 (a)'s M1 re-run on DSE 6.8.65 after a sync, for this
+   one-commit sync: it is not owed. Nodes on the shipped default memtable, `TrieMemtableStage2`, do not use the changed
+   read path, and its other change only drops the complex deletions of dropped columns, as sstable reads already
+   did. (6) `OVERVIEW.md` §8's counts measured again as of 2026-10-22 against the new merge base, as before (`git diff
+   --numstat` without `docs/` and `AGENTS.md`): 151 main files, +21,470/−539; 476 test files, +48,864/−290; 627 files,
+   +70,334/−829; the one line more is `1eea19b1095`'s, in group 12 (13 main files, +6,840/−1). The code-only view (fork
+   PR #45, branch `dse-to-cc5-code-only`) was refreshed with the general documents (3cw) on 2026-10-22, before this
+   decision, from `dse-to-cc5-integration` at `bb62837c003`, on the old merge base `de679319333`: its documents still
+   hold the "awaiting" wording of (1) and the memtable pin of (4), which its next refresh, onto the new merge base,
+   removes; it is refreshed only when the owner asks. *Update (2026-10-22): the owner had already asked, on the evening
+   of 2026-10-21, verbatim "When you are done with all the work, please refresh the code only view, the OVERVIEW, the
+   RUNBOOK." `OVERVIEW.md` was refreshed by 3dd and by (6) here; `RUNBOOK.md` by 3dd, and it needed no change beyond
+   (1), staying version 2.2. The view was refreshed onto the new merge base `890bab186fb`, with this decision's
+   documents, and again after (4) was settled.*
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
