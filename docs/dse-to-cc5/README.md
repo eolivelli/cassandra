@@ -1,0 +1,205 @@
+# DSE 6.9 → CC5 (`main-5.0`, HCD 2.0) in-place upgrade
+
+This directory holds everything about making a **single-hop, rolling, in-place upgrade** from
+DataStax Enterprise 6.9 to this code line (`main-5.0`, the Cassandra 5.0 based "converged
+Cassandra" shipped as HCD 2.0) possible, and about automating it.
+
+**Start here:** [OVERVIEW.md](OVERVIEW.md), the design in one page for readers new to the project.
+
+Status (2026-10-22): **runbook version 2.2, not for production**: version 2.0, the short operator runbook split from 1.2
+(stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
+approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
+the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
+2026-10-22, decision 3de); `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo,
+3bp, 3bs, 3bt, 3bu, 3bw, 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06,
+stage 12). The product code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and
+stage 15 (a)'s sync with `origin/main-5.0`, its code rounds of 2026-10-20 and 2026-10-21 and its second and third syncs
+of 2026-10-22), merged in the umbrella branch `dse-to-cc5-integration`; lab milestones M1–M5 are done on DSE 6.8.65 and
+on DSE 6.9.26 with the collector (stage 11 gate met with four documented exceptions, A42). Stage 14's lab gate (several
+data centers) is complete with A58: the cross-DC handshake captured, a DSE coordinator's write failing at once behind
+HCD 2.0 forwarders, and internode TLS `all` across data centers to the flag drop (decision 3bn), on the first build that
+met the runbook's build requirement as of 2026-10-15; the owner approved the runbook's changes after it (decisions 3bo
+and 3bp). Stage 14's first code round (2026-10-16) brought the comments on DSE 6.9's handshake, the preflight's
+`INTERNODE_TLS` text and the aggregate's `MIXED_STORAGE_PORTS`, blocking (decision 3br), with the runbook's corrections
+after it (decision 3bs, the text written beyond them confirmed by 3bt); its second (2026-10-19, fork PR #57) the
+aggregate's `INTERNODE_TLS` remedy for DSE 6.9.7 and later, the debug lines naming DSE 6.8.65, and two test races fixed.
+Since 2026-10-19 runtime questions on DSE 6.9 are answered on a development machine of the owner's team (decision 3bv:
+DSE 6.9.26; DSE 6.8.65 too, decision 3bz): the first runs, `collect/local/L01-dse-storage-port.md`, verified that DSE
+honours `-Dcassandra.storage_port` and reads `07000` as octal, as `MIXED_STORAGE_PORTS` assumes; the collector reads
+DSE's code only (Q59). The same day the owner approved five runbook changes (decision 3bw): the build requirement raised
+to the whole work as of 2026-10-19 (decision 3bu), DSE's reading of the port verified, the check of DSE's JVM options
+required, A.11's check of the port DSE listens on, and `MIXED_STORAGE_PORTS` in "Not validated". Then the owner
+confirmed A.11's check by hand as written beyond those changes (decision 3bx) and had it tried rather than listed as not
+validated (decision 3by): `collect/local/L02-a11-check-by-hand.md` ran it on DSE 6.9.26 and DSE 6.8.65, and A.11 now
+credits it, with the two lines DSE 6.8 writes under `dc` or `rack` verified. Decision 3bz: whatever does not need DSE's
+code runs locally, the collector answers source questions, and the collector's lab keeps only several hosts, the ansible
+upgrade and captures; 3ca keeps the two settings of `plan/compat-mode-design.md`; 3cb sets the default memtable to
+`trie_stage2` at stage 15's merge. The owner approved that merge, which went ahead of stage 14b, and it is done (stage
+15 (a), fork PR #60): `origin/main-5.0` was merged into the code line up to CNDB-18499 (since 3de, up to CNDB-19778),
+`conf/cassandra.yaml` selects `trie_stage2`, and `DSE_6` refuses a custom compression selector and `flush_compression`
+`adaptive` or `none`; the M1 re-run with the synced build (since done, L04) and the other items listed in stage 15 (a)
+were left of it then. On 2026-10-20 the owner answered "Yes" to the six questions put after stage 15 (a): the two
+refusals stay (decision 3cc); the runbook's build requirement now names the synced build (3cd), and appendix A.1 quotes
+the two refusals, with section 3b's note that `flush_compression` must stay unset, `fast` or `table` (3ce);
+`conf/cassandra_latest.yaml` is to be pinned to `trie_stage2` too (3cf) and an upstream Cassandra 4.1 dtest jar built
+locally for the four in-JVM upgrade tests (3cg, withdrawn the same day by 3co: upstream Cassandra 4.0 and 4.1 are out of
+scope), in the next code round; every merge into `dse-to-cc5-integration` runs all the DSE unit and in-JVM test classes,
+and is pushed only when they are green, or when every failure is explained and recorded (3ch). The same day the owner
+approved the runbook changes R-a to R-e of the A59 review (3ci) and stage 14b's plan (3cj), parked the TDE work (3ck),
+had stage 14b's lanes run in parallel with the code round (3cl), accepted the neutral comment above the pin (3cm) and
+left the runbook's "Not validated" row as it is (3cn), and, once the round's brief had lifted the owner's wait for the
+performance tests on the development machine, stage 15 (a)'s code round was done (fork PR #61):
+`conf/cassandra_latest.yaml` pinned too, the four in-JVM upgrade tests green on JDK 11 against upstream 4.0 and 4.1
+dtest jars built locally (a run kept as a record: decision 3co withdrew 3cg the same day), A58 follow-ups 14, 15 and 19,
+and the `Dse6RollbackArtefactsTest` follow-up, which led to L03 (`collect/local/L03-dse-transaction-logs.md`): DSE
+ignored the transaction logs this software wrote in `DSE_6`, so it now names them, and writes their remove records, as
+DSE 6.9.26 and 6.8.65 complete them at their start (for the owner to confirm); the runbook changes it calls for, R9 and
+R10, are proposed; with fork PRs #62 and #63 it cites the collector's A59 (DSE's source on ports, the YAML loader and
+the versions map) and closes A58 follow-up 17, and makes the code part of the runbook change R-e (the preflight asks to
+check `-Dcassandra.ssl_storage_port` too); R-e's docs part followed in `RUNBOOK.md` the same day; left of it then: the
+owner's confirmation of the transaction log change and of R9 and R10. The M1 re-run on DSE 6.8.65 with the synced build
+ran locally (`collect/local/L04-m1-rerun-6865.md`): M1 is reached but for the capture items left to the collector's lab,
+with two nodes upgraded and rolled back and a rollback with internode TLS `all` beyond it; its 13 runbook items are
+proposed to the owner as R11 (`collect/REVIEW-ROUND3.md`), with what it exercised of the runbook's header. The next code
+round (2026-10-21, fork PR #64) made three of the four items queued for it on 2026-10-20 (decision 3cp): the preflight's
+texts (two flush commands, no plan decision ids, the header's matrix and list); the fourth, the `.gitignore` lines, is
+not a code change; and it fixed L04's findings in this work's code: the preflight's `SSTABLE_WITHOUT_TOC` and
+`MIXED_PHASE_MARKER` texts, and the cell count histogram of the sstables written in `DSE_6`, now with DSE's 114 buckets,
+on which DSE's `nodetool tablehistograms` failed after a rollback. A59's review fixes are checked, which closes A53
+follow-up 3 and A58 follow-ups 10 and 13 (the ledger corrected with A59 in `collect/REVIEW-ROUND3.md`). Left of stage
+14: the line in section 1 item 0 (decision 3bs), the code follow-ups A58 16 and 18 (the owner's call), stage 14's lab
+follow-ups (`upgrade-node.yml` installing before the drain with a rescue back to DSE and a mirror check, `debug.log`
+copied) and scale, deferred (decision 3ak). The runbook split (stage 14b, decisions 3bq and 3cj, as production will not
+use the lab's ansible files) is done and approved (decision 3cp): `RUNBOOK.md` became version 2.0, the short operator
+runbook, and `RUNBOOK-REFERENCE.md` its reference, with Appendix R saying where each step went. On 2026-10-21 the owner
+approved R9, R10 and R11 (3cq: `RUNBOOK.md` version 2.1, the build requirement the work as of 2026-10-21) and the three
+answers of the code round and its docs review (3cr: the 20 sstable names per table of `SSTABLE_WITHOUT_TOC`; 3cs: the
+finding code `MIXED_PHASE_MARKER` kept; 3ct: the DSE constants of the on-disk half next to their code), and ruled that
+the runbooks credit no runs (3cu) and that the user-facing documents carry no ids (3cv): `RUNBOOK.md`,
+`RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVIEW.md` and `PREFLIGHT.md` now state what to do and what is validated
+without them, `plan/runbook-sources.md` keeps the sources of each section, and check (g) of
+`tools/check-runbook-split.sh` keeps the ids out. The integration pull request carries `RUNBOOK.md` and `SECURITY.md`,
+and the code-only view the general documents (3cw); the gate of 3ch runs this work's own 76 test classes, not those
+changed only upstream (3cx). The same day the transaction log change was confirmed (3cy), the runbook set no JDK for DSE
+(3cz) and the docs round's choices were approved (3da); A60 answered the `TOC.txt` and histogram questions from DSE's
+source; the owner approved the two runbook corrections made after it, `TOC.txt` in section 1 item 0 and the restore of
+section 4 as one block for the node, with its undo (3db); and the A60 code round (fork PRs #65 to #67) made the three
+queued code changes: the preflight's `MIXED_PHASE_MARKER` for an abandoned upgrade and while the node may be upgraded
+again, its `SSTABLE_WITHOUT_TOC` for DSE 6.8 and 6.9 with the whole-sstable line (without DSE's `nodetool verify`, left
+to this work by 3db), the javadoc of the histogram constant citing A60. Then the owner ruled that the runbook names no
+build date (3dc): the build required is the HCD 2.0 release that contains the whole work, `RUNBOOK.md` and its reference
+became version 2.2, and the open point on a build made earlier on 2026-10-21 is closed. A61 (DSE's source, asked by the
+owner directly) showed that DSE logs both zero-copy lines at INFO, in `system.log`; the A61 code round (fork PR #68)
+dropped `debug.log` from `SSTABLE_WITHOUT_TOC`'s remedy and put the comma in the EC2 naming WARN's "section 1, item 0";
+the docs round of 3dd followed it in the runbook, its reference and `PREFLIGHT.md`, presented TDE, the docker-based
+upgrade tests and the validation at scale as out of scope of the first version (the owner's scope of 2026-10-21), and
+refreshed `OVERVIEW.md` (its code counts as of 2026-10-21). On 2026-10-22 the owner approved the wording written beyond
+3dc and 3dd's runbook corrections, which completes runbook version 2.2, and asked for the javadoc reflow left of stage
+15 (a) and a second sync with `main-5.0` (3de, the owner: "let's do both"): fork PR #70 (CNDB-19778, the TrieMemtable
+read path, merged without conflicts, the new merge base `890bab186fb`; the 174-column javadoc line of `withoutTocRemedy`
+rewrapped), its gate green on the integration merge, no M1 re-run on DSE 6.8.65 owed for it (the owner: "skip"); the
+memtable pin is out of the user-facing documents, `OVERVIEW.md` §8 included (the owner: not relevant to this work, "a
+temporary hack for performance", 3de (4)), its reason kept in `plan/stages.md` (3cb); the code-only view (fork PR #45)
+was refreshed on 2026-10-22 onto the merge base of the second sync (`890bab186fb`), with 3de's documents. The owner then
+asked for a third sync with `main-5.0` (3dg, the owner: "Please merge latest commits so that the diffs are better."):
+fork PR #74 (CNDB-19877, the OpOrder unlinking and the memtable recycling state, merged without conflicts, the new merge
+base `8cccc5f3ed9`), its gate green on the integration merge; `OVERVIEW.md`'s code counts, measured again against it,
+are unchanged; the M1 re-run on DSE 6.8.65 after it is the owner's decision, the reason for skipping it after the second
+sync not holding for this one. The code-only view is still there. Next: at the release cut, the release's version number
+in the runbook's header and section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are
+stage 13 and the validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation;
+`HISTORY.md` has the details.
+
+**Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
+owner's team to review, not for production. Several data centers and large clusters are stage 14 of
+`plan/stages.md`. *Since 2026-10-10 (runbook 1.1, decision 3au):* one or more data centers, validated on two data
+centers of DSE 6.9.26 without internode TLS and with `internode_encryption: dc`; still not for production, and scale
+is deferred (decision 3ak). *Since 2026-10-15 (A57):* also with `rack`, through the second data center's upgrade and the
+flag drop (the runbook credits no run since version 2.1, decision 3cu). *Since 2026-10-21 (the owner's scope, decision
+3dd):* TDE (with KMIP), the docker-based upgrade tests (stage 13) and the validation at scale are out of scope of the
+first version.
+
+## Scope in one sentence
+
+The goal is an in-place, rolling upgrade **directly from DSE 6.8/6.9 to `main-5.0` (HCD 2.0)**, with no
+intermediate version: no HCD 1.2 and nothing else based on Cassandra 4.x in the upgrade path. HCD 1.2
+(4.0 line, branch `origin/hcd-1.2.3`) appears in this project only as a *test stand-in* for a DSE peer in the
+in-JVM harness, because it still speaks the pre-4.0 dialect DSE uses; it is never installed on a cluster
+being upgraded.
+
+## Why this directory exists
+
+A feasibility study done on 2026-09-22 (`background/feasibility-report-2026-09-22.md`)
+concluded that the single hop is blocked today by one thing: `main-5.0` dropped the pre-4.0
+internode dialect (CASSANDRA-18314), while DSE 6.x only talks to non-DSE peers in the
+Cassandra 3.0.14 dialect. The documented workaround is a two-hop upgrade through HCD 1.2.
+
+The decision is now to **build the single hop**: re-introduce, behind a configuration flag,
+what `main-5.0` needs to live in a mixed cluster with DSE 6.9 nodes, and ship an automated
+procedure that performs the upgrade on a real cluster. Once every node runs `main-5.0`, the
+cluster is restarted once more without the flag.
+
+DSE source code is not available to the people working in this repository. A separate
+collector, who can read the private DSE code base but **must not share code**, fills in the
+facts we cannot derive from this tree. The questionnaires in `collect/` are written for that
+collector. Since 2026-10-19 (decision 3bv) the collector reads DSE's code only, and the
+questions a running DSE 6.9 node can answer are answered on a development machine of the owner's
+team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 3bz), each run written down under
+`collect/local/`.
+
+## Layout
+
+| Path | What it is | Audience |
+|---|---|---|
+| `SECURITY.md` | **Read first.** DSE access controls this software does not enforce (`RESTRICT`, row-level access control, scheme permissions, DSE-only permissions) and the fail-fast rule. | everyone |
+| `OVERVIEW.md` | The design in one page for readers new to the project: what, why, how the compatibility mode works, the phases, the limits, the status, the tools, where to read next, a glossary. | everyone |
+| `RUNBOOK.md` | The operator runbook, version 2.2 (version 2.0, approved by the owner, with the changes approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date; one or more data centers; not for production): only what the operator does, with a "Details" link per section to the reference. Security, preflight, per-node procedure, rollback, flag drop, troubleshooting, error texts, DSE features to remove, drivers. | operators, everyone |
+| `RUNBOOK-REFERENCE.md` | The reference of the runbook: the full procedure (version 1.2's text with every approved correction since), the rationale, the edge cases, what was and was not validated, the version history, and Appendix R, where each step went. Same section numbers and anchors as `RUNBOOK.md`; no ids of the project (decision 3cv). | reviewers, engineers |
+| `PREFLIGHT.md` | Every check of the preflight tool `dsepreflight`: its modes, options, exit codes and report, every finding code with its severity, condition, remedy and runbook section, and what it does not check. | operators, engineers |
+| `HISTORY.md` | Chronological log of every step, decision and outcome; source for the final report. Owned by the engineering side, not by the collector. | everyone |
+| `background/feasibility-report-2026-09-22.md` | The original study: gates, evidence index, two-hop path. Read first. | everyone |
+| `background/dse69-vs-cassandra311.md` | Earlier fact sheet produced from the DSE 6.9 source (formats, protocols, gossip). | everyone |
+| `background/what-we-already-know.md` | DSE-compatibility code that already exists in `main-5.0` and in `origin/hcd-1.2.3`, so nobody re-collects it. | everyone |
+| `collect/README.md` | Rules of engagement for the collector: what may be shared, how to answer, how to name files. | collector |
+| `collect/ANSWER-TEMPLATE.md` | The answer skeleton. One copy per questionnaire. | collector |
+| `collect/Q01` … `collect/Q11` | The questionnaires, one topic each, questions numbered `Qnn.mm`. | collector |
+| `collect/answers/` | The collector's answers (`A01` onward) and their captures. | everyone |
+| `collect/local/` | The runs made on a development machine of the owner's team (`L01` onward, decisions 3bv and 3bz): what ran, the log lines, what is not covered. | everyone |
+| `collect/REVIEW-ROUND1.md` | Our review of round 1: confirmed, contradicted, unanswered items. Read before trusting an answer. | everyone |
+| `collect/round2/` | Round-2 questionnaires (`Q12` onward): contradictions, byte-level gaps, lab milestones. | collector |
+| `plan/stages.md` | The staged plan: stages 0–15, order, test plan, the owner's decisions. | engineers |
+| `plan/implementation-plan.md` | Work packages, sequencing, milestones, risks. | engineers |
+| `plan/compat-mode-design.md` | Design of the configuration flag and its lifecycle. | engineers |
+| `plan/stage14-multidc-audit.md` | Stage 14: the audit of the data-center-dependent paths of the compatibility mode, the multi-DC runbook changes, the two-DC lab draft. | engineers |
+| `plan/removal-ticket.md` | The code to remove once DSE 6 support is dropped: guarded call sites, new files, data that outlives the flag drop. | engineers |
+| `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
+| `plan/runbook-sources.md` | The sources of the user-facing documents, which carry no ids: for each section of the runbook and its reference, the decisions, answers and runs behind it; where each change of version 2.1 landed, and those of version 2.2 with the build-date text it removed, word for word; the reference's Header history as it stood before. | engineers |
+| `plan/gate-3ch-unit-classes.txt` | The unit test classes of the merge gate (decisions 3ch and 3cx): this work's own test classes. | engineers |
+| `tools/check-runbook-split.sh` | Read-only check of the runbook split (stage 14b): the code's runbook citations, the anchors, links and Appendix R, no SHA or PR number, and no id of the project in the five user-facing documents. | engineers |
+
+## Ground rules
+
+1. **No DSE code in this repository**, not even snippets, not in comments, not in tests. Facts,
+   constants, layouts and behaviour descriptions are fine. The collector's rules are in
+   `collect/README.md`; the same rules apply to anyone pasting answers into `plan/`.
+2. Every fact used by the implementation must be traceable: either to a file and line in this
+   tree (`main-5.0` or `origin/hcd-1.2.3`), to a questionnaire answer id (`Q03.07`), or to a
+   lab observation (a capture or a log line from a real DSE 6.9 node).
+3. The mixed-version cluster is a **transitional state**. The compatibility flag exists to be
+   removed after the upgrade; it is not a permanent feature.
+4. Rollback per node is a requirement. Every design choice that writes something to disk in the
+   mixed period must say what DSE 6.9 does with that artefact when the node is rolled back.
+
+## How the pieces fit
+
+```
+collector (private DSE tree)          this repository (main-5.0 + origin/hcd-1.2.3)
+   answers Q01..Q11  ───────────────►  plan/* updated with facts
+                                       WP2..WP8 implemented behind the flag
+lab (DSE 6.9 binaries + our build)     unit tests with golden bytes captured in the lab
+   captures, logs     ───────────────►  in-JVM dtests (pre-4.0 dialect via HCD 1.2 jar)
+                                       real rolling upgrade driven by the automation tool
+```
+
+Order of work: collect → design freeze → implement handshake and gossip → reads/writes →
+the rest of the verbs → schema and storage rules → startup checks → automation → rehearsal.
