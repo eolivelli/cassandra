@@ -2173,17 +2173,19 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   deletion not newer than the drop of its column, as sstable reads already did. With `NONE` nothing of this work changes
   (the merge brings upstream code only; the other commit is a javadoc). The gate of decisions 3ch and 3cx on the
   integration merge before its push, green (JDK 17): the 76 unit classes of `plan/gate-3ch-unit-classes.txt` and 9 trie
-  and memtable classes, 85 classes, 1081 tests (13 skipped: 8 by `MemtableThreadedTest`'s `skiplist_sharded` assumption,
-  5 an ignored reproduction method times the allocation types), `ConnectionTest` and `ProxyHandlerConnectionsTest` run
-  alone with a 30-minute class timeout; the 26 DSE in-JVM classes, 47 tests (2 long-standing `@Ignore`);
-  `Dse6InternodeTlsPortTest`; the `NONE` invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and
-  `NativeMixedVersionTest`; checkstyle. A unit run of four packages (`db.rows`, `db.partitions`, `db.memtable`,
-  `db.filter`, 43 classes) was stopped at the owner's request (verbatim: "no need to rerun so many tests") after 11
-  green classes. No M1 re-run on DSE 6.8.65 for this sync (the owner: "skip", decision 3de (5)). Left of (a): at the
-  release cut, the release's version number in the runbook's header and section 1 (3dc); the other two parts of the A39
-  review's follow-up 7; L03's "Not covered" and the case its write-up leaves; L04's "Not covered"; A60's open items;
-  and, when the owner asks, a refresh of the code-only view onto the new merge base (its refresh with the general
-  documents of 3cw was made on 2026-10-22, before decision 3de).
+  and memtable classes (`BTreeRowTest`, `TrieBackedRowTest`, `TrieMemtablePartitionReadTest`, `ColumnFilterRowTest`,
+  `TrieBackedComplexColumnTest`, `MemtableQuickTest`, `MemtableThreadedTest`,
+  `TrieBackedPartitionMemtableAccountingTest`, `TrieMemtableConfigTest`), 85 classes, 1081 tests (13 skipped: 8 by
+  `MemtableThreadedTest`'s `skiplist_sharded` assumption, 5 an ignored reproduction method times the allocation types),
+  `ConnectionTest` and `ProxyHandlerConnectionsTest` run alone with a 30-minute class timeout; the 26 DSE in-JVM
+  classes, 47 tests (2 long-standing `@Ignore`); `Dse6InternodeTlsPortTest`; the `NONE` invariance in-JVM tests
+  `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. A unit run of four packages
+  (`db.rows`, `db.partitions`, `db.memtable`, `db.filter`, 43 classes) was stopped at the owner's request (verbatim: "no
+  need to rerun so many tests") after 11 green classes. No M1 re-run on DSE 6.8.65 for this sync (the owner: "skip",
+  decision 3de (5)). Left of (a): at the release cut, the release's version number in the runbook's header and section 1
+  (3dc); the other two parts of the A39 review's follow-up 7; L03's "Not covered" and the case its write-up leaves;
+  L04's "Not covered"; A60's open items; and, when the owner asks, a refresh of the code-only view onto the new merge
+  base (its refresh with the general documents of 3cw was made on 2026-10-22, before decision 3de).
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
