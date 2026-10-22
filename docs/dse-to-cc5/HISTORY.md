@@ -2763,3 +2763,72 @@ owner had asked on the evening of 2026-10-21 (verbatim "When you are done with a
 only view, the OVERVIEW, the RUNBOOK."; `OVERVIEW.md` and `RUNBOOK.md` were refreshed by 3dd and 3de), and again after
 this entry. `plan/stages.md` (3cw, 3de, stage 15 (a)) and `README.md` say so. `tools/check-runbook-split.sh --docs HEAD
 --code eolivelli/dse-to-cc5-integration` passes.
+
+## 2026-10-22 — A skill for Bob: the lab demo of the whole upgrade; the lab learns the HCD tarball layout
+
+The owner, verbatim: "I want to add a skill for Bob to set up the lab, then install DSE (default 3 nodes, 1 DC), verify
+it works, then upgrade to HCD 2.0, verify it works and then finalize the upgrade." Then, on its scope: the skill takes
+the HCD 2.0 tarball and the DSE tarball as inputs and builds nothing; it does only the deployment and the runbook; and
+the lab learns the layout of the HCD product tarball. Added as the workspace skill `.bob/skills/lab-dse-hcd-upgrade/`
+(Bob reads workspace skills from `.bob/skills/<name>/SKILL.md`): `SKILL.md`, the steps, and `lab-env.sh`, the settings
+and helpers it sources (taken from Q58's setup block). The steps:
+
+0. Inputs: the DSE tarball, the HCD 2.0 tarball, the topology (`one-dc` by default, `two-dc`), the VM prefix and
+   subnet (the defaults, or another pair beside a running lab), and the user's confirmation that the lab may be
+   destroyed.
+1. The pull of the branch checked out (`dse-to-cc5` or `dse-to-cc5-integration`, where a fresh session will test it;
+   no other, no checkout, a fast-forward only), with the lab at the commit that branch pins.
+2. The settings: a run tag (`demo-<DSE release digits>-<topology>-<UTC time>`), its own output directory, and
+   `$HOME/lab-demo/current` to load the same settings in a new terminal.
+3. The two tarballs, before anything is destroyed: their sha256, and the files of the HCD 2.0 tarball that the lab and
+   the runbook use, for its layout.
+4. The destroy of this checkout's lab and the host checks (`check-host.sh`, memory, no container running).
+5. The DSE cluster (`e2e.sh`), the data set and the counts at `ALL`.
+6. Runbook section 1, in its order: `dse-preflight.yml`, the quick check of "Build requirement" (`dsepreflight --help`,
+   the `DSE_RELEASE` note), the DSE schema version, `m1-prepare.yml` (NodeSync off), then `dse-repair.yml` right
+   before the first node.
+7. The canary (with conditional updates, `LAB_CANARY_LWT_KEYS=50`), then `upgrade-cluster.yml`.
+8. The checks on HCD 2.0: the ring, the main class of each node's JVM, `compatstatus`, the counts, the canary.
+9. Runbook section 5: `drop-compat.yml`, then the final checks.
+10. A report to the user.
+
+It stops on any unexpected output (with the host's kernel log on a failed request or a stall), reruns only the
+upgrade or the flag drop after a session that ended (once, and never while the playbook still runs), commits nothing
+(outputs in `$HOME/lab-demo/` and the lab's `captures/`) and leaves the cluster running.
+
+The lab (branch `hcd-layout`, pinned by this change): the cc5 role takes the HCD 2.0 product tarball (`bin/hcd` at its
+top, the Cassandra tree under `resources/cassandra`) beside the Apache layout of `ant artifacts`, read from the
+tarball's list of files. Both are extracted into `/opt/cc5-<version>`; `/opt/cc5` links to the Cassandra tree, so every
+`/opt/cc5/bin`, `/opt/cc5/conf` and `/opt/cc5/tools/bin/dsepreflight` path of the playbooks is unchanged; with the HCD
+layout the service runs `bin/hcd cassandra -f`, which loads the HCD jars (TDE's included) with the role's
+`cassandra.yaml` and JVM options. `dse-preflight.yml`, `cc5-build-update.yml` and `echo-loss.yml` follow; the lab's
+README describes the two layouts.
+
+Tested on 2026-10-22, in a second lab beside a running one (another VM prefix and subnet), `one-dc`, DSE 6.9.26. The HCD
+2.0 tarball was an HCD 2.0.9-SNAPSHOT product tarball (built from `main-5.0` `890bab186fb`) whose
+`resources/cassandra/lib` was overlaid with the libraries of the DSE 6 compatibility build of `dse-to-cc5-integration`
+`cf99664fa0d` (its jar `dse-db-5.0.7.0-cf99664fa0d.jar` in place of HCD's), with `tools/bin/dsepreflight` added: the HCD
+packaging does not ship `dsepreflight` yet, and the runbook needs it from the HCD 2.0 tarball. Two full runs, step 1
+without its pull, every step as expected. The first ran on the first text of the skill. The second ran during the second
+review round: from step 6 on with the lab's code of that round (the tarball check then included from `install.yml`;
+steps 1 to 5 use none of the lab's later changes), and with the helpers sourced again from disk at every block, so the
+review's later changes reached only the steps after them. The later changes of the skill and of the lab were checked
+apart: `tarball` on this tarball (`layout ok: hcd`) and on one with two `hcd-core` jars and no `dsepreflight` (`MISSING`
+lines, exit 1), `cr` failing on a failed report, `subnet` against this lab's subnet, another free one and the running
+lab's (`stop`), the cc5 role's preflight and install tasks run again on the three nodes (no change), and the lab's
+tarball check on an HCD, an Apache-layout and a broken tarball; step 2's `unset` and the rerun blocks did not run. In
+the second run: preflight `READY` on each node and in the aggregate, with the `DSE_RELEASE` note; the preflight gate and
+the gate after each of the three nodes `GREEN`; every node on `HcdDaemon` with `compatstatus` `DSE_6`; the flag drop's
+gates `GREEN` and `NONE` on every node; the counts unchanged at `ALL` throughout; the canary with conditional updates at
+`wrong_reads=0` and no failure (`RED` only for the planned unavailability of each node, twice). The steps ran for about
+40 minutes; `SKILL.md` lists each step's time. On the first run's cluster, with the lab's code of the first review
+round: `cc5-build-update.yml` from the HCD layout to the HCD layout (a recompressed copy of the tarball, so another
+sha256): each node's conf kept byte for byte, every node `UN` on `HcdDaemon`, the counts unchanged;
+`/opt/cc5/tools/bin/dsepreflight --help` runs from the HCD layout. The Apache layout's unit file and environment
+rendered identical to those of the lab before the change. Not run with the HCD layout: `echo-loss.yml` and
+`rollback-node.yml` (its `dsepreflight --paxos-rollback`); not run after the change with the Apache layout: an upgrade.
+
+Decision 3df records the skill; `OVERVIEW.md` §8's counts leave `.bob/` out with `docs/` and `AGENTS.md`.
+
+`AGENTS.md` is unchanged: `.bob/` reaches `dse-to-cc5-integration` with the next docs merge, as `AGENTS.md` does, and
+the code-only view leaves `.bob/` out.
