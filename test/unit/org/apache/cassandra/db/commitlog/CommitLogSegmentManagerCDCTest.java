@@ -72,6 +72,36 @@ public class CommitLogSegmentManagerCDCTest extends CQLTester
         ((CommitLogSegmentManagerCDC)CommitLog.instance.getSegmentManager()).updateCDCTotalSize();
     }
 
+    /**
+     * A replayed DSE 6 segment moved aside in {@code DSE_6} mode instead of being handled: its untracked cdc_raw hard
+     * link (no index file) is deleted as for a handled segment, a tracked one is kept.
+     */
+    @Test
+    public void testMovedAsideReplayedSegmentCleansUpItsUntrackedCdcLink() throws Throwable
+    {
+        CommitLogSegmentManagerCDC manager = (CommitLogSegmentManagerCDC) CommitLog.instance.getSegmentManager();
+        File cdcDirectory = DatabaseDescriptor.getCDCLogLocation();
+        String untracked = "CommitLog-680-1790248906231.log";
+        String tracked = "CommitLog-680-1790248906232.log";
+        Path untrackedLink = Files.createFile(new File(cdcDirectory, untracked).toPath());
+        Path trackedLink = Files.createFile(new File(cdcDirectory, tracked).toPath());
+        Path trackedIndex = Files.createFile(new File(cdcDirectory, CommitLogDescriptor.fromFileName(tracked).cdcIndexFileName()).toPath());
+        try
+        {
+            manager.handleMovedAsideReplayedSegment(new File(DatabaseDescriptor.getCommitLogLocation(), untracked));
+            manager.handleMovedAsideReplayedSegment(new File(DatabaseDescriptor.getCommitLogLocation(), tracked));
+
+            Assert.assertFalse("untracked CDC link of the moved-aside segment deleted", Files.exists(untrackedLink));
+            Assert.assertTrue("tracked CDC link kept", Files.exists(trackedLink));
+        }
+        finally
+        {
+            Files.deleteIfExists(untrackedLink);
+            Files.deleteIfExists(trackedLink);
+            Files.deleteIfExists(trackedIndex);
+        }
+    }
+
     @Test
     public void testCDCWriteFailure() throws Throwable
     {

@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +46,7 @@ import javax.management.Notification;
 import javax.management.NotificationListener;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.util.concurrent.Runnables;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +78,7 @@ import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.compaction.CompactionLogger;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
+import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog;
 import org.apache.cassandra.db.virtual.SystemViewsKeyspace;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.db.virtual.VirtualSchemaKeyspace;
@@ -96,6 +99,7 @@ import org.apache.cassandra.distributed.mock.nodetool.InternalNodeProbe;
 import org.apache.cassandra.distributed.mock.nodetool.InternalNodeProbeFactory;
 import org.apache.cassandra.distributed.shared.Metrics;
 import org.apache.cassandra.distributed.shared.ThrowingRunnable;
+import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.hints.DTestSerializer;
 import org.apache.cassandra.hints.HintsService;
@@ -126,6 +130,8 @@ import org.apache.cassandra.service.CassandraDaemon;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
+import org.apache.cassandra.service.Dse6AccessControlCheck;
+import org.apache.cassandra.service.Dse6NonCoreTraces;
 import org.apache.cassandra.service.PendingRangeCalculatorService;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageService;
@@ -673,6 +679,16 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     throw e;
                 }
 
+                // as CassandraDaemon.setup: the DSE 6 check of the DSE features this software does not support
+                try
+                {
+                    Dse6NonCoreTraces.verifyAtStartup();
+                }
+                catch (StartupException e)
+                {
+                    throw new RuntimeException(e.getMessage(), e);
+                }
+
                 // Start up virtual table support
                 CassandraDaemon.getInstanceForTesting().setupVirtualKeyspaces();
 
@@ -680,6 +696,16 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 CassandraDaemon.getInstanceForTesting().scrubDataDirectories();
 
                 Keyspace.setInitialized();
+
+                // DSE 6 compatibility mode: whether the data of each materialized view can be exchanged with DSE 6 nodes, see CassandraDaemon.setup
+                try
+                {
+                    DseViewHiddenColumnCatalog.checkViewsAtStartup();
+                }
+                catch (StartupException e)
+                {
+                    throw new RuntimeException(e);
+                }
 
                 // Replay any CommitLogSegments found on disk
                 try
@@ -706,6 +732,18 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 }
 
                 Verb.HINT_REQ.unsafeSetSerializer(DTestSerializer::new);
+
+                // as CassandraDaemon.setup: the first pass of the DSE 6 access-control check, on this node's replica, before
+                // the node joins the ring; the cluster-wide pass follows once gossip has settled (with the GOSSIP feature; the
+                // instances of the HCD 1.2 harness run without it, and Dse6AccessControlMixedTest calls that pass explicitly)
+                try
+                {
+                    Dse6AccessControlCheck.verifyAtStartup();
+                }
+                catch (StartupException e)
+                {
+                    throw new RuntimeException(e.getMessage(), e);
+                }
 
                 if (config.has(NETWORK))
                     MessagingService.instance().listen();
@@ -734,6 +772,16 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                     JVMStabilityInspector.removeShutdownHooks();
 
                     Gossiper.waitToSettle();
+
+                    // as CassandraDaemon.setup: the cluster-wide pass of the DSE 6 access-control check, after the node joined
+                    try
+                    {
+                        Dse6AccessControlCheck.verifyAfterJoin();
+                    }
+                    catch (StartupException e)
+                    {
+                        throw new RuntimeException(e.getMessage(), e);
+                    }
                 }
                 else
                 {
@@ -919,7 +967,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                                 () -> UncommittedTableData.shutdownAndWait(1L, MINUTES),
                                 () -> AbstractAllocatorMemtable.MEMORY_POOL.shutdownAndWait(1L, MINUTES),
                                 () -> DiagnosticSnapshotService.instance.shutdownAndWait(1L, MINUTES),
-                                () -> SSTableReader.shutdownBlocking(1L, MINUTES),
                                 () -> shutdownAndWait(Collections.singletonList(ActiveRepairService.repairCommandExecutor())),
                                 () -> ActiveRepairService.instance().shutdownNowAndWait(1L, MINUTES),
                                 () -> SnapshotManager.shutdownAndWait(1L, MINUTES)
@@ -935,6 +982,15 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                                 () -> Stage.shutdownAndWait(1L, MINUTES),
                                 () -> SharedExecutorPool.SHARED.shutdownAndWait(1L, MINUTES)
             );
+
+            // The deletions of the sstables a compaction made obsolete run on the non-periodic tasks executor, queued when
+            // the last reference to each goes, and this tree's SSTableReader.GlobalTidy deletes nothing for a descriptor
+            // that is no longer in its lookup, which SSTableReader.shutdownBlocking clears. Compactions can finish during
+            // this stop (one the flush of the schema tables at its start triggers, for instance), and reads can hold an
+            // input until the stages are down: only then let the queued deletions run, and clear the lookup after them,
+            // or the inputs and the compaction's committed transaction log stay on disk after the stop.
+            error = parallelRun(error, executor, () -> waitForDeletions(1L, MINUTES));
+            error = parallelRun(error, executor, () -> SSTableReader.shutdownBlocking(1L, MINUTES));
 
             // CommitLog must shut down after Stage, or threads from the latter may attempt to use the former.
             // (ex. A Mutation stage thread may attempt to add a mutation to the CommitLog.)
@@ -1169,6 +1225,17 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
     public long killAttempts()
     {
         return callOnInstance(InstanceKiller::getKillAttempts);
+    }
+
+    /**
+     * {@code LifecycleTransaction.waitForDeletions} with a bound: lets the deletions already queued on the non-periodic
+     * tasks executor run; nothing to wait for once that executor is shut down (after a drain).
+     */
+    private static void waitForDeletions(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException
+    {
+        if (ScheduledExecutors.nonPeriodicTasks.isShutdown())
+            return;
+        ScheduledExecutors.nonPeriodicTasks.schedule(Runnables.doNothing(), 0, TimeUnit.MILLISECONDS).get(timeout, unit);
     }
 
     private static void shutdownAndWait(List<ExecutorService> executors) throws TimeoutException, InterruptedException
