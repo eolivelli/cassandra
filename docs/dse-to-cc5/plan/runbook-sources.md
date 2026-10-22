@@ -865,6 +865,9 @@ In the order of the reference; anchors without ids are not listed.
   measured again as of 2026-10-22, after the second sync with `main-5.0` (fork PR #70): the merge base is `890bab186fb`;
   the one line more is `1eea19b1095`'s rewrap of `withoutTocRemedy`'s javadoc, in group 12. Section 8's "the code-only
   view of this work is to carry" now "carries": 3cw, done on 2026-10-22.
+- 3dg: section 8's counts measured again as of 2026-10-22, after the third sync with `main-5.0` (fork PR #74): the
+  merge base is `8cccc5f3ed9`; the counts are unchanged, the merge bringing upstream code only; "after the second merge
+  of `main-5.0`" now "after the third merge".
 
 ### `PREFLIGHT.md`
 
