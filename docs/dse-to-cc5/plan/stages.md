@@ -3424,6 +3424,14 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    RUNBOOK." `OVERVIEW.md` was refreshed by 3dd and by (6) here; `RUNBOOK.md` by 3dd, and it needed no change beyond
    (1), staying version 2.2. The view was refreshed onto the new merge base `890bab186fb`, with this decision's
    documents, and again after (4) was settled.*
+3df. (2026-10-22) **A workspace skill for the collector: the lab demo of the whole upgrade, from two tarballs** (owner,
+   verbatim: "I want to add a skill for Bob to set up the lab, then install DSE (default 3 nodes, 1 DC), verify it
+   works, then upgrade to HCD 2.0, verify it works and then finalize the upgrade."). The skill takes the DSE tarball and
+   the HCD 2.0 tarball and builds nothing; the lab learns the layout of the HCD product tarball (its branch
+   `hcd-layout`); step 1 pulls the branch checked out, `dse-to-cc5` or `dse-to-cc5-integration`. `.bob/` is project
+   tooling, not product code: it reaches `dse-to-cc5-integration` with the next docs merge, as `AGENTS.md` does, the
+   code-only view leaves it out, and `OVERVIEW.md` §8's counts leave it out with `docs/` and `AGENTS.md`. Details in
+   `HISTORY.md` (2026-10-22).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
