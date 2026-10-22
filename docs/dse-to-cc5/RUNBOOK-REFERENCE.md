@@ -2618,11 +2618,10 @@ text written beyond the corrections of 2026-10-16 confirmed on 2026-10-19): 2026
 on the node before 3a, the way back after a failure between the drain and HCD 2.0's first start, internode TLS `all`
 validated across two data centers, the preflight aggregate's blocking `MIXED_STORAGE_PORTS`; 2026-10-19, the build
 requirement raised, the check by hand of appendix A.11 (DSE's JVM options and the port DSE listens on); 2026-10-20, the
-build requirement moved to the work after its sync with the `main-5.0` code line, with the default memtable pinned to
-`TrieMemtableStage2` and the two refusals of appendix A.1 on the compression selector and `flush_compression`; section
-6's cause of the rolled-back node seen `DN` with internode TLS, T2's explanation and the time of its echo reset;
-appendix A.11's check (1) for `-Dcassandra.ssl_storage_port` too, and the preflight's remedy texts quoted in section 1
-and appendices A.11 and B.
+build requirement moved to the work after its sync with the `main-5.0` code line, with the two refusals of appendix A.1
+on the compression selector and `flush_compression`; section 6's cause of the rolled-back node seen `DN` with internode
+TLS, T2's explanation and the time of its echo reset; appendix A.11's check (1) for `-Dcassandra.ssl_storage_port` too,
+and the preflight's remedy texts quoted in section 1 and appendices A.11 and B.
 
 **Version 2.0** (2026-10-20): the split. `RUNBOOK.md` became the short operator runbook, the same procedure as version
 1.2, with the same section, item, step and check numbers; this file kept version 1.2's full text as the reference.
@@ -2648,13 +2647,13 @@ compatibility work, without a build date, and the notes on what earlier builds o
 files; the item on DSE 6.8 with the required build removed from "Not validated" (no validation run has used the
 release); the validated runs said to have used development builds of this work; section 4's check for a `bti-`
 transaction log is kept, such a log not expected (section 3b, "Offline sstable tools"). Approved by the upgrade owner on
-2026-10-21 (the ruling; the wording written beyond it awaits the upgrade owner's confirmation). Corrected on 2026-10-22,
-awaiting the upgrade owner's approval: in section 1 item 0, DSE's `Writing entire component DATA` line is looked for in
-`system.log` or its archives only, like the partial one (DSE logs both at INFO); appendix A.2 quotes the EC2 naming
-WARN with "section 1, item 0", as HCD 2.0 now logs it; section 0 and "Not validated" call TDE, KMIP and clusters of
-tens to hundreds of nodes out of scope of this version, where they said "not supported", "not supported yet",
-"planned for a later version", "expected" or "deferred"; the reference's section 0 no longer gives open TDE bugs as the
-reason the upgrade with TDE was not tested.
+2026-10-21 (the ruling) and on 2026-10-22 (the wording written beyond it). Corrected, and approved by the upgrade owner,
+on 2026-10-22: in section 1 item 0, DSE's `Writing entire component DATA` line is looked for in `system.log` or its
+archives only, like the partial one (DSE logs both at INFO); appendix A.2 quotes the EC2 naming WARN with "section 1,
+item 0", as HCD 2.0 now logs it; section 0 and "Not validated" call TDE, KMIP and clusters of tens to hundreds of nodes
+out of scope of this version, where they said "not supported", "not supported yet", "planned for a later version",
+"expected" or "deferred"; the reference's section 0 no longer gives open TDE bugs as the reason the upgrade with TDE was
+not tested.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

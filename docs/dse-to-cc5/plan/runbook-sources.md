@@ -59,11 +59,11 @@ the A60 code round on the R10 (1) row above. What changed, with the removed text
 as it stood at version 2.1 (in `RUNBOOK.md`, the header row and the opening sentence of `s1-build` were rewritten the
 same way, and its shorter forms of the same caveats went); the text with the dates in place is that of `dse-to-cc5`
 before this change, `74de9539d93` (the five user-facing files are the same at `abb1f229966`):
-`git show 74de9539d93:docs/dse-to-cc5/RUNBOOK-REFERENCE.md`. The wording written beyond the ruling, for the owner's
-confirmation: "development builds of this work" for the validated runs; the reason given for a `bti-` log in section 4;
-the batches sentence of section 3b; section 3b step 6c and the quick check of section 1 without an older build to
-contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE note ("this work was synced with") and
-appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not validated".
+`git show 74de9539d93:docs/dse-to-cc5/RUNBOOK-REFERENCE.md`. The wording written beyond the ruling, approved by the
+owner on 2026-10-22 (decision 3de): "development builds of this work" for the validated runs; the reason given for a
+`bti-` log in section 4; the batches sentence of section 3b; section 3b step 6c and the quick check of section 1 without
+an older build to contrast with; section 3b's "Expect a few …" on schema pulls; the reference's TDE note ("this work was
+synced with") and appendix A ("the required build"); "DSE 6.8 with the required build" out of "Not validated".
 
 - `header`, "Build required": "An HCD 2.0 tarball of a build that includes the whole DSE 6 compatibility work as of
   2026-10-21, after its sync with the `main-5.0` code line, run on JDK 17 (section 1, "Build requirement", lists what
@@ -177,10 +177,11 @@ What the dated builds of this work added, newest first, as section 1 of the refe
   state DSE leaves in `system.paxos` (without it, LWTs fail on partitions that took an LWT while any of their replicas
   ran DSE, within `gc_grace_seconds`).
 
-## Corrections after A61 and the consistency pass (2026-10-22, awaiting the owner's approval)
+## Corrections after A61 and the consistency pass (2026-10-22, approved the same day)
 
-Decision 3dd. Version 2.2 kept; the status block of `RUNBOOK.md` and the reference's Header history say that these
-corrections await the upgrade owner's approval. The removed text is quoted in each row.
+Decision 3dd; approved by the upgrade owner on 2026-10-22 (decision 3de). Version 2.2 kept; the status block of
+`RUNBOOK.md` and the reference's Header history say that the upgrade owner approved these corrections. The removed text
+is quoted in each row.
 
 | Correction | Rests on | Where |
 |---|---|---|
@@ -248,7 +249,7 @@ corrections await the upgrade owner's approval. The removed text is quoted in ea
   messages captured).
 - Since version 2.2, 3dc: "DSE 6.8 with the required build" removed (no validation run has used the release): "Version
   2.2: the build dates removed", above.
-- 3dd (awaiting approval): scale, TDE and KMIP "out of scope of this version": "Corrections after A61 and the
+- 3dd (approved by 3de): scale, TDE and KMIP "out of scope of this version": "Corrections after A61 and the
   consistency pass", above.
 
 ## The sections
@@ -341,7 +342,7 @@ In the order of the reference; anchors without ids are not listed.
   coordinator and at `ALL`.
 - Since version 2.2, 3dc: the reference's TDE note says "this work was synced with", where it said "this build is based
   on": "Version 2.2: the build dates removed", above.
-- 3dd (awaiting approval): scale, TDE and KMIP "out of scope of this version" (the owner's scope of 2026-10-21), where
+- 3dd (approved by 3de): scale, TDE and KMIP "out of scope of this version" (the owner's scope of 2026-10-21), where
   the text resting on 3ak, 3i and 3x said "deferred", "not supported yet" and "expected": "Corrections after A61 and
   the consistency pass", above.
 
@@ -398,7 +399,7 @@ In the order of the reference; anchors without ids are not listed.
 - R11 (2): `node.schema_version` in the JSON reports (L04 section 7 item 2).
 - R11 (3): the `SSTABLE_WITHOUT_TOC` cause, DSE 6.8.65's zero-copy streaming (L04 section 7 item 3, section 9 finding
   1); at most 20 sstables per table (the round of fork PR #64, confirmed by the owner 2026-10-21).
-- 3dd (awaiting approval): both zero-copy lines at INFO, so in `system.log` (A61 Q61.1 to Q61.3); `debug.log` and "its
+- 3dd (approved by 3de): both zero-copy lines at INFO, so in `system.log` (A61 Q61.1 to Q61.3); `debug.log` and "its
   log level was not checked" removed: "Corrections after A61 and the consistency pass", above.
 
 ### `s1-order-2b`
@@ -720,7 +721,7 @@ In the order of the reference; anchors without ids are not listed.
 ### `a2`
 
 - Stage 2: the startup checks.
-- 3dd (awaiting approval): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
+- 3dd (approved by 3de): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
 
 ### `a3`
 
@@ -795,8 +796,9 @@ In the order of the reference; anchors without ids are not listed.
 
 - Version 2.0, "the same procedure as version 1.2 plus the corrections R-a to R-e": decisions 3ci (R-a to R-e), 3cj (the
   split) and 3cp (version 2.0 approved); version 2.1: 3cq (R9 to R11), 3cu and 3cv (no run credits, no ids); version
-  2.2: 3dc (no build date; the wording written beyond the ruling awaits the owner's confirmation, as the status block
-  says); "and the corrections of 2026-10-22 await the upgrade owner's approval": 3dd.
+  2.2: 3dc (no build date; the wording written beyond the ruling awaited the owner's confirmation, as the status block
+  said); "and the corrections of 2026-10-22 await the upgrade owner's approval": 3dd. Both replaced by "and was approved
+  by the upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included": 3de.
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -809,7 +811,12 @@ In the order of the reference; anchors without ids are not listed.
 - Version 2.1's last sentence, "Corrected the same day, awaiting the upgrade owner's approval: …", now says that the
   upgrade owner approved those corrections that day: 3db.
 - Version 2.2, and version 2.1's "build requirement raised" in place of its date: 3dc.
-- Version 2.2's "Corrected on 2026-10-22, awaiting the upgrade owner's approval: …": 3dd.
+- Version 2.2's "Corrected on 2026-10-22, awaiting the upgrade owner's approval: …": 3dd; now "Corrected, and approved
+  by the upgrade owner, on 2026-10-22: …", and "Approved by the upgrade owner on 2026-10-21 (the ruling) and on
+  2026-10-22 (the wording written beyond it)" where it said "(the ruling; the wording written beyond it awaits the
+  upgrade owner's confirmation)": 3de.
+- Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
+  owner: the pin "is not relevant to this work").
 
 ### `SECURITY.md`
 
@@ -847,6 +854,17 @@ In the order of the reference; anchors without ids are not listed.
   preflight tool, `MetadataCollector`, their tests): `MetadataCollector` and `MetadataCollectorDse6Test` in group 6,
   the preflight's three classes and three tests in group 12, `InternodeCompatibilityModeToolTest` in group 2; the
   merge base with `main-5.0` is `de679319333`, as on 2026-10-20.
+- 3de: the runbook line says that the upgrade owner approved version 2.2 on 2026-10-21 and 2026-10-22, its corrections
+  of 2026-10-22 included, where it said that some wording awaited the owner's confirmation and the corrections the
+  owner's approval. The memtable pin out of section 6 ("The build": "Its default memtable is pinned to
+  `TrieMemtableStage2`, as HCD 2.0's packages (docker images and tarball) are."), out of group 2 of section 8 ("and the
+  default memtable pin", and "The default memtable changes for every node that uses the shipped `conf/cassandra.yaml`;
+  it can be its own small pull request.") and out of "How `NONE` mode stays unchanged" ("The one change for every node
+  is the default memtable of the shipped `conf/cassandra.yaml`, pinned to `TrieMemtableStage2` as HCD 2.0's packages
+  are."): the owner, "ignore the trie_stage2 in the RUNBOOK, it is not relevant to this work". Section 8's counts
+  measured again as of 2026-10-22, after the second sync with `main-5.0` (fork PR #70): the merge base is `890bab186fb`;
+  the one line more is `1eea19b1095`'s rewrap of `withoutTocRemedy`'s javadoc, in group 12. Section 8's "the code-only
+  view of this work is to carry" now "carries": 3cw, done on 2026-10-22.
 
 ### `PREFLIGHT.md`
 
