@@ -1761,10 +1761,10 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   with the planned port of this work to another repository (owner, 2026-10-06; for that reason the runbook carries no
   commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM suites, the `NONE`
   invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build (not owed for the second sync: decision 3de
-  (5); for the third sync, open for the owner: 3dg), before any TDE work; the runbook's build requirement (§1) and its
-  header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42) were taken with a build
-  before the sync; the collector does not re-run them with the synced build (decision 3y). No lab run on DSE 6.8.66, the
-  6.8 release the runbook now requires (decision 3w), is planned: 6.8.65 is enough for the first version (decision 3z).
+  (5); nor for the third: 3dg), before any TDE work; the runbook's build requirement (§1) and its header row "Build
+  required" are re-dated to the synced build. The 6.9.26 results (A41, A42) were taken with a build before the sync; the
+  collector does not re-run them with the synced build (decision 3y). No lab run on DSE 6.8.66, the 6.8 release the
+  runbook now requires (decision 3w), is planned: 6.8.65 is enough for the first version (decision 3z).
   KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative on its own branch, decision 3x); it is
   not implemented in this project. *Decided 2026-10-19 (decision 3cb):* the merge sets the default memtable in
   `conf/cassandra.yaml` to `TrieMemtableStage2`, which HCD 2.0's docker images and tarball pin (the owner reports bugs
@@ -2203,9 +2203,10 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   `ProxyHandlerConnectionsTest` run alone with a 30-minute class timeout; the burn test `LongOpOrderTest` (five
   minutes); the 26 DSE in-JVM classes, 47 tests (2 long-standing `@Ignore`); `Dse6InternodeTlsPortTest`; the `NONE`
   invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. No
-  package-wide run. Left of (a), besides the list above: the M1 re-run on DSE 6.8.65 with this synced build, the owner's
-  decision (3dg): the reason recorded for skipping it after the second sync (3de (5)) does not hold for this one. The
-  code-only view is still on the old merge base; it is refreshed only when the owner asks.
+  package-wide run. No M1 re-run on DSE 6.8.65 is owed for this sync (the owner: "skip", 3dg), although the reason
+  recorded for skipping it after the second sync (3de (5)) does not hold for this one. The code-only view (fork PR #45)
+  was refreshed the same day onto the new merge base, at the owner's request (3dg); its documents predate this note, and
+  its next refresh brings it.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3301,7 +3302,8 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    branch and pull request, from `dse-to-cc5-integration` at `bb62837c003`, on the merge base `de679319333`): the view
    carries `RUNBOOK.md`, `RUNBOOK-REFERENCE.md`, `SECURITY.md`, `OVERVIEW.md`, `PREFLIGHT.md`, `README.md`,
    `HISTORY.md`, `plan/stages.md` and the design notes they link to; those documents predated decision 3de. Refreshed
-   again on 2026-10-22 onto the new merge base `890bab186fb`, with decision 3de's documents (3de (6)).*
+   again on 2026-10-22 onto the new merge base `890bab186fb`, with decision 3de's documents (3de (6)), and onto
+   `8cccc5f3ed9` (3dg).*
 3cx. (2026-10-21) **The gate of 3ch runs this work's own test classes** (owner, on the SAI vector tests: running them
    "seems a waste of time and resources"). `plan/gate-3ch-unit-classes.txt` is rebuilt from the test classes changed in
    `dse-to-cc5-integration` against its merge base with `origin/main-5.0` (not against this work's first base, which
@@ -3459,10 +3461,14 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    into `dse-to-cc5-s14-multidc` as `b82bd7f4b32` and into `dse-to-cc5-integration` as `74fa381df81`. The merge base
    with `main-5.0` is now `8cccc5f3ed9` (it was `890bab186fb`). The record and its gate are in stage 15 (a).
    `OVERVIEW.md` §8's counts, measured again against the new merge base, are unchanged (151 main files, +21,470/−539;
-   476 test files, +48,864/−290; 627 files, +70,334/−829). Open, for the owner: stage 15 (a)'s M1 re-run on DSE 6.8.65
-   after this sync. The reason recorded with 3de (5), which skipped it for the second sync (nodes on the shipped default
-   memtable did not take that change), does not hold for this one, which reaches every node (every OpOrder, every flush
-   of a `TrieMemtableStage2` table). Details in `HISTORY.md` (2026-10-22).
+   476 test files, +48,864/−290; 627 files, +70,334/−829). On stage 15 (a)'s M1 re-run on DSE 6.8.65 after this sync,
+   the owner, verbatim: "skip". So it is not owed, although the reason recorded with 3de (5), which skipped it for the
+   second sync (nodes on the shipped default memtable did not take that change), does not hold for this one, which
+   reaches every node (every OpOrder, every flush of a `TrieMemtableStage2` table). It does so only through memory and
+   garbage collection, not through what is read, written or sent. The code-only view (fork PR #45) was refreshed on
+   2026-10-22 at the owner's request (verbatim "Please refresh the code view") from `dse-to-cc5-integration` at
+   `6b64fd6f88b` onto `8cccc5f3ed9`; its documents predate this decision's "skip", which its next refresh brings.
+   Details in `HISTORY.md` (2026-10-22).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

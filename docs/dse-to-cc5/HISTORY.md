@@ -2863,10 +2863,24 @@ commit changes (five minutes); the 26 DSE in-JVM classes, 47 tests (2 long-stand
 
 Left for the owner: stage 15 (a)'s M1 re-run on DSE 6.8.65 with the synced build. The owner skipped it for the previous
 sync (3de (5)), and the reason recorded then (nodes on the shipped default memtable did not take that change) does not
-hold for this one, which every node takes; whether to run it or skip it again is the owner's decision.
+hold for this one, which every node takes; whether to run it or skip it again is the owner's decision (*update: skipped,
+see the next entry*).
 
 `OVERVIEW.md` §8's counts are measured again as of 2026-10-22 against the new merge base, as before (`git diff
 --numstat` without `docs/`, `AGENTS.md` and `.bob/`): 151 main files, +21,470/−539; 476 test files, +48,864/−290; 627
 files, +70,334/−829, unchanged, since the merge brings only upstream code; §8 now says "after the third merge of
 `main-5.0`". The code-only view (fork PR #45) is still on the old merge base `890bab186fb`; it is refreshed only when
-the owner asks. `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
+the owner asks (*update: refreshed the same day, see the next entry*). `tools/check-runbook-split.sh --docs HEAD
+--code eolivelli/dse-to-cc5-integration` passes.
+
+## 2026-10-22 — No M1 re-run owed after the third sync (3dg); the code-only view refreshed
+
+The owner, on stage 15 (a)'s M1 re-run on DSE 6.8.65 after the third sync with `main-5.0`, verbatim: "skip". So it is
+not owed; the two CNDB-19877 commits reach every node, but only through memory and garbage collection (the OpOrder
+unlinking and the recycling state that `TrieMemtableStage2` drops at each flush), not through what is read, written or
+sent. 3dg and stage 15 (a) say so. The code-only view (fork PR #45, branch `dse-to-cc5-code-only`) was refreshed the
+same day at the owner's request (verbatim "Please refresh the code view"), from `dse-to-cc5-integration` at
+`6b64fd6f88b` onto the new merge base `8cccc5f3ed9`, with the same eleven files as before (the eight reader documents
+and the three design notes they link to) and with `.bob/` left out like `AGENTS.md`. Its documents predate this entry:
+they still call the M1 re-run the owner's decision and the view not yet refreshed, which its next refresh, when the
+owner asks, removes. `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
