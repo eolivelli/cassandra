@@ -2750,4 +2750,16 @@ of §8 and from "How `NONE` mode stays unchanged"; the reference's Header histor
 (13 main files, +6,840/−1). The code-only view (fork PR #45, branch `dse-to-cc5-code-only`) was refreshed with the
 general documents (3cw) on 2026-10-22, before this round, from `dse-to-cc5-integration` at `bb62837c003`, on the old
 merge base: its documents still hold the "awaiting" wording and the memtable pin, which its next refresh, when the owner
-asks, removes. `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
+asks, removes (*update: refreshed the same day, see the next entry*). `tools/check-runbook-split.sh --docs HEAD --code
+eolivelli/dse-to-cc5-integration` passes.
+
+## 2026-10-22 — OVERVIEW §8 keeps no sentence on the memtable pin (3de (4)); the code-only view refreshed
+
+The owner, on whether `OVERVIEW.md` §8 should keep one neutral sentence on the default memtable change of the two
+shipped configuration files, verbatim: "no need to mention the change to the default memtable because it is a temporary
+hack for performance". 3de (4) is settled: §8 says nothing of it. The code-only view (fork PR #45, branch
+`dse-to-cc5-code-only`) was refreshed on 2026-10-22 onto the new merge base `890bab186fb` with 3de's documents, as the
+owner had asked on the evening of 2026-10-21 (verbatim "When you are done with all the work, please refresh the code
+only view, the OVERVIEW, the RUNBOOK."; `OVERVIEW.md` and `RUNBOOK.md` were refreshed by 3dd and 3de), and again after
+this entry. `plan/stages.md` (3cw, 3de, stage 15 (a)) and `README.md` say so. `tools/check-runbook-split.sh --docs HEAD
+--code eolivelli/dse-to-cc5-integration` passes.
