@@ -104,8 +104,8 @@ was refreshed on 2026-10-22 onto the merge base of the second sync (`890bab186fb
 asked for a third sync with `main-5.0` (3dg, the owner: "Please merge latest commits so that the diffs are better."):
 fork PR #74 (CNDB-19877, the OpOrder unlinking and the memtable recycling state, merged without conflicts, the new merge
 base `8cccc5f3ed9`), its gate green on the integration merge; `OVERVIEW.md`'s code counts, measured again against it,
-are unchanged; the M1 re-run on DSE 6.8.65 after it is the owner's decision, the reason for skipping it after the second
-sync not holding for this one. The code-only view is still there. Next: at the release cut, the release's version number
+are unchanged; no M1 re-run on DSE 6.8.65 is owed for it (the owner: "skip"); the code-only view (fork PR #45) was
+refreshed on 2026-10-22 onto the new merge base (`8cccc5f3ed9`). Next: at the release cut, the release's version number
 in the runbook's header and section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are
 stage 13 and the validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation;
 `HISTORY.md` has the details.
