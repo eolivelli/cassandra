@@ -3453,7 +3453,7 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `hcd-layout`); step 1 pulls the branch checked out, `dse-to-cc5` or `dse-to-cc5-integration`. `.bob/` is project
    tooling, not product code: it reaches `dse-to-cc5-integration` with the next docs merge, as `AGENTS.md` does, the
    code-only view leaves it out, and `OVERVIEW.md` §8's counts leave it out with `docs/` and `AGENTS.md`. Details in
-   `HISTORY.md` (2026-10-22).
+   `HISTORY.md` (2026-10-22). The fixes after the collector's first run are 3dh.
 3dg. (2026-10-22) **The third sync with `main-5.0`** (owner, verbatim: "Please merge latest commits so that the diffs
    are better."): fork PR #74, branch `dse-to-cc5-sync-main-5.0-3`, the merge `9d1a02c7dbe` of `eolivelli/main-5.0` at
    `8cccc5f3ed9` (CNDB-19877: the OpOrder unlinking and the memtable recycling state; equal to `origin/main-5.0`),
@@ -3469,6 +3469,16 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    2026-10-22 at the owner's request (verbatim "Please refresh the code view") from `dse-to-cc5-integration` at
    `6b64fd6f88b` onto `8cccc5f3ed9`; its documents predate this decision's "skip", which its next refresh brings.
    Details in `HISTORY.md` (2026-10-22).
+3dh. (2026-10-25) **The lab demo skill (3df) after the collector's first context-free run**: green end to end on
+   2026-10-23, with a network outage of the host (two VPNs broke the NAT of the VMs; the block was run again once the
+   owner closed them). The owner passed on the collector's nine findings, all fixed. Every block that runs a playbook
+   runs in the background with `long <name>`, and `wt <name>` waits for it at most 4 minutes per call (the collector's
+   commands end after 270 seconds); the settings file is one per lab (`current-<VM prefix>`), and a fresh source of
+   `lab-env.sh` is refused while its run has not ended, unless `--new`; a rerun keeps the earlier outputs as
+   `<name>.failed-<n>.<ext>` (`rerun` after `need`), allowed in steps 7 and 9 as before, after a `mem` stop (a closing
+   `mem` alone, as `04b` or `05b`) and after a lab network problem outside the upgrade and the flag drop; `mem` looks
+   twice at the containers; `net` checks that each VM reaches the package mirrors, and the lab's `dnf` tasks retry (lab
+   branch `bob-run1-fixes`); `pb` works for every playbook. Details in `HISTORY.md` (2026-10-25).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
