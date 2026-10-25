@@ -16,14 +16,15 @@ builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the
 4. Upgrade every node under the canary (section 3), then verify the cluster again.
 5. Finalize: drop the compatibility mode (section 5).
 
-With 3 nodes the steps ran for about 40 minutes in the test run (the last section has each step's time); count more
-with 6.
+With 3 nodes the steps ran for about 34 minutes in the test run (the last section has each step's time); count
+more with 6.
 
 The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The lab host". On top of them:
 
 * **Stop on anything unexpected.** Each step lists what it expects. If the output differs, stop. On a failed request
-  or a stall, save the host's kernel log first: `kl <step>` (for example `kl 07`). Then tell the user the step, the
-  lines you saw and the output files. Do not recover, retry or improvise.
+  or a stall, save the host's kernel log first: `need && kl <step>` (for example `need && kl 07`). Then tell the user
+  the step, the lines you saw and the output files. Do not recover, retry or improvise, except as the rerun rule below
+  says.
 * **Commit nothing.** The outputs stay in `$HOME/lab-demo/` and in the lab's `captures/`. Only an answer file named
   in the user's prompt may be committed, and only under `docs/dse-to-cc5/collect/answers/`.
 * **Never run `git submodule update`**, except the `--init` of step 1 when the lab is not initialised yet. Never add
@@ -32,12 +33,46 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
   in your report. Never write the path of a tarball in a committed file.
 * **Use the shell blocks as written.** Run every block with `execute_command`, in bash, from
   `docs/dse-to-cc5/lab/ansible`, after step 2. Command lines may be long: copy them whole. Every block starts with
-  `need`, which stops it when the settings are not loaded. In a new terminal, load them again first, from any
-  directory: `source $HOME/lab-demo/current` (it prints the line of step 2, with the same run tag).
-* **Rerun only where a step says so** (steps 7 and 9, after a session that ended). Nothing else is rerun, with one
-  exception: a `MEMORY LOW` or `CONTAINERS RUNNING` line from the `mem` that opens a block means nothing else of the
-  block ran; close the other workloads (`AGENTS.md`, "The lab host") and run the same block once more. A second `stop`:
-  stop.
+  `need`, which stops it when the settings are not loaded.
+* **Source `lab-env.sh` with arguments once, in step 2.** That source starts the run (its tag, its output directory)
+  and writes the settings file `$HOME/lab-demo/current-<prefix>`, where `<prefix>` is the VM prefix of step 0
+  (`dselab_` by default; `ls $HOME/lab-demo/current-*` lists the files). When a block prints `need: command not
+  found` or `the settings are not loaded in this shell …` (a new terminal or a new session), run `source
+  $HOME/lab-demo/current-<prefix>` (from any directory; it prints the line of step 2, with the same run tag), then the
+  same block again. Never source `lab-env.sh` with arguments again: while the run has not
+  ended that is refused (`the run … is not finished: … stop`).
+* **Long blocks run in the background.** `execute_command` ends a command after 270 seconds, and a block that runs a
+  playbook can take longer (about 10 minutes with 3 nodes, about 20 with 6). Each of them is marked **long** below and
+  is written as a here-document given to `long <name>`: copy its lines from `need && long` to the closing `BLOCK`, which
+  stands alone at the start of its line, as one command. `long` starts the block in the background, detached from the
+  terminal and the session, and prints `started <name> …`. Then run `need && wt <name>`. **The poll rule:** each time
+  `wt` prints `running: …`, run `need && wt <name>` again right away; it waits by itself, at most 4 minutes per call,
+  so never sleep or wait yourself, and start nothing else meanwhile. When the block ends, `wt` prints `finished
+  exit=<n>: <name>, output below` and then the block's lines, which are the lines the step expects (`exit=<n>` is the
+  status of the block's last command: judge by the lines). `died: …` (no process of the block is left, and it wrote no
+  exit status): stop and report, except for the blocks `07-upgrade` and `09-drop`, whose steps say what to do. If the
+  session ends while a long block runs, the block goes on: in the new session, `source
+  $HOME/lab-demo/current-<prefix>`, then `need && wt <name>`. The other blocks are short (under 1 minute) and run
+  directly.
+* **Rerun only where this skill says so**, once, and keep the earlier outputs: put `rerun && ` right after `need && `
+  in the block (`need && rerun && long <name> <<'BLOCK'` for a long block). In that block, an output file written
+  again is not refused or overwritten: the earlier one is kept as `<name>.failed-<n>.<ext>`. A rerun is allowed:
+  * in steps 7 and 9, when the upgrade or the flag drop was interrupted (they say how, with blocks of their own);
+  * after a `MEMORY LOW` or `CONTAINERS RUNNING` line from a `mem`. Close the other workloads (`AGENTS.md`, "The lab
+    host"). When that `mem` opens its block, nothing after it ran: rerun the same block. When it closes its block (the
+    last `mem` of steps 4 and 5), rerun only that check, under the same name with `b` added: `need && mem 04b 16384`,
+    `need && mem 05b 2048`; never the destroy or the cluster again;
+  * after a lab network problem, except in the blocks `07-upgrade`, `07-upgrade-rerun`, `09-drop` and `09-drop-rerun`
+    (there a failure follows the step's own `failed` path: stop and report). A lab network problem is a download that
+    failed: a `dnf` package (a curl error or a timeout on the AlmaLinux mirrors, `Failed to download`, `Cannot download
+    repomd.xml`; the lab's `dnf` tasks retry five times first), the Vagrant box or the Ansible collections of `e2e.sh`;
+    or a `NETWORK DOWN` line from `net`. It is a problem of the host, not a result of the step (a preflight `BLOCKED` is
+    a result). Run `need && net`. When a line is not `200`, check the host: its VPNs (connecting or disconnecting one
+    can break the NAT of the VMs), `sysctl net.ipv4.ip_forward` (must be `1`) and its default route (`ip route`); tell
+    the user what you found and let them fix it. Once `net` prints `200` on every line, rerun the failed block (step 5
+    has a block of its own for it).
+
+  A second `stop` or failure of the same block: stop.
 
 ## Step 0 — Inputs
 
@@ -68,7 +103,7 @@ B=$(git branch --show-current); case "$B" in dse-to-cc5|dse-to-cc5-integration) 
 
 Replace `<topology>`, `<dse tarball>` and `<hcd tarball>` with the step 0 answers. In front of the line, put
 `unset LAB_PREFIX LAB_SUBNET; ` for the default VM prefix and subnet, or `export LAB_PREFIX=<prefix>
-LAB_SUBNET=<subnet>; ` for others. From the repository root:
+LAB_SUBNET=<subnet>; ` for others. Run it once (the rules); from the repository root:
 ```
 cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh <topology> <dse tarball> <hcd tarball>
 ```
@@ -76,32 +111,39 @@ cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upg
 Expected: one line `settings: DSE <release>, HCD 2.0 <tarball name> (<hcd or apache> layout), topology <topology>
 (<3 or 6> nodes), …, VM prefix <prefix>, subnet <subnet>, run demo-<release digits>-<topology>-<UTC time>, outputs in
 …; lab <commit>`, with the VM prefix and the subnet of step 0. A line ending in `stop`, or another prefix or subnet,
-means stop. Each source of this line starts a new run, with its own tag and
-output directory; `$HOME/lab-demo/current` names the last one.
+means stop. This source starts the run, with its own tag and output directory; `$HOME/lab-demo/current-<prefix>`
+names it, and loads it again in a shell without the settings (the rules).
+
+`the run <tag> is not finished: … stop`: an earlier run of this lab did not reach its end. Ask the user whether to
+start a new run anyway; only on a yes, run the line again with `--new ` before `<topology>`; on a no, stop.
 
 `lab-env.sh` defines the helpers used below:
 
 | Helper | What it does |
 |---|---|
 | `need` | stops the block unless the settings are loaded in this shell and it is in `docs/dse-to-cc5/lab/ansible` |
-| `play <name> <playbook> [args]` | runs the playbook into `$C/<name>.txt` (refused when the file exists) and prints `recap: <n> host line(s), failed=0, unreachable=0`, or the failed hosts |
-| `pb <name>` | says whether that playbook is `running`, `finished`, `failed`, `interrupted` or `not run` |
+| `long <name>` | runs a long block (its here-document) in the background; prints `started <name> …` |
+| `wt <name>` | waits for that long block, at most 4 minutes per call: `running: …`, `finished exit=<n>: …` and the block's lines, `died: …` or `not started: …` |
+| `rerun` | right after `need`: in this block, earlier outputs are kept as `<name>.failed-<n>.<ext>` instead of refused or overwritten |
+| `play <name> <playbook> [args]` | runs the playbook into `$C/<name>.txt` (refused when the file exists, except in a rerun) and prints `recap: <n> host line(s), failed=0, unreachable=0`, or the failed hosts |
+| `pb <name>` | says whether the playbook of `play <name>` is `running`, `finished`, `failed`, `interrupted` or `not run` |
 | `tarball <name>` | prints the sha256 of the two tarballs and checks the files of the HCD 2.0 tarball |
 | `views <name>` | prints one line per node: its product (`dse`, `cc5`, or `none` when neither runs) and how many nodes it sees `UN` |
 | `daemon <name>` | prints the main class of each node's JVM |
 | `compat <name>` | prints the compatibility modes of each upgraded node |
 | `cr <name> [args]` | reports the canary |
 | `subnet` | says whether the lab's subnet is free, or used only by the network of this prefix's lab |
-| `mem <name> <MB>` | checks the host's free memory and that no container runs; on a `stop` it fails, and the rest of the block does not run |
+| `mem <name> <MB>` | checks the host's free memory and that no container runs (a count above 0 is looked at again 10 seconds later); on a `stop` it fails, and the rest of the block does not run |
+| `net` | prints `node <n>: 200` for each node and `tools: 200` for the tools VM when they reach the AlmaLinux mirrors, else `NETWORK DOWN … stop` |
 | `kl <name>` | saves the host's kernel log since the start of the run |
 | `oom <name>` | counts the kernel OOM kills on each node |
 | `on <n>` / `nt <n> <dse\|cc5>` | runs a command, or `nodetool`, on node `n` |
 
 ## Step 3 — The two tarballs
 
-Before anything is destroyed. This starts the run: it writes its start time. Expected: the start time (UTC), a sha256
-line for each tarball, then `layout ok: hcd` (the HCD product tarball) or `layout ok: apache`. A `… is not empty: stop`
-line: the run's directory is in use; source step 2's line again for a new run.
+Before anything is destroyed. This records the run's start time. Expected: the start time (UTC), a sha256 line for
+each tarball, then `layout ok: hcd` (the HCD product tarball) or `layout ok: apache`. A `… is not empty: stop` line:
+step 3 ran already in this run: stop and report.
 
 A `MISSING` line: the HCD 2.0 tarball lacks what the lab installs (`bin/cassandra`, `bin/nodetool`, `conf/…` of its
 Cassandra tree; with the HCD layout also `bin/hcd`, `resources/hcd/conf/hcd.yaml` and exactly one `hcd-core` jar,
@@ -122,105 +164,144 @@ uses them, whatever the topology chosen; it destroys only the VMs this checkout'
 * then `check-host: exit 0, 0 FAIL line(s)`;
 * then the memory lines, `MEMORY OK` with 16384 and `containers: 0`.
 
-A `MEMORY LOW` or `CONTAINERS RUNNING` line: close the other workloads, then run `need && mem 04b 16384`. Still a
-`stop`: stop.
+A `MEMORY LOW` or `CONTAINERS RUNNING` line: close the other workloads, then rerun only the check, `need && mem 04b
+16384`, never the destroy. Still a `stop`: stop. Its file `$C/04b-host-free.txt` is the rerun of the check and is the
+one that counts (`04-host-free.txt` keeps the first check).
 ```
 need && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { ../test-env/scripts/check-host.sh > $C/04-check-host.txt 2>&1; echo "check-host: exit $?, $(grep -c '^FAIL' $C/04-check-host.txt) FAIL line(s)"; mem 04 16384; }; }
 ```
 
 ## Step 5 — The DSE cluster
 
-About 12 minutes. Expected:
+**Long**, about 10 minutes. Expected, after `finished`:
 * `MEMORY OK` with 16384 and `containers: 0` (the VMs are created now);
 * `recap: … failed=0, unreachable=0`;
 * `SUCCESS — DSE <release> deployed.`;
 * then, in the `views` lines, every node `(dse)` with `<N> UN; DN: ` and nothing after `DN:` (N = 3 or 6);
 * the `oom` lines all `kernel OOM kills 0`;
-* `MEMORY OK` with 2048 and `containers: 0`.
+* `node <n>: 200` for every node and `tools: 200` (the VMs reach the package mirrors; a `NETWORK DOWN` line here,
+  with every other line as expected, needs no rerun: check the host as the rerun rule says, and go on once `need &&
+  net` prints `200` on every line);
+* `MEMORY OK` with 2048 and `containers: 0` (a `stop` here: the rerun rule, `need && mem 05b 2048` only; the file
+  `05b-host-free.txt` is then the one that counts).
 ```
-need && mem 05a 16384 && { ../test-env/scripts/e2e.sh > $C/05-e2e.txt 2>&1; pr $C/05-e2e.txt; grep -m1 '^SUCCESS' $C/05-e2e.txt; views 05-views; oom 05-oom; mem 05 2048; }
+need && long 05-cluster <<'BLOCK'
+mem 05a 16384 && fresh $C/05-e2e.txt && { ../test-env/scripts/e2e.sh > $C/05-e2e.txt 2>&1; pr $C/05-e2e.txt; grep -m1 '^SUCCESS' $C/05-e2e.txt; views 05-views; oom 05-oom; net; mem 05 2048; }
+BLOCK
 ```
+Then `need && wt 05-cluster`, again while it prints `running` (the rules).
 
-Then the data set and the counts read at `ALL` (about 1 minute). Expected: `failed=0` twice, then the count lines:
-with `one-dc`, one line per table, `"lab.<table>: <n> rows"` (eight tables, from `lab.types_all: 300 rows` to
+After a lab network problem in this block (the rerun rule), the VMs may be up already, so its rerun leaves out the
+memory check that comes before them; the same lines are expected, without the first memory lines:
+```
+need && rerun && long 05-cluster <<'BLOCK'
+fresh $C/05-e2e.txt && { ../test-env/scripts/e2e.sh > $C/05-e2e.txt 2>&1; pr $C/05-e2e.txt; grep -m1 '^SUCCESS' $C/05-e2e.txt; views 05-views; oom 05-oom; net; mem 05 2048; }
+BLOCK
+```
+Then `need && wt 05-cluster`, again while it prints `running`.
+
+Then the data set and the counts read at `ALL`. **Long**, about 1 minute. Expected: `failed=0` twice, then the count
+lines: with `one-dc`, one line per table, `"lab.<table>: <n> rows"` (eight tables, from `lab.types_all: 300 rows` to
 `lab.counters: 100 rows`); with `two-dc`, three lines per table: at `LOCAL_QUORUM` through a node of `dc1`, then of
 `dc2` (each ending in `(LOCAL_QUORUM through <node>)`), then at `ALL`. Write the counts down: every later count must
 give the same.
 ```
-need && { play 05-dataset dataset.yml; play 05-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/05-verify.txt; }
+need && long 05-data <<'BLOCK'
+play 05-dataset dataset.yml; play 05-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/05-verify.txt
+BLOCK
 ```
+Then `need && wt 05-data`, again while it prints `running`.
 
 ## Step 6 — Before the first node (runbook section 1)
 
 The runbook's order: the preflight inspection first, then NodeSync off, then the full repair right before the first
-node. About 3 minutes.
+node. About 2 minutes.
 
-First the memory, then `dsepreflight` on every DSE node and its aggregate. Expected:
+First the memory and the network, then `dsepreflight` on every DSE node and its aggregate. **Long**, about
+1 minute. Expected:
 * `MEMORY OK` with 2048 and `containers: 0`;
+* `node <n>: 200` for every node and `tools: 200`;
 * `failed=0`;
 * per node a `Result: READY …` line and `exit=0` (warnings in the report are fine);
 * from the aggregate, `Reports read: <N>`, `Result: READY` and `exit=0`.
 
-`BLOCKED`, `NOT READY` or an exit other than 0: stop.
+`BLOCKED`, `NOT READY` or an exit other than 0: stop. A failed install of the JDK (the playbook's first task) with a
+download error is a lab network problem: the rerun rule.
 ```
-need && mem 06 2048 && { play 06-preflight dse-preflight.yml -e capture_tag=$G-preflight; grep -HE '^(Result|exit=)' ../captures/$G-preflight/preflight-*.txt; grep -E '^(Reports read|Result|exit=)' ../captures/$G-preflight/aggregate.txt; }
+need && long 06-preflight <<'BLOCK'
+mem 06 2048 && net && { play 06-preflight dse-preflight.yml -e capture_tag=$G-preflight; grep -HE '^(Result|exit=)' ../captures/$G-preflight/preflight-*.txt; grep -E '^(Reports read|Result|exit=)' ../captures/$G-preflight/aggregate.txt; }
+BLOCK
 ```
+Then `need && wt 06-preflight`, again while it prints `running`.
 
 Then the runbook's quick check of the build ("Build requirement": the preflight tool lists `--paxos-rollback`,
 `--paxos-dir` reads only the directory given, and every node report has the `DSE_RELEASE` note), and the DSE schema
-version, to write down before the first node. Expected: `help: 1 --paxos-rollback line, 1 --paxos-dir line;
+version, to write down before the first node. Short. Expected: `help: 1 --paxos-rollback line, 1 --paxos-dir line;
 DSE_RELEASE note in <N> of <N> reports`; then `Schema versions:` and one version line with the addresses of the N
 nodes.
 ```
 need && { on 1 "sudo env JAVA_HOME=/usr/lib/jvm/jre-17-openjdk MAX_HEAP_SIZE=256M /tmp/hcd/${T}tools/bin/dsepreflight --help" > $C/06-help.txt 2>&1; echo "help: $(grep -cE '^ +--paxos-rollback ' $C/06-help.txt) --paxos-rollback line, $(grep -c 'Only the directory given is read, not its subdirectories' $C/06-help.txt) --paxos-dir line; DSE_RELEASE note in $(grep -l '^  \[DSE_RELEASE\]' ../captures/$G-preflight/preflight-*.txt | wc -l) of $N reports"; nt 1 dse describecluster > $C/06-schema.txt 2>&1; grep -A1 'Schema versions' $C/06-schema.txt; }
 ```
 
-Then NodeSync off on DSE, and the full repair, node by node. Expected: `failed=0` twice, then one line per node
-`dse-node-<n>.lab (dc<n>): [<two times>] (repair, system_distributed)`.
+Then NodeSync off on DSE, and the full repair, node by node. **Long**, under 1 minute. Expected:
+`failed=0` twice, then one line per node `dse-node-<n>.lab (dc<n>): [<two times>] (repair, system_distributed)`.
 ```
-need && { play 06-prepare m1-prepare.yml; play 06-repair dse-repair.yml -e dse_repair_runbook=true -e capture_tag=$G-repair; grep -o '"dse-node-[0-9].lab (dc[12]): [^"]*"' $C/06-repair.txt; }
+need && long 06-repair <<'BLOCK'
+play 06-prepare m1-prepare.yml; play 06-repair dse-repair.yml -e dse_repair_runbook=true -e capture_tag=$G-repair; grep -o '"dse-node-[0-9].lab (dc[12]): [^"]*"' $C/06-repair.txt
+BLOCK
 ```
+Then `need && wt 06-repair`, again while it prints `running`.
 
 ## Step 7 — The upgrade (runbook section 3), under the canary
 
 The canary writes and reads through every node all the time, conditional updates included (`LAB_CANARY_LWT_KEYS`).
-Start it, let it run two minutes, mark the start. Expected:
+Start it, let it run two minutes, mark the start. **Long**, about 3 minutes. Expected:
 * `MEMORY OK` with 2048 and `containers: 0`;
 * `failed=0`;
 * then `canary: 1 host line(s), failed=0, unreachable=0 totals: … RESULT: GREEN (report …)`.
 ```
-need && mem 07 2048 && { play 07-canary-start canary-start.yml -e canary_reset=true -e capture_tag=$G; sleep 120; cr 07-canary-mark -e canary_mark=demo-upgrade; }
+need && long 07-canary <<'BLOCK'
+mem 07 2048 && { play 07-canary-start canary-start.yml -e canary_reset=true -e capture_tag=$G; sleep 120; cr 07-canary-mark -e canary_mark=demo-upgrade; }
+BLOCK
 ```
-If the session ended before this block printed its last line: stop and report (it is not rerun).
+Then `need && wt 07-canary`, again while it prints `running`. `died`: stop and report (not rerun after `died`).
 
 Then every node, one at a time: hints check, drain, HCD 2.0 install with `internode_compatibility_mode: DSE_6`,
-start, then a gate. The gate checks the ring, the counts at `ALL` and the canary. About 4 minutes per node.
+start, then a gate. The gate checks the ring, the counts at `ALL` and the canary. **Long**, about 9 minutes
+(about 3 minutes per node).
 
 Expected:
 * `failed=0`;
 * `Upgraded <N> node(s): […]`;
 * `RESULT: GREEN` for the preflight gate and for the gate after each node.
 ```
-need && { play 07-upgrade upgrade-cluster.yml -e lab_canary_since=demo-upgrade -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt; }
+need && long 07-upgrade <<'BLOCK'
+play 07-upgrade upgrade-cluster.yml -e lab_canary_since=demo-upgrade -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt
+BLOCK
 ```
+Then `need && wt 07-upgrade`, again while it prints `running`.
 
-*If the session ended before the block printed its lines*, run `need && pb 07-upgrade` (in a new terminal, after
-`source $HOME/lab-demo/current`):
-* `running: …`: the playbook still runs. Wait, and run `pb` again every few minutes until it says something else.
-  Never start a second one.
-* `finished`: run the block's two `grep` commands.
+*If `wt` prints `died`*, run `need && pb 07-upgrade`:
+* `running: …`: the playbook still runs without its block. Stop and report; never start a second one.
+* `finished`: print the block's lines with this short block, then go on as if `wt` had printed them:
+  `need && { grep -o '"Upgraded[^"]*' $C/07-upgrade.txt; grep -H '^RESULT' ../captures/$G/canary-preflight.txt ../captures/$G/canary-after-*.txt; }`
 * `failed`: stop and report.
 * `not run`: the block did not start the playbook. Stop and report.
-* `interrupted`: the playbook was killed with the session. Mark the canary again, then rerun the playbook, once. It
-  skips the nodes already on HCD 2.0. A refusal of the rerun (a node stopped in the middle of its upgrade runs no
-  product: `views` shows it `(none)`), a failure or a second interruption: stop and report.
-  ```
-  need && { cr 07-canary-rerun -e canary_mark=demo-upgrade-rerun && play 07-upgrade-rerun upgrade-cluster.yml -e lab_canary_since=demo-upgrade-rerun -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade-rerun.txt; }
-  ```
+* `interrupted`: the playbook was killed. Mark the canary again, then rerun the playbook, once (a new block, no
+  `rerun` needed). It skips the nodes already on HCD 2.0. A refusal of the rerun (a node stopped in the middle of its
+  upgrade runs no product: `views` shows it `(none)`), a failure, or a second `died`: stop and report. The block
+  (long):
+
+```
+need && long 07-upgrade-rerun <<'BLOCK'
+cr 07-canary-rerun -e canary_mark=demo-upgrade-rerun && play 07-upgrade-rerun upgrade-cluster.yml -e lab_canary_since=demo-upgrade-rerun -e capture_tag=$G; grep -o '"Upgraded[^"]*' $C/07-upgrade-rerun.txt
+BLOCK
+```
+Then `need && wt 07-upgrade-rerun`, again while it prints `running`.
 
 ## Step 8 — HCD 2.0 verified
 
-About 1 minute. Expected:
+**Long**, under 1 minute. Expected:
 * `MEMORY OK` with 2048 and `containers: 0`;
 * every node `(cc5)` with `<N> UN; DN: `;
 * each node `main class com.datastax.hcd.server.HcdDaemon` with the `hcd` layout (the HCD jars are loaded), or
@@ -231,14 +312,17 @@ About 1 minute. Expected:
   (each was restarted once);
 * the `oom` lines all `0`.
 ```
-need && mem 08 2048 && { views 08-views; daemon 08-daemon; compat 08-compat; play 08-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/08-verify.txt; cr 08-canary -e canary_since=demo-upgrade -e canary_mark=demo-drop; oom 08-oom; }
+need && long 08-checks <<'BLOCK'
+mem 08 2048 && { views 08-views; daemon 08-daemon; compat 08-compat; play 08-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/08-verify.txt; cr 08-canary -e canary_since=demo-upgrade -e canary_mark=demo-drop; oom 08-oom; }
+BLOCK
 ```
+Then `need && wt 08-checks`, again while it prints `running`.
 
 ## Step 9 — Finalize: drop the compatibility mode (runbook section 5)
 
 There is no way back to DSE after this step. Every node restarts with `internode_compatibility_mode: NONE`, one at a
-time, each one gated. Then comes a full repair node by node, then the rebuild of the permissions index. About 6
-minutes.
+time, each one gated. Then comes a full repair node by node, then the rebuild of the permissions index. **Long**, about
+5 minutes.
 
 Expected:
 * `MEMORY OK` with 2048 and `containers: 0`;
@@ -246,23 +330,31 @@ Expected:
 * one line per node `dse-node-<n>.lab (dc<n>): … repair command(s) … completed in …`;
 * `RESULT: GREEN` for each gate file.
 ```
-need && mem 09 2048 && { play 09-drop drop-compat.yml -e lab_canary_since=demo-drop -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }
+need && long 09-drop <<'BLOCK'
+mem 09 2048 && { play 09-drop drop-compat.yml -e lab_canary_since=demo-drop -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }
+BLOCK
 ```
+Then `need && wt 09-drop`, again while it prints `running`.
 
-*If the session ended before the block printed its lines*, run `need && pb 09-drop` (in a new terminal, after
-`source $HOME/lab-demo/current`):
-* `running: …`: the playbook still runs. Wait, and run `pb` again every few minutes until it says something else.
-  Never start a second one.
-* `finished`: run the block's two `grep` commands.
+*If `wt` prints `died`*, run `need && pb 09-drop`:
+* `running: …`: the playbook still runs without its block. Stop and report; never start a second one.
+* `finished`: print the block's lines with this short block, then go on as if `wt` had printed them:
+  `need && { grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }`
 * `failed`: stop and report. The refusals are listed in `../captures/$G/refusals.txt`.
 * `not run`: the block did not start the playbook. Stop and report.
-* `interrupted`: the playbook was killed with the session. Mark the canary again, then rerun the playbook, once. It
-  skips the nodes already on `NONE`. A refusal of the rerun, a failure or a second interruption: stop and report.
-  ```
-  need && { cr 09-canary-rerun -e canary_mark=demo-drop-rerun && play 09-drop-rerun drop-compat.yml -e lab_canary_since=demo-drop-rerun -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop-rerun.txt; }
-  ```
+* `interrupted`: the playbook was killed. Mark the canary again, then rerun the playbook, once (a new block, no
+  `rerun` needed). It skips the nodes already on `NONE`. A refusal of the rerun, a failure or a second `died`: stop
+  and report. The block (long):
 
-Then the final checks. The canary stops and prints its totals since its start (about 1 minute). Expected:
+```
+need && long 09-drop-rerun <<'BLOCK'
+cr 09-canary-rerun -e canary_mark=demo-drop-rerun && play 09-drop-rerun drop-compat.yml -e lab_canary_since=demo-drop-rerun -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop-rerun.txt
+BLOCK
+```
+Then `need && wt 09-drop-rerun`, again while it prints `running`.
+
+Then the final checks. The canary stops and prints its totals since its start. **Long**, under 1 minute.
+Expected:
 * each node `Internode compatibility mode : NONE`;
 * every node `(cc5)` with `<N> UN; DN: `;
 * `failed=0` twice, and the same row counts as step 5;
@@ -271,8 +363,11 @@ Then the final checks. The canary stops and prints its totals since its start (a
   the report file;
 * the `oom` lines all `0`.
 ```
-need && { compat 09-compat; views 09-views; play 09-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/09-verify.txt; play 09-canary-stop canary-stop.yml -e capture_tag=$G; grep -hE '^ *(totals|RESULT)' ../captures/$G/canary-report-final.txt; oom 09-oom; date -u '+%F %T' | tee $C/99-end.txt; }
+need && long 09-final <<'BLOCK'
+compat 09-compat; views 09-views; play 09-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/09-verify.txt; play 09-canary-stop canary-stop.yml -e capture_tag=$G; grep -hE '^ *(totals|RESULT)' ../captures/$G/canary-report-final.txt; oom 09-oom; date -u '+%F %T' | tee $C/99-end.txt
+BLOCK
 ```
+Then `need && wt 09-final`, again while it prints `running`. Its last line, the end time, ends the run.
 
 ## Step 10 — Report
 
@@ -280,7 +375,8 @@ Give the user a short report:
 
 * DSE release, topology, the names and sha256 of the two tarballs and the layout (`$C/03-tarballs.txt`);
 * the start and end times (UTC, `$C/00-start.txt` and `$C/99-end.txt`);
-* one line per step: as expected, or what differed;
+* one line per step: as expected, or what differed; with each rerun (its block, why, and the `*.failed-<n>.*` files
+  it kept). A `b` file (`04b-host-free.txt`, `05b-host-free.txt`) is the rerun of a check and is the one that counts;
 * the DSE schema version of step 6;
 * the row counts before and after;
 * the canary's final totals;
@@ -291,19 +387,20 @@ Leave the cluster running: the user decides when to destroy it, with `../test-en
 
 ## Durations of the test run
 
-On 2026-10-22, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), VMs of 4096 MB, step 1 without its
-pull: every step as expected. The times are those of the blocks; the whole run took 55 minutes, pauses between the
-steps included.
+On 2026-10-25, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), VMs of 4096 MB, every long block
+run with `long` and `wt`, the settings loaded from the settings file in every new shell, and no shell call longer than
+270 seconds: every step as expected. The times are those of the blocks; steps 3 to 9 took 34 minutes, pauses between
+the blocks and one run of step 5's network rerun block included (under 2 minutes on the running VMs).
 
 | Step | Time |
 |---|---|
 | 3: the two tarballs | a few seconds |
-| 4: destroy, host checks | under 1 minute |
-| 5: DSE cluster (`e2e.sh`); data set and counts | 12 minutes; 1 minute |
-| 6: preflight and aggregate; build check and schema; NodeSync off and repair | 1 minute; under 1 minute; 1 minute |
-| 7: canary start; upgrade of 3 nodes | 3 minutes; 12 minutes |
-| 8: checks on HCD 2.0 | 1 minute |
-| 9: flag drop; final checks | 6 minutes; 1 minute |
+| 4: destroy, host checks | under 1 minute (seconds with no VM left) |
+| 5: DSE cluster (`e2e.sh`), **long**; data set and counts, **long** | 10 minutes; 1 minute |
+| 6: preflight and aggregate, **long**; build check and schema; NodeSync off and repair, **long** | 1 minute; a few seconds; under 1 minute |
+| 7: canary start, **long**; upgrade of 3 nodes, **long** | 3 minutes; 9 minutes |
+| 8: checks on HCD 2.0, **long** | under 1 minute |
+| 9: flag drop, **long**; final checks, **long** | 5 minutes; under 1 minute |
 
 The canary's final report was `RED` only for `coordinator dse-node-<n>.lab was unavailable 2 time(s)` on each node (the
 upgrade's restart and the flag drop's), with `wrong_reads=0` and no failure.

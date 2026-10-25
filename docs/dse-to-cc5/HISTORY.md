@@ -2884,3 +2884,97 @@ same day at the owner's request (verbatim "Please refresh the code view"), from 
 and the three design notes they link to) and with `.bob/` left out like `AGENTS.md`. Its documents predate this entry:
 they still call the M1 re-run the owner's decision and the view not yet refreshed, which its next refresh, when the
 owner asks, removes. `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
+
+## 2026-10-25 — The collector's first context-free run of the lab demo skill: green; nine findings fixed (3dh)
+
+On 2026-10-23 the collector (Bob) ran the workspace skill `.bob/skills/lab-dse-hcd-upgrade` (3df) end to end from a
+session with no other context, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout). Green end to end:
+preflight `READY` on each node and in the aggregate, `failed=0` in every playbook, the three nodes on `HcdDaemon`,
+`compatstatus` `DSE_6` after the upgrade and `NONE` after the flag drop, the counts at `ALL` unchanged throughout, and
+the canary's final totals 22225 writes and reads, 5507 conditional writes, no failure and `wrong_reads=0` (`RED` only
+for the six planned restarts, two per node). Wall clock 13:51 to 15:04 UTC, a network outage of about 15 minutes
+included.
+
+The outage: step 6's first task, the JDK 17 install of `dse-preflight.yml` (`dnf`), failed on the three nodes with a
+curl timeout on the AlmaLinux mirrors, although step 5 had installed Java 8 with `dnf` twenty minutes before. The host
+had two VPNs, whose connection and disconnection broke the NAT of the VMs. The owner closed the VPNs, and the same block
+run again was green.
+
+The collector's findings, all fixed (the lab's part on its branch `bob-run1-fixes`):
+
+1. Its `execute_command` ends a command after 270 seconds, and the blocks with long playbooks (`e2e.sh`, the canary
+   start, the upgrade, the flag drop) cannot run in one call. `lab-env.sh` has `long <name>`, which runs a block given
+   as a here-document in the background (`setsid`, `nohup`), in a new bash that loads the run's settings file and runs
+   `need` first, with its commands, output, pid and exit status in `$C/<name>-block.{sh,txt,pid,exit}`; it refuses to
+   start while a process of another long block of the run is alive. `wt <name>` waits for it at most 4 minutes per call
+   and prints `running: …`, `finished exit=<n>: …` then the block's whole output, `died: …` (no process of the block
+   left, no exit status) or `not started: …`. Every block that runs a playbook is now marked long in `SKILL.md` and
+   written for `long`; the expected lines are read from `wt`'s output. One poll rule: call `wt` again right away while
+   it says `running` (it waits by itself). A long block survives the end of the session.
+2. The source of `lab-env.sh` with its arguments (a new run tag) belongs to step 2 only; a shell without the settings (a
+   new terminal or session: `need: command not found`, or `need`'s refusal, which now names the settings file) loads the
+   settings file, then runs the same block again. The settings file is now one per lab, `$HOME/lab-demo/current-<VM
+   prefix>`, so a second lab beside the first cannot take it over. A source with the arguments is refused while the run
+   that file names has no `99-end.txt`, unless `--new` comes first (a new run the user asked for), and even then while a
+   long block of that run is alive.
+3. The rerun rule spoke of "the `mem` that opens a block", but step 4's `mem` closes its block, after the destroy, and
+   so does the last `mem` of step 5, after `e2e.sh`. The rule now says: a `mem` that closes its block is rerun alone,
+   under its name with `b` added (`need && mem 04b 16384`, `need && mem 05b 2048`), never the destroy or the cluster.
+4. `mem` counted 2 containers while `docker ps` showed only exited ones a moment later: a container that was ending. A
+   count above 0 is now looked at again 10 seconds later before a `CONTAINERS RUNNING: stop`, and both looks are in the
+   file. `docker ps` and `podman ps` already leave out the exited containers; paused ones, which hold memory, are still
+   counted.
+5. Network: the six `dnf` tasks of the lab (`dse-preflight.yml`'s JDK, `capture-start.yml`'s and
+   `capture-handshake.yml`'s tcpdump, the packages of the dse, cc5 and tools roles) retry five times, 30 seconds apart.
+   `lab-env.sh` has `net`, which fetches the AlmaLinux mirror list from each node and the tools VM (`node <n>: 200`,
+   `tools: 200`, else `NETWORK DOWN … stop`, with `000` for no answer, `no curl` and `ssh failed` told apart); step 5
+   runs it after the cluster is up, and step 6 before the preflight. The rules say that a failed download (a `dnf`
+   package, the Vagrant box, the Ansible collections of `e2e.sh`) is a lab network problem, not a result of the step:
+   run `net`, check the host's VPNs, `sysctl net.ipv4.ip_forward` (1) and its default route, have the user fix it, then
+   rerun the block once (step 5 with a block of its own, without the memory check made before the VMs exist); except in
+   the upgrade and the flag drop, where a failed playbook stops the run as before. The lab's README says the same for
+   the host.
+6. `pb` knew only `upgrade-cluster.yml` and `drop-compat.yml` (its `pgrep` pattern) and said `interrupted` for another
+   running playbook. It now finds the `ansible-playbook` process whose standard output is `$C/<name>.txt` (resolved
+   path), so every playbook run by `play` works; steps 7 and 9 use it when `wt` says `died`, with the exact short block
+   that prints the block's lines when the playbook did finish.
+7. `play` refused an existing `$C/<name>.txt` ("exists already: stop"), which blocked a rerun the skill allowed; the
+   collector deleted the file. A rerun now puts `rerun` right after `need`: until the next `need`, an output file the
+   block writes again is kept as `<name>.failed-<n>.<ext>` instead of being refused (`play`, `cr`, `long`, whose four
+   files share one `n`, and `e2e.sh`'s output in step 5) or overwritten (`mem`, `views`, `daemon`, `compat`, `oom`,
+   `kl`). Reruns allowed: steps 7 and 9 after an interrupted playbook, with blocks of their own as before; a block
+   stopped by `mem`; a block that failed on a lab network problem; once each.
+8. After `mem 04b` both `04-host-free.txt` and `04b-host-free.txt` exist; steps 4, 5 and 10 now say that a `b` file is
+   the rerun of the check and the one that counts.
+9. One poll interval for every wait: `wt` waits by itself, at most 4 minutes per call (1).
+
+Besides: `pr` printed `failed=0` for an output file without a recap (a playbook that did not finish); it now prints
+`recap: NO RECAP, the playbook did not finish: stop`, and it and `play` fail unless every host has `failed=0` and
+`unreachable=0`; `cr`'s line ends in `: stop` when it fails.
+
+Tested on 2026-10-25 in a second lab beside the others on the host (its own VM prefix and subnet), `one-dc`, DSE 6.9.26,
+an HCD 2.0.9-SNAPSHOT product tarball whose `resources/cassandra/lib` held the jar of the DSE 6 compatibility build of
+`dse-to-cc5-integration` `0a1405e91dd` in place of HCD's, with `tools/bin/dsepreflight` added (as for 3df). The whole
+skill was run twice as a context-free session would, with only its blocks, every long block through `long` and `wt`, and
+no shell call longer than 270 seconds; every call ran in a new shell, which loaded the settings file as the rules say (a
+block run in a new shell before it printed `need: command not found`, as expected). The first run used the code before
+the review; the second, the final code. Both green, every step as expected: preflight `READY` (node reports and
+aggregate) with the `DSE_RELEASE` note; the gates `GREEN`; every node on `HcdDaemon` with `DSE_6`, then `NONE`; the
+counts unchanged at `ALL`; the canary's final totals 15406 writes and reads, 3802 conditional writes in the second run
+(15961 and 3939 in the first), no failure, `wrong_reads=0`, `RED` only for the six planned restarts. Steps 3 to 9 took
+34 minutes in the second run; `SKILL.md` lists each block's time (the longest, `e2e.sh` 10 minutes and the upgrade 9
+minutes, each waited for with three calls of `wt`). Exercised too: in the first run, the preflight block run a second
+time through `rerun`; in the second, step 5's network rerun block on the running VMs (the first outputs kept as
+`*.failed-1.*`, the block's four files under one number), `net` on its own, `pb` on the running upgrade (`running`), and
+the short block of step 7 for a finished upgrade whose block died; a second fresh source of `lab-env.sh` refused while
+the run was not finished, `--new` refused while a long block of the old run ran, and a fresh source allowed once the run
+had its `99-end.txt`; `mem` with no container, and, with a stand-in `docker`, with a container counted only at the first
+look (`containers: 0`) and with one still counted 10 seconds later (`CONTAINERS RUNNING: stop`); `wt` on a block whose
+shell was killed while a child ran (`running`, then `died` once the child ended), on a block running longer than 4
+minutes and on a name never started; `long` without a here-document (refused); `net`'s `000` (curl without an answer)
+and `ssh failed` (no VM). Not exercised: the collector's own `execute_command` (its 270-second limit was kept by hand
+here; the collector's next run is the check of finding 1), a real network outage, a real `mem` stop, the `died` paths of
+steps 7 and 9 (apart from step 7's short block for a finished upgrade), and `two-dc`. The cluster was destroyed after
+each run.
+
+Decision 3dh records the change.
