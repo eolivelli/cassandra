@@ -411,6 +411,16 @@ problem(s): stop`: copy them into the report (the run itself is judged by the st
 need && step 10 && rundata
 ```
 
+Then the visual report of the run: HTML pages in `$C/report/`, built from the run data by the skill
+`lab-demo-report` (which can build it again later, without a new run). Short: a few seconds. Expected: `report:
+<path>/report/index.html, 10 pages, run <status>` (`<status>`: `green`, `red` or `incomplete`, as `summary.json` says),
+then `report check: ok (10 pages, <n> links)`. A line ending in `stop` or any other line: copy the lines into the
+report (the run itself is judged by the steps' lines, not by its report); never write or edit the report's files. A
+report built before (a second run of this block) is kept as `report.old-<n>` (the three latest are kept).
+```
+need && python3 ../../../../.bob/skills/lab-demo-report/report.py build $C --force && python3 ../../../../.bob/skills/lab-demo-report/report.py check $C
+```
+
 Then give the user a short report:
 
 * DSE release, topology, the names and sha256 of the two tarballs and the layout (`$C/03-tarballs.txt`);
@@ -421,7 +431,8 @@ Then give the user a short report:
 * the row counts before and after;
 * the canary's final totals;
 * where the outputs are (`$C` and `../captures/$G*`), and the `run data` line with `$C/run.jsonl` and
-  `$C/summary.json`.
+  `$C/summary.json`;
+* the `report:` line, with the path of the visual report's `index.html`, and the `report check:` line, copied.
 
 Leave the cluster running: the user decides when to destroy it, with `../test-env/scripts/destroy.sh`, the same
 `LAB_TOPOLOGY`, and the same `LAB_PREFIX` and `LAB_SUBNET`. Do not commit the outputs.
@@ -436,6 +447,7 @@ Nothing here is for the collector to write or edit; never write these files by h
 | `$C/run.jsonl` | JSON Lines, one record per line, appended from step 3 on: the run's start (settings, lab commit, tarball names and sha256), each step's start, each long block's start and end, and what each helper found (memory, network, VPNs, subnet, host check, ring views, main classes, compatibility modes, OOM kills, playbook recaps, canary reports, row counts, preflight results, gates, repairs, kernel logs, reruns and kept files) |
 | `$C/summary.json` | written by `rundata` (step 10): the settings, each step's status, attempts and duration, each node's state after steps 5, 8 and 9, the row counts, the preflight, the canary's final totals, the gates, the reruns, and the paths of the lab's own files (`canary-events.jsonl`, `canary-status.json`, the preflight JSON reports and their `aggregate.json`) |
 | `$C/run-data.log` | only when a recording failed (`rundata` then reports it); the blocks never fail because of it |
+| `$C/report/` | the visual report of step 10 (static HTML pages), built from the two files above by the skill `lab-demo-report` |
 
 `run-data.py`, beside `lab-env.sh`, holds the schema of both files. It also rebuilds them for a run that is over from
 the files the run left (`python3 run-data.py from-outputs <run directory> <captures directory>`); this is not part of
