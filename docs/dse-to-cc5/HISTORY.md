@@ -3031,3 +3031,105 @@ block on a clone one commit behind, whose pull changed the skill (the line print
 (the blocks changed only by the new `vpn` of step 4 and step 1's check, besides the load's line), a real VPN client.
 
 Decision 3di records the change.
+
+## 2026-10-26 — The lab demo skill records its run data, machine readable (3dj)
+
+The owner, verbatim: "we should improve the exiting skill to collect data in a well known format, machine readable".
+A later skill will turn that data into a visual report; the owner then added that the report must also work on runs
+that already happened, without a new run.
+
+What the skill now records, in the run's output directory `$C` (outside git, like every output of the run):
+
+1. `run.jsonl`, JSON Lines: one JSON object per line, schema `lab-demo-run/1`. Every record has `schema`, `time` (UTC,
+   ISO 8601 with `Z`), `run` (the tag), `step` (null when unknown), `kind` and `source` (`live` or `outputs`), then
+   typed fields of its kind: numbers as numbers, booleans, lists, nodes keyed by their number. The kinds: the run's
+   start (release, topology, nodes, VM prefix, subnet, lab commit, layout, the tarballs' base names and sha256) and
+   end; each step's start (`step <n>`); each long block's start, end (with its exit status) or death; `mem`, `net`,
+   `vpn`, `subnet` and the host check; the ring views, main classes, compatibility modes and OOM kills per node; the
+   recap of every playbook per host; the canary reports (totals, per coordinator, result and its problems, marks); the
+   row counts per table, consistency and node; the preflight results per node and their aggregate, taken from the
+   lab's own JSON reports; the gates of the upgrade and of the flag drop (each file's result and totals); the repairs;
+   the kernel logs saved; the reruns and the files they kept as `*.failed-<n>.*`. No password, no secret: a playbook's
+   arguments are not kept, apart from a few named keys (the capture tag, the canary marks, the count consistency).
+   Each record that judges something has `ok`, as the skill judges it: a canary report is ok when `GREEN`, or `RED`
+   only for coordinators that were unavailable (the planned restarts), and the final report also needs no failure
+   and no wrong read in its totals.
+2. `summary.json`, pretty-printed, schema `lab-demo-summary/1`, written by step 10's `rundata` from `run.jsonl`: the
+   settings; each step's status, duration and attempts (a new attempt at a rerun, after a died block or a kernel log,
+   or when a check is recorded again, as a `b` check is); each node's state after steps 5, 8 and 9 (`dse`,
+   `cc5/DSE_6`, `cc5/NONE`); the counts per step and whether they stayed the same (changed counts make the step red);
+   the preflight; the canary's final totals; the gates; the reruns; the paths, relative to `$C` and to the lab's
+   captures directory, of the lab's own files (`canary-events.jsonl`, `canary-status.json`, the preflight JSON reports
+   and `aggregate.json`). The run's status is red when a step is red, green when steps 3 to 9 are green and no file of
+   the lab is missing, else incomplete (a step not run, a long block without its end, a finished playbook whose data
+   in the captures is missing).
+3. `run-data.log`, only when a recording failed.
+
+`run-data.py`, beside `lab-env.sh` (Python 3.10 or later, standard library only; the host has it for Ansible), holds the
+parsers and the schema (its docstring), and has five commands: `record` (called by the helpers, at most 60 seconds; it
+never fails a block: an error goes to `run-data.log`, and nothing is written before step 3's start file, as step 3
+checks that `$C` is empty), `finish` (`rundata`: the run's end, the summary, then `validate`; a summary that cannot be
+written prints a line ending in `stop`, not a traceback), `summary`, `validate` (`run data: ok (<n> records)`, or the
+problems and a line ending in `stop`) and `from-outputs <run directory> <captures directory>`, which rebuilds both files
+from the files a run left (the `NN-*.txt` files, the long blocks' files, the kept `*.failed-<n>.*` files, the lab's
+captures, given as a directory of their own), with the same parsers as the live recording and the files' times (a copy
+whose files lost their times is told apart: no durations then, and the run incomplete when it had reruns, kernel logs or
+died blocks, whose attempts the file names cannot order). It cannot rebuild what only the live recording sees (the step,
+`vpn`, `subnet` and rerun records, `net` outside the long blocks' output, the VM prefix, the lab commit), so its step 10
+is `not run`. It writes `run.jsonl` only where no live recording can write (in the run's directory, once `99-end.txt`
+exists) and only over a file it wrote itself, checked and rewritten under the lock the recording takes; else
+`run-from-outputs.jsonl` and `summary-from-outputs.json`. Each record is appended with one write, under an exclusive
+lock, to a file opened in append mode, so a long block and a command in the foreground can write at once.
+
+`lab-env.sh`: the helpers parse nothing themselves; they hand their files (or, for `net`, `vpn` and `subnet`, the lines
+they printed, still printed as they come) to `run-data.py` after doing what they did before, keeping their lines and
+exit status; `long` records the block's start, and its background shell the block's end before the exit file appears, so
+the record is there once `wt` says `finished`; `wt` records a died block, and `pb`, once, the playbook of a died block
+that finished or failed (steps 7 and 9 go on after such a block). New helpers: `step <n>` (prints nothing), `chk <name>`
+(step 4's host check, same line as before) and `rundata`. `SKILL.md`: `step <n>` after `need` in the first block of
+steps 3 to 10, `chk 04` in step 4's block, step 10 runs `rundata` first, the helper table, and a section listing the
+files and what they hold; the rule on long blocks says to copy from `need && `. No expected line of steps 3 to 9
+changed.
+
+Tested on this host. The parsers on the real files of the collector's first run (views, compatibility modes, main
+classes, OOM kills, both repair formats, recaps, the canary reports and the lines a canary playbook prints, the
+preflight JSON reports and their aggregate, the gates, the memory files in the three formats the skill has written, the
+kernel log) and on made-up lines (`NETWORK DOWN`, `VPN ON`, a used subnet, a failed host check, a failed host in a
+recap, a missing tarball file, a count at `LOCAL_QUORUM` through a node, canary results); `validate` on a broken file
+(each problem found). The summary on altered records of a green run: a final canary with a wrong read (step 9 red), a
+count changed in step 8 (step 8 red), the gates of the upgrade missing (step 7 and the run incomplete), a died upgrade
+block followed by the record of its finished playbook (a red attempt, then the step green), two malformed records (left
+out and counted, no traceback); `finish` on a malformed record (`run data: … stop`), before and after `99-end.txt` (a
+second run-end with the end); `from-outputs` on a run without `99-end.txt` (it wrote `run-from-outputs.jsonl`).
+`from-outputs` on the collector's first run, which has no long block files and lost the output of its failed preflight:
+step 4's first attempt red (two containers counted, the old single look) then green with `04b`, step 6's first attempt
+red (its kernel log) then green, every other step green; on the four earlier local runs, two of them made before the
+skill had its current form and without their captures (their steps 6, 7 and 9 and the runs incomplete, the missing files
+listed); on the collector's second run, from the files of its zip, with the captures given apart from a lab checkout:
+green, every step as expected, the counts unchanged (300, 5000, 5000, 147, then 100 for each of the four other tables),
+the canary's final totals 16473 writes and reads, 4066 conditional writes, every failure count 0 and six coordinators
+unavailable, the nine gates `GREEN`, the nodes ending on `cc5/NONE`; its files had lost their times in the zip, which
+the summary says, with no durations; `validate` passing on all. The live recording without VMs, with a second lab's
+prefix: a long block rerun (its kept files), a died block followed by its kernel log (one red attempt), `wt` on it twice
+(one record), a record of a missing file (exit 0, one line in `run-data.log`), `rec` with no `python3` (exit 0, a line
+in `run-data.log`), 1,000 records appended by 20 processes at once (every line whole).
+
+Then two full runs of the skill as a context-free session would, in a second lab beside the others (its own VM prefix
+and subnet), `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), with only the skill's blocks, every
+long block through `long` and `wt`, every call in a new shell with the load of the settings file in front, and no call
+longer than 270 seconds; the first with the code before the review, the second with the code after the review's first
+round (its later rounds changed, besides comments, `pb`'s repeated records, the place of a died block in `from-outputs`,
+the copies without file times and a path comparison). Both: every step as expected, no rerun, the counts unchanged, the
+canary's final totals with no failure and `wrong_reads=0` (19671 and 20007 writes and reads; `RED` only for the six
+planned restarts), and step 10's `run data: ok (72 records)` (the first run's records follow the schema before the
+review, which the final `validate` no longer accepts); steps 3 to 9 took 41 and 40 minutes (the upgrade 13). In the
+second run the upgrade block's shells were killed while its playbook went on: `wt` said `died` once the playbook ended,
+`pb` said `finished` and recorded it, and the short block of step 7 printed the expected lines; its `summary.json`:
+green, step 7 with a red attempt (the died block) then a green one, every other step green with one attempt, the nodes
+`dse`, then `cc5/DSE_6`, then `cc5/NONE`, the nine gates `GREEN`. `from-outputs` on the same run wrote
+`run-from-outputs.jsonl` beside the live `run.jsonl` (left as it was), with the same statuses for steps 3 to 9; it has
+fewer records (62 against 72: no step, `vpn` or `subnet` record), so steps 3, 4 and 10 differ in records and durations,
+as its docstring says. The cluster was destroyed after each run. Not exercised: the collector's own run with the run
+data, `two-dc`, and a real `mem` stop or network outage while recording.
+
+Decision 3dj records the change.

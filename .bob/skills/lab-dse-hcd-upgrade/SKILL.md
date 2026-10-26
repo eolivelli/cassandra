@@ -16,7 +16,7 @@ builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the
 4. Upgrade every node under the canary (section 3), then verify the cluster again.
 5. Finalize: drop the compatibility mode (section 5).
 
-With 3 nodes the steps ran for about 34 minutes in the test run (the last section has each step's time); count
+With 3 nodes the steps ran for 34 to 41 minutes in the test runs (the last section has each step's time); count
 more with 6.
 
 The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The lab host". On top of them:
@@ -50,8 +50,8 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
   shell …` means it was left out: run the block again with it.
 * **Long blocks run in the background.** `execute_command` ends a command after 270 seconds, and a block that runs a
   playbook can take longer (about 10 minutes with 3 nodes, about 20 with 6). Each of them is marked **long** below and
-  is written as a here-document given to `long <name>`: copy its lines from `need && long` (with the load of the
-  settings file in front, above) to the closing `BLOCK`, which stands alone at the start of its line, as one command.
+  is written as a here-document given to `long <name>`: copy its lines from `need && ` (with the load of the settings
+  file in front, above) to the closing `BLOCK`, which stands alone at the start of its line, as one command.
   `long` starts the block in the background, detached from the terminal and the session, and prints `started <name>
   …`. Then run `need && wt <name>`. **The poll rule:** each time `wt` prints `running: …`, run `need && wt <name>`
   again right away; it waits by itself, at most 4 minutes per call, so never sleep or wait yourself, and start nothing
@@ -135,6 +135,7 @@ start a new run anyway; only on a yes, run the line again with `--new ` before `
 | Helper | What it does |
 |---|---|
 | `need` | stops the block unless the settings are loaded in this shell and it is in `docs/dse-to-cc5/lab/ansible` |
+| `step <n>` | after `need` (and `rerun`) in the first block of a step: records that the step begins; prints nothing |
 | `long <name>` | runs a long block (its here-document) in the background; prints `started <name> …` |
 | `wt <name>` | waits for that long block, at most 4 minutes per call: `running: …`, `finished exit=<n>: …` and the block's lines, `died: …` or `not started: …` |
 | `rerun` | right after `need`: in this block, earlier outputs are kept as `<name>.failed-<n>.<ext>` instead of refused or overwritten |
@@ -146,12 +147,17 @@ start a new run anyway; only on a yes, run the line again with `--new ` before `
 | `compat <name>` | prints the compatibility modes of each upgraded node |
 | `cr <name> [args]` | reports the canary |
 | `subnet` | says whether the lab's subnet is free, or used only by the network of this prefix's lab |
+| `chk <name>` | runs the lab's host check and prints its exit status and its number of `FAIL` lines |
 | `mem <name> <MB>` | checks the host's free memory and that no container runs (a count above 0 is looked at again 10 seconds later); on a `stop` it fails, and the rest of the block does not run |
 | `vpn` | prints `vpn: none found`, or the connected VPNs it found (interfaces that are up, NetworkManager connections, client processes), then `VPN ON: stop` |
 | `net` | prints `node <n>: 200` for each node and `tools: 200` for the tools VM when they reach the AlmaLinux mirrors, else `NETWORK DOWN … stop` |
 | `kl <name>` | saves the host's kernel log since the start of the run |
 | `oom <name>` | counts the kernel OOM kills on each node |
 | `on <n>` / `nt <n> <dse\|cc5>` | runs a command, or `nodetool`, on node `n` |
+| `rundata` | at the end (step 10): writes the run's summary and checks the run data (below) |
+
+The helpers also write down what they find, from step 3 on, without printing anything more: see "The run data"
+below.
 
 ## Step 3 — The two tarballs
 
@@ -164,7 +170,7 @@ Cassandra tree; with the HCD layout also `bin/hcd`, `resources/hcd/conf/hcd.yaml
 without which `bin/hcd` does not start) or what the runbook runs (`tools/bin/dsepreflight`, the preflight tool of the
 DSE 6 compatibility code). Stop.
 ```
-need && { [ -z "$(ls -A "$C")" ] || { echo "$C is not empty: stop"; false; }; } && date -u '+%F %T' | tee $C/00-start.txt && tarball 03-tarballs
+need && { [ -z "$(ls -A "$C")" ] || { echo "$C is not empty: stop"; false; }; } && date -u '+%F %T' | tee $C/00-start.txt && step 3 && tarball 03-tarballs
 ```
 
 ## Step 4 — Destroy the current lab; host checks
@@ -173,8 +179,8 @@ Close other heavy workloads first (`AGENTS.md`, "The lab host"). Short: under 1 
 is left. First the host's VPNs, which can break the network of the VMs. Two-DC settings name the most VMs, so the
 destroy uses them, whatever the topology chosen; it destroys only the VMs this checkout's lab created. Expected:
 * `vpn: none found`; a `VPN ON: stop` line (after the interfaces, NetworkManager connections or processes found):
-  nothing else ran; stop and ask the user to turn them off, then run the block again (the rerun rule), or, when the
-  user says to go on with the VPN on, run it without `vpn && `;
+  nothing else ran; stop and ask the user to turn them off, then run the block again (the rerun rule: `need && rerun &&
+  step 4 && vpn && …`), or, when the user says to go on with the VPN on, run it without `vpn && `;
 * `Lab destroyed.`;
 * then `0`: no VM of the prefix is left (another number: VMs of another checkout with the same prefix, stop);
 * then `subnet <subnet>: free`, or `subnet <subnet>: network <name>, no VM of another lab on it` (the network this
@@ -186,7 +192,7 @@ A `MEMORY LOW` or `CONTAINERS RUNNING` line: close the other workloads, then rer
 16384`, never the destroy. Still a `stop`: stop. Its file `$C/04b-host-free.txt` is the rerun of the check and is the
 one that counts (`04-host-free.txt` keeps the first check).
 ```
-need && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { ../test-env/scripts/check-host.sh > $C/04-check-host.txt 2>&1; echo "check-host: exit $?, $(grep -c '^FAIL' $C/04-check-host.txt) FAIL line(s)"; mem 04 16384; }; }
+need && step 4 && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { chk 04; mem 04 16384; }; }
 ```
 
 ## Step 5 — The DSE cluster
@@ -203,7 +209,7 @@ need && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail 
 * `MEMORY OK` with 2048 and `containers: 0` (a `stop` here: the rerun rule, `need && mem 05b 2048` only; the file
   `05b-host-free.txt` is then the one that counts).
 ```
-need && long 05-cluster <<'BLOCK'
+need && step 5 && long 05-cluster <<'BLOCK'
 mem 05a 16384 && fresh $C/05-e2e.txt && { ../test-env/scripts/e2e.sh > $C/05-e2e.txt 2>&1; pr $C/05-e2e.txt; grep -m1 '^SUCCESS' $C/05-e2e.txt; views 05-views; oom 05-oom; net; mem 05 2048; }
 BLOCK
 ```
@@ -246,7 +252,7 @@ First the memory and the network, then `dsepreflight` on every DSE node and its 
 `BLOCKED`, `NOT READY` or an exit other than 0: stop. A failed install of the JDK (the playbook's first task) with a
 download error is a lab network problem: the rerun rule.
 ```
-need && long 06-preflight <<'BLOCK'
+need && step 6 && long 06-preflight <<'BLOCK'
 mem 06 2048 && net && { play 06-preflight dse-preflight.yml -e capture_tag=$G-preflight; grep -HE '^(Result|exit=)' ../captures/$G-preflight/preflight-*.txt; grep -E '^(Reports read|Result|exit=)' ../captures/$G-preflight/aggregate.txt; }
 BLOCK
 ```
@@ -286,7 +292,7 @@ under a label; a report given `canary_since=<label>`, or a playbook given `lab_c
 * `failed=0`;
 * then `canary: 1 host line(s), failed=0, unreachable=0 totals: … RESULT: GREEN (report …)`.
 ```
-need && long 07-canary <<'BLOCK'
+need && step 7 && long 07-canary <<'BLOCK'
 mem 07 2048 && { play 07-canary-start canary-start.yml -e canary_reset=true -e capture_tag=$G; sleep 120; cr 07-canary-mark -e canary_mark=demo-upgrade; }
 BLOCK
 ```
@@ -339,7 +345,7 @@ Its canary report counts from `demo-upgrade` and marks `demo-drop`, from which s
   (each was restarted once);
 * the `oom` lines all `0`.
 ```
-need && long 08-checks <<'BLOCK'
+need && step 8 && long 08-checks <<'BLOCK'
 mem 08 2048 && { views 08-views; daemon 08-daemon; compat 08-compat; play 08-verify verify.yml -e lab_count_consistency=ALL; grep -o '"lab\.[a-z_]*: [0-9]* rows[^"]*"' $C/08-verify.txt; cr 08-canary -e canary_since=demo-upgrade -e canary_mark=demo-drop; oom 08-oom; }
 BLOCK
 ```
@@ -357,7 +363,7 @@ Expected:
 * one line per node `dse-node-<n>.lab (dc<n>): … repair command(s) … completed in …`;
 * `RESULT: GREEN` for each gate file.
 ```
-need && long 09-drop <<'BLOCK'
+need && step 9 && long 09-drop <<'BLOCK'
 mem 09 2048 && { play 09-drop drop-compat.yml -e lab_canary_since=demo-drop -e capture_tag=$G; grep -o '"dse-node-[0-9].lab (dc[12]): [0-9]* repair[^"]*"' $C/09-drop.txt; grep -H '^RESULT' ../captures/$G/canary-dc-preflight.txt ../captures/$G/canary-after-none-*.txt ../captures/$G/canary-final.txt; }
 BLOCK
 ```
@@ -398,7 +404,14 @@ Then `need && wt 09-final`, again while it prints `running`. Its last line, the 
 
 ## Step 10 — Report
 
-Give the user a short report:
+First the run data: this records the run's end, writes `$C/summary.json` from `$C/run.jsonl` and checks both. Short.
+Expected: `summary: <path>/summary.json`, then `run data: ok (<n> records)`. Problem lines, then `run data: <n>
+problem(s): stop`: copy them into the report (the run itself is judged by the steps' lines, not by this check).
+```
+need && step 10 && rundata
+```
+
+Then give the user a short report:
 
 * DSE release, topology, the names and sha256 of the two tarballs and the layout (`$C/03-tarballs.txt`);
 * the start and end times (UTC, `$C/00-start.txt` and `$C/99-end.txt`);
@@ -407,10 +420,26 @@ Give the user a short report:
 * the DSE schema version of step 6;
 * the row counts before and after;
 * the canary's final totals;
-* where the outputs are (`$C` and `../captures/$G*`).
+* where the outputs are (`$C` and `../captures/$G*`), and the `run data` line with `$C/run.jsonl` and
+  `$C/summary.json`.
 
 Leave the cluster running: the user decides when to destroy it, with `../test-env/scripts/destroy.sh`, the same
 `LAB_TOPOLOGY`, and the same `LAB_PREFIX` and `LAB_SUBNET`. Do not commit the outputs.
+
+## The run data
+
+The helpers record what they find in the run's output directory, so that a later tool can build a report from it.
+Nothing here is for the collector to write or edit; never write these files by hand.
+
+| File | What it holds |
+|---|---|
+| `$C/run.jsonl` | JSON Lines, one record per line, appended from step 3 on: the run's start (settings, lab commit, tarball names and sha256), each step's start, each long block's start and end, and what each helper found (memory, network, VPNs, subnet, host check, ring views, main classes, compatibility modes, OOM kills, playbook recaps, canary reports, row counts, preflight results, gates, repairs, kernel logs, reruns and kept files) |
+| `$C/summary.json` | written by `rundata` (step 10): the settings, each step's status, attempts and duration, each node's state after steps 5, 8 and 9, the row counts, the preflight, the canary's final totals, the gates, the reruns, and the paths of the lab's own files (`canary-events.jsonl`, `canary-status.json`, the preflight JSON reports and their `aggregate.json`) |
+| `$C/run-data.log` | only when a recording failed (`rundata` then reports it); the blocks never fail because of it |
+
+`run-data.py`, beside `lab-env.sh`, holds the schema of both files. It also rebuilds them for a run that is over from
+the files the run left (`python3 run-data.py from-outputs <run directory> <captures directory>`); this is not part of
+the steps above.
 
 ## Durations of the test run
 
@@ -434,3 +463,8 @@ upgrade's restart and the flag drop's), with `wrong_reads=0` and no failure.
 
 The collector's own run of the same day, with its `execute_command`, took 38 minutes from step 3 to step 9, every step
 as expected and no rerun.
+
+On 2026-10-26, the same test twice with the run data: every step as expected, no rerun; with this version of the
+helpers, the second gave `run data: ok (72 records)` in step 10 (the first ran an earlier version). Steps 3 to 9 took
+41 and 40 minutes, the upgrade of 3 nodes 13 of them. The second run also went through step 7's path for a block that
+died while its upgrade went on and finished (`pb` said `finished`).

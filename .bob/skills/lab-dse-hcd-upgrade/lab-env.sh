@@ -32,12 +32,17 @@
 # block of the old run runs). LAB_PREFIX and LAB_SUBNET are kept when set (a second lab beside a running one, see the
 # lab's README), and written into that file. It prints one line with the settings and the lab commit, or a line ending
 # in "stop".
+#
+# The helpers also record what they find, from step 3 on, in $C/run.jsonl (JSON Lines, one record per line), with
+# run-data.py beside this file; rundata (step 10) writes $C/summary.json and validates both. Recording never prints a
+# line and never changes what a helper prints or its exit status: a recording that fails leaves a line in
+# $C/run-data.log. The schema is in run-data.py.
 
 (return 0 2>/dev/null) || { echo "lab-env.sh must be sourced (source lab-env.sh …), not executed: stop"; exit 1; }
 # set again only at the end, once every check passed: a failed source leaves need refusing every block; the layout a
 # load of the settings file passes is kept in LAY (used below), so a failed load leaves no LAB_LAYOUT behind
 LAY=${LAB_LAYOUT:-}
-unset LAB_ENV NEW LAB_LAYOUT
+unset LAB_ENV NEW LAB_LAYOUT LAB_STEP
 
 # The Cassandra checkout this file belongs to, and the directory every block runs from
 R=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
@@ -90,6 +95,9 @@ CUR=$HOME/lab-demo/current-${LAB_PREFIX:-dselab_}
 PIN=$(git -C "$R" ls-tree HEAD docs/dse-to-cc5/lab | awk '{print $3}')
 [ -n "$PIN" ] || { echo "no lab commit pinned in $R (git ls-tree HEAD docs/dse-to-cc5/lab): stop"; return 1; }
 I="-i inventories/vagrant/hosts.yml"
+# the run data helper, and the lab's captures directory (../captures from the blocks' directory)
+RD=$R/.bob/skills/lab-dse-hcd-upgrade/run-data.py
+CAP=$R/docs/dse-to-cc5/lab/captures
 K=$R/docs/dse-to-cc5/lab/test-env/keys/id_ed25519
 if [ -z "$4" ]; then
   G=demo-${DSE_VERSION//./}-$TOPO-$(date -u +%Y%m%dT%H%M%SZ)
@@ -103,12 +111,20 @@ fi
 # need: this shell sourced lab-env.sh and is in the directory of the blocks (every block starts with it); it also ends
 # the rerun mode of the block before
 need() { unset LAB_RERUN; [ "${LAB_ENV:-}" = "${G:-}" ] && [ -n "$G" ] && [ "$(pwd -P)" = "$(cd "$A" && pwd -P)" ] || { echo "the settings are not loaded in this shell (a new shell), or it is not in $A: put source ${CUR:-\$HOME/lab-demo/current-<VM prefix>} && in front of the block and run it again: stop"; return 1; }; }
+# rec <kind> [options]: appends the record(s) of a helper to $C/run.jsonl (run-data.py record, at most 60 seconds);
+# only once step 3 wrote $C/00-start.txt (step 3 checks that $C is empty); prints nothing and always succeeds, a
+# failure is written to $C/run-data.log (run-data.py writes its own errors there; an exit status other than 0, such as
+# an argument error, is written here with what it printed)
+rec() { local e; [ -n "${C:-}" ] && [ -e "$C/00-start.txt" ] || return 0; e=$(timeout 60 python3 "$RD" record --dir "$C" --run "$G" --step "${LAB_STEP:-}" --captures "$CAP" "$@" 2>&1 > /dev/null) || echo "$(date -u '+%F %T') recording $1 failed (run-data.py exit $?): $e" >> "$C/run-data.log" 2>/dev/null; return 0; }
+# step <n>: the first command of a step's first block (after need): records that the step begins; the records of the
+# helpers after it in the same shell that have no name of their own (vpn, subnet, net) carry that step. Prints nothing
+step() { LAB_STEP=$1; rec step; }
 # rerun: right after need, for a block the skill allows to run once more: until the next need, an output file the block
 # writes again is not refused or overwritten, the earlier one is kept as <name>.failed-<n>.<ext> (n = 1, 2, …)
-rerun() { LAB_RERUN=1; echo "rerun: the earlier outputs this block writes again are kept as <name>.failed-<n>.<ext>"; }
+rerun() { LAB_RERUN=1; echo "rerun: the earlier outputs this block writes again are kept as <name>.failed-<n>.<ext>"; rec rerun; }
 # fresh <file>: a file a block must not overwrite: refused when it exists, kept aside in the rerun mode
 # (fresh <file> <n> keeps it as <name>.failed-<n>.<ext>, for a set of files kept under one n)
-fresh() { local f=$1 b e n=${2:-1}; [ -e "$f" ] || return 0; [ -n "${LAB_RERUN:-}" ] || { echo "$f exists already: stop"; return 1; }; b=${f%.*} e=${f##*.}; if [ -z "$2" ]; then while [ -e "$b.failed-$n.$e" ]; do n=$((n + 1)); done; fi; [ ! -e "$b.failed-$n.$e" ] && mv "$f" "$b.failed-$n.$e" || { echo "cannot keep $f as $b.failed-$n.$e: stop"; return 1; }; }
+fresh() { local f=$1 b e n=${2:-1}; [ -e "$f" ] || return 0; [ -n "${LAB_RERUN:-}" ] || { echo "$f exists already: stop"; return 1; }; b=${f%.*} e=${f##*.}; if [ -z "$2" ]; then while [ -e "$b.failed-$n.$e" ]; do n=$((n + 1)); done; fi; if [ ! -e "$b.failed-$n.$e" ] && mv "$f" "$b.failed-$n.$e"; then rec kept --file "$f" --kept-as "$b.failed-$n.$e"; else echo "cannot keep $f as $b.failed-$n.$e: stop"; return 1; fi; }
 # keep <file>: a file a check writes again: overwritten, kept aside in the rerun mode
 keep() { [ -n "${LAB_RERUN:-}" ] && [ -e "$1" ] || return 0; fresh "$1"; }
 # on <n> <command>: runs a command on dse-node-<n>
@@ -118,21 +134,23 @@ nt() { local node=$1 prod=$2; shift 2; timeout 120 ssh -n -q -o StrictHostKeyChe
 # prod <n>: the product running on dse-node-<n>: cc5, dse, none (neither service active) or unreachable
 prod() { local p; p=$(on "$1" 'if systemctl is-active --quiet cc5; then echo cc5; elif systemctl is-active --quiet dse; then echo dse; else echo none; fi'); echo "${p:-unreachable}"; }
 # pr <file>: the recap of a playbook's output file (NO RECAP … stop when it has none); it fails unless every host
-# line has failed=0 and unreachable=0
-pr() { grep -E '^[A-Za-z0-9.-]+ +: ok=' "$1" | awk '{h++} /(failed|unreachable)=[1-9]/ {b = b " " $1} END {if (!h) print "recap: NO RECAP, the playbook did not finish: stop"; else print "recap: " h " host line(s), " (b ? "FAILED or UNREACHABLE:" b : "failed=0, unreachable=0"); exit (h && !b) ? 0 : 1}'; }
+# line has failed=0 and unreachable=0 (recorded as a play, unless play or cr called it: they record their own)
+pr() { local r; grep -E '^[A-Za-z0-9.-]+ +: ok=' "$1" | awk '{h++} /(failed|unreachable)=[1-9]/ {b = b " " $1} END {if (!h) print "recap: NO RECAP, the playbook did not finish: stop"; else print "recap: " h " host line(s), " (b ? "FAILED or UNREACHABLE:" b : "failed=0, unreachable=0"); exit (h && !b) ? 0 : 1}'; r=$?; [[ ${FUNCNAME[1]:-} =~ ^(play|cr)$ ]] || rec play --name "$(basename "$1" .txt)" --file "$1"; return $r; }
 # pb <name>: for the playbook that play <name> runs or ran (any playbook): running (an ansible-playbook process still
-# writes $C/<name>.txt), finished, failed, interrupted or not run
-pb() { local f=$C/$1.txt r p; r=$(for p in $(pgrep -f 'ansible-playbook'); do [ "$(readlink /proc/$p/fd/1 2>/dev/null)" = "$(cd "$C" && pwd -P)/$1.txt" ] && ps -o pid=,args= -p $p; done); if [ -n "$r" ]; then echo "running: $(head -1 <<< "$r" | sed 's/^ *//' | cut -c1-160) ($(grep -c . <<< "$r") process(es))"; elif [ ! -e "$f" ]; then echo "not run: $1"; elif ! grep -q 'PLAY RECAP' "$f"; then echo "interrupted: $1"; elif grep -Eq '(failed|unreachable)=[1-9]' "$f"; then echo "failed: $1"; else echo "finished: $1"; fi; }
+# writes $C/<name>.txt), finished, failed, interrupted or not run; a finished or failed playbook is recorded as a
+# play (its block died before it could record it), once, unless a play of that name was recorded since its block
+# started
+pb() { local f=$C/$1.txt r p; r=$(for p in $(pgrep -f 'ansible-playbook'); do [ "$(readlink /proc/$p/fd/1 2>/dev/null)" = "$(cd "$C" && pwd -P)/$1.txt" ] && ps -o pid=,args= -p $p; done); if [ -n "$r" ]; then echo "running: $(head -1 <<< "$r" | sed 's/^ *//' | cut -c1-160) ($(grep -c . <<< "$r") process(es))"; elif [ ! -e "$f" ]; then echo "not run: $1"; elif ! grep -q 'PLAY RECAP' "$f"; then echo "interrupted: $1"; elif grep -Eq '(failed|unreachable)=[1-9]' "$f"; then echo "failed: $1"; rec play --name "$1" --file "$f" --event pb; else echo "finished: $1"; rec play --name "$1" --file "$f" --event pb; fi; }
 # play <name> <playbook> [args]: runs a playbook, its whole output in $C/<name>.txt (refused when that file exists,
 # kept aside in the rerun mode), then its recap; it fails when pr does
-play() { local n=$1 p=$2; shift 2; fresh "$C/$n.txt" || return 1; ansible-playbook $I "playbooks/$p" "$@" > "$C/$n.txt" 2>&1; pr "$C/$n.txt"; }
+play() { local n=$1 p=$2 t r; shift 2; fresh "$C/$n.txt" || return 1; t=$(date -u +%FT%TZ); ansible-playbook $I "playbooks/$p" "$@" > "$C/$n.txt" 2>&1; pr "$C/$n.txt"; r=$?; rec play --name "$n" --file "$C/$n.txt" --playbook "$p" --started "$t" --args="$*"; return $r; }
 # long <name>, with the block's commands on its standard input (a here-document): runs a long block in the background,
 # detached from this shell and its session (setsid, nohup), in a new bash that loads $CUR (the settings file) and runs
 # need first; its files are $C/<name>-block.sh (the commands), -block.txt (their output), -block.pid and -block.exit
 # (the exit status, once finished). Refused while another long block of the run is running, and when <name> was
 # started already (kept aside in the rerun mode). It prints "started <name>"; then wt <name> waits for it.
 long() {
-  local n=$1 b x o k
+  local n=$1 b x o k t
   [[ $n =~ ^[0-9][0-9a-z.-]*$ ]] || { echo "long needs a block name, like 05-cluster (got '$n'): stop"; return 1; }
   # a here-document is there at once: no first line within 5 seconds means none was given
   IFS= read -r -t 5 k || { echo "long reads the block's commands from a here-document (none given): stop"; return 1; }
@@ -154,14 +172,18 @@ long() {
     echo "  { source $(printf %q "$CUR"); echo \"loading $CUR failed: stop\"; exit 1; }"
     echo "[ \"\$G\" = $(printf %q "$G") ] || { echo \"$CUR names the run \$G, not $G: stop\"; exit 1; }"
     echo 'need || exit 1'
+    [[ $n =~ ^[0-9][0-9] ]] && echo "LAB_STEP=$((10#${n:0:2}))"
     [ -n "${LAB_RERUN:-}" ] && echo 'LAB_RERUN=1'
     printf '%s\n' "$k"
   } > "$b.sh"
-  # in a subshell, so an interactive shell prints no job lines
-  ( setsid nohup bash -c 'echo $$ > "$1.pid"; bash "$1.sh" > "$1.txt" 2>&1 < /dev/null; echo $? > "$1.exit.tmp"; mv "$1.exit.tmp" "$1.exit"' \
-    _ "$b" > /dev/null 2>&1 < /dev/null & )
+  t=$(date -u +%FT%TZ)
+  # in a subshell, so an interactive shell prints no job lines; the block's end is recorded before its exit file
+  # appears, so it is in run.jsonl once wt says finished
+  ( setsid nohup bash -c 'echo $$ > "$1.pid"; bash "$1.sh" > "$1.txt" 2>&1 < /dev/null; echo $? > "$1.exit.tmp"; [ -e "$3/00-start.txt" ] && { e=$(timeout 60 python3 "$2" record --dir "$3" --run "$4" --captures "$5" block --event finished --name "$6" --exit "$(cat "$1.exit.tmp")" 2>&1 > /dev/null) || echo "$(date -u "+%F %T") recording block failed (run-data.py exit $?): $e" >> "$3/run-data.log"; }; mv "$1.exit.tmp" "$1.exit"' \
+    _ "$b" "$RD" "$C" "$G" "$CAP" "$n" > /dev/null 2>&1 < /dev/null & )
   for x in $(seq 20); do [ -s "$b.pid" ] && break; sleep 0.5; done
   [ -s "$b.pid" ] || { echo "the long block $n did not start: stop"; return 1; }
+  rec block --event started --name "$n" --time "$t"
   echo "started $n at $(date -u '+%T') UTC (pid $(cat "$b.pid")); now run: source $CUR && need && wt $n"
 }
 # running <$C/name-block>: whether a process of that long block is alive: its background shell, or a process left in
@@ -172,7 +194,7 @@ running() { local p q t; p=$(cat "$1.pid" 2>/dev/null); [ -n "$p" ] || return 1;
 # wt <name>: waits for the long block <name>, at most 4 minutes per call: "running: …" (call wt again right away),
 # "finished exit=<n>" then the block's whole output, "died: …" (no process of the block is left, and no exit status)
 # or "not started: …"
-wt() { local n=$1 b=$C/$1-block s=$SECONDS; [ -e "$b.pid" ] || { echo "not started: $n (no $b.pid)"; return 1; }; while :; do if [ -e "$b.exit" ]; then echo "finished exit=$(cat "$b.exit"): $n, output below"; cat "$b.txt"; return 0; elif ! running "$b"; then [ -e "$b.exit" ] && continue; echo "died: $n, no process of the block is left and it wrote no exit status; the last lines of $b.txt:"; tail -5 "$b.txt"; return 1; elif [ $((SECONDS - s)) -ge 240 ]; then echo "running: $n, started $(date -u -r "$b.pid" '+%T') UTC, $(( ($(date +%s) - $(date -r "$b.pid" +%s)) / 60 )) min ago; call source $CUR && need && wt $n again"; return 0; fi; sleep 5; done; }
+wt() { local n=$1 b=$C/$1-block s=$SECONDS; [ -e "$b.pid" ] || { echo "not started: $n (no $b.pid)"; return 1; }; while :; do if [ -e "$b.exit" ]; then echo "finished exit=$(cat "$b.exit"): $n, output below"; cat "$b.txt"; return 0; elif ! running "$b"; then [ -e "$b.exit" ] && continue; echo "died: $n, no process of the block is left and it wrote no exit status; the last lines of $b.txt:"; tail -5 "$b.txt"; rec block --event died --name "$n"; return 1; elif [ $((SECONDS - s)) -ge 240 ]; then echo "running: $n, started $(date -u -r "$b.pid" '+%T') UTC, $(( ($(date +%s) - $(date -r "$b.pid" +%s)) / 60 )) min ago; call source $CUR && need && wt $n again"; return 0; fi; sleep 5; done; }
 # ctr: the host's Docker and Podman containers that are not stopped (docker ps and podman ps leave out the exited
 # ones; paused ones, which still hold memory, are counted), conmon processes counted too (rootful Podman), one line
 ctr() { local d p; if d=$(docker ps -q 2>/dev/null); then d="$(grep -c . <<< "$d") (docker ps)"; else d="$(pgrep -c '^(containerd-shim|docker-proxy)') (docker processes)"; fi; if p=$(podman ps -q 2>/dev/null); then p="$(grep -c . <<< "$p") (podman ps)"; else p="0 (no podman)"; fi; echo "containers: $d, $p, $(pgrep -c '^conmon$') (conmon processes)"; }
@@ -180,35 +202,46 @@ ctr() { local d p; if d=$(docker ps -q 2>/dev/null); then d="$(grep -c . <<< "$d
 # later, as a container that is ending can still be counted, and both looks are written), in $C/<name>-host-free.txt;
 # MEMORY OK or MEMORY LOW: stop, then containers: 0 or CONTAINERS RUNNING: stop; it fails on a stop, so the rest of a
 # block does not run
-mem() { local f=$C/$1-host-free.txt c z='^containers: 0 \([a-z ]+\), 0 \([a-z ]+\), 0 \([a-z ]+\)$'; keep "$f" || return 1; rm -f "$f.tmp"; c=$(ctr); grep -qE "$z" <<< "$c" || { echo "first look, $(date -u '+%T') UTC: $c" > "$f.tmp"; sleep 10; c=$(ctr); }; { free -m; [ -e "$f.tmp" ] && cat "$f.tmp"; echo "$c"; } > "$f"; rm -f "$f.tmp"; cat "$f"; awk -v min="$2" '/^Mem:/ {a=$7} END {print ((a >= min) ? "MEMORY OK" : "MEMORY LOW: stop"); exit (a >= min) ? 0 : 1}' "$f" || c=low; if grep -qE "$z" <<< "$c"; then echo "containers: 0"; else echo "CONTAINERS RUNNING: stop"; c=low; fi; [ "$c" != low ]; }
+mem() { local f=$C/$1-host-free.txt c z='^containers: 0 \([a-z ]+\), 0 \([a-z ]+\), 0 \([a-z ]+\)$'; keep "$f" || return 1; rm -f "$f.tmp"; c=$(ctr); grep -qE "$z" <<< "$c" || { echo "first look, $(date -u '+%T') UTC: $c" > "$f.tmp"; sleep 10; c=$(ctr); }; { free -m; [ -e "$f.tmp" ] && cat "$f.tmp"; echo "$c"; } > "$f"; rm -f "$f.tmp"; cat "$f"; awk -v min="$2" '/^Mem:/ {a=$7} END {print ((a >= min) ? "MEMORY OK" : "MEMORY LOW: stop"); exit (a >= min) ? 0 : 1}' "$f" || c=low; if grep -qE "$z" <<< "$c"; then echo "containers: 0"; else echo "CONTAINERS RUNNING: stop"; c=low; fi; rec mem --name "$1" --file "$f" --min "$2"; [ "$c" != low ]; }
 # net: whether each node and the tools VM reach the AlmaLinux mirrors through the host's NAT (the lab's dnf tasks
 # install packages from them): node <n>: 200 (tools: 200) when it does; 000 (no answer in 20 seconds), another code,
 # "no curl", "no output" or "ssh failed": NETWORK DOWN: stop
-net() { local n h c r=0; for n in $(seq 1 $N) tools; do [ $n = tools ] && h=$NET.101 || h=$NET.1$n; c=$(ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i "$K" "vagrant@$h" "command -v curl > /dev/null || { echo no curl; exit 0; }; curl -s -o /dev/null -m 20 -w '%{http_code}' https://mirrors.almalinux.org/mirrorlist/9/baseos; exit 0"); if [ $? = 255 ]; then c="ssh failed"; elif [ -z "$c" ]; then c="no output"; fi; [ $n = tools ] && echo "tools: $c" || echo "node $n: $c"; [ "$c" = 200 ] || r=1; done; [ $r = 0 ] || echo "NETWORK DOWN (the host's VPNs, sysctl net.ipv4.ip_forward, its default route): stop"; return $r; }
+# (net, vpn and subnet print their lines as they come and keep them in a temporary file for the record, removed when
+# they return; a shell killed meanwhile can leave it in /tmp)
+_net() { local n h c r=0; for n in $(seq 1 $N) tools; do [ $n = tools ] && h=$NET.101 || h=$NET.1$n; c=$(ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i "$K" "vagrant@$h" "command -v curl > /dev/null || { echo no curl; exit 0; }; curl -s -o /dev/null -m 20 -w '%{http_code}' https://mirrors.almalinux.org/mirrorlist/9/baseos; exit 0"); if [ $? = 255 ]; then c="ssh failed"; elif [ -z "$c" ]; then c="no output"; fi; [ $n = tools ] && echo "tools: $c" || echo "node $n: $c"; [ "$c" = 200 ] || r=1; done; [ $r = 0 ] || echo "NETWORK DOWN (the host's VPNs, sysctl net.ipv4.ip_forward, its default route): stop"; return $r; }
+net() { local t r; t=$(mktemp) || { _net; return; }; _net | tee "$t"; r=${PIPESTATUS[0]}; rec net --text="$(cat "$t")"; rm -f "$t"; return $r; }
 # vpn: the host's connected VPNs, whose connection or disconnection can break the NAT of the VMs: "vpn: none found", or
 # what it found, then "VPN ON: stop": the VPN interfaces that are up (tunl0, the ipip device, left out), the active
 # NetworkManager VPN and WireGuard connections, and the client processes that run only while connected (the clients
 # that run as services, connected or not, such as AnyConnect or GlobalProtect, show by their interface)
-vpn() { local i c p; i=$(ip -o link show up 2>/dev/null | awk -F': ' '{sub(/@.*/, "", $2); print $2}' | grep -E '^(tun|wg|ppp|ipsec|vpn|cscotun|gpd|nordlynx|proton)' | grep -vx 'tunl0' | paste -sd' ' -); c=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -E ':(vpn|wireguard)$' | sed 's/:[^:]*$//; s/\\:/:/g' | paste -sd',' - | sed 's/,/, /g'); p=$(pgrep -lx 'openvpn|openconnect|vpnc|openfortivpn' | awk '{print $2}' | sort -u | paste -sd' ' -); if [ -z "$i$c$p" ]; then echo "vpn: none found"; else i="vpn:${i:+ interfaces $i;}${c:+ NetworkManager connections $c;}${p:+ processes $p;}"; echo "${i%;}"; echo "VPN ON: stop"; return 1; fi; }
+_vpn() { local i c p; i=$(ip -o link show up 2>/dev/null | awk -F': ' '{sub(/@.*/, "", $2); print $2}' | grep -E '^(tun|wg|ppp|ipsec|vpn|cscotun|gpd|nordlynx|proton)' | grep -vx 'tunl0' | paste -sd' ' -); c=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -E ':(vpn|wireguard)$' | sed 's/:[^:]*$//; s/\\:/:/g' | paste -sd',' - | sed 's/,/, /g'); p=$(pgrep -lx 'openvpn|openconnect|vpnc|openfortivpn' | awk '{print $2}' | sort -u | paste -sd' ' -); if [ -z "$i$c$p" ]; then echo "vpn: none found"; else i="vpn:${i:+ interfaces $i;}${c:+ NetworkManager connections $c;}${p:+ processes $p;}"; echo "${i%;}"; echo "VPN ON: stop"; return 1; fi; }
+vpn() { local t r; t=$(mktemp) || { _vpn; return; }; _vpn | tee "$t"; r=${PIPESTATUS[0]}; rec vpn --text="$(cat "$t")"; rm -f "$t"; return $r; }
 # kl <name>: the host's kernel log and the log of systemd-oomd from the run's start ($C/00-start.txt) to now, in
 # $C/<name>-host-kernel.txt (AGENTS.md, "The lab host")
-kl() { local f=$C/$1-host-kernel.txt s e p=; keep "$f" || return 1; s=$(cat "$C/00-start.txt" 2>/dev/null); e=$(date -u '+%F %T'); [ -n "$s" ] || { echo "KERNEL LOG NOT SAVED (no $C/00-start.txt): stop"; return 1; }; journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; grep -qE 'insufficient permissions|not seeing messages' "$f" && p=sudo; [ -n "$p" ] && sudo -n journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; ${p:+sudo -n} journalctl -u systemd-oomd --utc --since "$s UTC" --until "$e UTC" --no-pager >> "$f" 2>&1; if grep -qE 'Failed to parse|^sudo:|No journal files|insufficient permissions|not seeing messages' "$f"; then echo "KERNEL LOG NOT SAVED (see $f): stop"; return 1; else echo "kernel log $s to $e UTC: $(wc -l < "$f") lines in $f"; fi; }
+kl() { local f=$C/$1-host-kernel.txt s e p=; keep "$f" || return 1; s=$(cat "$C/00-start.txt" 2>/dev/null); e=$(date -u '+%F %T'); [ -n "$s" ] || { echo "KERNEL LOG NOT SAVED (no $C/00-start.txt): stop"; return 1; }; journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; grep -qE 'insufficient permissions|not seeing messages' "$f" && p=sudo; [ -n "$p" ] && sudo -n journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; ${p:+sudo -n} journalctl -u systemd-oomd --utc --since "$s UTC" --until "$e UTC" --no-pager >> "$f" 2>&1; if grep -qE 'Failed to parse|^sudo:|No journal files|insufficient permissions|not seeing messages' "$f"; then echo "KERNEL LOG NOT SAVED (see $f): stop"; rec kernel-log --name "$1" --file "$f" --saved no; return 1; else echo "kernel log $s to $e UTC: $(wc -l < "$f") lines in $f"; rec kernel-log --name "$1" --file "$f" --saved yes; fi; }
 # tarball <name>: the sha256 of the two tarballs and the files of the HCD 2.0 tarball the lab and the runbook use
-tarball() { local f=$C/$1.txt l m= x; sha256sum "$DSE_TARBALL" "$CC5_TARBALL" | tee "$f"; l=$(tar -tzf "$CC5_TARBALL" | sed -E 's#^[^/]+/##'); for x in bin/cassandra bin/nodetool conf/cassandra.yaml conf/cassandra-env.sh conf/jvm17-server.options tools/bin/dsepreflight; do grep -qx "$T$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $T$x" | tee -a "$f"; m=1; }; done; if [ "$L" = hcd ]; then for x in bin/hcd resources/hcd/conf/hcd.yaml; do grep -qx "$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $x" | tee -a "$f"; m=1; }; done; [ "$(grep -cE '^lib/hcd-core-[0-9][^/]*\.jar$' <<< "$l")" = 1 ] || { echo "MISSING in the HCD 2.0 tarball: exactly one lib/hcd-core-<version>.jar" | tee -a "$f"; m=1; }; fi; [ -z "$m" ] && echo "layout ok: $L" | tee -a "$f"; }
+tarball() { local f=$C/$1.txt l m= x r; sha256sum "$DSE_TARBALL" "$CC5_TARBALL" | tee "$f"; l=$(tar -tzf "$CC5_TARBALL" | sed -E 's#^[^/]+/##'); for x in bin/cassandra bin/nodetool conf/cassandra.yaml conf/cassandra-env.sh conf/jvm17-server.options tools/bin/dsepreflight; do grep -qx "$T$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $T$x" | tee -a "$f"; m=1; }; done; if [ "$L" = hcd ]; then for x in bin/hcd resources/hcd/conf/hcd.yaml; do grep -qx "$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $x" | tee -a "$f"; m=1; }; done; [ "$(grep -cE '^lib/hcd-core-[0-9][^/]*\.jar$' <<< "$l")" = 1 ] || { echo "MISSING in the HCD 2.0 tarball: exactly one lib/hcd-core-<version>.jar" | tee -a "$f"; m=1; }; fi; [ -z "$m" ] && echo "layout ok: $L" | tee -a "$f"; r=$?; rec run-start --file "$f" --release "$DSE_VERSION" --topology "$TOPO" --nodes "$N" --prefix "${LAB_PREFIX:-dselab_}" --subnet "$NET" --lab "$PIN" --layout "$L" --vm-mb "$LAB_MEM" --tools-mb "$TOOLS_MEM"; return $r; }
 # subnet: whether the lab's subnet is free on the host, or used only by the libvirt network of this prefix's lab
-subnet() { local n x d o=; n=$(for x in $(virsh -c qemu:///system net-list --all --name); do virsh -c qemu:///system net-dumpxml "$x" | grep -q "ip address='$NET\.1'" && echo "$x"; done); if [ -z "$n" ]; then if ip -4 addr | grep -q " $NET\."; then echo "SUBNET $NET IN USE on the host, not by libvirt: stop"; return 1; fi; echo "subnet $NET: free"; return 0; fi; for d in $(virsh -c qemu:///system list --all --name); do [[ $d == "${LAB_PREFIX:-dselab_}"* ]] && continue; virsh -c qemu:///system domiflist "$d" | awk 'NR > 2 {print $3}' | grep -qx "$n" && o="$o $d"; done; if [ -n "$o" ]; then echo "SUBNET $NET USED BY$o: stop"; return 1; fi; echo "subnet $NET: network $n, no VM of another lab on it"; }
+_subnet() { local n x d o=; n=$(for x in $(virsh -c qemu:///system net-list --all --name); do virsh -c qemu:///system net-dumpxml "$x" | grep -q "ip address='$NET\.1'" && echo "$x"; done); if [ -z "$n" ]; then if ip -4 addr | grep -q " $NET\."; then echo "SUBNET $NET IN USE on the host, not by libvirt: stop"; return 1; fi; echo "subnet $NET: free"; return 0; fi; for d in $(virsh -c qemu:///system list --all --name); do [[ $d == "${LAB_PREFIX:-dselab_}"* ]] && continue; virsh -c qemu:///system domiflist "$d" | awk 'NR > 2 {print $3}' | grep -qx "$n" && o="$o $d"; done; if [ -n "$o" ]; then echo "SUBNET $NET USED BY$o: stop"; return 1; fi; echo "subnet $NET: network $n, no VM of another lab on it"; }
+subnet() { local t r; t=$(mktemp) || { _subnet; return; }; _subnet | tee "$t"; r=${PIPESTATUS[0]}; rec subnet --text="$(cat "$t")"; rm -f "$t"; return $r; }
+# chk <name>: the lab's host check (check-host.sh), its whole output in $C/<name>-check-host.txt; prints its exit
+# status and its FAIL lines
+chk() { local f=$C/$1-check-host.txt r; keep "$f" || return 1; ../test-env/scripts/check-host.sh > "$f" 2>&1; r=$?; echo "check-host: exit $r, $(grep -c '^FAIL' "$f") FAIL line(s)"; rec check-host --name "$1" --file "$f" --exit "$r"; return $r; }
 # views <name>: each node's product and its view of the ring
-views() { local n p; for n in "" $(seq 1 $N); do keep "$C/$1${n:+-n$n}.txt" || return 1; done; for n in $(seq 1 $N); do p=$(prod $n); nt $n $p status > "$C/$1-n$n.txt" 2>&1; echo "node $n ($p): $(grep -c '^UN ' "$C/$1-n$n.txt") UN; DN: $(grep '^DN ' "$C/$1-n$n.txt" | awk '{print $2}' | paste -sd' ' -)"; done | tee "$C/$1.txt"; }
+views() { local n p r; for n in "" $(seq 1 $N); do keep "$C/$1${n:+-n$n}.txt" || return 1; done; for n in $(seq 1 $N); do p=$(prod $n); nt $n $p status > "$C/$1-n$n.txt" 2>&1; echo "node $n ($p): $(grep -c '^UN ' "$C/$1-n$n.txt") UN; DN: $(grep '^DN ' "$C/$1-n$n.txt" | awk '{print $2}' | paste -sd' ' -)"; done | tee "$C/$1.txt"; r=$?; rec views --name "$1" --file "$C/$1.txt"; return $r; }
 # daemon <name>: the main class of each node's JVM, for the upgraded nodes (HcdDaemon when bin/hcd started it, else
 # CassandraDaemon); "none found" for a node without one
-daemon() { local n c; keep "$C/$1.txt" || return 1; for n in $(seq 1 $N); do c=$(on $n 'ps -o args= -C java' | grep -oE 'com\.datastax\.hcd\.server\.HcdDaemon|org\.apache\.cassandra\.service\.CassandraDaemon' | head -1); echo "node $n: main class ${c:-none found}"; done | tee "$C/$1.txt"; }
+daemon() { local n c r; keep "$C/$1.txt" || return 1; for n in $(seq 1 $N); do c=$(on $n 'ps -o args= -C java' | grep -oE 'com\.datastax\.hcd\.server\.HcdDaemon|org\.apache\.cassandra\.service\.CassandraDaemon' | head -1); echo "node $n: main class ${c:-none found}"; done | tee "$C/$1.txt"; r=$?; rec daemon --name "$1" --file "$C/$1.txt"; return $r; }
 # compat <name>: each upgraded node's compatibility modes
-compat() { local n p; for n in "" $(seq 1 $N); do keep "$C/$1${n:+-n$n}.txt" || return 1; done; for n in $(seq 1 $N); do p=$(prod $n); if [ "$p" = cc5 ]; then nt $n cc5 compatstatus > "$C/$1-n$n.txt" 2>&1; echo "node $n: $(grep -E '^(Internode|Storage) compatibility mode' "$C/$1-n$n.txt" | sed 's/  */ /g' | paste -sd';' -)"; else echo "node $n: $p"; fi; done | tee "$C/$1.txt"; }
+compat() { local n p r; for n in "" $(seq 1 $N); do keep "$C/$1${n:+-n$n}.txt" || return 1; done; for n in $(seq 1 $N); do p=$(prod $n); if [ "$p" = cc5 ]; then nt $n cc5 compatstatus > "$C/$1-n$n.txt" 2>&1; echo "node $n: $(grep -E '^(Internode|Storage) compatibility mode' "$C/$1-n$n.txt" | sed 's/  */ /g' | paste -sd';' -)"; else echo "node $n: $p"; fi; done | tee "$C/$1.txt"; r=$?; rec compat --name "$1" --file "$C/$1.txt"; return $r; }
 # oom <name>: the kernel OOM kills on each node since its boot (with the kernel's lines when there are some)
-oom() { local n c; keep "$C/$1.txt" || return 1; for n in $(seq 1 $N); do c=$(on $n 'grep "^oom_kill " /proc/vmstat | cut -d" " -f2'); echo "node $n: kernel OOM kills ${c:-? (ssh failed)}"; [ "${c:-0}" = 0 ] || on $n 'sudo dmesg -T | grep -i "killed process"'; done | tee "$C/$1.txt"; }
+oom() { local n c r; keep "$C/$1.txt" || return 1; for n in $(seq 1 $N); do c=$(on $n 'grep "^oom_kill " /proc/vmstat | cut -d" " -f2'); echo "node $n: kernel OOM kills ${c:-? (ssh failed)}"; [ "${c:-0}" = 0 ] || on $n 'sudo dmesg -T | grep -i "killed process"'; done | tee "$C/$1.txt"; r=$?; rec oom --name "$1" --file "$C/$1.txt"; return $r; }
 # cr <name> [args]: a report of the default canary: the recap, its totals and its result, and the report's path; it
 # fails, with a line ending in stop, when the playbook failed or wrote no new report
-cr() { local m r p f=$C/$1.txt; shift; fresh "$f" || return 1; m=$(mktemp); ansible-playbook $I playbooks/canary-report.yml -e capture_tag=$G "$@" > "$f" 2>&1; r=$(find ../captures/$G -maxdepth 1 -name 'canary-report-2*.txt' -newer "$m" 2>/dev/null | sort | tail -1); rm -f "$m"; p=$(pr "$f" | cut -d' ' -f2- | sed 's/: stop$//'); if [ -n "$r" ] && pr "$f" > /dev/null; then echo "canary: $p $(grep -hE '^ *(totals|RESULT)' "$r" | paste -sd' ' -) (report $r)"; else echo "canary: $p${r:+ (report $r)}${r:-, NO NEW REPORT}: stop"; return 1; fi; }
+cr() { local m r p f=$C/$1.txt n=$1; shift; fresh "$f" || return 1; m=$(mktemp); ansible-playbook $I playbooks/canary-report.yml -e capture_tag=$G "$@" > "$f" 2>&1; r=$(find ../captures/$G -maxdepth 1 -name 'canary-report-2*.txt' -newer "$m" 2>/dev/null | sort | tail -1); rm -f "$m"; p=$(pr "$f" | cut -d' ' -f2- | sed 's/: stop$//'); if [ -n "$r" ] && pr "$f" > /dev/null; then echo "canary: $p $(grep -hE '^ *(totals|RESULT)' "$r" | paste -sd' ' -) (report $r)"; rec cr --name "$n" --file "$f" --report "$r" --exit 0; else echo "canary: $p${r:+ (report $r)}${r:-, NO NEW REPORT}: stop"; rec cr --name "$n" --file "$f" --report "$r" --exit 1; return 1; fi; }
+# rundata: at the run's end (step 10): records its end, writes $C/summary.json from $C/run.jsonl and validates both:
+# "summary: …" then "run data: ok (<n> records)", or the problems and a line ending in stop
+rundata() { command -v python3 > /dev/null || { echo "run data: no python3 on this host: stop"; return 1; }; python3 "$RD" finish --dir "$C" --run "$G" --step "${LAB_STEP:-}" --captures "$CAP"; }
 # lab: the lab checkout is at the commit the branch pins
 lab() { [ -n "$PIN" ] && [ "$(git -C "$R/docs/dse-to-cc5/lab" rev-parse HEAD 2>/dev/null)" = "$PIN" ] && echo "lab ${PIN:0:7}" || echo "LAB NOT AT ${PIN:+${PIN:0:7}}${PIN:-a pinned commit}: stop"; }
 
