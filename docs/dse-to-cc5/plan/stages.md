@@ -3486,7 +3486,19 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    prints one short line); a rule says how to ask the user without assuming a tool the collector may not have; step 1
    says when its pull changed the skill, which is then read again from step 0; step 4 checks the host's connected
    VPNs first with `vpn` (new in `lab-env.sh`) and says it is short; the poll rule says the tool's warning about
-   repeated calls is expected; steps 7 and 8 explain the canary marks. Details in `HISTORY.md` (2026-10-26).
+   repeated calls is expected; steps 7 and 8 explain the canary marks. Details in `HISTORY.md` (2026-10-26). The
+   run data the skill records is 3dj.
+3dj. (2026-10-26) **The lab demo skill records its run data in a machine-readable form** (owner, verbatim: "we should
+   improve the exiting skill to collect data in a well known format, machine readable"), so that a later skill can build
+   a visual report from it. The helpers of `lab-env.sh` record, from step 3 on and without printing a line more, what
+   they already find into `$C/run.jsonl` (JSON Lines, schema `lab-demo-run/1`), through `run-data.py` beside it (Python
+   3.10 or later, standard library only); step 10's `rundata` writes `$C/summary.json` (schema `lab-demo-summary/1`) and
+   validates both; each step gets a status (green, red or incomplete) as the skill judges its lines. A recording that
+   fails never fails a block or changes its exit status; it leaves a line in `$C/run-data.log`, which `rundata` reports.
+   `from-outputs` rebuilds the same data, with the same parsers, for an earlier run (the owner added: the report must
+   work on runs that already happened), and never overwrites the run data of a live recording. The blocks change only by
+   `step <n>` at the start of each step's first block, `chk 04` in place of step 4's inline host check, and step 10's
+   `rundata`; no expected line of steps 3 to 9 changed. Details in `HISTORY.md` (2026-10-26).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
