@@ -3133,3 +3133,85 @@ as its docstring says. The cluster was destroyed after each run. Not exercised: 
 data, `two-dc`, and a real `mem` stop or network outage while recording.
 
 Decision 3dj records the change.
+
+## 2026-10-26 — A second skill for the collector: the visual report of a run of the lab demo (3dk)
+
+The owner, verbatim: "I would like to have the test run produce a visual report of the execution of the test. Something
+like a directory with HTML files that contain a visual representation of the operations, the outcomes, the status of the
+system at each step." and "it is fine to create another SKILL for Bob, to take the results of a run and produce that
+report, with some companion scripts", then "we can iterate on the second skill and run it multiple times, this is why I
+want a new skill, so that we can test it independently without re-running the entire procedure".
+
+The new workspace skill `.bob/skills/lab-demo-report`:
+
+1. `SKILL.md`, in the style of the lab demo skill and for the same collector, who runs commands as written and copies
+   their output: the inputs (the run's output directory, or its tag; a captures directory only when the user names one,
+   else the lab's `captures/` of this checkout), one command (build, then check), the two expected lines, what a stop
+   is, what to report (the two lines, copied), and the rules: never write or edit the generated files, never commit
+   them. It uses `--force`, so that the report can be built again at will; the one built before is kept as
+   `report.old-<n>` (the three latest).
+2. `report.py` (Python 3.10 or later, standard library only), with three commands. `build <run directory> [--captures D]
+   [--force]` reads the run data through `run-data.py` of the lab demo skill, imported, not copied: `$C/run.jsonl` when
+   it exists, left as it is, else the records rebuilt by its `from-outputs` parsers, written to `run-from-outputs.jsonl`
+   and `summary-from-outputs.json` (never to `run.jsonl`); the summary is computed again with the same function as step
+   10's `rundata`. It writes `$C/report/` (refused when it exists, unless `--force`), and prints one line, `report:
+   <path>/index.html, <n> pages, run <status>`, or a line ending in `stop`. `check` verifies a report: every page parses
+   with its tags balanced, every link inside the report and to a raw file resolves, no link and no CSS `url()` or
+   `@import` leaves the machine, each step 3 to 10 has a page linked from the overview, and no page's text or attribute
+   values say None, NaN or undefined; it prints `report check: ok (<n> pages, <m> links)` or the problems and a line
+   ending in `stop`. `selftest` runs the script's own cases (the masking of secrets, the times, the checks of a page).
+3. The report: ten static pages, inline CSS and inline SVG, no script, no font or file from the network (they open from
+   `file://` on a machine without network), light and dark from the system's setting, every value from the data
+   HTML-escaped. A status always has an icon and a word besides its colour. `index.html`: the run's status with its
+   reason, settings, start, end, duration and problems; a card per step; a timeline of the steps' attempts and the long
+   blocks from their records' times (for a copy whose files lost their times, it says so and shows the order only); the
+   state of each node after steps 5, 8 and 9 (product, internode and storage modes, nodes seen `UN`, main class, OOM
+   kills, and ok only with the product and mode the checkpoint expects); the row counts per step, a changed count
+   marked; the canary (final totals, its writes over time from the counters each report's marks give, each coordinator's
+   unavailable intervals from `canary-events.jsonl`, the schema events, each gate's result and the failures of its
+   interval, then the writes per coordinator); the gates of the upgrade and of the flag drop as a sequence; the
+   preflight per node and its aggregate. `step-03.html` to `step-10.html`: what the step does, from the skill, its
+   attempts, its long blocks (each attempt's start, end or death, the commands of the block's `.sh` file and the lines
+   it printed, anything that looks like a password masked), every record as a check with its observed value and verdict,
+   memory, network, OOM kills and kernel logs, the preflight or the gates of the step, its row counts, the playbook
+   recaps per host, and relative links to the raw files of `$C` and of the lab's captures (no file is copied, no
+   `system.log` is embedded). `about.html`: the data sources, the schema versions (`lab-demo-run/1`,
+   `lab-demo-summary/1`) and the generator's (`lab-demo-report/1`), the directories, the legend.
+
+`run-data.py`: no schema change. The parts of `summarize` the report needs became functions of their own
+(`usable_records`, `records_by_step`, `split_attempts`), and a parser of the times in a canary report
+(`parse_canary_times`: the canary's start, its last status, the mark counted since, and each mark with its counters),
+which the records do not keep; `from-outputs` writes its two files through two small functions the report also uses
+(`write_records_file`, `write_summary_file`). The summaries of the eight runs below are the same before and after.
+
+The lab demo skill's step 10: after `rundata`, the report (`report: … run <status>` and `report check: ok …`); a stop
+there is copied into the report, the run being judged by the steps' lines; the report to the user names the report's
+path; the table of the run data lists `$C/report/`. No other expected line changed.
+
+Tested on this host, without VMs. Reports built and checked for: the collector's second run, from the files of its zip,
+with its captures given apart (green; the times lost, which the overview says, with the order of the steps; the canary
+chart from the canary's own times); the collector's first run, with its network outage (step 6: a red attempt with its
+kernel log, then green) and the `04b` memory check (step 4: two attempts), its captures given apart (green); the two
+local runs of the same day with live run data, one with the upgrade block that died while its playbook finished (step 7:
+a red attempt, then green; the run green) and one recorded by an earlier version of the helpers (four records left out
+as not valid, its final canary data missing: incomplete, as its summary says); two earlier local runs with their
+captures (green) and two without (incomplete: steps 6, 7 and 9 without their captures' data, the missing files listed,
+no crash). A red case from a copy of a green run, its records altered (a gate of the flag drop `RED` with failures, a
+count of step 9 changed, a node on `NONE` after step 8): the run red, step 9 red, the gate, the changed count and the
+node's wrong mode marked, the failures shown in the canary chart. Two runs made to look still going, from copies: one
+with its live data cut before step 9's last block, its last line half written (incomplete, the block without its end,
+the broken line counted in the problems), one without run data or end file (incomplete, the block unfinished). `--force`
+again and again (the three latest `report.old-<n>` kept), the refusal without it, a read-only run directory (`report:
+failed (…): stop`), a missing directory, a directory that is not a run and a missing captures directory (each a line
+ending in `stop`); `check` on a broken copy of a report (a missing step page, a broken link, a link to the network, an
+unbalanced tag, None and NaN in the text: each found), and `selftest`; the live `run.jsonl` and `summary.json` of a run
+left unchanged; the two commands run from the repository root and, as step 10 runs them, from
+`docs/dse-to-cc5/lab/ansible`. The pages looked at in screenshots of a headless browser, light and dark, at laptop and
+phone widths. `py_compile` of both scripts, and a check that no f-string uses syntax newer than Python 3.10. Not
+exercised: the collector's own run of either skill, a `two-dc` run, a run really going on, a real red run (only the
+made-up one), a browser other than Chrome, a Python 3.10 interpreter (3.12 and 3.14 here), and a report moved away from
+its run directory (its links to the raw files then break, by design).
+
+The owner, on the draft reports of the collector's two runs, verbatim: "the reports are good".
+
+Decision 3dk records the change.

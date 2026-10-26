@@ -3498,7 +3498,23 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `from-outputs` rebuilds the same data, with the same parsers, for an earlier run (the owner added: the report must
    work on runs that already happened), and never overwrites the run data of a live recording. The blocks change only by
    `step <n>` at the start of each step's first block, `chk 04` in place of step 4's inline host check, and step 10's
-   `rundata`; no expected line of steps 3 to 9 changed. Details in `HISTORY.md` (2026-10-26).
+   `rundata`; no expected line of steps 3 to 9 changed. Details in `HISTORY.md` (2026-10-26). The visual report
+   built from that data is 3dk.
+3dk. (2026-10-26) **A second skill for the collector: the visual report of one run of the lab demo** (owner, verbatim:
+   "I would like to have the test run produce a visual report of the execution of the test. Something like a directory
+   with HTML files that contain a visual representation of the operations, the outcomes, the status of the system at
+   each step.", "it is fine to create another SKILL for Bob, to take the results of a run and produce that report, with
+   some companion scripts" and "we can iterate on the second skill and run it multiple times, this is why I want a new
+   skill, so that we can test it independently without re-running the entire procedure"). `.bob/skills/lab-demo-report`
+   builds `$C/report/` (an overview, a page per step 3 to 10 and an about page: static HTML, inline CSS and SVG, no
+   script, no network) from the run data of 3dj, through `report.py` (Python 3.10 or later, standard library only),
+   which imports `run-data.py` and rebuilds the data of a run without `run.jsonl` into `run-from-outputs.jsonl`, never
+   over a live recording; `check` verifies a report and `selftest` the script's own cases. The collector runs one
+   command and copies two lines, and never writes or edits the generated files. `run-data.py` keeps its schemas (a
+   parser of a canary report's times added, three parts of the summary and the two writers of `from-outputs` made
+   functions). The lab demo skill's step 10 builds and checks the report after `rundata`; no other expected line
+   changed. The owner, on the draft reports of the collector's two runs: "the reports are good". Details in `HISTORY.md`
+   (2026-10-26).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

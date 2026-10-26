@@ -17,7 +17,9 @@
 """The run data of the skill lab-dse-hcd-upgrade: what a run did, machine readable.
 
 Python 3.10 or later, standard library only. The helpers of lab-env.sh call it; the collector runs only `rundata`
-(step 10).
+(step 10). The report of the skill lab-demo-report (its report.py) imports it, for its parsers, outputs_records,
+summarize and the helpers summarize uses (usable_records, records_by_step, split_attempts), parse_canary_times, and
+the writers of from-outputs (write_records_file, write_summary_file).
 
 Files, in the run's output directory $C:
 
@@ -506,6 +508,20 @@ def parse_gates(capdir, tag, phase):
     return {"phase": phase, "gates": gates, "ok": bool(gates) and all(g["result"] == "GREEN" for g in gates)}
 
 
+def parse_canary_times(text):
+    """The times in a canary report, which the records do not keep (the report of the skill lab-demo-report charts
+    them): the canary's start, its last status, the time of the mark counted since (null: the start), and each mark
+    the report made, with the canary's counters then (counted from its start)"""
+    text = text or ""
+    head = re.search(r"^canary run (\S+), state \S+, started (\S+), last status (\S+)"
+                     r"(?:.*counted since mark \S+ \((\S+)\))?", text, re.M)
+    marks = [{"label": m[0], "time": m[1], "run": m[2], "writes": int(m[3]), "reads": int(m[4])}
+             for m in re.findall(r"^marked (\S+) at (\S+) \(run (\S+), writes (\d+), reads (\d+)\)", text, re.M)]
+    return {"canary_run": head.group(1) if head else None, "started": head.group(2) if head else None,
+            "last_status": head.group(3) if head else None, "since_time": head.group(4) if head else None,
+            "marks": marks}
+
+
 def parse_upgraded(text):
     m = re.search(r'"Upgraded (\d+) node\(s\): \[([^\]]*)\]', text)
     return [h.strip(" '") for h in m.group(2).split(",") if h.strip(" '")] if m else None
@@ -982,7 +998,10 @@ DERIVED = {"dse-preflight.yml": "preflight", "upgrade-cluster.yml": "gates", "dr
            "canary-stop.yml": "canary-final"}
 
 
-def attempts_of(recs):
+def split_attempts(recs):
+    """The records of one step, in the order of their times, split into its attempts (lists of records), as
+    the summary's steps describe them (above); the report of the skill lab-demo-report labels each record with its
+    attempt"""
     attempts, cur, seen = [], [], set()
     for r in recs:
         if r["kind"] == "kernel-log" and not cur and attempts:
@@ -1001,8 +1020,12 @@ def attempts_of(recs):
             cur, seen = [], set()
     if cur:
         attempts.append(cur)
+    return attempts
+
+
+def attempts_of(recs):
     out = []
-    for a in attempts:
+    for a in split_attempts(recs):
         problems = [problem_of(r) for r in a
                     if r.get("ok") is False or r["kind"] == "kernel-log"
                     or (r["kind"] == "block" and r.get("event") == "died")]
@@ -1025,9 +1048,9 @@ def node_state(n):
     return p or "unknown"
 
 
-def summarize(records, run_dir, captures):
-    # only the records validate accepts (it reports the others), in the order of their times (a long block's records
-    # and the foreground's can interleave); stable for equal times
+def usable_records(records, run_dir):
+    """The run's tag, the records validate accepts (it reports the others) in the order of their times (a long
+    block's records and the foreground's can interleave; stable for equal times), and the number left out"""
     run = next((r.get("run") for r in records if isinstance(r, dict) and isinstance(r.get("run"), str)
                 and RUN_TAG.match(r["run"])), os.path.basename(os.path.normpath(run_dir)))
     good = []
@@ -1036,10 +1059,12 @@ def summarize(records, run_dir, captures):
         validate_record(r, i, run, p)
         if not p:
             good.append(r)
-    skipped = len(records) - len(good)
-    recs = sorted(good, key=lambda r: r["time"])
-    sources = {r.get("source") for r in recs}
-    # a record without a step (net, vpn or rerun on their own) belongs to the step of the next record with one
+    return run, sorted(good, key=lambda r: r["time"]), len(records) - len(good)
+
+
+def records_by_step(recs):
+    """{step: [records]} of usable records: a record without a step (net, vpn or rerun on their own) belongs to the
+    step of the next record with one, else of the one before; the run-end record to none"""
     steps_of = [r.get("step") for r in recs]
     nxt = None
     for i in range(len(recs) - 1, -1, -1):
@@ -1057,6 +1082,13 @@ def summarize(records, run_dir, captures):
     for s, r in zip(steps_of, recs):
         if s is not None:
             by_step.setdefault(s, []).append(r)
+    return by_step
+
+
+def summarize(records, run_dir, captures):
+    run, recs, skipped = usable_records(records, run_dir)
+    sources = {r.get("source") for r in recs}
+    by_step = records_by_step(recs)
 
     starts = [r for r in recs if r["kind"] == "run-start"]
     settings = {k: v for k, v in starts[-1].items() if k not in ("schema", "time", "run", "step", "kind", "source",
@@ -1214,15 +1246,29 @@ def summary_path_of(jsonl):
     return os.path.join(d, "summary-from-outputs.json" if b == "run-from-outputs.jsonl" else "summary.json")
 
 
-def write_summary(jsonl, captures=None):
-    recs, _ = load_records(jsonl)
-    s = summarize(recs, os.path.dirname(os.path.abspath(jsonl)), captures)
-    sp = summary_path_of(jsonl)
+def write_summary_file(sp, s):
+    """Writes a summary, pretty-printed, through a temporary file renamed over it"""
     tmp = sp + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, sp)
+
+
+def write_records_file(jsonl, recs):
+    """Writes records to a file of their own (never the live run.jsonl), through a temporary file renamed over it"""
+    tmp = jsonl + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    append(tmp, recs)
+    os.replace(tmp, jsonl)
+
+
+def write_summary(jsonl, captures=None):
+    recs, _ = load_records(jsonl)
+    s = summarize(recs, os.path.dirname(os.path.abspath(jsonl)), captures)
+    sp = summary_path_of(jsonl)
+    write_summary_file(sp, s)
     return sp
 
 
@@ -1535,17 +1581,10 @@ def cmd_from_outputs(a):
         finally:
             os.close(fd)
     if jsonl.endswith("run-from-outputs.jsonl"):
-        tmp = jsonl + ".tmp"
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        append(tmp, recs)
-        os.replace(tmp, jsonl)
+        write_records_file(jsonl, recs)
     s = summarize(recs, cdir, os.path.abspath(a.captures_dir))
     sp = summary_path_of(jsonl)
-    with open(sp + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(s, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(sp + ".tmp", sp)
+    write_summary_file(sp, s)
     print(f"run data from outputs: {len(recs)} records in {jsonl}; summary in {sp}")
     if not ctx["captures"]:
         print(f"the lab's captures directory {a.captures_dir} is missing: no preflight, gate or canary data")
