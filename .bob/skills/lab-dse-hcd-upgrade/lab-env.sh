@@ -21,20 +21,23 @@
 # <topology> is one-dc (three nodes in dc1) or two-dc (six nodes, dc1 and dc2); the two tarballs are absolute paths.
 # This first source starts a run: its tag G (demo-<DSE release digits>-<topology>-<UTC time>), its output directory
 # $HOME/lab-demo/<G>, and the file $HOME/lab-demo/current-<VM prefix> (one per lab: LAB_PREFIX, dselab_ by default),
-# which loads the same settings again in a shell that does not have them (a new terminal or session: need says so) and
-# in the background shell of every long block:
+# which loads the same settings again in a shell that does not have them (each command of the collector's tool runs in
+# a new shell: need says so) and in the background shell of every long block:
 #
 #   source $HOME/lab-demo/current-<VM prefix>
 #
-# (it passes the tag as a fourth argument). A run is started once: while that file names a run without its end file
-# (99-end.txt), a source with the three arguments is refused, unless --new comes first (a new run, which the user asked
-# for; still refused while a long block of the old run runs). LAB_PREFIX and LAB_SUBNET are kept when set (a second lab
-# beside a running one, see the lab's README), and written into that file. It prints one line with the settings and
-# the lab commit, or a line ending in "stop".
+# (it passes the tag as a fourth argument, and the layout of the HCD 2.0 tarball in LAB_LAYOUT; such a load prints one
+# short line). A run is started once: while that file names a run without its end file (99-end.txt), a source with the
+# three arguments is refused, unless --new comes first (a new run, which the user asked for; still refused while a long
+# block of the old run runs). LAB_PREFIX and LAB_SUBNET are kept when set (a second lab beside a running one, see the
+# lab's README), and written into that file. It prints one line with the settings and the lab commit, or a line ending
+# in "stop".
 
 (return 0 2>/dev/null) || { echo "lab-env.sh must be sourced (source lab-env.sh …), not executed: stop"; exit 1; }
-# set again only at the end, once every check passed: a failed source leaves need refusing every block
-unset LAB_ENV NEW
+# set again only at the end, once every check passed: a failed source leaves need refusing every block; the layout a
+# load of the settings file passes is kept in LAY (used below), so a failed load leaves no LAB_LAYOUT behind
+LAY=${LAB_LAYOUT:-}
+unset LAB_ENV NEW LAB_LAYOUT
 
 # The Cassandra checkout this file belongs to, and the directory every block runs from
 R=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
@@ -66,8 +69,14 @@ esac
 [ -f "$3" ] || { echo "the HCD 2.0 tarball $3 is not a file: stop"; return 1; }
 # The layout of the HCD 2.0 tarball, as the lab's cc5 role reads it: hcd (bin/hcd at its top, the Cassandra tree under
 # resources/cassandra) or apache (the Cassandra tree at its top). T: the Cassandra tree inside the tarball.
-L=$(set -o pipefail; tar -tzf "$3" | awk -F/ '$2 == "bin" && $3 == "hcd" && NF == 3 {f = 1} END {print (f ? "hcd" : "apache")}') ||
-  { echo "the HCD 2.0 tarball $3 cannot be listed: stop"; return 1; }
+# (a load of the settings file takes it from LAB_LAYOUT, written there by the first source, without listing the tarball)
+if [ -n "$4" ] && [[ $LAY =~ ^(hcd|apache)$ ]]; then
+  L=$LAY
+else
+  L=$(set -o pipefail; tar -tzf "$3" | awk -F/ '$2 == "bin" && $3 == "hcd" && NF == 3 {f = 1} END {print (f ? "hcd" : "apache")}') ||
+    { echo "the HCD 2.0 tarball $3 cannot be listed: stop"; unset LAY; return 1; }
+fi
+unset LAY
 [ "$L" = hcd ] && T=resources/cassandra/ || T=
 export DSE_TARBALL=$2 DSE_VERSION CC5_TARBALL=$3 LAB_TOPOLOGY=$TOPO LAB_INTERNODE_COMPRESSION=dc \
   LAB_INTERNODE_ENCRYPTION=none LAB_CANARY_LWT_KEYS=50 ANSIBLE_TIMEOUT=60
@@ -93,7 +102,7 @@ fi
 
 # need: this shell sourced lab-env.sh and is in the directory of the blocks (every block starts with it); it also ends
 # the rerun mode of the block before
-need() { unset LAB_RERUN; [ "${LAB_ENV:-}" = "${G:-}" ] && [ -n "$G" ] && [ "$(pwd -P)" = "$(cd "$A" && pwd -P)" ] || { echo "the settings are not loaded in this shell (a new terminal or session): run source ${CUR:-\$HOME/lab-demo/current-<VM prefix>}, then the same block again; or this is not $A: stop"; return 1; }; }
+need() { unset LAB_RERUN; [ "${LAB_ENV:-}" = "${G:-}" ] && [ -n "$G" ] && [ "$(pwd -P)" = "$(cd "$A" && pwd -P)" ] || { echo "the settings are not loaded in this shell (a new shell), or it is not in $A: put source ${CUR:-\$HOME/lab-demo/current-<VM prefix>} && in front of the block and run it again: stop"; return 1; }; }
 # rerun: right after need, for a block the skill allows to run once more: until the next need, an output file the block
 # writes again is not refused or overwritten, the earlier one is kept as <name>.failed-<n>.<ext> (n = 1, 2, …)
 rerun() { LAB_RERUN=1; echo "rerun: the earlier outputs this block writes again are kept as <name>.failed-<n>.<ext>"; }
@@ -133,7 +142,7 @@ long() {
     [ -e "$x" ] || continue
     o=${x%.pid}
     [ -e "$o.exit" ] || ! running "$o" ||
-      { x=$(basename "$o"); echo "the long block ${x%-block} is still running (need && wt ${x%-block}): stop"; return 1; }
+      { x=$(basename "$o"); echo "the long block ${x%-block} is still running (source $CUR && need && wt ${x%-block}): stop"; return 1; }
   done
   b=$C/$n-block
   # the four files of an earlier start are kept under one n, in the rerun mode
@@ -153,7 +162,7 @@ long() {
     _ "$b" > /dev/null 2>&1 < /dev/null & )
   for x in $(seq 20); do [ -s "$b.pid" ] && break; sleep 0.5; done
   [ -s "$b.pid" ] || { echo "the long block $n did not start: stop"; return 1; }
-  echo "started $n at $(date -u '+%T') UTC (pid $(cat "$b.pid")); now run: need && wt $n"
+  echo "started $n at $(date -u '+%T') UTC (pid $(cat "$b.pid")); now run: source $CUR && need && wt $n"
 }
 # running <$C/name-block>: whether a process of that long block is alive: its background shell, or a process left in
 # its session (setsid made that shell the session leader, its pid the session id) that runs the block's script or runs
@@ -163,7 +172,7 @@ running() { local p q t; p=$(cat "$1.pid" 2>/dev/null); [ -n "$p" ] || return 1;
 # wt <name>: waits for the long block <name>, at most 4 minutes per call: "running: …" (call wt again right away),
 # "finished exit=<n>" then the block's whole output, "died: …" (no process of the block is left, and no exit status)
 # or "not started: …"
-wt() { local n=$1 b=$C/$1-block s=$SECONDS; [ -e "$b.pid" ] || { echo "not started: $n (no $b.pid)"; return 1; }; while :; do if [ -e "$b.exit" ]; then echo "finished exit=$(cat "$b.exit"): $n, output below"; cat "$b.txt"; return 0; elif ! running "$b"; then [ -e "$b.exit" ] && continue; echo "died: $n, no process of the block is left and it wrote no exit status; the last lines of $b.txt:"; tail -5 "$b.txt"; return 1; elif [ $((SECONDS - s)) -ge 240 ]; then echo "running: $n, started $(date -u -r "$b.pid" '+%T') UTC, $(( ($(date +%s) - $(date -r "$b.pid" +%s)) / 60 )) min ago; call need && wt $n again"; return 0; fi; sleep 5; done; }
+wt() { local n=$1 b=$C/$1-block s=$SECONDS; [ -e "$b.pid" ] || { echo "not started: $n (no $b.pid)"; return 1; }; while :; do if [ -e "$b.exit" ]; then echo "finished exit=$(cat "$b.exit"): $n, output below"; cat "$b.txt"; return 0; elif ! running "$b"; then [ -e "$b.exit" ] && continue; echo "died: $n, no process of the block is left and it wrote no exit status; the last lines of $b.txt:"; tail -5 "$b.txt"; return 1; elif [ $((SECONDS - s)) -ge 240 ]; then echo "running: $n, started $(date -u -r "$b.pid" '+%T') UTC, $(( ($(date +%s) - $(date -r "$b.pid" +%s)) / 60 )) min ago; call source $CUR && need && wt $n again"; return 0; fi; sleep 5; done; }
 # ctr: the host's Docker and Podman containers that are not stopped (docker ps and podman ps leave out the exited
 # ones; paused ones, which still hold memory, are counted), conmon processes counted too (rootful Podman), one line
 ctr() { local d p; if d=$(docker ps -q 2>/dev/null); then d="$(grep -c . <<< "$d") (docker ps)"; else d="$(pgrep -c '^(containerd-shim|docker-proxy)') (docker processes)"; fi; if p=$(podman ps -q 2>/dev/null); then p="$(grep -c . <<< "$p") (podman ps)"; else p="0 (no podman)"; fi; echo "containers: $d, $p, $(pgrep -c '^conmon$') (conmon processes)"; }
@@ -176,6 +185,11 @@ mem() { local f=$C/$1-host-free.txt c z='^containers: 0 \([a-z ]+\), 0 \([a-z ]+
 # install packages from them): node <n>: 200 (tools: 200) when it does; 000 (no answer in 20 seconds), another code,
 # "no curl", "no output" or "ssh failed": NETWORK DOWN: stop
 net() { local n h c r=0; for n in $(seq 1 $N) tools; do [ $n = tools ] && h=$NET.101 || h=$NET.1$n; c=$(ssh -n -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i "$K" "vagrant@$h" "command -v curl > /dev/null || { echo no curl; exit 0; }; curl -s -o /dev/null -m 20 -w '%{http_code}' https://mirrors.almalinux.org/mirrorlist/9/baseos; exit 0"); if [ $? = 255 ]; then c="ssh failed"; elif [ -z "$c" ]; then c="no output"; fi; [ $n = tools ] && echo "tools: $c" || echo "node $n: $c"; [ "$c" = 200 ] || r=1; done; [ $r = 0 ] || echo "NETWORK DOWN (the host's VPNs, sysctl net.ipv4.ip_forward, its default route): stop"; return $r; }
+# vpn: the host's connected VPNs, whose connection or disconnection can break the NAT of the VMs: "vpn: none found", or
+# what it found, then "VPN ON: stop": the VPN interfaces that are up (tunl0, the ipip device, left out), the active
+# NetworkManager VPN and WireGuard connections, and the client processes that run only while connected (the clients
+# that run as services, connected or not, such as AnyConnect or GlobalProtect, show by their interface)
+vpn() { local i c p; i=$(ip -o link show up 2>/dev/null | awk -F': ' '{sub(/@.*/, "", $2); print $2}' | grep -E '^(tun|wg|ppp|ipsec|vpn|cscotun|gpd|nordlynx|proton)' | grep -vx 'tunl0' | paste -sd' ' -); c=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -E ':(vpn|wireguard)$' | sed 's/:[^:]*$//; s/\\:/:/g' | paste -sd',' - | sed 's/,/, /g'); p=$(pgrep -lx 'openvpn|openconnect|vpnc|openfortivpn' | awk '{print $2}' | sort -u | paste -sd' ' -); if [ -z "$i$c$p" ]; then echo "vpn: none found"; else i="vpn:${i:+ interfaces $i;}${c:+ NetworkManager connections $c;}${p:+ processes $p;}"; echo "${i%;}"; echo "VPN ON: stop"; return 1; fi; }
 # kl <name>: the host's kernel log and the log of systemd-oomd from the run's start ($C/00-start.txt) to now, in
 # $C/<name>-host-kernel.txt (AGENTS.md, "The lab host")
 kl() { local f=$C/$1-host-kernel.txt s e p=; keep "$f" || return 1; s=$(cat "$C/00-start.txt" 2>/dev/null); e=$(date -u '+%F %T'); [ -n "$s" ] || { echo "KERNEL LOG NOT SAVED (no $C/00-start.txt): stop"; return 1; }; journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; grep -qE 'insufficient permissions|not seeing messages' "$f" && p=sudo; [ -n "$p" ] && sudo -n journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; ${p:+sudo -n} journalctl -u systemd-oomd --utc --since "$s UTC" --until "$e UTC" --no-pager >> "$f" 2>&1; if grep -qE 'Failed to parse|^sudo:|No journal files|insufficient permissions|not seeing messages' "$f"; then echo "KERNEL LOG NOT SAVED (see $f): stop"; return 1; else echo "kernel log $s to $e UTC: $(wc -l < "$f") lines in $f"; fi; }
@@ -224,9 +238,12 @@ if [ -z "$4" ]; then
   {
     [ -n "${LAB_PREFIX:-}" ] && echo "export LAB_PREFIX=$(printf %q "$LAB_PREFIX")" || echo "unset LAB_PREFIX"
     [ -n "${LAB_SUBNET:-}" ] && echo "export LAB_SUBNET=$(printf %q "$LAB_SUBNET")" || echo "unset LAB_SUBNET"
+    echo "export LAB_LAYOUT=$L"
     echo "cd $(printf %q "$A") && source $(printf %q "$R/.bob/skills/lab-dse-hcd-upgrade/lab-env.sh") $TOPO" \
       "$(printf %q "$DSE_TARBALL") $(printf %q "$CC5_TARBALL") $G"
   } > "$CUR"
 fi
 LAB_ENV=$G
+# a load of the settings file, in every new shell: one short line
+[ -n "$4" ] && { echo "settings: run $G loaded, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET; $(lab)"; return 0; }
 echo "settings: DSE $DSE_VERSION, HCD 2.0 $(basename "$CC5_TARBALL") ($L layout), topology $TOPO ($N nodes), VMs ${LAB_MEM} MB + tools ${TOOLS_MEM} MB, internode TLS none, compression dc, canary LWT keys 50, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET, run $G, outputs in $C; $(lab)"
