@@ -3478,7 +3478,15 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `<name>.failed-<n>.<ext>` (`rerun` after `need`), allowed in steps 7 and 9 as before, after a `mem` stop (a closing
    `mem` alone, as `04b` or `05b`) and after a lab network problem outside the upgrade and the flag drop; `mem` looks
    twice at the containers; `net` checks that each VM reaches the package mirrors, and the lab's `dnf` tasks retry (lab
-   branch `bob-run1-fixes`); `pb` works for every playbook. Details in `HISTORY.md` (2026-10-25).
+   branch `bob-run1-fixes`); `pb` works for every playbook. Details in `HISTORY.md` (2026-10-25). The fixes after the
+   collector's second run are 3di.
+3di. (2026-10-26) **The lab demo skill after the collector's second context-free run**: green end to end on
+   2026-10-25, no rerun, the long blocks and `wt` working in the collector's own tool. The collector's eight unclear
+   spots are fixed: every command loads the settings file first, as each call of the tool runs in a new shell (a load
+   prints one short line); a rule says how to ask the user without assuming a tool the collector may not have; step 1
+   says when its pull changed the skill, which is then read again from step 0; step 4 checks the host's connected
+   VPNs first with `vpn` (new in `lab-env.sh`) and says it is short; the poll rule says the tool's warning about
+   repeated calls is expected; steps 7 and 8 explain the canary marks. Details in `HISTORY.md` (2026-10-26).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

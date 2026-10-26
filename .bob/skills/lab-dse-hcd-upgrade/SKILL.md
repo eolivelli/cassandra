@@ -25,39 +25,49 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
   or a stall, save the host's kernel log first: `need && kl <step>` (for example `need && kl 07`). Then tell the user
   the step, the lines you saw and the output files. Do not recover, retry or improvise, except as the rerun rule below
   says.
+* **Asking the user.** Where this skill says to ask the user, use `ask_followup_question` when your tools have it;
+  else stop and ask in your reply.
 * **Commit nothing.** The outputs stay in `$HOME/lab-demo/` and in the lab's `captures/`. Only an answer file named
   in the user's prompt may be committed, and only under `docs/dse-to-cc5/collect/answers/`.
 * **Never run `git submodule update`**, except the `--init` of step 1 when the lab is not initialised yet. Never add
   or commit `docs/dse-to-cc5/lab`.
 * **Keep secrets and binaries out of what you report.** Never paste a password, a `.pcap` or a whole `system.log`
   in your report. Never write the path of a tarball in a committed file.
-* **Use the shell blocks as written.** Run every block with `execute_command`, in bash, from
-  `docs/dse-to-cc5/lab/ansible`, after step 2. Command lines may be long: copy them whole. Every block starts with
-  `need`, which stops it when the settings are not loaded.
+* **Use the shell blocks as written.** Run every block with `execute_command`, in bash. Command lines may be long:
+  copy them whole. Every block starts with `need`, which stops it when the settings are not loaded or the shell is not
+  in `docs/dse-to-cc5/lab/ansible`.
 * **Source `lab-env.sh` with arguments once, in step 2.** That source starts the run (its tag, its output directory)
   and writes the settings file `$HOME/lab-demo/current-<prefix>`, where `<prefix>` is the VM prefix of step 0
-  (`dselab_` by default; `ls $HOME/lab-demo/current-*` lists the files). When a block prints `need: command not
-  found` or `the settings are not loaded in this shell …` (a new terminal or a new session), run `source
-  $HOME/lab-demo/current-<prefix>` (from any directory; it prints the line of step 2, with the same run tag), then the
-  same block again. Never source `lab-env.sh` with arguments again: while the run has not
-  ended that is refused (`the run … is not finished: … stop`).
+  (`dselab_` by default; `ls $HOME/lab-demo/current-*` lists the files). Never source `lab-env.sh` with arguments
+  again: while the run has not ended that is refused (`the run … is not finished: … stop`).
+* **Load the settings file in every command, from step 3 on.** Each `execute_command` call runs in a new shell:
+  neither the settings nor the directory carry over, and its `cwd` parameter does not load them. So put `source
+  $HOME/lab-demo/current-<prefix> && ` in front of every block and every `wt` call, before `need && `, for example
+  `source $HOME/lab-demo/current-dselab_ && need && wt 05-cluster`. From any directory, it loads the run's settings,
+  changes to `docs/dse-to-cc5/lab/ansible` and prints one line, `settings: run <tag> loaded, VM prefix <prefix>,
+  subnet <subnet>; lab <commit>`, before the block's lines (another tag or a line ending in `stop`: stop). The same
+  applies to the short blocks quoted in the text. `need: command not found` or `the settings are not loaded in this
+  shell …` means it was left out: run the block again with it.
 * **Long blocks run in the background.** `execute_command` ends a command after 270 seconds, and a block that runs a
   playbook can take longer (about 10 minutes with 3 nodes, about 20 with 6). Each of them is marked **long** below and
-  is written as a here-document given to `long <name>`: copy its lines from `need && long` to the closing `BLOCK`, which
-  stands alone at the start of its line, as one command. `long` starts the block in the background, detached from the
-  terminal and the session, and prints `started <name> …`. Then run `need && wt <name>`. **The poll rule:** each time
-  `wt` prints `running: …`, run `need && wt <name>` again right away; it waits by itself, at most 4 minutes per call,
-  so never sleep or wait yourself, and start nothing else meanwhile. When the block ends, `wt` prints `finished
-  exit=<n>: <name>, output below` and then the block's lines, which are the lines the step expects (`exit=<n>` is the
-  status of the block's last command: judge by the lines). `died: …` (no process of the block is left, and it wrote no
-  exit status): stop and report, except for the blocks `07-upgrade` and `09-drop`, whose steps say what to do. If the
-  session ends while a long block runs, the block goes on: in the new session, `source
-  $HOME/lab-demo/current-<prefix>`, then `need && wt <name>`. The other blocks are short (under 1 minute) and run
+  is written as a here-document given to `long <name>`: copy its lines from `need && long` (with the load of the
+  settings file in front, above) to the closing `BLOCK`, which stands alone at the start of its line, as one command.
+  `long` starts the block in the background, detached from the terminal and the session, and prints `started <name>
+  …`. Then run `need && wt <name>`. **The poll rule:** each time `wt` prints `running: …`, run `need && wt <name>`
+  again right away; it waits by itself, at most 4 minutes per call, so never sleep or wait yourself, and start nothing
+  else meanwhile (when the tool warns that the same call repeats, that is expected: call it again). When the block
+  ends, `wt` prints `finished exit=<n>: <name>, output below` and then the block's lines, which are the lines the step
+  expects (`exit=<n>` is the status of the block's last command: judge by the lines). `died: …` (no process of the
+  block is left, and it wrote no exit status): stop and report, except for the blocks `07-upgrade` and `09-drop`,
+  whose steps say what to do. If the session ends while a long block runs, the block goes on: in the new session,
+  `source $HOME/lab-demo/current-<prefix> && need && wt <name>`. The other blocks are short (under 1 minute) and run
   directly.
 * **Rerun only where this skill says so**, once, and keep the earlier outputs: put `rerun && ` right after `need && `
   in the block (`need && rerun && long <name> <<'BLOCK'` for a long block). In that block, an output file written
   again is not refused or overwritten: the earlier one is kept as `<name>.failed-<n>.<ext>`. A rerun is allowed:
   * in steps 7 and 9, when the upgrade or the flag drop was interrupted (they say how, with blocks of their own);
+  * after a `VPN ON` line from step 4's `vpn`, once the user turned the VPNs off: nothing after it ran, rerun the
+    same block (when the user says to go on with the VPN on, run the block without `vpn && `);
   * after a `MEMORY LOW` or `CONTAINERS RUNNING` line from a `mem`. Close the other workloads (`AGENTS.md`, "The lab
     host"). When that `mem` opens its block, nothing after it ran: rerun the same block. When it closes its block (the
     last `mem` of steps 4 and 5), rerun only that check, under the same name with `b` added: `need && mem 04b 16384`,
@@ -67,16 +77,17 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
     failed: a `dnf` package (a curl error or a timeout on the AlmaLinux mirrors, `Failed to download`, `Cannot download
     repomd.xml`; the lab's `dnf` tasks retry five times first), the Vagrant box or the Ansible collections of `e2e.sh`;
     or a `NETWORK DOWN` line from `net`. It is a problem of the host, not a result of the step (a preflight `BLOCKED` is
-    a result). Run `need && net`. When a line is not `200`, check the host: its VPNs (connecting or disconnecting one
-    can break the NAT of the VMs), `sysctl net.ipv4.ip_forward` (must be `1`) and its default route (`ip route`); tell
-    the user what you found and let them fix it. Once `net` prints `200` on every line, rerun the failed block (step 5
-    has a block of its own for it).
+    a result). Run `need && net`. When a line is not `200`, check the host: its VPNs with `need && vpn` (connecting or
+    disconnecting one can break the NAT of the VMs; here its `VPN ON` line is a finding to report, not a stop of its
+    own), `sysctl net.ipv4.ip_forward` (must be `1`) and its default route (`ip route`); tell the user what you found
+    and let them fix it. Once `net` prints `200` on every line, rerun the failed block (step 5 has a block of its own
+    for it).
 
   A second `stop` or failure of the same block: stop.
 
 ## Step 0 — Inputs
 
-Use `ask_followup_question` for each answer that is missing from the user's prompt:
+Take the answers from the user's prompt. Ask the user for each one missing (the rules).
 
 | Input | Default | Notes |
 |---|---|---|
@@ -94,9 +105,11 @@ to DSE, is part of the demo the user asked for: no other confirmation is asked.
 From the repository root. The branch checked out must be `dse-to-cc5` or `dse-to-cc5-integration` (any other: stop;
 do not check out another branch). This pulls that branch (a fast-forward only: a refusal means local commits, stop)
 and checks the lab out at the commit it pins. Expected: `branch <name>`, the `pinned:` line, then `lab at <commit>`
-with the same 7 characters.
+with the same 7 characters. When the pull changed this skill, a line `the pull changed the skill: …` comes after
+`branch <name>`: read this file again (`lab-env.sh` comes from the new commit by itself), then start again from step
+0 with the new text (running step 1 again is harmless: its second pull changes nothing).
 ```
-B=$(git branch --show-current); case "$B" in dse-to-cc5|dse-to-cc5-integration) echo "branch $B";; *) echo "branch '$B' is not dse-to-cc5 or dse-to-cc5-integration: stop"; false;; esac && git -c submodule.recurse=false pull --ff-only -q && { [ -e docs/dse-to-cc5/lab/.git ] || git submodule update --init docs/dse-to-cc5/lab; } && P=$(git ls-tree HEAD docs/dse-to-cc5/lab | awk '{print $3}') && [ -n "$P" ] && echo "pinned: ${P:0:7}" && git -C docs/dse-to-cc5/lab fetch -q origin && git -C docs/dse-to-cc5/lab checkout -q $P && [ "$(git -C docs/dse-to-cc5/lab rev-parse HEAD)" = "$P" ] && echo "lab at ${P:0:7}"
+B=$(git branch --show-current); case "$B" in dse-to-cc5|dse-to-cc5-integration) echo "branch $B";; *) echo "branch '$B' is not dse-to-cc5 or dse-to-cc5-integration: stop"; false;; esac && K0=$(git rev-parse HEAD:.bob/skills/lab-dse-hcd-upgrade) && git -c submodule.recurse=false pull --ff-only -q && { [ "$K0" = "$(git rev-parse HEAD:.bob/skills/lab-dse-hcd-upgrade)" ] || echo "the pull changed the skill: read .bob/skills/lab-dse-hcd-upgrade/SKILL.md again, then start again from step 0"; } && { [ -e docs/dse-to-cc5/lab/.git ] || git submodule update --init docs/dse-to-cc5/lab; } && P=$(git ls-tree HEAD docs/dse-to-cc5/lab | awk '{print $3}') && [ -n "$P" ] && echo "pinned: ${P:0:7}" && git -C docs/dse-to-cc5/lab fetch -q origin && git -C docs/dse-to-cc5/lab checkout -q $P && [ "$(git -C docs/dse-to-cc5/lab rev-parse HEAD)" = "$P" ] && echo "lab at ${P:0:7}"
 ```
 
 ## Step 2 — Settings
@@ -134,6 +147,7 @@ start a new run anyway; only on a yes, run the line again with `--new ` before `
 | `cr <name> [args]` | reports the canary |
 | `subnet` | says whether the lab's subnet is free, or used only by the network of this prefix's lab |
 | `mem <name> <MB>` | checks the host's free memory and that no container runs (a count above 0 is looked at again 10 seconds later); on a `stop` it fails, and the rest of the block does not run |
+| `vpn` | prints `vpn: none found`, or the connected VPNs it found (interfaces that are up, NetworkManager connections, client processes), then `VPN ON: stop` |
 | `net` | prints `node <n>: 200` for each node and `tools: 200` for the tools VM when they reach the AlmaLinux mirrors, else `NETWORK DOWN … stop` |
 | `kl <name>` | saves the host's kernel log since the start of the run |
 | `oom <name>` | counts the kernel OOM kills on each node |
@@ -155,8 +169,12 @@ need && { [ -z "$(ls -A "$C")" ] || { echo "$C is not empty: stop"; false; }; } 
 
 ## Step 4 — Destroy the current lab; host checks
 
-Close other heavy workloads first (`AGENTS.md`, "The lab host"). Two-DC settings name the most VMs, so the destroy
-uses them, whatever the topology chosen; it destroys only the VMs this checkout's lab created. Expected:
+Close other heavy workloads first (`AGENTS.md`, "The lab host"). Short: under 1 minute, and a few seconds when no VM
+is left. First the host's VPNs, which can break the network of the VMs. Two-DC settings name the most VMs, so the
+destroy uses them, whatever the topology chosen; it destroys only the VMs this checkout's lab created. Expected:
+* `vpn: none found`; a `VPN ON: stop` line (after the interfaces, NetworkManager connections or processes found):
+  nothing else ran; stop and ask the user to turn them off, then run the block again (the rerun rule), or, when the
+  user says to go on with the VPN on, run it without `vpn && `;
 * `Lab destroyed.`;
 * then `0`: no VM of the prefix is left (another number: VMs of another checkout with the same prefix, stop);
 * then `subnet <subnet>: free`, or `subnet <subnet>: network <name>, no VM of another lab on it` (the network this
@@ -168,7 +186,7 @@ A `MEMORY LOW` or `CONTAINERS RUNNING` line: close the other workloads, then rer
 16384`, never the destroy. Still a `stop`: stop. Its file `$C/04b-host-free.txt` is the rerun of the check and is the
 one that counts (`04-host-free.txt` keeps the first check).
 ```
-need && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { ../test-env/scripts/check-host.sh > $C/04-check-host.txt 2>&1; echo "check-host: exit $?, $(grep -c '^FAIL' $C/04-check-host.txt) FAIL line(s)"; mem 04 16384; }; }
+need && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { ../test-env/scripts/check-host.sh > $C/04-check-host.txt 2>&1; echo "check-host: exit $?, $(grep -c '^FAIL' $C/04-check-host.txt) FAIL line(s)"; mem 04 16384; }; }
 ```
 
 ## Step 5 — The DSE cluster
@@ -255,7 +273,15 @@ Then `need && wt 06-repair`, again while it prints `running`.
 ## Step 7 — The upgrade (runbook section 3), under the canary
 
 The canary writes and reads through every node all the time, conditional updates included (`LAB_CANARY_LWT_KEYS`).
-Start it, let it run two minutes, mark the start. **Long**, about 3 minutes. Expected:
+Start it, let it run two minutes, mark the start. A mark (`canary_mark=<label>` of a report) saves the canary's counters
+under a label; a report given `canary_since=<label>`, or a playbook given `lab_canary_since=<label>` for its first gate
+(each later gate counts from the gate before), counts only what came after it. The marks of this run:
+* `demo-upgrade`, made by this block: the start of the upgrade, which step 7's first gate and step 8's report count
+  from;
+* `demo-drop`, made by step 8's report: the start of the flag drop, which step 9's first gate counts from;
+* `demo-upgrade-rerun` and `demo-drop-rerun`, made only by the rerun blocks of steps 7 and 9.
+
+**Long**, about 3 minutes. Expected:
 * `MEMORY OK` with 2048 and `containers: 0`;
 * `failed=0`;
 * then `canary: 1 host line(s), failed=0, unreachable=0 totals: … RESULT: GREEN (report …)`.
@@ -301,6 +327,7 @@ Then `need && wt 07-upgrade-rerun`, again while it prints `running`.
 
 ## Step 8 — HCD 2.0 verified
 
+Its canary report counts from `demo-upgrade` and marks `demo-drop`, from which step 9's first gate counts (step 7).
 **Long**, under 1 minute. Expected:
 * `MEMORY OK` with 2048 and `containers: 0`;
 * every node `(cc5)` with `<N> UN; DN: `;
@@ -404,3 +431,6 @@ the blocks and one run of step 5's network rerun block included (under 2 minutes
 
 The canary's final report was `RED` only for `coordinator dse-node-<n>.lab was unavailable 2 time(s)` on each node (the
 upgrade's restart and the flag drop's), with `wrong_reads=0` and no failure.
+
+The collector's own run of the same day, with its `execute_command`, took 38 minutes from step 3 to step 9, every step
+as expected and no rerun.

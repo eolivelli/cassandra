@@ -2978,3 +2978,56 @@ steps 7 and 9 (apart from step 7's short block for a finished upgrade), and `two
 each run.
 
 Decision 3dh records the change.
+
+## 2026-10-26 — The collector's second context-free run of the lab demo skill: green; eight unclear spots fixed (3di)
+
+On 2026-10-25 the collector (Bob) ran the workspace skill `.bob/skills/lab-dse-hcd-upgrade` with the fixes of 3dh,
+from a session with no other context, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), the host's
+VPNs off. Green end to end, every step as expected and no rerun: preflight `READY` on each node and in the aggregate,
+`failed=0` in every playbook, the three nodes on `HcdDaemon` with `DSE_6` after the upgrade and `NONE` after the flag
+drop, the counts at `ALL` unchanged throughout, and the canary's final totals 16473 writes and reads, 4066 conditional
+writes, no failure and `wrong_reads=0` (`RED` only for the six planned restarts, two per node). Steps 3 to 9 took 38
+minutes. Every long block was sent as one `execute_command` call and waited for with `wt`, no call longer than 270
+seconds: finding 1 of 3dh is confirmed in the collector's own tool.
+
+The collector's unclear spots, all fixed:
+
+1. Each `execute_command` call runs in a new shell, so the settings never carry over from one call to the next; the
+   collector put the load of the settings file in front of every block and every `wt` call. `SKILL.md` now says so as
+   a rule, from step 3 on: `source $HOME/lab-demo/current-<prefix> && ` before `need && `. A load of the settings file
+   now prints one short line (`settings: run <tag> loaded, VM prefix …, subnet …; lab <commit>`) instead of step 2's
+   whole line, and no longer lists the HCD 2.0 tarball to find its layout (the first source writes the layout into the
+   settings file). The messages of `need`, `long` and `wt` that name the next command put the load in front of it.
+2. The tool's `cwd` parameter does not load the settings either: the same rule says so (the settings file also changes
+   to `docs/dse-to-cc5/lab/ansible`).
+3. The destroy of step 4 was faster than the collector expected: the step now says it is short (under 1 minute, a few
+   seconds with no VM left).
+4. Step 0 named `ask_followup_question`, which the collector's tool does not have: the inputs come from the user's
+   prompt, and a new rule says how to ask the user anywhere in the skill (that tool when there is one, else stop and
+   ask in the reply).
+5. "VPNs off" had no command: `lab-env.sh` has `vpn`, which prints `vpn: none found`, or the connected VPNs it found
+   and then `VPN ON: stop`. It looks at the VPN interfaces that are up (`tun`, `wg`, `ppp`, `ipsec` and the interfaces
+   of the usual clients, without the `ipip` device `tunl0`), the active NetworkManager VPN and WireGuard connections,
+   and the client processes that run only while connected (`openvpn`, `openconnect`, `vpnc`, `openfortivpn`); the
+   clients that run as services whether connected or not, such as AnyConnect or GlobalProtect, show by their
+   interface. Step 4 runs it before the destroy: on a stop, the user turns the VPNs off and the block runs again, or
+   says to go on and the block runs without it. The network rule uses it to check the host, where its `VPN ON` line is
+   a finding to report, not a stop of its own.
+6. Step 1's pull changed the skill after it was loaded: step 1 now compares the skill's directory before and after the
+   pull and prints `the pull changed the skill: …`, upon which the skill is read again and run from step 0 (step 1's
+   second pull changes nothing).
+7. The tool warns when the same call repeats, which the poll rule makes unavoidable for `wt`: the rule says the warning
+   is expected.
+8. Step 8's report marks `demo-drop`, which the collector learned only from its output: step 7 now explains the
+   canary marks, which block makes each one and what counts from it, and step 8 says what its report counts from and
+   marks.
+
+Tested on this host without VMs: a fresh source of `lab-env.sh` with the two tarballs and a second lab's prefix and
+subnet, then a load of its settings file from `/` in a new shell (the short line, `need` passing, the directory
+changed), a long block started and waited for in new shells, `need` refused without the load; `vpn` with no VPN, with
+stand-ins of `ip` and `nmcli` showing VPN interfaces that are up and a NetworkManager VPN connection (`VPN ON: stop`,
+exit status 1), and with stand-ins showing only interfaces that are down and `tunl0` (`vpn: none found`); step 1's
+block on a clone one commit behind, whose pull changed the skill (the line printed). Not exercised: a run with VMs
+(the blocks changed only by the new `vpn` of step 4 and step 1's check, besides the load's line), a real VPN client.
+
+Decision 3di records the change.
