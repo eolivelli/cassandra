@@ -46,6 +46,7 @@ import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.Schema;
@@ -169,12 +170,16 @@ public class DseBatchlogReplayTest extends CQLTester
         storeBatch(unknownTable, storedVersion(DseVersion.DSE_6_8_65), nodesync);
         storeBatch(good, storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
 
+        long replaysBefore = StorageMetrics.batchlogReplays.getCount();
+        long hintedReplaysBefore = StorageMetrics.hintedBatchlogReplays.getCount();
         withLogAppender(BatchlogManager.class, appender -> {
             BatchlogManager.instance.forceBatchlogReplay();
 
             assertEquals(Collections.emptySet(), storedBatchIds());
             assertEquals(Collections.emptySet(), BatchlogManager.instance.undecodableBatchIds());
             assertReplayed(DseVersion.DSE_6_8_65);
+            // the replay meters count the good batch only: the skipped one never reaches them
+            assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
             assertEquals(Collections.emptyList(), messages(appender.list, Level.ERROR));
             assertEquals(Collections.singletonList("Skipped batch replay of " + unknownTable + " (stored by DSE 6 with messaging version " +
                                                    storedVersion(DseVersion.DSE_6_8_65) + "; its mutations, none of which is replayed, " +
@@ -188,6 +193,16 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
+     * Asserts that since the given counts {@code batchlogReplays} was marked {@code replays} times and
+     * {@code hintedBatchlogReplays} never.
+     */
+    private static void assertReplayMeters(long replaysBefore, long hintedReplaysBefore, int replays)
+    {
+        assertEquals(replays, StorageMetrics.batchlogReplays.getCount() - replaysBefore);
+        assertEquals(0, StorageMetrics.hintedBatchlogReplays.getCount() - hintedReplaysBefore);
+    }
+
+    /**
      * A batch DSE 6.8.65 stored (version 1024) and one DSE 6.9.26 stored (version 1536) are replayed: their mutations are
      * applied with the values DSE wrote, the batches are removed from the batchlog and counted as replayed.
      */
@@ -198,6 +213,8 @@ public class DseBatchlogReplayTest extends CQLTester
         assertEquals(DseCompat.DSE_697_VERSION, storedVersion(DseVersion.DSE_6_9_26));
 
         long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        long replaysBefore = StorageMetrics.batchlogReplays.getCount();
+        long hintedReplaysBefore = StorageMetrics.hintedBatchlogReplays.getCount();
         storeBatch(batchId(0), storedVersion(DseVersion.DSE_6_8_65), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_8_65));
         storeBatch(batchId(1), storedVersion(DseVersion.DSE_6_9_26), DseFixtures.fixtureHintMutations(DseVersion.DSE_6_9_26));
 
@@ -205,6 +222,8 @@ public class DseBatchlogReplayTest extends CQLTester
 
         assertEquals(Collections.emptySet(), storedBatchIds());
         assertEquals(2, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+        // each replayed DSE batch is marked once, in the meter of the batches that wrote no hint (the replica is up)
+        assertReplayMeters(replaysBefore, hintedReplaysBefore, 2);
         assertEquals(Collections.emptySet(), BatchlogManager.instance.undecodableBatchIds());
         assertReplayed(DseVersion.DSE_6_8_65);
         assertReplayed(DseVersion.DSE_6_9_26);
@@ -244,12 +263,16 @@ public class DseBatchlogReplayTest extends CQLTester
         HashSet<TimeUUID> undecodable = new HashSet<>(kept);
 
         long replayedBefore = BatchlogManager.instance.getTotalBatchesReplayed();
+        long replaysBefore = StorageMetrics.batchlogReplays.getCount();
+        long hintedReplaysBefore = StorageMetrics.hintedBatchlogReplays.getCount();
         withLogAppender(BatchlogManager.class, appender -> {
             BatchlogManager.instance.forceBatchlogReplay();
 
             assertEquals(undecodable, storedBatchIds());
             assertEquals(undecodable, BatchlogManager.instance.undecodableBatchIds());
             assertEquals(1, BatchlogManager.instance.getTotalBatchesReplayed() - replayedBefore);
+            // the replay meters count the good batch only: a kept batch is not replayed
+            assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
             assertReplayed(DseVersion.DSE_6_8_65);
             List<ILoggingEvent> errors = events(appender.list, Level.ERROR);
             assertEquals(errors.toString(), 6, errors.size());
@@ -298,6 +321,8 @@ public class DseBatchlogReplayTest extends CQLTester
             appender.list.clear();
             BatchlogManager.instance.forceBatchlogReplay();
             assertEquals(Collections.emptyList(), undecodableWarnings(appender.list));
+            // nor do the later cycles mark the meters for them
+            assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
 
             // the next start of the node scans the batchlog from the first batch: the batches are logged and kept again
             BatchlogManager restarted = new BatchlogManager();
@@ -307,6 +332,8 @@ public class DseBatchlogReplayTest extends CQLTester
                 assertEquals(undecodable, storedBatchIds());
                 assertEquals(undecodable, restarted.undecodableBatchIds());
                 assertEquals(6, events(appender.list, Level.ERROR).size());
+                // the meters are node-wide: the new scan does not mark them for the kept batches either
+                assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
             }
             finally
             {
@@ -330,6 +357,8 @@ public class DseBatchlogReplayTest extends CQLTester
         BatchlogManager.instance.expireUndecodableBatchesWarnInterval();
         BatchlogManager.instance.forceBatchlogReplay();
         assertEquals(Collections.emptySet(), BatchlogManager.instance.undecodableBatchIds());
+        // a batch deleted by the operator is forgotten, not counted as replayed
+        assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
 
         // no batch is kept any more: the next one of an exception class already met logs its stack trace again
         TimeUUID corruptLater = batchId(7);
@@ -342,6 +371,7 @@ public class DseBatchlogReplayTest extends CQLTester
             assertError(errors.get(0), corruptLater, storedVersion(DseVersion.DSE_6_8_65),
                         "org.apache.cassandra.utils.vint.VIntCoding$VIntOutOfRangeException: 34224994295 is out of range for a 32-bit integer. ",
                         tableT, true);
+            assertReplayMeters(replaysBefore, hintedReplaysBefore, 1);
         });
         execute("DELETE FROM system.batches WHERE id = ?", corruptLater);
     }
