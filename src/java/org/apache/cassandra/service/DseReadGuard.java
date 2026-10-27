@@ -21,6 +21,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
+import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.net.DseCompat;
@@ -30,12 +31,16 @@ import org.apache.cassandra.net.DseCompatRefusals;
  * The never-send guard of the reads in DSE 6 compatibility mode: a read that only this software can serve is refused
  * at the coordinator, because a DSE 6 replica cannot read it at the pre-4.0 dialect. A13 Q13.03 gives the operator
  * codes (none above 14, {@code LIKE}), the row-filter expression kinds (none from 100, and kind 1 is an equality on a
- * map entry) and the read-command layout (no disjunction, no index hints). Two more are refused because DSE has no
- * way to evaluate them: a user-defined expression names a class registered on this node only, and GROUP BY with a
- * selector function is an aggregation kind DSE 6 does not define. The refusal happens before any replica is chosen,
- * whichever replicas would have been selected: an application is not expected to adopt new features during an
- * upgrade, and a silent replica exclusion would hide the mistake (plan §5, decision 2). Every refusal is counted in
- * {@code nodetool compatstatus}.
+ * map entry) and the read-command layout (no disjunction, no index hints); the row filter's SAI optimizer options
+ * ({@code WITH optimizer_options}), which this software sends only from {@code VERSION_DS_20}, are not in that layout
+ * either. Their own check, {@code OptimizerOptions.validate}, refuses them earlier, uncounted, when this node has a
+ * connection pool, established or not, below that version to a node of the keyspace's ring; the guard covers a DSE 6
+ * peer with no pool yet, and every such read once no DSE 6 peer is left while the mode is still on. Two more are
+ * refused because DSE has no way to evaluate them: a user-defined expression names a class registered on this node
+ * only, and GROUP BY with a selector function is an aggregation kind DSE 6 does not define. The refusal happens
+ * before any replica is chosen, whichever replicas would have been selected: an application is not expected to adopt
+ * new features during an upgrade, and a silent replica exclusion would hide the mistake (plan §5, decision 2). Every
+ * refusal is counted in {@code nodetool compatstatus}.
  * <p>
  * Multi-range reads are not checked here: they are never built in the mode ({@code RangeCommandIterator} queries
  * every range on its own), and their verb is refused on the way to a DSE 6 peer like any other verb the dialect lacks.
@@ -85,6 +90,8 @@ public final class DseReadGuard
         RowFilter filter = command.rowFilter();
         if (filter.indexHints != null && !(filter.indexHints.included.isEmpty() && filter.indexHints.excluded.isEmpty()))
             return "an index hint";
+        if (filter.optimizerOptions != null && filter.optimizerOptions != OptimizerOptions.NONE)
+            return "an SAI optimizer option";
         if (filter.root().isDisjunction() || !filter.root().children().isEmpty())
             return "a disjunction (OR) in the WHERE clause";
         for (RowFilter.Expression expression : filter.expressions())

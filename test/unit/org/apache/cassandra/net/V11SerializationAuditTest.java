@@ -59,6 +59,8 @@ import org.apache.cassandra.db.TruncateRequest;
 import org.apache.cassandra.db.TruncateResponse;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -541,6 +543,95 @@ public class V11SerializationAuditTest extends CQLTester
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         assertEquals(RECONCILIATION_BIT, readCommandFlags(read, MessagingService.VERSION_30));
         assertEquals(ACCEPTS_TRANSIENT_BIT, readCommandFlags(transientRead, MessagingService.VERSION_30));
+    }
+
+    /**
+     * The SAI optimizer options of a row filter (CNDB-19234) are on the wire from {@code VERSION_DS_20} only. A read
+     * without them ({@link OptimizerOptions#NONE}, every read without a {@code WITH optimizer_options} clause) is
+     * written at version 11 as before: nothing is written for the options, so the filter's bytes are those it has at
+     * {@code VERSION_40}, where neither options nor index hints exist, and the read round-trips with no byte left over.
+     * A read with options cannot be written at 11 (in {@code DSE_6} the coordinator refuses it first).
+     */
+    @Test
+    public void optimizerOptionsAreNotSentAtVersion11() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        TableMetadata metadata = currentTableMetadata();
+        ColumnMetadata v = metadata.getColumn(ColumnIdentifier.getInterned("v", false));
+        OptimizerOptions options = OptimizerOptions.create(0, 3, true, null);
+
+        RowFilter.Builder plainBuilder = RowFilter.builder(null, IndexHints.NONE);
+        plainBuilder.add(v, Operator.EQ, UTF8Type.instance.decompose("x"));
+        RowFilter plainFilter = plainBuilder.build();
+        assertSame(OptimizerOptions.NONE, plainFilter.optimizerOptions);
+        RowFilter.Builder optimizedBuilder = RowFilter.builder(null, IndexHints.NONE, options);
+        optimizedBuilder.add(v, Operator.EQ, UTF8Type.instance.decompose("x"));
+        RowFilter optimizedFilter = optimizedBuilder.build();
+
+        ReadCommand plain = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), ColumnFilter.all(metadata), plainFilter,
+                                                             DataLimits.NONE, DataRange.allData(metadata.partitioner));
+        ReadCommand optimized = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), ColumnFilter.all(metadata), optimizedFilter,
+                                                                 DataLimits.NONE, DataRange.allData(metadata.partitioner));
+
+        // NONE: nothing written for the options at 11; the filter's bytes at 11 are its bytes at VERSION_40
+        assertEquals(0, OptimizerOptions.serializer.serializedSize(OptimizerOptions.NONE, VERSION_3014));
+        byte[] filterAt11 = filterBytes(plainFilter, VERSION_3014);
+        // the 3.0.14 layout: the unused thrift boolean, the number of expressions (an unsigned vint), then the
+        // expression: its kind (SIMPLE), the column name with a short length, the operator (EQ) in an int, the value
+        // with a short length
+        assertEquals("00" + "01" + "00" + "0001" + "76" + "00000000" + "0001" + "78",
+                     ByteBufferUtil.bytesToHex(ByteBuffer.wrap(filterAt11)));
+        assertArrayEquals(filterBytes(plainFilter, MessagingService.VERSION_40), filterAt11);
+        assertEquals(RowFilter.serializer.serializedSize(plainFilter, VERSION_3014), filterAt11.length);
+        // from VERSION_DS_20 even NONE is written, as flags 0 in an int, after the bytes VERSION_DS_12 has
+        byte[] filterAtDs12 = filterBytes(plainFilter, MessagingService.VERSION_DS_12);
+        byte[] filterAtDs20 = filterBytes(plainFilter, MessagingService.VERSION_DS_20);
+        assertArrayEquals(Arrays.copyOf(filterAtDs12, filterAtDs12.length + Integer.BYTES), filterAtDs20);
+
+        // and the read round-trips at 11 with no byte left over
+        byte[] bytes;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ReadCommand.serializer.serialize(plain, out, VERSION_3014);
+            bytes = out.toByteArray();
+        }
+        assertEquals(ReadCommand.serializer.serializedSize(plain, VERSION_3014), bytes.length);
+        try (DataInputBuffer in = new DataInputBuffer(bytes))
+        {
+            ReadCommand received = ReadCommand.serializer.deserialize(in, VERSION_3014);
+            assertEquals(0, in.available());
+            assertSame(OptimizerOptions.NONE, received.rowFilter().optimizerOptions);
+            assertEquals(plainFilter.expressions().toString(), received.rowFilter().expressions().toString());
+        }
+
+        // options other than NONE: never written at 11
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> {
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                ReadCommand.serializer.serialize(optimized, out, VERSION_3014);
+            }
+        });
+        assertEquals("Unable to serialize SAI optimizer options with messaging version: " + VERSION_3014, refused.getMessage());
+
+        // while at the current version they round-trip
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ReadCommand.serializer.serialize(optimized, out, MessagingService.current_version);
+            try (DataInputBuffer in = new DataInputBuffer(out.toByteArray()))
+            {
+                assertEquals(options, ReadCommand.serializer.deserialize(in, MessagingService.current_version).rowFilter().optimizerOptions);
+                assertEquals(0, in.available());
+            }
+        }
+    }
+
+    private static byte[] filterBytes(RowFilter filter, int version) throws Exception
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            RowFilter.serializer.serialize(filter, out, version);
+            return out.toByteArray();
+        }
     }
 
     private static int readCommandFlags(ReadCommand read, int version) throws Exception
