@@ -2,8 +2,8 @@
 
 This plan cuts the code of `dse-to-cc5-integration` into 26 self-contained pull requests on
 github.com/eolivelli/cassandra, stacked where the code requires it. The input is the code-only view
-`eolivelli/dse-to-cc5-code-only`: three commits on `8cccc5f3ed9` (the merge base, equal to `eolivelli/main-5.0`
-when the view was cut):
+`eolivelli/dse-to-cc5-code-only`: three commits on `8cccc5f3ed9` (the merge base when the view was cut, equal to
+`eolivelli/main-5.0` then; now `b8bdd16490`, section 4):
 
 | Commit | Content | Files | Lines |
 |---|---|---|---|
@@ -45,7 +45,7 @@ Some code runs in every mode on purpose: it reads what DSE left on disk, and tha
 
 | Patch | Change outside `DSE_6` | Why it is safe for a cluster that never ran DSE |
 |---|---|---|
-| P00 | test infrastructure: `Instance` (in-JVM dtests) waits for the queued sstable deletions before `SSTableReader.shutdownBlocking` at stop; `WithProperties` restores an absent property as absent | applies to every in-JVM dtest; its own PR off `main-5.0` |
+| P00 | test infrastructure: `Instance` (in-JVM dtests) waits for the queued sstable deletions before `SSTableReader.shutdownBlocking` at stop, and fails the stop if they have not run within 60 s; `WithProperties` restores an absent property as absent | applies to every in-JVM dtest; its own PR off `main-5.0` |
 | P03 | `Schema` accepts `LocalStrategy` for `dse_system_local` and `dse_insights_local` in the distributed schema; `Schema.getNonLocalStrategyKeyspaces()` replaces `distributedKeyspaces()` at 12 ring call sites (9 in `StorageService`, `BootStrapper`, `PendingRangeCalculatorService`, `SchemaArgsParser`), and drain flushes `Keyspace.distributed()` | without those keyspaces the filtered list is the same object as `distributedKeyspaces()` |
 | P05 | `checkSSTablesFormat` rewritten on the new `walkSSTableFiles` (shared with the DSE_6 artefact check); `checkDsePeersWithoutFlag` refuses a `NONE` start while the upgrade marker or a record of DSE peers exists | same visits and the same refusals for the existing check; the marker and the record exist only on a node that ran `DSE_6` |
 | P06 | `CassandraAuthorizer` reads unknown permission names and unparseable or unknown resources as no grant, with a WARN once (before: exception); DSE's `UPDATE`+`TRUNCATE` read as `MODIFY`; `Resources.tryFromName` | this software never writes such rows |
@@ -63,8 +63,9 @@ Every new file carries the IBM header, except six files restored from the pre-CA
 `net/FrameDecoderLegacy.java`, `net/FrameDecoderLegacyLZ4.java`, `net/FrameEncoderLegacy.java`,
 `net/FrameEncoderLegacyLZ4.java`, `net/LegacyFlag.java`, `net/LegacyLZ4Constants.java`. The two new scripts
 (`tools/bin/dsepreflight`, `test/bin/build-hcd12-dtest-jar.sh`) carry the IBM header. Fixture files under
-`test/data/dse-compat/` carry none (they are artefacts written by DSE; `test/data/dse-compat/conf/**` is excluded from
-RAT in `.build/build-rat.xml`).
+`test/data/dse-compat/` carry none (they are artefacts written by DSE): `.build/build-rat.xml` excludes
+`test/data/dse-compat/conf/**` and `test/**/*.tsv` (the fixtures' one tab-separated dump,
+`paxos/dse-6.8.65/system-paxos.tsv`, beside the existing `test/**/*.csv` and `test/**/*.txt` rules) from RAT.
 
 ### 1.4 Cleanups made during the split
 
@@ -133,13 +134,16 @@ sees becomes `hcd`; internal class and variable names may stay (for example `CC4
 | `nodes/.imported-by-cc5-<host id>` → `.imported-by-hcd-<host id>` | `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX`, class comment; `CC4NodesFileReaderDseTest`, `Dse6RollbackArtefactsTest` | P04 (P13 for the dtest) |
 | `nodes/.cc5-import-marker.tmp` → `.hcd-import-marker.tmp` | `CC4UpgradeNodesPersistence.MARKER_TEMP_NAME`; `CC4NodesFileReaderDseTest`, the `Dse6RollbackArtefactsTest` javadoc | P04 (P13 for the dtest) |
 | snapshot tag `pre-cc5-<timestamp>` → `pre-hcd-<timestamp>` | `PaxosRollback.SNAPSHOT_PREFIX` and comments, `PaxosRollbackReport`, `DsePreflight` option help (`--paxos-rollback`, the snapshot option), `NodeInspector` (disk-space finding, snapshot step); `PaxosRollbackTest` (`TAG`, comments) | P22, P25 |
-| `cc5-written-quarantine` (a directory name in a test only) → `hcd-written-quarantine` | `PaxosRollbackTest` | P25 |
+| `cc5-written-quarantine` (a directory name; in the code only in a test, also in one fixture dump, left unchanged) → `hcd-written-quarantine` | `PaxosRollbackTest` | P25 |
 
 The comment "without a CC5 counterpart" that this work adds to `CC4NodesFileReader` becomes "without an HCD 2.0
 counterpart" (P04). No log line, JMX attribute or nodetool output of this work carries `cc5`; the other `cc5` strings in
 the tree (`MemtableParams`, `SchemaKeyspace`, `@Deprecated(since = "CC5")`) are `main-5.0`'s and stay. The fixtures
-carry none (their `dse-to-cc5` mentions are in text headers, published unchanged). The runbook, its reference,
-PREFLIGHT.md and the lab rename at the same time (section 6).
+are published unchanged (decision 3dm), `cc5` strings included: their `README.md` names the `docs/dse-to-cc5/` paths,
+the branches `dse-to-cc5` and `dse-to-cc5-integration`, the marker `.imported-by-cc5-<host id>` and a `pre-cc5-`
+snapshot, and one Paxos dump (`paxos/dse-6.8.65-m5/node3-paxos-sstables-during-hold.txt`) the directory
+`cc5-written-quarantine` and the same `pre-cc5-` snapshot, as the lab nodes wrote them; C7 does not apply to them. The
+runbook, its reference, PREFLIGHT.md and the lab rename at the same time (section 6).
 
 **C8. Javadoc links to classes of later patches.** `DseViewHiddenColumns` and `DseViewHiddenColumnCatalog` (P07) link
 to `DseViewWireFormat` (P20); `DseDialectVersions` (P11) links to `DseTlsPorts` (P18); `Dse6SaiVersionPin` (P09) links
@@ -218,8 +222,8 @@ and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/c
 
 | # | Title | Base | After | Prod | Tests |
 |---|---|---|---|---|---|
-| P00 | In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties | main-5.0 | – | 0 | ~25 |
-| P01 | DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9 | main-5.0 | – | 1 | ~1 500 + 365 data files |
+| P00 | In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties | main-5.0 | – | 0 | ~220 |
+| P01 | DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9 | main-5.0 | – | 2 | ~1 900 + 365 data files |
 | P02 | DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads | P01 | – | ~1 150 | ~1 300 |
 | P03 | DSE 6 compatibility: DSE's local keyspaces in the distributed schema | main-5.0 | – | ~110 | ~45 |
 | P04 | DSE 6 compatibility: import of DSE's node metadata files | P02 | – | ~780 | ~1 000 |
@@ -245,7 +249,7 @@ and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/c
 | P24 | DSE 6 compatibility: preflight tool, cluster aggregate | P23 | – | ~770 | ~1 100 |
 | P25 | DSE 6 compatibility: preflight tool, Paxos rollback | P24 | – | ~1 870 | ~2 000 |
 
-Totals: production ≈ 21 500, as in the code-only view. Tests: the column, an estimate, sums to about 42 100; the
+Totals: production ≈ 21 500, as in the code-only view. Tests: the column, an estimate, sums to about 42 700; the
 code-only view has 40 678 test lines outside the fixtures, plus the 8 186 text lines of the fixtures that P01's "365
 data files" stands for (48 864 in all). P22 is above the size target: its
 core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
@@ -259,20 +263,29 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 * Files: `test/distributed/org/apache/cassandra/distributed/impl/Instance.java` (`waitForDeletions` and its call in the
   stop sequence, not the DSE 6 startup calls),
   `test/distributed/org/apache/cassandra/distributed/shared/WithProperties.java`.
+* Tests (new): `test/distributed/org/apache/cassandra/distributed/test/InstanceStopDeletesObsoleteSSTablesTest.java`,
+  `test/unit/org/apache/cassandra/distributed/shared/WithPropertiesTest.java`.
+* Behaviour (in-JVM dtests only): the stop waits for the queued deletions at most one minute; if they have not run by
+  then, the stop fails with a `TimeoutException` ("Timed out after 60000 ms waiting for the queued sstable deletions").
+  After a drain the executor is already shut down and there is nothing to wait for.
 * Depends on: nothing. Parallel: yes; merged before P13 (decision 3dm).
-* Gate: in-JVM `GossipTest`, `MessageForwardingTest`, `ResourceLeakTest` and the dtests that restart instances
-  (`ring/BootstrapTest`).
+* Gate: the two tests above; in-JVM `GossipTest`, `MessageForwardingTest` and the dtests that restart instances
+  (`ring/BootstrapTest`). `ResourceLeakTest`, named in the first draft, is `@Ignore`d on `main-5.0` and is not part of
+  the gate.
+* Branch `dse6/p00-dtest-instance-stop` (the draft's name was `dse6/p00-dtest-stop-deletions`), PR #75.
 
 ### P01 — DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9
 
 * Purpose: the artefacts real DSE 6.8.65 and 6.9.26 nodes wrote (schema, sstables, nodes files, commit log, hints,
   Paxos, gossip, handshake bytes, configuration), and the test helper that reads them. No product code.
 * Files: `test/data/dse-compat/**` (365 files, its `README.md` included), published unchanged (decision 3dm);
-  `dsecompat/DseFixtures.java`; `.build/build-rat.xml` (exclude `test/data/dse-compat/conf/**`).
-* Tests: `dsecompat/DseFixturesTest`.
+  `dsecompat/DseFixtures.java`; `.build/build-rat.xml` (exclude `test/data/dse-compat/conf/**` and `test/**/*.tsv`,
+  1.3). 368 files in all.
+* Tests: `dsecompat/DseFixturesTest` (23 tests).
 * Depends on: nothing (`DseFixtures` uses only `main-5.0` classes). Parallel: yes.
-* Gate: `DseFixturesTest`; `ant rat` (or the RAT step of the build).
-* Cleanup: C1 in the `DseFixtures` and `DseFixturesTest` comments only.
+* Gate: `DseFixturesTest`; `ant rat-check`.
+* Cleanup: C1 in the `DseFixtures` and `DseFixturesTest` comments only; the fixtures' `cc5` strings stay (C7).
+* Branch `dse6/p01-fixtures`, PR #77.
 
 ### P02 — DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads
 
@@ -439,16 +452,23 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
   pre-4.0 `Message.Serializer.inferMessageSize(…, version)`, and P11's tests send messages at version 11).
 * Gate: the tests above; `MessageTest`, `ReadCommandTest`, `ReadResponseTest`, `RowFilterTest`,
   `RangeCommandIteratorTest`, in-JVM `MessageForwardingTest`.
-* New code (decision 3dm, 7.1.4; its form open, 7.2): `DseReadGuard.unsupportedReadFeature` refuses, in `DSE_6`, a
-  read whose `RowFilter` carries `OptimizerOptions` other than `NONE` (CNDB-19234), as it refuses an index hint, with
-  the DSE-specific message and the count `read with optimizer options` in `compatstatus`. CNDB-19234's own check runs
-  earlier: `SelectStatement.execute` → `validateSelectOptions` → `OptimizerOptions.validate` throws "SAI optimizer
-  options are not supported in clusters below DS 20." when the node has a connection below `VERSION_DS_20` to any node
-  of the ring (any DSE peer it talks to), before `StorageProxy` reaches the guard; and the serializer throws below
-  `VERSION_DS_20`. So the guard acts only when no such connection exists yet (a DSE peer known from gossip or the
-  record only). With its own test methods in `Dse6ReadGuardTest` (refused in `DSE_6`, not refused with `NONE`, `NONE`
-  options not refused) and a case of `V11SerializationAuditTest`. The same code goes to the integration branch
-  (section 6).
+* New code (decision 3dm, 7.1.4; its form, option (a) of 7.2.1, awaits the owner's confirmation): in `DSE_6`,
+  `DseReadGuard.unsupportedReadFeature` names `an SAI optimizer option` for a read whose `RowFilter` carries
+  `OptimizerOptions` other than `NONE` (CNDB-19234), checked after the index hint; the coordinator refuses it as it
+  refuses an index hint, with the DSE-specific message `DSE 6 compatibility mode: an SAI optimizer option is not
+  available while the upgrade from DSE 6 is in progress; run the query once internode_compatibility_mode is NONE on
+  every node`, and counts it in `compatstatus` as `read with an SAI optimizer option` (the message and the count are
+  built from the same noun phrase). The code exists already on the integration branch (`70e73478bd`, from the fourth
+  sync with `main-5.0`); P10 carries it. CNDB-19234's own check runs earlier: `SelectStatement.execute` → `getQuery` →
+  `validateSelectOptions` → `OptimizerOptions.validate` throws "SAI optimizer options are not supported in clusters
+  below DS 20." (uncounted) when the node has a connection pool below `VERSION_DS_20`, established or not, to a node of
+  the keyspace's ring, before `StorageProxy` reaches the guard; and the serializer throws below `VERSION_DS_20`. So the
+  guard acts for a DSE 6 peer the node has no pool to yet, and for every such read once no DSE 6 peer is left while the
+  mode is still `DSE_6`. Its tests: in `Dse6ReadGuardTest`, `classifiesReadFeatures` (extended),
+  `refusesOptimizerOptionsAtTheCoordinator` (served with `NONE`, refused and counted once in `DSE_6`, an empty clause
+  served) and `optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer` (CNDB-19234's generic refusal first, nothing
+  counted); `V11SerializationAuditTest.optimizerOptionsAreNotSentAtVersion11`; the in-JVM method of
+  `Dse6DialectSmokeTest` is P13's.
 
 ### P11 — DSE 6 compatibility: pre-4.0 handshake and legacy framing with DSE 6 peers
 
@@ -497,7 +517,8 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
   `.build/docker/run-tests.sh`, `.gitignore`, `ide/idea-iml-file.xml` (`build-hcd12`),
   `test/bin/build-hcd12-dtest-jar.sh`; `dsecompat/DseDialectTestBase.java` (without the `hidden_columns` lines, which
   join P20), `dsecompat/TwoDataCenters.java`.
-* Tests: `dsecompat/Dse6DialectSmokeTest`, `MixedModeReadWriteTest` (1.7), `MixedModeBatchTest`,
+* Tests: `dsecompat/Dse6DialectSmokeTest` (with `optimizerOptionsAreRefusedWithoutAConnectionPool`: P10's refusal of
+  an SAI optimizer option, in a cluster without connection pools), `MixedModeReadWriteTest` (1.7), `MixedModeBatchTest`,
   `MixedModeTruncateTest`, `MixedModeSpeculativeReadRepairTest`, `MixedModeForwardingTest`, `Dse6GossipTest` (without
   `theAccessControlCheckWaitsForTheReplicasOfSystemAuth` and the `DSE_RESTRICTIONS_LOCAL_CHECK_ONLY` wrapper of
   `twoNodesPresumingEachOtherToBeDseNodesStillExchangeTheirStates`, which join P16), `Dse6RollbackArtefactsTest`,
@@ -756,7 +777,12 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
 * Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
   `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
   The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
-  DB-1314) is resolved once, on the integration branch.
+  DB-1314) is resolved once, on the integration branch. *Done 2026-10-27 (decision 3dn, recorded 2026-10-28):* the
+  fourth sync with `main-5.0` (fork PR #76, stage 15 (a)) merged `eolivelli/main-5.0` at `b8bdd16490`, the new merge
+  base (it was `8cccc5f3ed9`); the `BatchlogManager` conflict was in the imports only, both kept. The code-only view was
+  not refreshed (it is refreshed only when the owner asks): the patches are cut on `main-5.0` at `b8bdd16490` from the
+  code of `dse-to-cc5-integration` (P00's and P01's files equal the integration branch's at `cacea6614f`, except
+  `Instance`, which there also carries the DSE 6 startup calls of later patches).
 * Branches: `dse6/pNN-<topic>` on github.com/eolivelli/cassandra, for example `dse6/p01-fixtures`, `dse6/p02-flag`,
   `dse6/p11-handshake`, `dse6/p22-preflight-node`. Each is cut in its own worktree from its base.
 * One PR per patch, base `main-5.0` or the branch of the patch it stacks on (section 2). Several commits inside a PR are
@@ -819,6 +845,10 @@ cd - && git worktree remove --force $S/split-check
   * `origin/main-5.0` is merged into the integration branch whenever the patches are rebased on a newer `main-5.0`, and
     as patches merge (their content is then identical on both sides, so the merge is clean);
   * the code-only view is refreshed only when the owner asks.
+* On `dse-to-cc5-split-fixes` so far (2026-10-28): `357e1c5f0c` (P00: its review fixes) and `14868e32a0` (P01: its
+  cleanups and review fixes), merged into `dse-to-cc5-integration` as `cacea6614f`. The branch starts from
+  `dse-to-cc5-s14-multidc` at `7821686b8e` (the fourth sync) and is merged into the integration branch directly, not
+  through `dse-to-cc5-s14-multidc`.
 * The renames of C7 land everywhere at the same time, in the patch that owns the name: the patch, the integration code
   (`dse-to-cc5-split-fixes`), RUNBOOK.md and RUNBOOK-REFERENCE.md (the `pre-cc5-` snapshot tag 24 times,
   `.imported-by-cc5-`, `.cc5-import-marker.tmp`), PREFLIGHT.md, and the lab (its own repository, the submodule
@@ -846,9 +876,10 @@ The owner, on this plan's open questions:
 4. `optimizer_options` towards DSE 6 peers: "Yes refuse it" (answered on the draft's statement that they were dropped
    silently at version 11). In `DSE_6` the read guard refuses a read that carries them, as it refuses index hints,
    with the DSE-specific message and a count in `compatstatus`. New code in P10. The facts, checked since: CNDB-19234's
-   own check refuses such a read already, in generic words and uncounted, whenever the node has a connection below
-   `VERSION_DS_20` to any node of the ring, and it runs before the guard; the guard acts only for a DSE peer with
-   no connection yet. Its form is 7.2.
+   own check refuses such a read already, in generic words and uncounted, whenever the node has a connection pool
+   below `VERSION_DS_20`, established or not, to a node of the keyspace's ring, and it runs before the guard; the
+   guard acts only for a DSE 6 peer with no pool yet, and once no DSE 6 peer is left while the mode is still `DSE_6`.
+   Its form is 7.2.1; option (a) is implemented on the integration branch (`70e73478bd`), for P10.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02. The six restored legacy framing files keep their ASF header (decision of
@@ -860,7 +891,10 @@ before P13; `DseCompat` lands whole in P02. The six restored legacy framing file
    peer the node has no connection to yet; in the normal mixed cluster the user sees CNDB-19234's "not supported in
    clusters below DS 20." and nothing is counted. (b) Also, in `DSE_6`, a DSE-specific refusal with the count where
    CNDB-19234's check runs (`OptimizerOptions.validate`, reached from `validateSelectOptions`), which touches a
-   `main-5.0` file outside this work. To confirm with the owner before P10's PR.
+   `main-5.0` file outside this work. To confirm with the owner before P10's PR. *Option (a) implemented on the
+   integration branch on 2026-10-27 (`70e73478bd`, decision 3dn), awaiting the owner's confirmation:* the count is
+   `read with an SAI optimizer option`; besides a DSE 6 peer with no connection pool yet, the guard also refuses such a
+   read once every node is upgraded while the mode is still `DSE_6`.
 
 New ones are added here, answered ones move to 7.1.
 
@@ -872,12 +906,17 @@ New ones are added here, answered ones move to 7.1.
    and run section 5 after each change.
 3. **No mixed-cluster test before P13**: P10–P12 are covered by unit tests against captured DSE bytes only. Mitigation
    in section 3 (run P13's tests on the chain before the first PR).
-4. **`origin/main-5.0` drift**, now 10 commits ahead of the merge base (the tenth, CNDB-19552 `b8bdd16490`, touches no
-   file of the patches). Three touch our files: HCD-632 (`0aa0be94d4`:
-   `Config`, `DatabaseDescriptor`, `conf/cassandra.yaml`, merges cleanly; check its Config dump test against the new
-   field), DB-1314 (`1144368d67`: `BatchlogManager`, `BatchlogManagerInterceptorTest`, a textual conflict), CNDB-19234
-   (`22e36b32aa`: `RowFilter` and `CassandraRelevantProperties` merge cleanly; its `optimizer_options`, decision 7.1.4).
-   More will come during the review.
+4. **`origin/main-5.0` drift.** The 10 commits that were ahead of the merge base were merged on 2026-10-27 (the
+   fourth sync, decision 3dn; the new merge base is CNDB-19552 `b8bdd16490`, which touches no file of the patches).
+   Three touched our files: HCD-632 (`0aa0be94d4`: `Config`, `DatabaseDescriptor`, `conf/cassandra.yaml`) merged
+   cleanly, and the sync's gate ran its Config tests (`ConfigCompatibilityTest`, `YamlConfigurationLoaderTest`,
+   `LoadOldYAMLBackwardCompatibilityTest`, `DatabaseDescriptorTest` among them); DB-1314 (`1144368d67`:
+   `BatchlogManager`, `BatchlogManagerInterceptorTest`) had its textual conflict in the imports only, resolved by
+   keeping both; CNDB-19234 (`22e36b32aa`: `RowFilter` and `CassandraRelevantProperties`) merged cleanly, its
+   `optimizer_options` handled by decision 7.1.4. The sync's follow-ups adapted the DSE code to them:
+   `Dse6ReadGuardTest` passes `OptimizerOptions.NONE` to `RowFilter` (CNDB-19234), the in-JVM harness drops HCD 1.2's
+   `enable_uuid_sstable_identifiers` before setting the new name (HCD-632), `DseBatchlogReplayTest` asserts the DB-1314
+   replay meters on DSE 6 batches. More will come during the review.
 5. **Stack depth**: P10 → P15 is six deep. A change in P10 means five rebases. Keep P10–P12 reviews short and land them
    in order.
 6. **P22 size**: about 3 600 production lines, `NodeInspector` alone 2 000, in one class. Splitting it further means
@@ -897,9 +936,9 @@ New ones are added here, answered ones move to 7.1.
 
 | # | Branch | Base | PR | Status | Moved methods, cleanups, notes |
 |---|---|---|---|---|---|
-| P00 | `dse6/p00-dtest-stop-deletions` | main-5.0 | | planned | |
-| P01 | `dse6/p01-fixtures` | main-5.0 | | planned | C1 |
-| P02 | `dse6/p02-flag` | P01 | | planned | C1, C3, C5 |
+| P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 | PR open | new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`) |
+| P01 | `dse6/p01-fixtures` | main-5.0 | #77 | PR open | C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
+| P02 | `dse6/p02-flag` | P01 | | in progress | C1, C3, C5 |
 | P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | | planned | |
 | P04 | `dse6/p04-nodes-import` | P02 | | planned | C1, C7 |
 | P05 | `dse6/p05-startup-checks` | P02 | | planned | C1, C6 |
@@ -907,7 +946,7 @@ New ones are added here, answered ones move to 7.1.
 | P07 | `dse6/p07-view-sstables` | P02 | | planned | C1, C8 |
 | P08 | `dse6/p08-commitlog-hints` | P02 | | planned | C1, C2 |
 | P09 | `dse6/p09-sai-pin` | P05 | | planned | C1, C6, C8 |
-| P10 | `dse6/p10-codec` | P05 | | planned | C1, C2, new code 7.1.4 |
+| P10 | `dse6/p10-codec` | P05 | | planned | C1, C2, new code 7.1.4 (on the integration branch already, `70e73478bd`) |
 | P11 | `dse6/p11-handshake` | P10 | | planned | C1, C2, C8 |
 | P12 | `dse6/p12-gossip` | P11 | | planned | C1, C2 |
 | P13 | `dse6/p13-harness` | P12 | | planned | C1, C7 |
