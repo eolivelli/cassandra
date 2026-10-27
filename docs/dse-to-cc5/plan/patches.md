@@ -1,0 +1,927 @@
+# Patches: the DSE 6 compatibility work as reviewable pull requests
+
+This plan cuts the code of `dse-to-cc5-integration` into 26 self-contained pull requests on
+github.com/eolivelli/cassandra, stacked where the code requires it. The input is the code-only view
+`eolivelli/dse-to-cc5-code-only`: three commits on `8cccc5f3ed9` (the merge base, equal to `eolivelli/main-5.0`
+when the view was cut):
+
+| Commit | Content | Files | Lines |
+|---|---|---|---|
+| `3f87419c79` | production code, build, configuration, tool scripts | 150 | +21 463 / −539 |
+| `3ee02ccb17` | tests and test data (`test/data/dse-compat`: 365 files) | 476 | +48 864 / −290 |
+| `27b9fe840d` | reader documents and design notes | 11 | +12 753 |
+
+The patches carry code only: production code, tests, test data, build files, configuration and tool scripts. The
+third commit is in no patch (section 6). All line counts below are added lines as `git diff --numstat` gives them,
+comments included: the code is heavily commented, so the real code is about half of each count.
+
+## 1. Rules for every patch
+
+### 1.1 Self-contained
+
+* A patch compiles, and passes its own gate (section 2), on top of its base: `main-5.0` or the patch it stacks on. Check
+  it with JDK 17: `ant realclean && ant jar && ant build-test`, then the gate classes with `ant testsome` (unit) or
+  `ant test-jvm-dtest-some` / `ant test-jvm-dtest-dse` (in-JVM).
+* Production code, its tests and its test data are in the same pull request. Exceptions, test-only: P00 (a fix of the
+  in-JVM dtest framework), P01 (the DSE-written fixtures and their reader, which many later patches use) and P21 (the
+  two-DC tests, which span every feature).
+* A test class whose methods exercise code of several patches is split by method: each method lands with the latest
+  patch whose code it needs. Section 2 names the known cases; any other is found when the patch's tests are compiled on
+  its base. A moved method is recorded in the patch's row of section 8, so the completeness check (section 5) can
+  account for it.
+* A patch changes only the files and hunks section 2 gives it. `git diff --name-only <base>...<branch>` is compared with
+  the patch's list before the PR is opened.
+
+### 1.2 Default behaviour unchanged
+
+The feature stays off unless `internode_compatibility_mode: DSE_6` (or `-Dcassandra.internode_compatibility_mode=DSE_6`)
+is set. The gates are `DatabaseDescriptor.isDse6CompatibilityMode()` (the node), `isDse6SSTableOutput()` (the node and
+the offline tools) and `DseCompat.enabled()` / `DseCompat.isPre40Layout(version)` (the network code). With `NONE` no
+pre-4.0 version is reachable: `MessagingService.minimum_version` stays 40, and the pre-4.0 codec paths throw
+`AssertionError` when the mode is off (`DseCompat.checkPre40Layout`).
+
+Some code runs in every mode on purpose: it reads what DSE left on disk, and that outlives the flag (the table of
+`plan/removal-ticket.md`). Each PR body lists the behaviour its patch changes outside `DSE_6`. The known ones:
+
+| Patch | Change outside `DSE_6` | Why it is safe for a cluster that never ran DSE |
+|---|---|---|
+| P00 | test infrastructure: `Instance` (in-JVM dtests) waits for the queued sstable deletions before `SSTableReader.shutdownBlocking` at stop; `WithProperties` restores an absent property as absent | applies to every in-JVM dtest; its own PR off `main-5.0` |
+| P03 | `Schema` accepts `LocalStrategy` for `dse_system_local` and `dse_insights_local` in the distributed schema; `Schema.getNonLocalStrategyKeyspaces()` replaces `distributedKeyspaces()` at 12 ring call sites (9 in `StorageService`, `BootStrapper`, `PendingRangeCalculatorService`, `SchemaArgsParser`), and drain flushes `Keyspace.distributed()` | without those keyspaces the filtered list is the same object as `distributedKeyspaces()` |
+| P05 | `checkSSTablesFormat` rewritten on the new `walkSSTableFiles` (shared with the DSE_6 artefact check); `checkDsePeersWithoutFlag` refuses a `NONE` start while the upgrade marker or a record of DSE peers exists | same visits and the same refusals for the existing check; the marker and the record exist only on a node that ran `DSE_6` |
+| P06 | `CassandraAuthorizer` reads unknown permission names and unparseable or unknown resources as no grant, with a WARN once (before: exception); DSE's `UPDATE`+`TRUNCATE` read as `MODIFY`; `Resources.tryFromName` | this software never writes such rows |
+| P06 | `SecondaryIndexManager.dseOnlyIndexRefusal`: a `com.datastax.bdp.*` index class refuses the start with a DSE-specific message | before, the same start failed on an unknown class |
+| P07 | `SerializationHeader` reads, in every mode, an sstable whose header names an unknown column starting with `.` through `DseViewHiddenColumns.resolve` (the hidden column of a DSE view: read, or refused with a DSE-specific `UnknownColumnException`; before, "Unknown column … during deserialization"); `SSTableWriter` drops that column from a header it reuses | this software never writes such a column name |
+| P10, P11 | none: every pre-4.0 path is gated | `minimum_version` stays 40 |
+| P12 | `EndpointState` loses the HCD-241 pre-4.0 state translation | unreachable since `minimum_version` is 40: dead code with `NONE` |
+| P15 | `refuseJoinWithDsePeersInGossip` (bootstrap, replace) runs in every mode; `StorageProxy.setPaxosVariant` refuses the v2 variants while a peer is recorded at a pre-4.0 version | only a gossiped DSE `NET_VERSION` (256 or more) or a pre-4.0 peer triggers them |
+| P19 | `BatchlogManager`: a batch stored at a DSE 6 version is decoded at the dialect, an undecodable batch is kept (ERROR once, WARN every 10 minutes) instead of aborting the replay cycle, a batch without mutations is removed; `PaxosRows` decodes DSE 6 versions | the versions this software stores are below 256; a corrupt row of this software no longer aborts the replay cycle (the `IOException` path is unchanged for versions 40 to 255) |
+
+### 1.3 Headers
+
+Every new file carries the IBM header, except six files restored from the pre-CASSANDRA-18314 code (through
+`origin/hcd-1.2.3`), which keep their ASF header (decision of 2026-09-25, `plan/stages.md` stage 6):
+`net/FrameDecoderLegacy.java`, `net/FrameDecoderLegacyLZ4.java`, `net/FrameEncoderLegacy.java`,
+`net/FrameEncoderLegacyLZ4.java`, `net/LegacyFlag.java`, `net/LegacyLZ4Constants.java`. The two new scripts
+(`tools/bin/dsepreflight`, `test/bin/build-hcd12-dtest-jar.sh`) carry the IBM header. Fixture files under
+`test/data/dse-compat/` carry none (they are artefacts written by DSE; `test/data/dse-compat/conf/**` is excluded from
+RAT in `.build/build-rat.xml`).
+
+### 1.4 Cleanups made during the split
+
+Each cleanup is made in the patch that owns the file, and the same change is made on `dse-to-cc5-integration`
+(section 6). Findings in the code-only view:
+
+**C1. Plan and collection ids in comments.** About 210 added production lines in 55 files name a collection answer or
+question (`A14 Q14.01`), a stage (`stage 9`), a decision (`decision 3f`), a lab run or milestone (`lab`, `M1`, `L04`), a
+work package (`WP8`), a design section (`design §4`) or a path under `docs/dse-to-cc5`. Largest: `net/DseCompat.java`
+(19), `tools/dsepreflight/NodeInspector.java` (18), `net/DsePeers.java` (15), `net/DseTlsPorts.java` (13),
+`net/InboundConnectionInitiator.java` and `gms/DseGossipStates.java` (11 each), `service/Dse6AccessControlCheck.java`
+(9), `net/DseDialectVersions.java` (8), `service/Dse6NonCoreTraces.java` and `db/view/DseViewHiddenColumnCatalog.java`
+(7 each). Tests: about 440 lines in 63 files (comments, a few test names, `lab`/`collector` wording), mostly in
+`DsePreflightTest`, `CC4NodesFileReaderDseTest`, `DseFixtures`, `DsePaxosRowsTest`, `DseHandshakeTest`,
+`V11SerializationAuditTest`. The fixture files under `test/data/dse-compat/`, their `README.md` included, are published
+unchanged (decision 3dm): C1 does not apply to them. Rule: keep the fact, drop the id ("DSE 6.8.65 answers …", not
+"A34"; "observed with DSE 6.8.65" for "lab"). Find them with `git diff <base> <branch> | grep -E '^\+' | grep -nE
+'\bQ[0-9]{2}|\bA[0-9]{2}\b|[Ss]tage [0-9]|[Dd]ecision [0-9]|\blab\b|[Cc]ollector|\bWP[0-9]|design §|plan
+§|\bM[0-9]\b|\bL0[0-9]\b'` (`MetadataCollector` and `A40` (a 4.0 node) are false positives).
+
+**C2. Comments that point at documents outside the product tree.** `docs/dse-to-cc5/SECURITY.md`
+(`CassandraRelevantProperties`, `CassandraDaemon`, `Dse6AccessControlCheck`), `docs/dse-to-cc5/plan/stages.md`
+(`DseUpgradeGuards` class comment), `docs/dse-to-cc5/collect/…` (`DseCompat`, `DsePeers`, `InboundConnectionInitiator`,
+`Dse6SaiVersionPin`, `DseEchoRetries`), `wp2-handshake-design.md` (`VersionedValue`, `DseDialectVersions`, `DsePeers`),
+"on the dse-to-cc5 branch" (`HintsDispatcher`, `ForwardingInfo`, `DsePeers`, `DseEchoRetries`), "plan §5, decision 2"
+(`DseReadGuard`), "the plan (stage 9)" (`StorageService`, `SSTableImporter`). Replace with the reason itself.
+Runtime messages that cite documents are C6.
+
+**C3. Stale comments.** `SSTableImporter.importNewSSTables` and `StorageService` (the upgradesstables guard) say the SAI
+version is "not pinned for DSE yet (WP8 part 2, deferred by stage 9)": `Dse6SaiVersionPin` pins it now (P09).
+`DseCompat`: "Used by the gossip stage (stage 8)". `CompatStatus.NOT_REPORTED`: "a server of an earlier build of the DSE
+6 compatibility work" (all of it ships at once; keep the fallback for a nodetool newer than the server, reword it).
+
+**C4. Test names.** `ClusterAggregateTest.reportsOfTheLabNodesAgreeOnceTheyDescribeTheSameCluster`,
+`DsePreflightTest.theDse6865LabNodeIsReadyAndLeftUntouched`, and in `PaxosRollbackTest`
+`readsEachSSTableOnItsOwnAndTheSnapshotWithTheDseRowsOfTheLab`, `readsTheDse6926PaxosSSTableOfTheLabInTheSnapshot`,
+`readsTheRowsOfTheM5RollbackCellByCell`, `readsTheQuarantineOfTheM5RollbackAfterTheRestore` and the helper
+`assertM5Partitions`: name the fixture, not the lab or the milestone.
+`DsePreflightTest.noTextOfTheToolHoldsAPlanDecisionId` stays (it guards the tool's output against such ids).
+
+**C5. One move to cut a dependency.** `DseDialectVersions.isDse6ReleaseVersion` and `dse6MinorAndPatch` (pure functions
+on a `CassandraVersion`) move to `DseCompat` (P02). Then the SAI pin (P09) and the preflight tool need no handshake
+class, and P09 needs no network patch.
+
+**C6. Runtime messages without document references** (decision 3dm: "Drop the references"). Messages state the problem
+and the fix only, with no pointer to the runbook, its sections or appendices, SECURITY.md or any other document. About
+107 string lines: 8 in the server (`StartupChecks` EC2 check, P05; `Dse6SaiVersionPin`, P09;
+`SecondaryIndexManager.dseOnlyIndexRefusal`, P06; `Dse6AccessControlCheck`, P16; `Dse6NonCoreTraces`, P17) and the rest
+in the preflight tool (`NodeInspector` 72, `SchemaInspector` 13, `DsePreflight` 5, `PaxosRollback` 4, `ClusterAggregate`
+3, `NodeReport` 2; P22–P25). In the tool, the per-node upgrade path keeps its steps without their section labels
+("Section 3b, step 1 (snapshot): …" becomes "Snapshot: …"), the heading "Runbook steps for this node" becomes "Upgrade
+steps for this node", and the JSON key `runbook_steps` of `NodeReport.UpgradePath` becomes `upgrade_steps` (P22).
+`ClusterAggregate` reads only the report's settings, never its steps, and no report has shipped: no alias, and
+`NodeReport.FORMAT_VERSION` stays 1. Tests that assert the old texts change with them: `DsePreflightTest` (53 lines),
+`ClusterAggregateTest` (3), `PaxosRollbackTest` (2), `Dse6GuardsTest` (5), `Dse6IndexClassesTest`,
+`Dse6AccessControlCheckTest`, `Dse6NonCoreTracesTest` (2 each), `Dse6AccessControlMixedTest`,
+`MixedModeMultiDcAccessControlTest`, `Dse6ModeSmokeTest`, `Dse6SaiVersionPinTest`, `Dse6StartupChecksTest` (1 each).
+Find them with `git grep -niE 'runbook|SECURITY\.md|appendix|section [0-9]' -- src/java test`, string literals only (the
+comments are C2).
+
+**C7. The internal codename out of user-visible names** (decision 3dm: "Rename to hcd"). Every `cc5` a user or operator
+sees becomes `hcd`; internal class and variable names may stay (for example `CC4UpgradeNodesPersistence`):
+
+| Name | Where | Patch |
+|---|---|---|
+| `nodes/.imported-by-cc5-<host id>` → `.imported-by-hcd-<host id>` | `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX`, class comment; `CC4NodesFileReaderDseTest`, `Dse6RollbackArtefactsTest` | P04 (P13 for the dtest) |
+| `nodes/.cc5-import-marker.tmp` → `.hcd-import-marker.tmp` | `CC4UpgradeNodesPersistence.MARKER_TEMP_NAME`; `CC4NodesFileReaderDseTest`, the `Dse6RollbackArtefactsTest` javadoc | P04 (P13 for the dtest) |
+| snapshot tag `pre-cc5-<timestamp>` → `pre-hcd-<timestamp>` | `PaxosRollback.SNAPSHOT_PREFIX` and comments, `PaxosRollbackReport`, `DsePreflight` option help (`--paxos-rollback`, the snapshot option), `NodeInspector` (disk-space finding, snapshot step); `PaxosRollbackTest` (`TAG`, comments) | P22, P25 |
+| `cc5-written-quarantine` (a directory name in a test only) → `hcd-written-quarantine` | `PaxosRollbackTest` | P25 |
+
+The comment "without a CC5 counterpart" that this work adds to `CC4NodesFileReader` becomes "without an HCD 2.0
+counterpart" (P04). No log line, JMX attribute or nodetool output of this work carries `cc5`; the other `cc5` strings in
+the tree (`MemtableParams`, `SchemaKeyspace`, `@Deprecated(since = "CC5")`) are `main-5.0`'s and stay. The fixtures
+carry none (their `dse-to-cc5` mentions are in text headers, published unchanged). The runbook, its reference,
+PREFLIGHT.md and the lab rename at the same time (section 6).
+
+**C8. Javadoc links to classes of later patches.** `DseViewHiddenColumns` and `DseViewHiddenColumnCatalog` (P07) link
+to `DseViewWireFormat` (P20); `DseDialectVersions` (P11) links to `DseTlsPorts` (P18); `Dse6SaiVersionPin` (P09) links
+to `DseDialectVersions#…`, retargeted to `DseCompat` by C5; `SerializationHeader` (P07: the `dseViewLivenessColumn`
+field and getter) links to `DseViewWireFormat` (P20); `DseUpgradeGuards` (P15) links to
+`Dse6AccessControlCheck#recheck()` (P16); `NodeInspector` (P22) links to `DseDialectVersions#dse6MinorAndPatch`,
+retargeted to `DseCompat` by C5. Until the target lands, `{@code}` instead of `{@link}`; the
+patch that adds the target turns them back into links.
+
+**Clean already** (no action): no `TODO`, `FIXME`, `XXX`, `printStackTrace` or commented-out code in the added lines;
+`System.out`/`System.err` only in `DsePreflight.main`; no runtime string carries a plan id (`DsePreflightTest` asserts
+it for the tool).
+
+### 1.5 Test-only hooks in production code
+
+99 `@VisibleForTesting` members in 35 production files, most of them package-private accessors. The ones that let a
+test change state, to keep in mind in review:
+
+* `DseUpgradeGuards.accessControlRecheck` (a `static volatile Runnable` tests replace), `DseHintsConverter`'s file
+  functions (failing stand-ins in tests), `DseEchoRetries.setClock`, `DseViewHiddenColumnCatalog.setInstance`.
+* `DatabaseDescriptor.setInternodeCompatibilityMode` (public).
+* Resets: `DsePeers.reset`, `DseCompatRefusals.reset`, `DsePeersRecord.clear`/`awaitPersisted`,
+  `Dse6SaiVersionPin.resetStatus`, `Dse6NonCoreTraces.resetStatus`, `Dse6AccessControlCheck.resetLastCheck`,
+  `CassandraAuthorizer.resetLoneDseWriteGrants`,
+  `CC4UpgradeNodesPersistence.resetPendingCompletion`/`awaitPendingCompletion`.
+* `BatchlogManager.undecodableBatchIds`/`expireUndecodableBatchesWarnInterval`, `StartupChecks.getPreFlightChecks`,
+  `Message.Serializer.skippedPayloadsPre40`.
+
+None is reachable from configuration. They stay unless a reviewer asks.
+
+### 1.6 System properties
+
+Nine new `CassandraRelevantProperties`, all documented in the runbook, so all needed in production:
+
+| Property | Default | Use | Patch |
+|---|---|---|---|
+| `cassandra.internode_compatibility_mode` | (unset) | overrides the yaml setting | P02 |
+| `cassandra.internode_compatibility_mode.dse_version` | `6.8.1` | the `dse_version` gossiped to DSE (`6.8.0`, `6.8.1` or `none`) | P02 (read by `DseCompat`), checked at start from P12 |
+| `cassandra.internode_compatibility_mode.ignore_dse_peers` | `false` | `NONE` start despite the marker or the record of DSE peers | P05 |
+| `cassandra.internode_compatibility_mode.ignore_sai_version_pin` | `false` | `DSE_6` start without the SAI pin | P09 |
+| `cassandra.internode_compatibility_mode.allow_ddl` | `false` | lifts the schema freeze | P02 (tests of P02 to P13 and P20 set it), read from P15 |
+| `cassandra.internode_compatibility_mode.dse_restrictions_check_wait_seconds` | `120` | retry time of the cluster-wide access-control read | P16 |
+| `cassandra.internode_compatibility_mode.dse_restrictions_local_check_only` | `false` | start when the cluster-wide read fails | P16 |
+| `cassandra.internode_compatibility_mode.ignore_dse_restrictions` | `false` | start despite unenforced DSE access controls (they are dropped) | P16 |
+| `cassandra.internode_compatibility_mode.ignore_dse_peer_workloads` | `false` | start despite non-Cassandra workloads in `nodes/peers` | P17 |
+
+Plus the environment variable `DSE_HOME` (`CassandraRelevantEnv`, P22) and the existing `cassandra.sai.latest.version`
+documented in `conf/jvm-server.options` (P09).
+
+### 1.7 Exclusions
+
+Not in any patch:
+
+* the temporary default-memtable pin of the integration branch, which the code-only view also carries: the `memtable`
+  hunks of `conf/cassandra.yaml` and `conf/cassandra_latest.yaml` (`trie_stage2`), the comment added to
+  `test/conf/latest_diff.yaml`, `test/unit/org/apache/cassandra/schema/DefaultMemtableConfigurationTest.java`, and in
+  `MixedModeReadWriteTest` the method `readsAndWritesAcrossVersionsWithTrieMemtableStage2` with
+  `shippedMemtableSection`, `assertMemtableClass` and `memtableClass` (P13 keeps `readsAndWritesAcrossVersions`; the
+  memtable-class parameter of its helper goes if nothing else uses it);
+* the third commit of the code-only view (reader documents, design notes), everything under `docs/dse-to-cc5/` (plan,
+  collection, history, lab submodule), `.bob/`, and three files the integration branch changes beyond the code-only
+  view: `AGENTS.md`, `.gitmodules` (the lab submodule) and the `bdp/` entry of `.gitignore` (a collector working
+  directory).
+
+## 2. The patches
+
+Order of the list = order of the merges. "Base" is the branch the PR targets while the lower patch is open; once the
+lower patch is merged, the PR is retargeted to `main-5.0` (section 4). "After" names patches that must be merged
+first although they are not the base (a join). Paths are relative to `src/java/org/apache/cassandra/` (production) and
+`test/unit/org/apache/cassandra/` (tests) unless they start with `test/`, `conf/`, `tools/bin/`, `build.xml`, `ide/`,
+`.gitignore` or `.build/`. `dsecompat/` names the in-JVM tests under
+`test/distributed/org/apache/cassandra/distributed/test/dsecompat/`, except `dsecompat/DseFixtures`, `DseFixturesTest`
+and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/cassandra/dsecompat/`.
+
+### Summary
+
+| # | Title | Base | After | Prod | Tests |
+|---|---|---|---|---|---|
+| P00 | In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties | main-5.0 | – | 0 | ~25 |
+| P01 | DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9 | main-5.0 | – | 1 | ~1 500 + 365 data files |
+| P02 | DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads | P01 | – | ~1 150 | ~1 300 |
+| P03 | DSE 6 compatibility: DSE's local keyspaces in the distributed schema | main-5.0 | – | ~110 | ~45 |
+| P04 | DSE 6 compatibility: import of DSE's node metadata files | P02 | – | ~780 | ~1 000 |
+| P05 | DSE 6 compatibility: startup checks, upgrade marker and record of DSE peers | P02 | – | ~830 | ~1 000 |
+| P06 | DSE 6 compatibility: DSE grants in system_auth and DSE index classes | P02 | – | ~780 | ~1 600 |
+| P07 | DSE 6 compatibility: sstables of DSE materialized views | P02 | – | ~930 | ~560 |
+| P08 | DSE 6 compatibility: DSE's commit log segments and hints files at the first start | P02 | – | ~860 | ~2 570 |
+| P09 | DSE 6 compatibility: SAI on-disk version pinned to the DSE release | P05 | P04 | ~490 | ~600 |
+| P10 | DSE 6 compatibility: pre-4.0 message codec, payload serializers and the read guard | P05 | P08 | ~1 600 | ~4 300 |
+| P11 | DSE 6 compatibility: pre-4.0 handshake and legacy framing with DSE 6 peers | P10 | P04 | ~2 150 | ~3 900 |
+| P12 | DSE 6 compatibility: gossip with DSE 6 peers | P11 | – | ~1 430 | ~2 700 |
+| P13 | DSE 6 compatibility: in-JVM mixed-cluster harness on HCD 1.2 nodes | P12 | P00, P03–P08 | ~100 (build) | ~3 300 |
+| P14 | DSE 6 compatibility: schema exchange and system keyspace definitions | P13 | – | ~330 | ~1 300 |
+| P15 | DSE 6 compatibility: operational guards and the schema freeze | P14 | – | ~520 | ~1 400 |
+| P16 | DSE 6 compatibility: startup check of DSE access controls | P15 | P06 | ~1 060 | ~1 500 |
+| P17 | DSE 6 compatibility: refusal of non-core DSE features | P15 | P03, P06, P16 | ~575 | ~1 600 |
+| P18 | DSE 6 compatibility: internode TLS ports of DSE 6 peers | P11 | – | ~200 | ~470 |
+| P19 | DSE 6 compatibility: batchlog and Paxos state stored by DSE | P13 | – | ~320 | ~2 000 |
+| P20 | DSE 6 compatibility: materialized view data exchanged with DSE 6 peers | P13 | P07 | ~640 | ~1 500 |
+| P21 | DSE 6 compatibility: mixed-cluster tests with two data centers | P20 | P14–P19 | 0 | ~1 500 |
+| P22 | DSE 6 compatibility: preflight tool, node inspection | main-5.0 | P02–P21 | ~3 600 | ~2 700 |
+| P23 | DSE 6 compatibility: preflight tool, schema inspection | P22 | – | ~870 | ~600 |
+| P24 | DSE 6 compatibility: preflight tool, cluster aggregate | P23 | – | ~770 | ~1 100 |
+| P25 | DSE 6 compatibility: preflight tool, Paxos rollback | P24 | – | ~1 870 | ~2 000 |
+
+Totals: production ≈ 21 500, as in the code-only view. Tests: the column, an estimate, sums to about 42 100; the
+code-only view has 40 678 test lines outside the fixtures, plus the 8 186 text lines of the fixtures that P01's "365
+data files" stands for (48 864 in all). P22 is above the size target: its
+core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
+
+### P00 — In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties
+
+* Purpose: a fix of the in-JVM dtest framework, found with the DSE 6 harness but not specific to it: at instance stop,
+  let the sstable deletions queued on the non-periodic tasks executor run before `SSTableReader.shutdownBlocking`
+  clears the lookup they need (otherwise a compaction's inputs and committed transaction log stay on disk); and
+  `WithProperties` restores a property that was absent as absent (it restored the default value).
+* Files: `test/distributed/org/apache/cassandra/distributed/impl/Instance.java` (`waitForDeletions` and its call in the
+  stop sequence, not the DSE 6 startup calls),
+  `test/distributed/org/apache/cassandra/distributed/shared/WithProperties.java`.
+* Depends on: nothing. Parallel: yes; merged before P13 (decision 3dm).
+* Gate: in-JVM `GossipTest`, `MessageForwardingTest`, `ResourceLeakTest` and the dtests that restart instances
+  (`ring/BootstrapTest`).
+
+### P01 — DSE 6 compatibility: test fixtures written by DSE 6.8 and 6.9
+
+* Purpose: the artefacts real DSE 6.8.65 and 6.9.26 nodes wrote (schema, sstables, nodes files, commit log, hints,
+  Paxos, gossip, handshake bytes, configuration), and the test helper that reads them. No product code.
+* Files: `test/data/dse-compat/**` (365 files, its `README.md` included), published unchanged (decision 3dm);
+  `dsecompat/DseFixtures.java`; `.build/build-rat.xml` (exclude `test/data/dse-compat/conf/**`).
+* Tests: `dsecompat/DseFixturesTest`.
+* Depends on: nothing (`DseFixtures` uses only `main-5.0` classes). Parallel: yes.
+* Gate: `DseFixturesTest`; `ant rat` (or the RAT step of the build).
+* Cleanup: C1 in the `DseFixtures` and `DseFixturesTest` comments only.
+
+### P02 — DSE 6 compatibility: the `internode_compatibility_mode` flag and the on-disk output DSE reads
+
+* Purpose: the setting and its checks (`storage_compatibility_mode: HCD_1`, `bti` at trie version `bb`, numeric
+  generations, the compression rules, `paxos_variant: v1`), the on-disk half inherited by offline tools, the files DSE 6
+  must read after a rollback (114-bucket cell histogram, transaction log names and records), the shared facts and
+  counters, and `nodetool compatstatus` with its first lines.
+* Production files:
+  * new: `config/InternodeCompatibilityMode.java`, `net/DseCompat.java` (whole, with the two helpers of C5),
+    `net/DseCompatRefusals.java`, `db/lifecycle/DseTransactionLogs.java`, `tools/nodetool/CompatStatus.java` (mode,
+    storage mode, sstable format, peers with a known version, requests refused);
+  * `config/Config.java`, `config/DatabaseDescriptor.java` (all hunks), `config/CassandraRelevantProperties.java`
+    (`INTERNODE_COMPATIBILITY_MODE`, `INTERNODE_COMPATIBILITY_MODE_DSE_VERSION`, and the constant
+    `INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL` only, which the tests of P02 to P13 and P20 set and P15 reads),
+    `service/paxos/Paxos.java` (`checkPaxosVariantAllowed`), `io/sstable/metadata/MetadataCollector.java`,
+    `db/lifecycle/LogFile.java`, `db/lifecycle/LogRecord.java`, `db/commitlog/CommitLogDescriptor.java` (`version()`,
+    used by P05 and P08);
+  * `net/MessagingServiceMBean.java`, `net/MessagingServiceMBeanImpl.java`, `tools/NodeProbe.java`: the attributes
+    `InternodeCompatibilityMode`, `StorageCompatibilityMode`, `SSTableFormatVersion`, `EndpointMessagingVersions`,
+    `DseCompatRefusals`; `net/EndpointMessagingVersions.java` (`snapshot()`, read by `getEndpointMessagingVersions`);
+    `tools/NodeTool.java` (registration);
+  * `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`: the `internode_compatibility_mode` section only.
+* Tests: `config/InternodeCompatibilityModeTest`, `InternodeCompatibilityModeClientTest`,
+  `InternodeCompatibilityModeToolTest`, `Dse6TrieVersionInitialisedEarlyTest`, `DatabaseDescriptorRefTest` (one line),
+  `io/sstable/metadata/MetadataCollectorDse6Test`, `db/lifecycle/DseTransactionLogsTest`, `net/DseCompatRefusalsTest`,
+  `tools/nodetool/CompatStatusTest` (the methods on the P02 lines), `dsecompat/Dse6ModeSmokeTest` (without the
+  `Dse6SaiVersionPin.verifyAtStartup` lines, which join P09).
+* Depends on: P01 (`MetadataCollectorDse6Test` reads fixture sstables). Every later patch but P03 needs P02.
+* Gate: the tests above; `NONE` invariance: `DatabaseDescriptorTest`, `LogTransactionTest`, `MetadataSerializerTest`,
+  `StartupChecksTest`.
+* Cleanup: C1/C3 in `DseCompat`, C3 in `CompatStatus.NOT_REPORTED`, C5.
+
+### P03 — DSE 6 compatibility: DSE's local keyspaces in the distributed schema
+
+* Purpose: a node upgraded from DSE loads `dse_system_local` and `dse_insights_local` (`LocalStrategy`) without
+  treating them as ring data.
+* Production: `schema/Schema.java`, `schema/SchemaConstants.java`, `db/Keyspace.java` (`distributed()`),
+  `dht/BootStrapper.java`, `service/PendingRangeCalculatorService.java`,
+  `repair/consistent/admin/SchemaArgsParser.java`, `service/StorageService.java` (the 9 `getNonLocalStrategyKeyspaces`
+  swaps and the 2 `Keyspace.distributed()` lines of drain).
+* Tests: `service/StorageServiceDrainTest`, `gms/PendingRangeCalculatorServiceTest`. `schema/DseSchemaLoadTest`, which
+  loads a DSE 6.8.65 schema with these keyspaces, joins P17: its shared helper `loadAndCheckDseSchema` also runs
+  `Dse6NonCoreTraces.verifyAtStartup` (P17), checks the schema pull answers (P14) and `DsePeersRecord` (P05).
+* Depends on: `main-5.0` only (`SchemaConstants`, `KeyspaceParams.local()` in the tests). Parallel: yes.
+* Gate: the tests above; `SchemaTest`, `StorageServiceServerTest`, `BootstrapTest` (in-JVM).
+
+### P04 — DSE 6 compatibility: import of DSE's node metadata files
+
+* Purpose: in `DSE_6`, read DSE's `nodes/local` and `nodes/peers` (DSE address keys, empty peers map), keep them in
+  place, the import marker, and the readers of the release and workloads that P09 and P17 use.
+* Production: `nodes/CC4NodesFileReader.java`, `nodes/CC4UpgradeNodesPersistence.java`, new
+  `nodes/DseNodeWorkloads.java`.
+* Tests: `nodes/CC4NodesFileReaderDseTest` (without the two methods that call `DseDialectVersions.seed`, the
+  `DsePeers.reset()` line of `tearDown` and the `DsePeers`/`DseDialectVersions` imports, which join P11),
+  `nodes/CC4UpgradeNodesPersistenceTest`, `nodes/DeferredSyncPersistence` (helper).
+* Depends on: P02. Parallel with P05–P08.
+* Gate: the tests above.
+* Cleanup: C7 (the marker names), C1.
+
+### P05 — DSE 6 compatibility: startup checks, upgrade marker and record of DSE peers
+
+* Purpose: refuse `DSE_6` on artefacts DSE cannot read and write the upgrade marker; refuse `NONE` while the marker or
+  a recorded DSE peer exists; persist the DSE peers seen; warn of an EC2 snitch with the standard names.
+* Production: `service/StartupChecks.java` (`walkSSTableFiles` with the rewrite of `checkSSTablesFormat`,
+  `staleSystemTableName`, `checkDse6Artefacts`, `checkDsePeersWithoutFlag`, `loadDsePeersRecord`,
+  `checkDse6Ec2NamingScheme`, `getPreFlightChecks`, their entries in the default list); new
+  `service/DseUpgradeMarker.java`, `service/DsePeersRecord.java`; `net/EndpointMessagingVersions.java` (all but
+  `snapshot()`, which is P02's);
+  `net/MessagingService.java` (`new EndpointMessagingVersions(!testOnly)`); `locator/Ec2Snitch.java`
+  (`usesLegacyNaming`); `CassandraRelevantProperties` (`INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS`); compatstatus
+  "DSE 6 peers on record" (`getDsePeersOnRecord` in the MBean, impl, `NodeProbe`, `CompatStatus`).
+* Tests: `service/Dse6StartupChecksTest` (without `dse6RefusesADseVersionItMayNotGossip`,
+  `noneDoesNotReadTheGossipedDseVersion`, `dse6StartsGossipingADseStateUnlessNone`, which join P12),
+  `service/DsePeersRecordTest` (the methods without `DsePeers`; `gossipedDseVersionsReachTheRecordAtTheDialect` joins
+  P12, the other `DsePeers` methods P11), `locator/Ec2Snitches` (helper).
+* Depends on: P02.
+* Gate: the tests above; `StartupChecksTest`, `EndpointMessagingVersions` users (`MessagingServiceTest`).
+* Cleanup: C6 (the EC2 check's message).
+
+### P06 — DSE 6 compatibility: DSE grants in system_auth and DSE index classes
+
+* Purpose: read DSE's rows of `system_auth.role_permissions` (unknown names skipped, `UPDATE`+`TRUNCATE` as `MODIFY`,
+  lone `UPDATE`/`TRUNCATE` listed), refuse grants DSE cannot read in `DSE_6`; DSE index classes as no-op indexes in
+  `DSE_6`, the DSE 6.8 SAI class alias.
+* Production: `auth/CassandraAuthorizer.java` (all), `auth/Resources.java`, `index/NoopIndex.java`,
+  `index/SecondaryIndexManager.java` and `schema/IndexMetadata.java` (without the search-index lines, which join P17),
+  `cql3/statements/schema/CreateIndexStatement.java`; compatstatus "DSE UPDATE/TRUNCATE alone"
+  (`getDseLoneWriteGrants`, `getDseLoneWriteGrantsSource`).
+* Tests: `auth/CassandraAuthorizerDseNamesTest`, `auth/CassandraAuthorizerDseRowsTest`,
+  `auth/CassandraAuthorizerDse6Test`, `index/Dse6IndexClassesTest` (without the search-index cases), `CompatStatusTest`
+  lone-grant methods.
+* Depends on: P02.
+* Gate: the tests above; `CassandraAuthorizerTest`, `CustomIndexTest`.
+* Cleanup: C6 (`dseOnlyIndexRefusal`).
+
+### P07 — DSE 6 compatibility: sstables of DSE materialized views
+
+* Purpose: read DSE view sstables, whose header names a hidden column; the catalog of DSE's
+  `system_schema.hidden_columns`; the startup check of each view; rewritten sstables drop the column.
+* Production: new `db/view/DseViewHiddenColumns.java`, `db/view/DseViewHiddenColumnCatalog.java`;
+  `db/SerializationHeader.java` (`dseViewLivenessColumn`, `withoutDseViewLivenessColumn`, the sstable deserialization
+  with `DseViewHiddenColumns.resolve`); `db/rows/UnfilteredSerializer.java` (`deserializeDseViewRowBody`);
+  `io/sstable/format/SSTableWriter.java`; `service/CassandraDaemon.java` (`checkViewsAtStartup`);
+  `test/distributed/…/impl/Instance.java` (the same call).
+* Tests: `db/view/DseViewHiddenColumnsTest`.
+* Depends on: P02 (`isDse6SSTableOutput`, `DseCompatRefusals`).
+* Gate: the test above; `SerializationHeaderTest`, `cql3/ViewTest`, `cql3/ViewComplexTest`.
+* Cleanup: C8 (links to `DseViewWireFormat`).
+
+### P08 — DSE 6 compatibility: DSE's commit log segments and hints files at the first start
+
+* Purpose: a replayed DSE segment is moved aside, not replayed again; DSE's hints files are converted at dispatch
+  start; the WARN when a DSE 6 node does not acknowledge hints.
+* Production: `db/commitlog/CommitLog.java`, `AbstractCommitLogSegmentManager.java`, `CommitLogSegmentManagerCDC.java`;
+  new `hints/DseHintsConverter.java`; `hints/HintsCatalog.java`, `HintsDescriptor.java`, `HintsService.java`,
+  `HintsDispatcher.java`.
+* Tests: `db/commitlog/DseReplayedSegmentTest`, `dsecompat/DseCommitLogReplayTest`,
+  `db/commitlog/CommitLogSegmentManagerCDCTest`, `hints/DseHintsConversionTest`, `DseHintsFileTest`,
+  `DseHintsContentTest`. `hints/DseHintsAcknowledgementTest` joins P10 (it dispatches at version 11).
+* Depends on: P02, P01. The two halves could be two PRs (commit log ≈ 100 lines).
+* Gate: the tests above; `CommitLogTest`, `HintsCatalogTest`, `HintsServiceTest`.
+
+### P09 — DSE 6 compatibility: SAI on-disk version pinned to the DSE release
+
+* Purpose: refuse `DSE_6` unless `cassandra.sai.latest.version` matches the DSE release on record (`aa` 6.8, `ca` 6.9).
+* Production: new `service/Dse6SaiVersionPin.java`; `StartupChecks.checkDse6SaiVersionPin` and its list entry;
+  `CassandraRelevantProperties` (`INTERNODE_COMPATIBILITY_MODE_IGNORE_SAI_VERSION_PIN`); `conf/jvm-server.options`;
+  compatstatus "SAI version pinned".
+* Tests: `service/Dse6SaiVersionPinTest`, the SAI lines of `Dse6ModeSmokeTest`, `CompatStatusTest` SAI methods.
+* Depends on: P04 (`CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory`), P05 (`StartupChecks`), P02 (C5).
+* Gate: the tests above; `StartupChecksTest`.
+* Cleanup: C6, C8.
+
+### P10 — DSE 6 compatibility: pre-4.0 message codec, payload serializers and the read guard
+
+* Purpose: the 3.0.14 message header and parameters, verbs mapped or refused, every payload serializer at version 11,
+  and the reads DSE cannot serve refused at the coordinator.
+* Production: `net/Message.java` (all), `net/ParamType.java`, new `net/LegacyFlag.java`, `net/Verb.java`,
+  `net/RequestCallbacks.java`, `net/OutboundMessageCallbacks.java`, `net/InboundMessageHandler.java`,
+  `net/MessagingService.java` (`refuseForPre40Peer`), `net/OutboundConnection.java` (pre-4.0 sizes, refusals; not the
+  handshake hunks of P11 nor the `withLegacyPortIfNecessary` line of P18),
+  `net/ForwardingInfo.java`, `locator/InetAddressAndPort.java` (all: the address-only pre-4.0 layout of `Serializer`
+  (serialize, deserialize, `extract` of sizes 4 and 16, `serializedSize`), which the pre-4.0 message header and
+  `ForwardingInfo` write, and `FwdFrmSerializer`), `db/Mutation.java`,
+  `db/CounterMutation.java`, `db/MutationVerbHandler.java`, `db/ReadCommand.java` / `db/ReadResponse.java` /
+  `db/filter/ColumnFilter.java` (the `isPre40Layout` hunks; the view hunks join P20; in `ReadResponse` one pre-4.0 hunk
+  calls `DseViewWireFormat.columnFilterFor` and is written without it here), `db/filter/DataLimits.java`,
+  `db/filter/RowFilter.java` (`kindCode`), `db/rows/UnfilteredSerializer.java` (`checkPre40DeletionTime*`),
+  `db/rows/UnfilteredRowIteratorSerializer.java` (pre-4.0 header), `exceptions/RequestFailureReason.java`,
+  `service/reads/repair/BlockingPartitionRepair.java`, `service/pager/PagingState.java` (comment);
+  new `service/DseReadGuard.java`, `service/StorageProxy.java` (the two `checkReadCommand` calls),
+  `service/reads/range/RangeCommandIterator.java`.
+* Tests: `net/MessageTest`, `net/V11SerializationAuditTest` (without the gossip payloads of
+  `requestsRoundTripAtVersion11`, which join P12), `net/Dse6RefusedVerbTest` (without
+  `refusedWhenSerializedOnAConnectionAtVersion11`, which opens a connection at 11 and joins P11),
+  `net/DseForwardFromCaptureTest`,
+  `net/DseForwardToCaptureTest`, `net/ForwardingInfoTest`, `db/MutationVerbHandlerForwardingTest`,
+  `db/filter/ColumnFilterTest` (pre-4.0 methods), `db/filter/DataLimitsTest`,
+  `service/reads/repair/BlockingReadRepairTest`, `service/Dse6ReadGuardTest`,
+  `service/reads/range/Dse6EndpointGroupingTest`, `hints/DseHintsAcknowledgementTest`, helper `hints/HintMessages`.
+* Depends on: P02 (`DseCompat`, `DseCompatRefusals`), P08 (`DseHintsAcknowledgementTest`), and a `main-5.0` that
+  contains CNDB-19234 (`22e36b32aa`, `RowFilter.optimizerOptions`) for the new code below. Nothing from P05 or the other
+  wave-2 patches: it stacks on P05 only to start the network chain, which P11 continues (P11's legacy framing calls the
+  pre-4.0 `Message.Serializer.inferMessageSize(…, version)`, and P11's tests send messages at version 11).
+* Gate: the tests above; `MessageTest`, `ReadCommandTest`, `ReadResponseTest`, `RowFilterTest`,
+  `RangeCommandIteratorTest`, in-JVM `MessageForwardingTest`.
+* New code (decision 3dm, 7.1.4; its form open, 7.2): `DseReadGuard.unsupportedReadFeature` refuses, in `DSE_6`, a
+  read whose `RowFilter` carries `OptimizerOptions` other than `NONE` (CNDB-19234), as it refuses an index hint, with
+  the DSE-specific message and the count `read with optimizer options` in `compatstatus`. CNDB-19234's own check runs
+  earlier: `SelectStatement.execute` → `validateSelectOptions` → `OptimizerOptions.validate` throws "SAI optimizer
+  options are not supported in clusters below DS 20." when the node has a connection below `VERSION_DS_20` to any node
+  of the ring (any DSE peer it talks to), before `StorageProxy` reaches the guard; and the serializer throws below
+  `VERSION_DS_20`. So the guard acts only when no such connection exists yet (a DSE peer known from gossip or the
+  record only). With its own test methods in `Dse6ReadGuardTest` (refused in `DSE_6`, not refused with `NONE`, `NONE`
+  options not refused) and a case of `V11SerializationAuditTest`. The same code goes to the integration branch
+  (section 6).
+
+### P11 — DSE 6 compatibility: pre-4.0 handshake and legacy framing with DSE 6 peers
+
+* Purpose: per-peer negotiation: DSE-flagged and plain first messages answered at 11, the third message, the retry on a
+  DSE reply, unframed and legacy-LZ4 framing, identification of DSE peers, the dialect versions seeded from saved peers.
+* Production: `net/HandshakeProtocol.java`, `net/InboundConnectionInitiator.java`,
+  `net/OutboundConnectionInitiator.java` (all hunks); new `FrameDecoderLegacy`, `FrameDecoderLegacyLZ4`,
+  `FrameEncoderLegacy`, `FrameEncoderLegacyLZ4`, `LegacyLZ4Constants`, `DsePeers`, `DseDialectVersions` (all in `net/`);
+  `net/OutboundConnections.java`, `net/FrameDecoder.java`; `net/OutboundConnection.java` (the `initiateMessaging(…,
+  messagingVersion, …)` hunk, `connectionVersion`, `supersededDialect`, `answeredInTheDialect`);
+  `net/MessagingService.java` (`seedDseDialectPeers`); compatstatus "DSE peers" (`getDsePeers`). The third handshake
+  message uses the address-only layout of `InetAddressAndPort.Serializer`, which P10 adds.
+* Tests: `net/DseHandshakeTest`, `net/FramingTest`, `net/LegacyLZ4FramingTest`, `net/DseLegacyLZ4ConnectionTest`,
+  `Dse6RefusedVerbTest.refusedWhenSerializedOnAConnectionAtVersion11`,
+  `net/DseDialectVersionsTest`, the two `DseDialectVersions.seed` methods of `CC4NodesFileReaderDseTest`, the
+  `DsePeers` methods of `DsePeersRecordTest` (not `gossipedDseVersionsReachTheRecordAtTheDialect`, P12),
+  `CompatStatusTest` DSE-peer methods.
+* Depends on: P10 (`FrameDecoderLegacy` calls the pre-4.0 `inferMessageSize`; `FramingTest`, `LegacyLZ4FramingTest`
+  and `DseHandshakeTest` serialize messages at 11), P05 (`DseDialectVersionsTest` uses `DsePeersRecord`), P04 (test
+  methods only). `DseDialectVersions` depends on `DsePeers`.
+* Gate: the tests above; `HandshakeTest`, `ConnectionTest`, `ProxyHandlerConnectionsTest`, `MessagingServiceTest`.
+* Cleanup: C8 (link to `DseTlsPorts`).
+
+### P12 — DSE 6 compatibility: gossip with DSE 6 peers
+
+* Purpose: DSE's application-state ordinals, the published `NET_VERSION` and `DSE_GOSSIP_STATE`, only the requested
+  states to DSE peers, echo retries, `NET_VERSION` from DSE peers mapped to the dialect.
+* Production: new `gms/DseGossipStates.java`, `gms/DseEchoRetries.java`; `gms/EndpointState.java`,
+  `GossipDigestAck.java`, `GossipDigestAck2.java`, `GossipDigestAckVerbHandler.java`,
+  `GossipDigestAck2VerbHandler.java`, `GossipDigestSynVerbHandler.java`, `VersionedValue.java`, `ApplicationState.java`
+  (comments); `gms/Gossiper.java` (all but the `assassinate` guard); `service/StorageService.java` (`addDseState` and
+  its call, the `NET_VERSION` handling, the re-read of `NET_VERSION` in the state-normal path);
+  `StartupChecks.checkDse6GossipedDseVersion` and its list entry.
+* Tests: `gms/DseGossipTest`, `gms/DsePeerGossipTest`, `gms/DseEchoRetryTest`,
+  `gms/EndpointStateDeserializationEdgeCasesTest`, `gms/EndpointStateIndexStatusTest`, the three gossip methods of
+  `Dse6StartupChecksTest`, the gossip payloads of `V11SerializationAuditTest.requestsRoundTripAtVersion11` with the
+  helper `gms/GossipMessages`, `DsePeersRecordTest.gossipedDseVersionsReachTheRecordAtTheDialect`.
+* Depends on: P11 (`DsePeers`), P10 (gossip messages serialized at 11).
+* Gate: the tests above; `GossiperTest`, `EndpointStateTest`, `GossipDigestTest`, in-JVM `GossipTest`.
+
+### P13 — DSE 6 compatibility: in-JVM mixed-cluster harness on HCD 1.2 nodes
+
+* Purpose: HCD 1.2 nodes speaking the DSE dialect stand in for DSE; nodes upgraded in place to this build in `DSE_6`;
+  the first mixed-cluster tests, including those of the features merged below.
+* Files: `build.xml` (`test-jvm-dtest-dse`, `_check-hcd12-dtest-jar`, the properties), `.build/run-tests.sh`,
+  `.build/docker/run-tests.sh`, `.gitignore`, `ide/idea-iml-file.xml` (`build-hcd12`),
+  `test/bin/build-hcd12-dtest-jar.sh`; `dsecompat/DseDialectTestBase.java` (without the `hidden_columns` lines, which
+  join P20), `dsecompat/TwoDataCenters.java`.
+* Tests: `dsecompat/Dse6DialectSmokeTest`, `MixedModeReadWriteTest` (1.7), `MixedModeBatchTest`,
+  `MixedModeTruncateTest`, `MixedModeSpeculativeReadRepairTest`, `MixedModeForwardingTest`, `Dse6GossipTest` (without
+  `theAccessControlCheckWaitsForTheReplicasOfSystemAuth` and the `DSE_RESTRICTIONS_LOCAL_CHECK_ONLY` wrapper of
+  `twoNodesPresumingEachOtherToBeDseNodesStillExchangeTheirStates`, which join P16), `Dse6RollbackArtefactsTest`,
+  `Dse6HintsConversionTest`, `MixedModeHintsTest`.
+* Depends on: P10–P12 (a mixed cluster needs codec, handshake, gossip); P03–P08 merged (their mixed tests); P00 merged
+  (the harness stops and restarts instances).
+* Gate: `ant test-jvm-dtest-dse` for the classes above (needs `build/dtest-4.0.11.0.jar` from the script, JDK 11).
+* Cleanup: C7 (`Dse6RollbackArtefactsTest`).
+
+### P14 — DSE 6 compatibility: schema exchange and system keyspace definitions
+
+* Purpose: no schema pull from or push to DSE peers (pulls answered without schema), DSE's definitions of the
+  replicated system keyspaces kept in `DSE_6`, what needs tables DSE lacks refused (network and CIDR authorizers, mTLS
+  authenticators, the partition denylist), trace events without port columns.
+* Production: `schema/DefaultSchemaUpdateHandler.java`, `schema/MigrationCoordinator.java`, new
+  `schema/DseSystemKeyspaces.java`, `service/StorageService.java` (`setUpSystemKeyspace`), `auth/AuthConfig.java`,
+  `schema/PartitionDenylist.java`, `tracing/TraceKeyspace.java`.
+* Tests: `schema/Dse6SchemaExchangeTest`, `schema/MigrationCoordinatorTest`, `auth/AuthConfigDse6Test`,
+  `service/PartitionDenylistTest`, `tracing/TraceKeyspaceDse6Test`, `dsecompat/Dse6SystemKeyspacesTest`.
+* Depends on: P02 (`DseCompat`, `DseCompatRefusals`), P05 (`DsePeersRecord` in `Dse6SchemaExchangeTest`), P13 (the
+  dtest).
+* Gate: the tests above; `AuthConfigTest`, `SchemaTest`, in-JVM `MigrationCoordinatorTest`.
+
+### P15 — DSE 6 compatibility: operational guards and the schema freeze
+
+* Purpose: refuse bootstrap, replace, decommission, removenode, move, rebuild, repair, refresh, import, assassinate,
+  upgradesstables, resetlocalschema and Paxos-variant changes while the upgrade is in progress; refuse DDL in `DSE_6`;
+  the periodic status WARN.
+* Production: new `service/DseUpgradeGuards.java` (without `accessControlRecheck`, which joins P16);
+  `service/StorageService.java` (every `DseUpgradeGuards` call, `refuseSSTableRewriteWhileUpgrading`);
+  `gms/Gossiper.java` (`assassinate`); `db/ColumnFamilyStore.java`; `db/SSTableImporter.java`;
+  `cql3/statements/schema/AlterSchemaStatement.java`; `service/StorageProxy.java` (`setPaxosVariant`);
+  `repair/messages/PrepareMessage.java`; `net/MessagingService.java` (`isInstantiated`); the read of
+  `INTERNODE_COMPATIBILITY_MODE_ALLOW_DDL` (the constant is P02's).
+* Tests: `cql3/statements/schema/Dse6SchemaFreezeTest`, `service/Dse6UpgradeGuardsTest`, `dsecompat/Dse6GuardsTest`
+  (`operationsAndSchemaChangesAreRefusedInDse6Mode`, `noNodeCanBootstrapOrReplaceInDse6Mode`,
+  `aNodeWithoutTheModeCannotJoinWhileDseNodesAreInGossip`; `noneModeIsUnchanged` joins P17, it runs the access-control
+  and non-core checks).
+* Depends on: P11 (`DsePeers`), P05 (`DsePeersRecord`), P14.
+* Gate: the tests above; `StorageServiceServerTest`, in-JVM `BootstrapTest`, `FailedBootstrapTest`.
+* Cleanup: C3 (the SAI comments of `SSTableImporter` and `StorageService`), C8.
+
+### P16 — DSE 6 compatibility: startup check of DSE access controls
+
+* Purpose: refuse to start while `RESTRICT` or row-level access controls exist (local pass before joining, cluster-wide
+  pass after), recheck periodically, report in compatstatus.
+* Production: new `service/Dse6AccessControlCheck.java`; `service/CassandraDaemon.java` (two calls);
+  `DseUpgradeGuards.accessControlRecheck`; `CassandraRelevantProperties`
+  (`INTERNODE_COMPATIBILITY_MODE_DSE_RESTRICTIONS_CHECK_WAIT_SECONDS`, `…_DSE_RESTRICTIONS_LOCAL_CHECK_ONLY`,
+  `…_IGNORE_DSE_RESTRICTIONS`); compatstatus "DSE access controls ignored"; `test/distributed/…/impl/Instance.java` (two
+  calls).
+* Tests: `service/Dse6AccessControlCheckTest`, `dsecompat/Dse6AccessControlMixedTest`, `Dse6GuardsTest`
+  (`dseAccessControlsRefuseTheStart`, `tablesRestrictedToRowsRefuseTheStart`), `Dse6GossipTest` (the method and the
+  wrapper P13 leaves out), `CompatStatusTest` methods.
+* Depends on: P06 (lone grants of `CassandraAuthorizer`), P15.
+* Gate: the tests above; `CassandraAuthorizerTest`.
+* Cleanup: C6.
+
+### P17 — DSE 6 compatibility: refusal of non-core DSE features
+
+* Purpose: refuse `DSE_6` on traces of DSE Search, Graph, Analytics, DSEFS/CFS, Advanced Replication (keyspaces,
+  index classes, Solr data, workloads in `nodes/peers`).
+* Production: new `service/Dse6NonCoreTraces.java`; `service/CassandraDaemon.java` (one call);
+  `index/SecondaryIndexManager.java`, `schema/IndexMetadata.java` (the search-index refusal lines);
+  `CassandraRelevantProperties` (`INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEER_WORKLOADS`); compatstatus "Non-core DSE
+  traces"; `test/distributed/…/impl/Instance.java` (one call).
+* Tests: `service/Dse6NonCoreTracesTest`, `Dse6IndexClassesTest` (search cases), `schema/DseSchemaLoadTest` (whole: its
+  helper needs P03, P05, P14 and this patch), `Dse6GuardsTest` (`aKeyspaceOfAnUnsupportedDseFeatureRefusesTheStart`,
+  `aSearchIndexAndASolrDataDirectoryRefuseTheStart`, `noneModeIsUnchanged`).
+* Depends on: P04 (workloads), P06 (index lines), P15 (`Dse6GuardsTest`), P03 (`DseSchemaLoadTest`), P16
+  (`noneModeIsUnchanged` runs the access-control check): reviewed in parallel with P16, merged after it.
+* Gate: the tests above; `CustomIndexTest`, `SchemaTest`.
+* Cleanup: C6.
+
+### P18 — DSE 6 compatibility: internode TLS ports of DSE 6 peers
+
+* Purpose: listen on `ssl_storage_port` for DSE 6 nodes and dial each DSE node on the port its release uses.
+* Production: new `net/DseTlsPorts.java`; `net/InboundSockets.java`; `net/OutboundConnectionSettings.java`
+  (`withLegacyPortIfNecessary`); `net/OutboundConnection.java` (the line that calls it);
+  `conf/cassandra.yaml`, `conf/cassandra_latest.yaml` (the `legacy_ssl_storage_port_enabled` comment).
+* Tests: `net/DseTlsPortsTest`, `test/distributed/…/test/Dse6InternodeTlsPortTest`.
+* Depends on: P11 (`DseDialectVersions`, `DsePeers`, the outbound handshake hunks). Parallel with P12–P17.
+* Gate: the tests above; `ConnectionTest`, in-JVM `InternodeEncryptionEnforcementTest`.
+
+### P19 — DSE 6 compatibility: batchlog and Paxos state stored by DSE
+
+* Purpose: replay the batches and read the Paxos rows DSE stored at its own messaging versions.
+* Production: `batchlog/BatchlogManager.java`, `service/paxos/uncommitted/PaxosRows.java`, `db/SystemKeyspace.java`,
+  `db/partitions/PartitionUpdate.java` (`isEmpty(ByteBuffer, Flag, DecoratedKey, int)`).
+* Tests: `batchlog/DseBatchlogReplayTest`, `batchlog/BatchlogManagerInterceptorTest`,
+  `service/paxos/uncommitted/DsePaxosRowsTest`, `dsecompat/DseBatchlogStateTest`, `DsePaxosStateTest`,
+  `MixedModeDseBatchlogTest`, `MixedModePaxosV1Test`.
+* Depends on: P02 (`DseCompat` stored versions), P10 (mutations decoded at 11), P13 (mixed tests).
+* Gate: the tests above; `BatchlogManagerTest`, `PaxosRowsTest`.
+* Note: `BatchlogManager` is the one file with a textual conflict with `origin/main-5.0` (DB-1314, `1144368d67`); it is
+  resolved once on the integration branch before the patches are cut (section 4), so this patch starts from the
+  resolved file (risk 7.3.4).
+
+### P20 — DSE 6 compatibility: materialized view data exchanged with DSE 6 peers
+
+* Purpose: translate the hidden column of DSE views in reads, responses, digests and mutations at version 11.
+* Production: new `db/view/DseViewWireFormat.java`; the view hunks of `db/filter/ColumnFilter.java`
+  (`dseColumnFilter`, `with/withoutDseViewHiddenColumn`), `db/ReadCommand.java`, `db/ReadResponse.java`,
+  `db/SerializationHeader.java` (`deserializeForMessaging`), `db/Columns.java`, `db/partitions/PartitionUpdate.java`
+  (`forPeer`), `db/filter/RowFilter.java` (refusal), `db/rows/UnfilteredRowIteratorSerializer.java`,
+  `db/partitions/UnfilteredPartitionIterators.java` (`keepDseViewHiddenCells`).
+* Tests: `db/view/DseViewWireFormatTest`, `ColumnFilterTest` (view methods), `dsecompat/MixedModeMaterializedViewTest`,
+  the `hidden_columns` lines of `DseDialectTestBase`.
+* Depends on: P07 (catalog), P10 (pre-4.0 serializers), P13.
+* Gate: the tests above; `ColumnFilterTest`, `ReadCommandTest`, `ReadResponseTest`, `cql3/ViewTest`.
+
+### P21 — DSE 6 compatibility: mixed-cluster tests with two data centers
+
+* Purpose: the two-DC in-JVM tests, which span every feature.
+* Files: `dsecompat/MixedModeMultiDcAccessControlTest`, `…BatchlogCounterTest`, `…EachQuorumTest`, `…PaxosTest`,
+  `…PlacementTest`, `…ReadRepairTest`, `…ViewTest`.
+* Depends on: P13 (`TwoDataCenters`), P14–P20 merged. Test-only, like P00 and P01.
+* Gate: the classes above with `ant test-jvm-dtest-dse`.
+* Cleanup: C6 (`MixedModeMultiDcAccessControlTest`).
+
+### P22 — DSE 6 compatibility: preflight tool, node inspection
+
+* Purpose: `tools/bin/dsepreflight` on a DSE 6.8/6.9 node: read-only inspection of the configuration, nodes files,
+  data, commit log, hints, metadata directory and live state, with the report and the upgrade path.
+* Production: new `tools/dsepreflight/DsePreflight.java` (node mode), `NodeInspector.java` (without the
+  `SchemaInspector` uses), `NodeLayout.java`, `NodeReport.java`, `LiveState.java`, `Finding.java`,
+  `DseTableReader.java`; new `nodes/DseNodesFiles.java`, `nodes/DseNodeRecord.java` (only the tool uses them);
+  `tools/bin/dsepreflight`; `config/CassandraRelevantEnv.java` (`DSE_HOME`).
+* Tests: `nodes/DseNodesFilesTest`, `tools/dsepreflight/DseNodeFixture`, `DsePreflightTest` (node methods),
+  `DsePreflightToolTest`.
+* Depends on: in code `InternodeCompatibilityMode`, `DseCompat` (P02), `DsePeersRecord`, `DseUpgradeMarker` (P05),
+  `Dse6SaiVersionPin` (P09), `Dse6NonCoreTraces` (P17), `CC4UpgradeNodesPersistence` (P04). Base `main-5.0` once the
+  server patches are merged.
+* Gate: the tests above; `DsePreflightTest.noTextOfTheToolHoldsAPlanDecisionId`.
+* Cleanup: C4, C6 (the upgrade steps, `upgrade_steps`), C7 (`pre-hcd-` in the disk-space finding and the snapshot step).
+
+### P23 — DSE 6 compatibility: preflight tool, schema inspection
+
+* Production: new `tools/dsepreflight/SchemaInspector.java`; the `NodeInspector` lines that create and read it (the
+  `schema` field, the summary, the views step); `schema/SchemaKeyspace.java` (`createTableParamsFromRow` public).
+* Tests: `DsePreflightTest` (schema, views, access-control, non-core methods).
+* Depends on: P22; `Dse6AccessControlCheck` (P16), `CassandraAuthorizer` (P06), `DseViewHiddenColumnCatalog` and
+  `DseViewHiddenColumns` (P07), `Dse6NonCoreTraces` (P17).
+* Cleanup: C6.
+
+### P24 — DSE 6 compatibility: preflight tool, cluster aggregate
+
+* Production: new `tools/dsepreflight/ClusterAggregate.java` (without the `PaxosRollbackReport.KIND` skip, which joins
+  P25); `DsePreflight` aggregate mode and `printAggregate`.
+* Tests: `tools/dsepreflight/ClusterAggregateTest`, `DsePreflightTest`/`DsePreflightToolTest` aggregate methods.
+* Depends on: P23 (`NodeInspector` constants, reports with the schema summary).
+* Cleanup: C4, C6.
+
+### P25 — DSE 6 compatibility: preflight tool, Paxos rollback
+
+* Purpose: on a node being rolled back, list the open Paxos rounds of HCD 2.0 and of the snapshot, and the serial reads
+  that complete them.
+* Production: new `tools/dsepreflight/PaxosRollback.java`, `PaxosRollbackReport.java`; the `--paxos-rollback` options
+  of `DsePreflight`; the `ClusterAggregate` skip.
+* Tests: `tools/dsepreflight/PaxosRollbackTest`, `DsePreflightTest` Paxos methods.
+* Depends on: P24; `DseCompat` stored versions (P02), `DseNodesFiles` (P22).
+* Cleanup: C4, C6, C7 (`pre-hcd-`, `hcd-written-quarantine`).
+
+### Shared files: which hunk goes where
+
+| File | Patches |
+|---|---|
+| `net/Message.java` | P10 (all) |
+| `service/StartupChecks.java` | P05 (walk rewrite, artefacts, marker, record, EC2, `getPreFlightChecks`), P09 (SAI pin), P12 (gossiped DSE version) |
+| `config/DatabaseDescriptor.java`, `config/Config.java` | P02 (all) |
+| `config/CassandraRelevantProperties.java` | P02, P05, P09, P16, P17 (section 1.6) |
+| `auth/CassandraAuthorizer.java` | P06 (all) |
+| `service/StorageService.java` | P03 (keyspace call sites), P12 (`NET_VERSION`, `addDseState`), P14 (`setUpSystemKeyspace`), P15 (guards) |
+| `gms/Gossiper.java` | P12, P15 (`assassinate`) |
+| `gms/EndpointState.java` | P12 (all) |
+| `net/HandshakeProtocol.java`, `net/InboundConnectionInitiator.java`, `net/OutboundConnectionInitiator.java` | P11 (all) |
+| `net/OutboundConnection.java` | P10 (pre-4.0 sizes, refusals), P11 (`initiateMessaging` hunk, version and dialect), P18 (`withLegacyPortIfNecessary` call) |
+| `net/EndpointMessagingVersions.java` | P02 (`snapshot`), P05 (the rest) |
+| `net/MessagingService.java` | P05 (`EndpointMessagingVersions(!testOnly)`), P10 (refusal), P11 (seed), P15 (`isInstantiated`) |
+| `net/MessagingServiceMBean*.java`, `tools/NodeProbe.java`, `tools/nodetool/CompatStatus.java` | P02, P05, P06, P09, P11, P16, P17 (one section each) |
+| `nodes/CC4UpgradeNodesPersistence.java`, `nodes/CC4NodesFileReader.java` | P04 (all) |
+| `batchlog/BatchlogManager.java` | P19 (all) |
+| `db/filter/ColumnFilter.java`, `db/ReadCommand.java`, `db/ReadResponse.java`, `db/rows/UnfilteredRowIteratorSerializer.java` | P10 (pre-4.0), P20 (views) |
+| `db/SerializationHeader.java`, `db/rows/UnfilteredSerializer.java` | P07 (sstables), P10 (`UnfilteredSerializer` deletion times), P20 (messaging) |
+| `db/partitions/PartitionUpdate.java` | P19 (`isEmpty`), P20 (`forPeer`) |
+| `db/filter/RowFilter.java` | P10 (`kindCode`), P20 (refusal) |
+| `index/SecondaryIndexManager.java`, `schema/IndexMetadata.java` | P06, P17 (search index) |
+| `service/CassandraDaemon.java`, `test/…/impl/Instance.java` | P07, P16, P17 (`Instance`: also P00) |
+| `service/StorageProxy.java` | P10 (read guard), P15 (Paxos variant) |
+| `conf/cassandra.yaml`, `conf/cassandra_latest.yaml` | P02 (the mode), P18 (TLS comment); exclusions (1.7) |
+| `dsecompat/DseDialectTestBase.java` | P13, P20 (`hidden_columns`) |
+| `service/Dse6StartupChecksTest`, `tools/nodetool/CompatStatusTest`, `dsecompat/Dse6GuardsTest`, `dsecompat/Dse6GossipTest`, `nodes/CC4NodesFileReaderDseTest`, `service/DsePeersRecordTest`, `net/V11SerializationAuditTest`, `net/Dse6RefusedVerbTest`, `db/filter/ColumnFilterTest`, `index/Dse6IndexClassesTest`, `dsecompat/Dse6ModeSmokeTest` | split by method, as listed per patch |
+
+## 3. Dependencies
+
+```mermaid
+flowchart TB
+    M[main-5.0]
+    M --> P00[P00 dtest stop fix]
+    M --> P01[P01 fixtures]
+    P01 --> P02[P02 flag, on-disk output, compatstatus]
+    M --> P03[P03 DSE local keyspaces]
+    P02 --> P04[P04 nodes files import]
+    P02 --> P05[P05 startup checks, marker, record]
+    P02 --> P06[P06 DSE grants, index classes]
+    P02 --> P07[P07 view sstables]
+    P02 --> P08[P08 commit log and hints of DSE]
+    P05 --> P09[P09 SAI pin]
+    P04 -.-> P09
+    P05 --> P10[P10 codec, serializers, read guard]
+    P08 -.-> P10
+    P10 --> P11[P11 handshake, framing]
+    P04 -.-> P11
+    P11 --> P12[P12 gossip]
+    P12 --> P13[P13 mixed-cluster harness]
+    P03 -.-> P13
+    P06 -.-> P13
+    P07 -.-> P13
+    P00 -.-> P13
+    P13 --> P14[P14 schema exchange, system keyspaces]
+    P14 --> P15[P15 guards, schema freeze]
+    P15 --> P16[P16 access-control check]
+    P06 -.-> P16
+    P15 --> P17[P17 non-core DSE features]
+    P06 -.-> P17
+    P03 -.-> P17
+    P16 -.-> P17
+    P11 --> P18[P18 TLS ports]
+    P13 --> P19[P19 batchlog, Paxos state]
+    P13 --> P20[P20 view data on the wire]
+    P07 -.-> P20
+    P20 --> P21[P21 two-DC mixed tests]
+    P16 -.-> P21
+    P17 -.-> P21
+    P18 -.-> P21
+    P19 -.-> P21
+    P21 -.-> P22[P22 preflight: node]
+    P22 --> P23[P23 preflight: schema]
+    P23 --> P24[P24 preflight: aggregate]
+    P24 --> P25[P25 preflight: Paxos rollback]
+```
+
+Solid arrow: the PR's base (stacked). Dotted arrow: must be merged first (join). In merge waves:
+
+1. P00, P01 and P03 (on `main-5.0`), then P02 (on P01).
+2. P04–P08, in any order, reviewed in parallel. All on P02.
+3. P09 (side), the chain P10 → P11 → P12 → P13, and P18 (side, on P11).
+4. On P13: the chain P14 → P15 → {P16, P17} (P17 merged after P16); P19, P20 in parallel.
+5. P21; then P22 → P23 → P24 → P25, on `main-5.0` once every server patch is merged.
+
+Before the first PR of the chain P10–P13 is opened, the whole chain is built, and P13's in-JVM tests run on P12's tip
+plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
+
+## 4. Branches and pull requests
+
+* Before cutting: sync `eolivelli/main-5.0` with `origin/main-5.0`, merge `origin/main-5.0` into
+  `dse-to-cc5-integration` (as in stage 15 (a)), refresh the code-only view on that base, and cut the patches from it.
+  The patches then start from the same `main-5.0` as their PRs, and the one textual conflict (`BatchlogManager`,
+  DB-1314) is resolved once, on the integration branch.
+* Branches: `dse6/pNN-<topic>` on github.com/eolivelli/cassandra, for example `dse6/p01-fixtures`, `dse6/p02-flag`,
+  `dse6/p11-handshake`, `dse6/p22-preflight-node`. Each is cut in its own worktree from its base.
+* One PR per patch, base `main-5.0` or the branch of the patch it stacks on (section 2). Several commits inside a PR are
+  allowed (for example the patch, then the review fixes); the PR title is the patch title. Commit messages and PR bodies
+  follow the project's rules; each PR body lists its behaviour outside `DSE_6` (1.2), its gate, its cleanups and its
+  joins.
+* A lower patch changes (review fixes): rebase every branch above it, lowest first, `git rebase --onto dse6/p10-codec
+  <old tip of p10> dse6/p11-handshake`, then push with `--force-with-lease`. Keep the old tips (`git rev-parse` before
+  the rebase) in the PR conversation or a local note; never merge a lower branch into an upper one.
+* A lower patch is merged into `main-5.0`: retarget the upper PR to `main-5.0`, then `git rebase --onto origin/main-5.0
+  <tip of the merged branch> dse6/p11-handshake` (with a squash merge the merged branch's commits are not in `main-5.0`,
+  so the `--onto` form is required). Join patches are rebased the same way once their joins are merged.
+* `main-5.0` moves during the review: rebase the bottom of each stack, then the rest as above. Merge `origin/main-5.0`
+  into the integration branch at the same time (section 6).
+
+## 5. Completeness check
+
+The union of the patches must equal the code of the integration branch, minus the exclusions of 1.7. Since every
+cleanup and every piece of new code (7.1.4) is also made on the integration branch (section 6), the allowed difference
+is the exclusions and nothing else.
+
+Script, run after each patch is opened or changed, in a scratch worktree:
+
+```sh
+S=<scratch directory>; PATHS="src test conf build.xml tools .build ide .gitignore"
+git fetch --multiple eolivelli origin
+git worktree add --detach $S/split-check origin/main-5.0 && cd $S/split-check
+# the top of every stack contains its bases: merging the tops is the union
+for b in $(cat $S/patch-tops.txt); do git merge --no-ff --no-edit "eolivelli/$b" || exit 1; done
+git diff --stat eolivelli/dse-to-cc5-integration HEAD -- $PATHS
+git diff eolivelli/dse-to-cc5-integration HEAD -- $PATHS > $S/split-check.diff
+cd - && git worktree remove --force $S/split-check
+```
+
+* `patch-tops.txt` lists the open branches that no other branch stacks on, plus nothing for merged patches (they are in
+  `origin/main-5.0` already). The integration branch must contain the same `origin/main-5.0` (section 4, first item).
+* Expected `--stat`: only `conf/cassandra.yaml`, `conf/cassandra_latest.yaml`, `test/conf/latest_diff.yaml`,
+  `test/unit/org/apache/cassandra/schema/DefaultMemtableConfigurationTest.java`,
+  `test/distributed/…/dsecompat/MixedModeReadWriteTest.java` and `.gitignore` (the `bdp/` entry), with the hunks of 1.7
+  only. Anything else is a missing piece, a stray change or a cleanup not yet ported to the integration branch.
+* Per patch: `git diff --name-only <base>...dse6/pNN-<topic>` against the file list of section 2, and a check that no
+  file outside `PATHS` changes.
+* When every patch is merged: `git diff origin/main-5.0 eolivelli/dse-to-cc5-integration -- $PATHS` shows the
+  exclusions only.
+* Before P21–P25 merge, and once at the end: the full `NONE` invariance suite (`plan/gate-3ch-unit-classes.txt` and the
+  in-JVM classes of `plan/stages.md` section 4) on the top of the stacks.
+
+## 6. Documents and the integration branch
+
+* No document is in a patch (decision 3dm: "Only code changes"). RUNBOOK.md, RUNBOOK-REFERENCE.md, PREFLIGHT.md,
+  SECURITY.md, OVERVIEW.md, README.md, HISTORY.md and the design notes stay on `dse-to-cc5` and
+  `dse-to-cc5-integration`. Comments that point at them are cleanups (C2); runtime messages lose their references (C6).
+* This plan lives in `docs/dse-to-cc5/plan/patches.md` on `dse-to-cc5`, merged into `dse-to-cc5-integration` as usual.
+  The status table (section 8) is updated there as patches move.
+* The integration branch stays the reference, equal to the union of the patches (section 5):
+  * every cleanup, review fix or new code made in a patch is made on the integration branch too, on a branch
+    `dse-to-cc5-split-fixes` (one commit per patch, message naming the patch) merged into `dse-to-cc5-integration`;
+  * the order: fix in the patch, port to the integration branch, run section 5; the port is part of "done" for each
+    review round;
+  * `origin/main-5.0` is merged into the integration branch whenever the patches are rebased on a newer `main-5.0`, and
+    as patches merge (their content is then identical on both sides, so the merge is clean);
+  * the code-only view is refreshed only when the owner asks.
+* The renames of C7 land everywhere at the same time, in the patch that owns the name: the patch, the integration code
+  (`dse-to-cc5-split-fixes`), RUNBOOK.md and RUNBOOK-REFERENCE.md (the `pre-cc5-` snapshot tag 24 times,
+  `.imported-by-cc5-`, `.cc5-import-marker.tmp`), PREFLIGHT.md, and the lab (its own repository, the submodule
+  `docs/dse-to-cc5/lab`: the snapshot tag and marker checks of `upgrade-node.yml`, `rollback-node.yml`,
+  `paxos-rounds.yml`, `files/paxos_rounds.py` and its `README.md`, which also names "the cc5 service", then the pinned
+  commit moved here). No node in production carries the
+  old names; lab clusters upgraded with them are rebuilt from DSE rather than restarted on the renamed code.
+* C6 changes what the documents can rely on: the code no longer cites runbook sections, so check (a) of
+  `tools/check-runbook-split.sh` (every citation in `src/java` and `test` maps to an anchor) has nothing left to check
+  in the code and is reduced to SECURITY.md and PREFLIGHT.md; check (e) (backticked runbook texts found in `src/java`)
+  flags the runbook's quotes of the messages C6 rewords, which the runbook takes over word for word; RUNBOOK.md (once),
+  RUNBOOK-REFERENCE.md (four times) and PREFLIGHT.md name `runbook_steps`, which becomes `upgrade_steps`; the citation
+  map of `check-runbook-split.sh`, which names it too, empties. The documents
+  change with each patch's cleanup, on `dse-to-cc5`.
+
+## 7. Decisions, risks and open questions
+
+### 7.1 Decisions (3dm)
+
+The owner, on this plan's open questions:
+
+1. The fixtures: "Yes, as they are". P01 publishes `test/data/dse-compat` unchanged.
+2. Runtime messages that cite the runbook or SECURITY.md: "Drop the references". Cleanup C6.
+3. The codename in user-visible names: "Rename to hcd". Cleanup C7, with the documents and the lab (section 6).
+4. `optimizer_options` towards DSE 6 peers: "Yes refuse it" (answered on the draft's statement that they were dropped
+   silently at version 11). In `DSE_6` the read guard refuses a read that carries them, as it refuses index hints,
+   with the DSE-specific message and a count in `compatstatus`. New code in P10. The facts, checked since: CNDB-19234's
+   own check refuses such a read already, in generic words and uncounted, whenever the node has a connection below
+   `VERSION_DS_20` to any node of the ring, and it runs before the guard; the guard acts only for a DSE peer with
+   no connection yet. Its form is 7.2.
+
+Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
+before P13; `DseCompat` lands whole in P02. The six restored legacy framing files keep their ASF header (decision of
+2026-09-25, section 1.3).
+
+### 7.2 Open questions
+
+1. **Where the `optimizer_options` refusal goes** (7.1.4). (a) In the read guard only, as planned: a fallback for a DSE
+   peer the node has no connection to yet; in the normal mixed cluster the user sees CNDB-19234's "not supported in
+   clusters below DS 20." and nothing is counted. (b) Also, in `DSE_6`, a DSE-specific refusal with the count where
+   CNDB-19234's check runs (`OptimizerOptions.validate`, reached from `validateSelectOptions`), which touches a
+   `main-5.0` file outside this work. To confirm with the owner before P10's PR.
+
+New ones are added here, answered ones move to 7.1.
+
+### 7.3 Risks
+
+1. **Behaviour outside `DSE_6`** (1.2): the authorizer's tolerance, the batchlog's kept batches, the `LocalStrategy`
+   keyspaces, the join refusal in every mode. Reviewers will ask; each PR body must state it and its test.
+2. **Split errors**: a test method in the wrong patch, a hunk left out. Compile tests at every patch (`ant build-test`),
+   and run section 5 after each change.
+3. **No mixed-cluster test before P13**: P10–P12 are covered by unit tests against captured DSE bytes only. Mitigation
+   in section 3 (run P13's tests on the chain before the first PR).
+4. **`origin/main-5.0` drift**, now 10 commits ahead of the merge base (the tenth, CNDB-19552 `b8bdd16490`, touches no
+   file of the patches). Three touch our files: HCD-632 (`0aa0be94d4`:
+   `Config`, `DatabaseDescriptor`, `conf/cassandra.yaml`, merges cleanly; check its Config dump test against the new
+   field), DB-1314 (`1144368d67`: `BatchlogManager`, `BatchlogManagerInterceptorTest`, a textual conflict), CNDB-19234
+   (`22e36b32aa`: `RowFilter` and `CassandraRelevantProperties` merge cleanly; its `optimizer_options`, decision 7.1.4).
+   More will come during the review.
+5. **Stack depth**: P10 → P15 is six deep. A change in P10 means five rebases. Keep P10–P12 reviews short and land them
+   in order.
+6. **P22 size**: about 3 600 production lines, `NodeInspector` alone 2 000, in one class. Splitting it further means
+   refactoring the tool; propose it to the reviewers first.
+7. **CI**: the `jvm-dtest-dse` target needs the HCD 1.2 dtest jar, built with JDK 11 from `origin/hcd-1.2.3` by
+   `test/bin/build-hcd12-dtest-jar.sh`. If CI does not build it, the in-JVM gates are local runs only.
+
+### 7.4 Could not be determined without building
+
+* Whether every test method is in the right patch: the method lists above come from imports and calls; methods that use
+  code of a later patch only indirectly (through a node start, a dtest) show up when the patch's gate runs.
+* Whether P08's commit log tests and P13's harness smoke tests pass with exactly the patches below them (the history
+  ran them with a different order of stages).
+* The exact split of `CompatStatusTest`, `Dse6IndexClassesTest` and `V11SerializationAuditTest`.
+
+## 8. Status
+
+| # | Branch | Base | PR | Status | Moved methods, cleanups, notes |
+|---|---|---|---|---|---|
+| P00 | `dse6/p00-dtest-stop-deletions` | main-5.0 | | planned | |
+| P01 | `dse6/p01-fixtures` | main-5.0 | | planned | C1 |
+| P02 | `dse6/p02-flag` | P01 | | planned | C1, C3, C5 |
+| P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | | planned | |
+| P04 | `dse6/p04-nodes-import` | P02 | | planned | C1, C7 |
+| P05 | `dse6/p05-startup-checks` | P02 | | planned | C1, C6 |
+| P06 | `dse6/p06-auth-index` | P02 | | planned | C1, C6 |
+| P07 | `dse6/p07-view-sstables` | P02 | | planned | C1, C8 |
+| P08 | `dse6/p08-commitlog-hints` | P02 | | planned | C1, C2 |
+| P09 | `dse6/p09-sai-pin` | P05 | | planned | C1, C6, C8 |
+| P10 | `dse6/p10-codec` | P05 | | planned | C1, C2, new code 7.1.4 |
+| P11 | `dse6/p11-handshake` | P10 | | planned | C1, C2, C8 |
+| P12 | `dse6/p12-gossip` | P11 | | planned | C1, C2 |
+| P13 | `dse6/p13-harness` | P12 | | planned | C1, C7 |
+| P14 | `dse6/p14-schema-exchange` | P13 | | planned | C1 |
+| P15 | `dse6/p15-guards` | P14 | | planned | C1, C2, C3, C8 |
+| P16 | `dse6/p16-access-control` | P15 | | planned | C1, C2, C6, C8 |
+| P17 | `dse6/p17-non-core` | P15 | | planned | C1, C6 |
+| P18 | `dse6/p18-tls-ports` | P11 | | planned | C1, C8 |
+| P19 | `dse6/p19-batchlog-paxos` | P13 | | planned | C1 |
+| P20 | `dse6/p20-view-wire` | P13 | | planned | C1, C8 |
+| P21 | `dse6/p21-two-dc-tests` | P20 | | planned | C1, C6 |
+| P22 | `dse6/p22-preflight-node` | main-5.0 | | planned | C1, C4, C6, C7, C8 |
+| P23 | `dse6/p23-preflight-schema` | P22 | | planned | C1, C6 |
+| P24 | `dse6/p24-preflight-aggregate` | P23 | | planned | C4, C6 |
+| P25 | `dse6/p25-preflight-paxos` | P24 | | planned | C1, C4, C6, C7 |
+
+Status values: planned, in progress, PR open, merged.
