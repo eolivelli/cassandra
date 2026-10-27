@@ -22,13 +22,17 @@ import java.util.regex.Pattern;
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.net.MessagingService;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The harness itself: an HCD 1.2 cluster at messaging version 11 writing trie {@code bb}, one node upgraded
  * in place to this software in {@code DSE_6} mode. The first test checks the upgraded node starts on the HCD 1.2
- * files, reports the mode and reads the data; the second that it exchanges messages with the peer at version 11.
+ * files, reports the mode and reads the data; the second that it exchanges messages with the peer at version 11; the
+ * third that the read guard refuses a read with SAI optimizer options in the mixed cluster.
  */
 public class Dse6DialectSmokeTest extends DseDialectTestBase
 {
@@ -51,7 +55,7 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             String status = compatStatus(cluster, node);
             assertThat(status).contains("Internode compatibility mode : DSE_6");
             assertThat(status).contains("Storage compatibility mode   : HCD_1");
-            // the handshake with the HCD 1.2 peer completed at the dialect, so it is recorded at version 11
+            // the HCD 1.2 peer is recorded at version 11, the dialect
             assertThat(status).contains("(1 speaking the pre-4.0 dialect)");
             // the schema and the data written before the upgrade are on disk and readable
             Object[][] rows = cluster.get(node).executeInternal("SELECT k, v FROM " + KEYSPACE + ".t WHERE k = 7");
@@ -77,6 +81,49 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             Object[][] rows = cluster.coordinator(2).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 2", ConsistencyLevel.ALL);
             assertThat(rows).hasNumberOfRows(1);
             assertThat(rows[0][0]).isEqualTo("two");
+        })
+        .run();
+    }
+
+    /**
+     * A read with SAI optimizer options (CNDB-19234) coordinated by the upgraded node, in a cluster with an HCD 1.2
+     * peer at version 11. The in-JVM cluster delivers messages without opening connections, so the upgraded node has
+     * no outbound connection pool, as with a DSE 6 peer it has never opened a connection to: the options' own check
+     * ({@code OptimizerOptions.validate}, which looks at the connection pools) lets the read through, and the
+     * {@code DSE_6} read guard refuses it with its own message and counts it. With a pool at version 11, as in a real
+     * cluster once the peers talk, that check refuses the read first, in generic words and uncounted, as the unit test
+     * {@code Dse6ReadGuardTest} shows. The clause on a read without a filtering restriction is dropped with its empty
+     * row filter, so that read is served.
+     */
+    @Test
+    public void optimizerOptionsAreRefusedWithoutAConnectionPool() throws Throwable
+    {
+        dse6TestCase(2)
+        .nodesToUpgrade(1)
+        .setup(cluster -> cluster.schemaChange("CREATE TABLE " + KEYSPACE + ".t (k int PRIMARY KEY, v text)"))
+        .runAfterNodeUpgrade((cluster, node) -> {
+            cluster.coordinator(node).execute("INSERT INTO " + KEYSPACE + ".t (k, v) VALUES (1, 'one')", ConsistencyLevel.ALL);
+            assertThat(compatStatus(cluster, node)).contains("(1 speaking the pre-4.0 dialect)");
+            IInvokableInstance upgraded = (IInvokableInstance) cluster.get(node);
+            assertThat(upgraded.callOnInstance(() -> MessagingService.instance().channelManagers.isEmpty())).isTrue();
+            assertThat(upgraded.callOnInstance(() -> MessagingService.instance()
+                                                                     .endpointsWithConnectionsOnVersionBelow(KEYSPACE, MessagingService.VERSION_DS_20)
+                                                                     .isEmpty())).isTrue();
+
+            String filtered = "SELECT k FROM " + KEYSPACE + ".t WHERE v = 'one' ALLOW FILTERING";
+            String options = " WITH optimizer_options = {'query_optimization_level': '0'}";
+            Throwable refused = catchThrowable(() -> cluster.coordinator(node).execute(filtered + options, ConsistencyLevel.ALL));
+            assertThat(refused).hasMessageContaining("DSE 6 compatibility mode: an SAI optimizer option is not available while the " +
+                                                     "upgrade from DSE 6 is in progress");
+            String status = compatStatus(cluster, node);
+            assertThat(status).contains("Requests refused (upgrade)   : 1\n");
+            assertThat(status).containsPattern("  read with an SAI optimizer option +1\n");
+
+            // the same read without the clause is served, and so is the clause on a read with no filtering restriction
+            assertThat(cluster.coordinator(node).execute(filtered, ConsistencyLevel.ALL)).isEqualTo(new Object[][]{ { 1 } });
+            assertThat(cluster.coordinator(node).execute("SELECT v FROM " + KEYSPACE + ".t WHERE k = 1" + options, ConsistencyLevel.ALL))
+            .isEqualTo(new Object[][]{ { "one" } });
+            assertThat(compatStatus(cluster, node)).contains("Requests refused (upgrade)   : 1\n");
         })
         .run();
     }

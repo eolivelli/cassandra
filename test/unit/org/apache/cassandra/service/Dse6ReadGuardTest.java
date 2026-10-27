@@ -21,12 +21,15 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
@@ -41,6 +44,7 @@ import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -49,7 +53,14 @@ import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.DseCompatRefusals;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.NoPayload;
+import org.apache.cassandra.net.OutboundConnections;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -57,9 +68,14 @@ import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 /**
  * The never-send guard of the DSE 6 compatibility mode (plan stage 7, decision 2 of the review): a read that only
@@ -146,14 +162,33 @@ public class Dse6ReadGuardTest extends CQLTester
         reconciled.add(v, Operator.EQ, text);
         assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, reconciled.build())));
 
-        RowFilter disjunction = new RowFilter(new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList()), false, IndexHints.NONE) {};
+        RowFilter disjunction = new RowFilter(new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList()), false, IndexHints.NONE, OptimizerOptions.NONE) {};
         assertEquals("a disjunction (OR) in the WHERE clause", DseReadGuard.unsupportedReadFeature(read(metadata, disjunction)));
 
         IndexMetadata indexMetadata = metadata.indexes.get(index).orElseThrow(AssertionError::new);
-        RowFilter hinted = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.singleton(indexMetadata), Collections.emptySet())) {};
+        RowFilter hinted = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.singleton(indexMetadata), Collections.emptySet()), OptimizerOptions.NONE) {};
         assertEquals("an index hint", DseReadGuard.unsupportedReadFeature(read(metadata, hinted)));
-        RowFilter excluded = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.emptySet(), Collections.singleton(indexMetadata))) {};
+        RowFilter excluded = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.emptySet(), Collections.singleton(indexMetadata)), OptimizerOptions.NONE) {};
         assertEquals("an index hint", DseReadGuard.unsupportedReadFeature(read(metadata, excluded)));
+
+        // the options of a WITH optimizer_options clause, one or several, are on the wire from VERSION_DS_20 only
+        RowFilter optimized = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.NONE, OptimizerOptions.create(0, null, null, null)) {};
+        assertEquals("an SAI optimizer option", DseReadGuard.unsupportedReadFeature(read(metadata, optimized)));
+        RowFilter optimizedMore = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.NONE, OptimizerOptions.create(1, 3, true, null)) {};
+        assertEquals("an SAI optimizer option", DseReadGuard.unsupportedReadFeature(read(metadata, optimizedMore)));
+        OptimizerOptions sortOrderOnly = OptimizerOptions.create(null, null, null, OptimizerOptions.HybridSortOrder.SORT_THEN_FILTER);
+        RowFilter sortOrdered = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.NONE, sortOrderOnly) {};
+        assertEquals("an SAI optimizer option", DseReadGuard.unsupportedReadFeature(read(metadata, sortOrdered)));
+        // with an index hint as well, the hint is named first
+        RowFilter hintedAndOptimized = new RowFilter(filter(v, Operator.EQ, text).root(), false,
+                                                     IndexHints.create(Collections.singleton(indexMetadata), Collections.emptySet()),
+                                                     OptimizerOptions.create(0, null, null, null)) {};
+        assertEquals("an index hint", DseReadGuard.unsupportedReadFeature(read(metadata, hintedAndOptimized)));
+        // no option given is NONE, for which the dialect writes nothing
+        OptimizerOptions noOption = OptimizerOptions.create(null, null, null, null);
+        assertSame(OptimizerOptions.NONE, noOption);
+        RowFilter notOptimized = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.NONE, noOption) {};
+        assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, notOptimized)));
     }
 
     @Test
@@ -238,6 +273,94 @@ public class Dse6ReadGuardTest extends CQLTester
         assertInvalidMessageNet("DSE 6 compatibility mode: an index hint is not available", hinted);
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one'"), row(1));
         assertEquals(1, DseCompatRefusals.count("read with an index hint"));
+    }
+
+    /**
+     * With no connection pool below {@code VERSION_DS_20}, as here, CNDB-19234's own check
+     * ({@code OptimizerOptions.validate}, which {@code SelectStatement} runs before {@code StorageProxy}) lets the
+     * clause through and the guard refuses it. With a connection pool to a DSE 6 peer, recorded at version 11, that
+     * check refuses it first, with "SAI optimizer options are not supported in clusters below DS 20." and no count, as
+     * {@link #optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer} shows.
+     */
+    @Test
+    public void refusesOptimizerOptionsAtTheCoordinator() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+        execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
+        String optimized = "SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {'query_optimization_level': '0'}";
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
+        assertRowsNet(executeNet(optimized), row(1));
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        assertInvalidMessageNet("DSE 6 compatibility mode: an SAI optimizer option" + REFUSAL_SUFFIX, optimized);
+        assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one'"), row(1));
+        // an empty clause gives no option (NONE): served, not counted
+        assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {}"), row(1));
+        assertEquals(1, DseCompatRefusals.count("read with an SAI optimizer option"));
+        assertEquals(1, DseCompatRefusals.total());
+    }
+
+    /**
+     * The common case in a mixed cluster: this node has a connection pool to a DSE 6 peer of the ring, recorded at
+     * version 11 (here the pool's connections are never established, as nothing listens at the peer's address, port
+     * 1, so their version is the recorded one). CNDB-19234's own check refuses the read first, in its generic words:
+     * the guard is not reached, and nothing is counted. In {@code DSE_6} recording the peer at version 11 also enters
+     * it in the record of DSE 6 peers ({@code DsePeersRecord}), and forgetting it leaves it; the test checks that it is
+     * gone from the record and its file at the end.
+     */
+    @Test
+    public void optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex("CREATE INDEX ON %s(v) USING 'sai'");
+        execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
+        String optimized = "SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {'query_optimization_level': '0'}";
+
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.77:1");
+        MessagingService messaging = MessagingService.instance();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        try
+        {
+            messaging.versions.set(dsePeer, MessagingService.VERSION_3014);
+            ring.updateNormalToken(DatabaseDescriptor.getPartitioner().getRandomToken(), dsePeer);
+            ring.updateHostId(UUID.randomUUID(), dsePeer); // the ring's endpoints are those with a host id
+
+            // an ECHO, a verb of the dialect, opens the pool; it expires soon, so that the pool can close
+            messaging.send(Message.out(Verb.ECHO_REQ, NoPayload.noPayload, approxTime.now() + TimeUnit.SECONDS.toNanos(1)), dsePeer);
+            OutboundConnections pool = messaging.channelManagers.get(dsePeer);
+            assertNotNull(pool);
+            assertFalse(pool.small.isConnected() || pool.large.isConnected() || pool.urgent.isConnected());
+            assertTrue(messaging.endpointsWithConnectionsOnVersionBelow(KEYSPACE, MessagingService.VERSION_DS_20).contains(dsePeer));
+
+            assertInvalidMessageNet("SAI optimizer options are not supported in clusters below DS 20.", optimized);
+            assertEquals(0, DseCompatRefusals.total());
+        }
+        finally
+        {
+            try
+            {
+                messaging.closeOutboundNow(dsePeer);
+                Util.spinAssertEquals(false, () -> messaging.channelManagers.containsKey(dsePeer), 30);
+            }
+            finally
+            {
+                try
+                {
+                    messaging.versions.reset(dsePeer);
+                    DsePeersRecord.awaitPersisted();
+                    assertFalse(DsePeersRecord.peers().contains(dsePeer));
+                    assertFalse(DsePeersRecord.persistedPeers().contains(dsePeer.getHostAddressAndPort()));
+                    assertEquals(minClusterVersionBefore, messaging.versions.minClusterVersion);
+                }
+                finally
+                {
+                    ring.removeEndpoint(dsePeer);
+                }
+            }
+        }
     }
 
     /** GROUP BY a primary-key prefix is Cassandra 3.10's and passes; grouping by a function of a column is not DSE's. */
