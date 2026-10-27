@@ -3514,7 +3514,18 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    parser of a canary report's times added, three parts of the summary and the two writers of `from-outputs` made
    functions). The lab demo skill's step 10 builds and checks the report after `rundata`; no other expected line
    changed. The owner, on the draft reports of the collector's two runs: "the reports are good". Details in `HISTORY.md`
-   (2026-10-26).
+   (2026-10-26). The smaller VMs of the lab demo by default are 3dl.
+3dl. (2026-10-27) **The lab demo skill on smaller VMs by default** (owner, verbatim: "The skill to run the end to end
+   procedure requires 16GM of memory, is it possible to shrink this requirement ? Otherwise most of the times we have
+   to stop other things on the machine", then "Go with the small profile."). Step 0 gets a VM size, `small` (the
+   default: node VMs of 2048 MB with heaps of 531 MB, a tools VM of 1024 MB, the sizing of the lab's two-DC runs) or
+   `large` (the earlier `one-dc` sizing, 4096 MB and 2048 MB; `one-dc` only, `two-dc` with `large` refused), given to
+   `lab-env.sh` as its second argument and kept in the settings file. The host memory check before the VMs start is the
+   VMs' memory plus 2048 MB, computed as `HOST_MIN_MB`: 9216 for `one-dc small`, 16384 for `one-dc large`, 15360 for
+   `two-dc`; `mem` prints and writes its minimum in its verdict line, so the expected lines are exact (and a
+   `MEMORY LOW` no longer also prints `CONTAINERS RUNNING`). The run data records the VM size (an optional field of
+   `run-start`; the minimum of a `mem` from its file), the report shows it; no schema version changed. Not run end to
+   end with this skill yet. Details in `HISTORY.md` (2026-10-27).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

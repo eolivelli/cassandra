@@ -3215,3 +3215,64 @@ its run directory (its links to the raw files then break, by design).
 The owner, on the draft reports of the collector's two runs, verbatim: "the reports are good".
 
 Decision 3dk records the change.
+
+## 2026-10-27 — The lab demo skill on smaller VMs by default (3dl)
+
+The owner, verbatim: "The skill to run the end to end procedure requires 16GM of memory, is it possible to shrink this
+requirement ? Otherwise most of the times we have to stop other things on the machine", then, on the proposal of two VM
+sizes with a host memory check computed from them: "Go with the small profile."
+
+The lab demo skill `.bob/skills/lab-dse-hcd-upgrade`:
+
+1. A new input of step 0, the VM size: `small` (the default) or `large`. `small` is the sizing of the lab's own two-DC
+   runs: node VMs of 2048 MB with the off-heap reserve of 1280 MB, which leaves heaps of 531 MB, and a tools VM of 1024
+   MB; `large` is the earlier `one-dc` sizing, node VMs of 4096 MB with the lab's default reserve and a tools VM of 2048
+   MB. `two-dc` takes only `small`, as before; `two-dc` with `large` is refused (`the VM size large is for one-dc only …
+   stop`), and so is any other word. The canary's `LOCAL_QUORUM` stays tied to `two-dc`.
+2. `lab-env.sh` takes it as its second argument, between the topology and the tarballs (`lab-env.sh [--new] <topology>
+   <VM size> <DSE tarball> <HCD 2.0 tarball>`): one form, checked right after the topology. The settings file passes it
+   on, so every later load has it; the settings line of step 2 names it, with the VMs' memory and the host memory check,
+   and so does the short line of each load. A path in its place (the VM size left out, or a settings file written by the
+   earlier version) is refused without printing the path (`the second argument must be the VM size, small or large,
+   before the tarballs (got a path): … stop`); the run of such a settings file had to start again from step 0 anyway,
+   since step 1's pull changed the skill.
+3. The host memory check before the VMs start (steps 4 and 5, and the `04b` rerun) is `HOST_MIN_MB`, computed by
+   `lab-env.sh`: the memory of the node VMs and the tools VM plus 2048 MB, 9216 for `one-dc small`, 16384 for `one-dc
+   large` (as before) and 15360 for `two-dc small` (16384 before). The blocks say `mem 04 $HOST_MIN_MB` and `mem 05a
+   $HOST_MIN_MB`; the checks with the VMs running keep 2048. `mem` now prints its verdict with the numbers, `MEMORY OK:
+   <n> MB available, at least <MB> MB needed` (or `MEMORY LOW: … stop`), and writes the same line at the end of its
+   file, so the expected lines name the exact minimum; a minimum that is not a number (an empty `HOST_MIN_MB`) is a
+   stop. A fault found on the way: a `MEMORY LOW` also printed `CONTAINERS RUNNING: stop` with no container running (one
+   variable held both verdicts); each verdict now stands alone.
+4. `SKILL.md`: the step 0 row, step 2's form and expected line, the expected memory lines of steps 4 to 9, the rerun
+   rule's `04b`, the helper table's `mem`, the VM size in step 10's report to the user; the opening paragraph names the
+   host memory the small size needs; the durations section says its times were measured with the large size.
+   `AGENTS.md`, "The lab host": the skill's own minimum beside the general one.
+
+`run-data.py`: the `run-start` record gets an optional `vm_size` (`small` or `large`; the records of earlier runs do not
+have it, and validation accepts both), passed by `tarball` as `--vm-size`. A `mem` record takes its minimum from the
+`MEMORY` line of its file when the file has one, else, as before, from the check's name (16384 for step 4 and `05a`, the
+minimum of every earlier run). `from-outputs` finds the VM size from the minimum of the checks of step 4 or `05a`, and
+for a run from before the `MEMORY` line from its topology (`one-dc` large, `two-dc` small), the sizes it gave before;
+the summary's settings give the size of a live record without one from its topology and VM memory. `report.py`: the
+overview's settings show the VM size and the VMs' memory (`small: node VMs 2,048 MB, tools VM 1,024 MB`; `not recorded`
+when the data has neither); the self-test has five cases for that line (39 cases). No schema version changed.
+
+Tested on this host, without VMs (the owner wanted the skill on the collector's machine without waiting for a local
+run): `bash -n`; sources of `lab-env.sh` from the blocks' directory with a second lab's prefix and subnet: `one-dc
+small`, `one-dc large` and `two-dc small` started (the settings line, the settings file passing the size on, its load
+line and the sizes, reserve, canary consistency and `HOST_MIN_MB` of each), `two-dc large`, `medium`, `Small`, the
+earlier form without a size, and the load of a settings file of the earlier version, each refused with its line ending
+in `stop`, leaving no settings file or run directory (and a missing HCD tarball after a valid size); that lab's settings
+file, from an earlier local run, put back as it was and the empty run directories of the three started sources removed.
+`mem` with the host's memory (`MEMORY OK` with 9216), a minimum the host does not have (`MEMORY LOW … stop` alone, the
+block stopped), a container counted (`CONTAINERS RUNNING: stop` alone), an empty minimum (a stop), and its record in a
+scratch run directory. `from-outputs` and `validate` on the collector's two runs (`python3 -I`): their summaries the
+same as before but for the new `vm_size` (`large`); the summary of a copy of a local run's live data from before
+(`large`, valid); on a copy of the second run with `MEMORY` lines of a small run added: `small`, 2048 and 1024 MB, the
+minimum 9216, green; with 16384, `large`. `report.py selftest`; `build` and `check` on copies of the collector's two
+runs and of that small copy (green, `report check: ok`, the VM size on the overview). Not run: the small size end to end
+with this skill (the lab's own two-DC runs used the same VM sizes, green, with the preflight tool's heap of 256 MB), the
+collector's run of it, `two-dc` with this version.
+
+Decision 3dl records the change.

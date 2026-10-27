@@ -16,8 +16,9 @@ builds nothing: it takes a DSE tarball and an HCD 2.0 tarball, and does only the
 4. Upgrade every node under the canary (section 3), then verify the cluster again.
 5. Finalize: drop the compatibility mode (section 5).
 
-With 3 nodes the steps ran for 34 to 41 minutes in the test runs (the last section has each step's time); count
-more with 6.
+With 3 nodes the steps ran for 34 to 41 minutes in the test runs, with the large VMs (the last section has each
+step's time); count more with 6. With the default VM size, small, the host needs 9216 MB of available memory before the
+VMs start with 3 nodes, 15360 MB with 6 (step 0).
 
 The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The lab host". On top of them:
 
@@ -40,14 +41,14 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
   and writes the settings file `$HOME/lab-demo/current-<prefix>`, where `<prefix>` is the VM prefix of step 0
   (`dselab_` by default; `ls $HOME/lab-demo/current-*` lists the files). Never source `lab-env.sh` with arguments
   again: while the run has not ended that is refused (`the run … is not finished: … stop`).
-* **Load the settings file in every command, from step 3 on.** Each `execute_command` call runs in a new shell:
-  neither the settings nor the directory carry over, and its `cwd` parameter does not load them. So put `source
+* **Load the settings file in every command, from step 3 on.** Each `execute_command` call runs in a new shell: neither
+  the settings nor the directory carry over, and its `cwd` parameter does not load them. So put `source
   $HOME/lab-demo/current-<prefix> && ` in front of every block and every `wt` call, before `need && `, for example
   `source $HOME/lab-demo/current-dselab_ && need && wt 05-cluster`. From any directory, it loads the run's settings,
-  changes to `docs/dse-to-cc5/lab/ansible` and prints one line, `settings: run <tag> loaded, VM prefix <prefix>,
-  subnet <subnet>; lab <commit>`, before the block's lines (another tag or a line ending in `stop`: stop). The same
-  applies to the short blocks quoted in the text. `need: command not found` or `the settings are not loaded in this
-  shell …` means it was left out: run the block again with it.
+  changes to `docs/dse-to-cc5/lab/ansible` and prints one line, `settings: run <tag> loaded, VM size <size> (host memory
+  check <MB> MB), VM prefix <prefix>, subnet <subnet>; lab <commit>`, before the block's lines (another tag or a line
+  ending in `stop`: stop). The same applies to the short blocks quoted in the text. `need: command not found` or `the
+  settings are not loaded in this shell …` means it was left out: run the block again with it.
 * **Long blocks run in the background.** `execute_command` ends a command after 270 seconds, and a block that runs a
   playbook can take longer (about 10 minutes with 3 nodes, about 20 with 6). Each of them is marked **long** below and
   is written as a here-document given to `long <name>`: copy its lines from `need && ` (with the load of the settings
@@ -70,8 +71,8 @@ The standing rules of `AGENTS.md` apply, especially "The lab submodule" and "The
     same block (when the user says to go on with the VPN on, run the block without `vpn && `);
   * after a `MEMORY LOW` or `CONTAINERS RUNNING` line from a `mem`. Close the other workloads (`AGENTS.md`, "The lab
     host"). When that `mem` opens its block, nothing after it ran: rerun the same block. When it closes its block (the
-    last `mem` of steps 4 and 5), rerun only that check, under the same name with `b` added: `need && mem 04b 16384`,
-    `need && mem 05b 2048`; never the destroy or the cluster again;
+    last `mem` of steps 4 and 5), rerun only that check, under the same name with `b` added:
+    `need && mem 04b $HOST_MIN_MB`, `need && mem 05b 2048`; never the destroy or the cluster again;
   * after a lab network problem, except in the blocks `07-upgrade`, `07-upgrade-rerun`, `09-drop` and `09-drop-rerun`
     (there a failure follows the step's own `failed` path: stop and report). A lab network problem is a download that
     failed: a `dnf` package (a curl error or a timeout on the AlmaLinux mirrors, `Failed to download`, `Cannot download
@@ -94,6 +95,7 @@ Take the answers from the user's prompt. Ask the user for each one missing (the 
 | DSE tarball | none, required | absolute path of `dse-6.8.<n>…-bin.tar.gz` or `dse-6.9.<n>…-bin.tar.gz`; the release comes from the name |
 | HCD 2.0 tarball | none, required | absolute path of a `.tar.gz` of HCD 2.0 with the DSE 6 compatibility code: the HCD product tarball (`hcd-<version>/bin/hcd`, Cassandra under `resources/cassandra`) or a Cassandra tarball of the Apache layout (`bin/cassandra` at its top); it must have `tools/bin/dsepreflight` in its Cassandra tree, which the HCD packaging does not ship yet: ask the user for a tarball that carries it |
 | Topology | `one-dc` | `one-dc`: 3 nodes in `dc1`; `two-dc`: 6 nodes, `dc1` and `dc2` (upgraded `dc2` first, the seed last in each) |
+| VM size | `small` | `small`: node VMs of 2048 MB (heaps of 531 MB) and a tools VM of 1024 MB; the host needs 9216 MB available before the VMs start with `one-dc`, 15360 MB with `two-dc`. `large`: node VMs of 4096 MB and a tools VM of 2048 MB, `one-dc` only, the host needs 16384 MB. Only these two words; `two-dc` takes only `small` |
 | VM prefix and subnet | `dselab_`, `192.168.57` | others only to run beside another lab on the same host (the lab's README), for example `dselab2_` and `192.168.59`; the subnet must not be used by another lab or interface (step 4 checks it) |
 | Destroy the current lab? | none, required | yes is required to go on: step 4 destroys every VM of this checkout's lab |
 
@@ -114,18 +116,22 @@ B=$(git branch --show-current); case "$B" in dse-to-cc5|dse-to-cc5-integration) 
 
 ## Step 2 — Settings
 
-Replace `<topology>`, `<dse tarball>` and `<hcd tarball>` with the step 0 answers. In front of the line, put
-`unset LAB_PREFIX LAB_SUBNET; ` for the default VM prefix and subnet, or `export LAB_PREFIX=<prefix>
-LAB_SUBNET=<subnet>; ` for others. Run it once (the rules); from the repository root:
+Replace `<topology>`, `<vm size>` (`small` or `large`), `<dse tarball>` and `<hcd tarball>` with the step 0 answers. In
+front of the line, put `unset LAB_PREFIX LAB_SUBNET; ` for the default VM prefix and subnet, or `export
+LAB_PREFIX=<prefix> LAB_SUBNET=<subnet>; ` for others. Run it once (the rules); from the repository root:
 ```
-cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh <topology> <dse tarball> <hcd tarball>
+cd docs/dse-to-cc5/lab/ansible && source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh <topology> <vm size> <dse tarball> <hcd tarball>
 ```
 
 Expected: one line `settings: DSE <release>, HCD 2.0 <tarball name> (<hcd or apache> layout), topology <topology>
-(<3 or 6> nodes), …, VM prefix <prefix>, subnet <subnet>, run demo-<release digits>-<topology>-<UTC time>, outputs in
-…; lab <commit>`, with the VM prefix and the subnet of step 0. A line ending in `stop`, or another prefix or subnet,
-means stop. This source starts the run, with its own tag and output directory; `$HOME/lab-demo/current-<prefix>`
-names it, and loads it again in a shell without the settings (the rules).
+(<3 or 6> nodes), VM size <vm size> (VMs <MB> MB + tools <MB> MB, host memory check <MB> MB), …, VM prefix <prefix>,
+subnet <subnet>, run demo-<release digits>-<topology>-<UTC time>, outputs in …; lab <commit>`, with the VM size, the VM
+prefix and the subnet of step 0. The host memory check is the memory steps 4 and 5 ask for before the VMs start
+(`HOST_MIN_MB` in their blocks): 9216 with `one-dc small`, 16384 with `one-dc large`, 15360 with `two-dc small`. A line
+ending in `stop`, or another VM size, prefix or subnet, means stop (`two-dc` with `large` is refused: `the VM size large
+is for one-dc only … stop`; a line without the VM size: `the second argument must be the VM size … stop`). This source
+starts the run, with its own tag and output directory; `$HOME/lab-demo/current-<prefix>` names it, and loads it again in
+a shell without the settings (the rules).
 
 `the run <tag> is not finished: … stop`: an earlier run of this lab did not reach its end. Ask the user whether to
 start a new run anyway; only on a yes, run the line again with `--new ` before `<topology>`; on a no, stop.
@@ -148,7 +154,7 @@ start a new run anyway; only on a yes, run the line again with `--new ` before `
 | `cr <name> [args]` | reports the canary |
 | `subnet` | says whether the lab's subnet is free, or used only by the network of this prefix's lab |
 | `chk <name>` | runs the lab's host check and prints its exit status and its number of `FAIL` lines |
-| `mem <name> <MB>` | checks the host's free memory and that no container runs (a count above 0 is looked at again 10 seconds later); on a `stop` it fails, and the rest of the block does not run |
+| `mem <name> <MB>` | checks the host's available memory, `MEMORY OK: <n> MB available, at least <MB> MB needed` (or `MEMORY LOW: … stop`), and that no container runs (a count above 0 is looked at again 10 seconds later); on a `stop` it fails, and the rest of the block does not run |
 | `vpn` | prints `vpn: none found`, or the connected VPNs it found (interfaces that are up, NetworkManager connections, client processes), then `VPN ON: stop` |
 | `net` | prints `node <n>: 200` for each node and `tools: 200` for the tools VM when they reach the AlmaLinux mirrors, else `NETWORK DOWN … stop` |
 | `kl <name>` | saves the host's kernel log since the start of the run |
@@ -186,19 +192,21 @@ destroy uses them, whatever the topology chosen; it destroys only the VMs this c
 * then `subnet <subnet>: free`, or `subnet <subnet>: network <name>, no VM of another lab on it` (the network this
   lab left); a `SUBNET … stop` line: another lab uses the subnet, stop;
 * then `check-host: exit 0, 0 FAIL line(s)`;
-* then the memory lines, `MEMORY OK` with 16384 and `containers: 0`.
+* then the memory lines, `MEMORY OK: <n> MB available, at least <MB> MB needed` with the host memory check of the
+  settings line (step 2: 9216, 16384 or 15360), and `containers: 0`.
 
-A `MEMORY LOW` or `CONTAINERS RUNNING` line: close the other workloads, then rerun only the check, `need && mem 04b
-16384`, never the destroy. Still a `stop`: stop. Its file `$C/04b-host-free.txt` is the rerun of the check and is the
-one that counts (`04-host-free.txt` keeps the first check).
+A `MEMORY LOW` or `CONTAINERS RUNNING` line: close the other workloads, then rerun only the check,
+`need && mem 04b $HOST_MIN_MB`, never the destroy. Still a `stop`: stop. Its file `$C/04b-host-free.txt` is the rerun
+of the check and is the one that counts (`04-host-free.txt` keeps the first check).
 ```
-need && step 4 && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { chk 04; mem 04 16384; }; }
+need && step 4 && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>&1 | tail -1; virsh -c qemu:///system list --all --name | grep -c "^${LAB_PREFIX:-dselab_}"; subnet && { chk 04; mem 04 $HOST_MIN_MB; }; }
 ```
 
 ## Step 5 — The DSE cluster
 
 **Long**, about 10 minutes. Expected, after `finished`:
-* `MEMORY OK` with 16384 and `containers: 0` (the VMs are created now);
+* `MEMORY OK: … at least <MB> MB needed` with the host memory check of the settings line, and `containers: 0` (the
+  VMs are created now);
 * `recap: … failed=0, unreachable=0`;
 * `SUCCESS — DSE <release> deployed.`;
 * then, in the `views` lines, every node `(dse)` with `<N> UN; DN: ` and nothing after `DN:` (N = 3 or 6);
@@ -206,11 +214,11 @@ need && step 4 && vpn && { LAB_TOPOLOGY=two-dc ../test-env/scripts/destroy.sh 2>
 * `node <n>: 200` for every node and `tools: 200` (the VMs reach the package mirrors; a `NETWORK DOWN` line here,
   with every other line as expected, needs no rerun: check the host as the rerun rule says, and go on once `need &&
   net` prints `200` on every line);
-* `MEMORY OK` with 2048 and `containers: 0` (a `stop` here: the rerun rule, `need && mem 05b 2048` only; the file
-  `05b-host-free.txt` is then the one that counts).
+* `MEMORY OK: … at least 2048 MB needed` and `containers: 0` (a `stop` here: the rerun rule, `need && mem 05b 2048`
+  only; the file `05b-host-free.txt` is then the one that counts).
 ```
 need && step 5 && long 05-cluster <<'BLOCK'
-mem 05a 16384 && fresh $C/05-e2e.txt && { ../test-env/scripts/e2e.sh > $C/05-e2e.txt 2>&1; pr $C/05-e2e.txt; grep -m1 '^SUCCESS' $C/05-e2e.txt; views 05-views; oom 05-oom; net; mem 05 2048; }
+mem 05a $HOST_MIN_MB && fresh $C/05-e2e.txt && { ../test-env/scripts/e2e.sh > $C/05-e2e.txt 2>&1; pr $C/05-e2e.txt; grep -m1 '^SUCCESS' $C/05-e2e.txt; views 05-views; oom 05-oom; net; mem 05 2048; }
 BLOCK
 ```
 Then `need && wt 05-cluster`, again while it prints `running` (the rules).
@@ -243,7 +251,7 @@ node. About 2 minutes.
 
 First the memory and the network, then `dsepreflight` on every DSE node and its aggregate. **Long**, about
 1 minute. Expected:
-* `MEMORY OK` with 2048 and `containers: 0`;
+* `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
 * `node <n>: 200` for every node and `tools: 200`;
 * `failed=0`;
 * per node a `Result: READY …` line and `exit=0` (warnings in the report are fine);
@@ -288,7 +296,7 @@ under a label; a report given `canary_since=<label>`, or a playbook given `lab_c
 * `demo-upgrade-rerun` and `demo-drop-rerun`, made only by the rerun blocks of steps 7 and 9.
 
 **Long**, about 3 minutes. Expected:
-* `MEMORY OK` with 2048 and `containers: 0`;
+* `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
 * `failed=0`;
 * then `canary: 1 host line(s), failed=0, unreachable=0 totals: … RESULT: GREEN (report …)`.
 ```
@@ -335,7 +343,7 @@ Then `need && wt 07-upgrade-rerun`, again while it prints `running`.
 
 Its canary report counts from `demo-upgrade` and marks `demo-drop`, from which step 9's first gate counts (step 7).
 **Long**, under 1 minute. Expected:
-* `MEMORY OK` with 2048 and `containers: 0`;
+* `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
 * every node `(cc5)` with `<N> UN; DN: `;
 * each node `main class com.datastax.hcd.server.HcdDaemon` with the `hcd` layout (the HCD jars are loaded), or
   `org.apache.cassandra.service.CassandraDaemon` with the `apache` layout;
@@ -358,7 +366,7 @@ time, each one gated. Then comes a full repair node by node, then the rebuild of
 5 minutes.
 
 Expected:
-* `MEMORY OK` with 2048 and `containers: 0`;
+* `MEMORY OK: … at least 2048 MB needed` and `containers: 0`;
 * `failed=0`;
 * one line per node `dse-node-<n>.lab (dc<n>): … repair command(s) … completed in …`;
 * `RESULT: GREEN` for each gate file.
@@ -423,7 +431,8 @@ need && python3 ../../../../.bob/skills/lab-demo-report/report.py build $C --for
 
 Then give the user a short report:
 
-* DSE release, topology, the names and sha256 of the two tarballs and the layout (`$C/03-tarballs.txt`);
+* DSE release, topology and VM size (the settings line of step 2, or the `VM size <size>` of any load line);
+* the names and sha256 of the two tarballs and the layout (`$C/03-tarballs.txt`);
 * the start and end times (UTC, `$C/00-start.txt` and `$C/99-end.txt`);
 * one line per step: as expected, or what differed; with each rerun (its block, why, and the `*.failed-<n>.*` files
   it kept). A `b` file (`04b-host-free.txt`, `05b-host-free.txt`) is the rerun of a check and is the one that counts;
@@ -454,6 +463,9 @@ the files the run left (`python3 run-data.py from-outputs <run directory> <captu
 the steps above.
 
 ## Durations of the test run
+
+The times below were measured with the large VM size (VMs of 4096 MB, then the only size of `one-dc`). The small
+size, the default, has not been run end to end with this skill yet; the lab's own two-DC runs used the same VM sizes.
 
 On 2026-10-25, `one-dc`, DSE 6.9.26 and an HCD 2.0 product tarball (`hcd` layout), VMs of 4096 MB, every long block
 run with `long` and `wt`, the settings loaded from the settings file in every new shell, and no shell call longer than

@@ -39,8 +39,8 @@ Subcommands:
       index.html, and no page's text or attribute values say None, NaN or undefined. Prints "report check: ok (<n>
       pages, <m> links)", or each problem on a line and then "report check: <k> problem(s): stop" (exit status 1).
   selftest
-      runs the script's own cases (the masking of secrets, the times, the checks of a page); prints "report self-test:
-      ok (<n> cases)", or each failed case and a line ending in "stop".
+      runs the script's own cases (the masking of secrets, the times, the VM size line, the checks of a page); prints
+      "report self-test: ok (<n> cases)", or each failed case and a line ending in "stop".
 
 The pages are self-contained: inline CSS and inline SVG, no JavaScript, no font or file from the network; they open from
 file:// on a machine without network. They link to the run's raw files by relative paths (into C and into the captures
@@ -137,6 +137,18 @@ def skill_blocks():
 def esc(x):
     """Every value from the data goes through here"""
     return html.escape("" if x is None else str(x), quote=True)
+
+
+def vm_text(st):
+    """The VMs of the settings: the VM size (small or large; none when the run data does not give it) and their
+    memory (none when not recorded)"""
+    sizes = None
+    if st.get("vm_mb") is not None or st.get("tools_mb") is not None:
+        mb = [f"{val(st.get(k))} MB" if st.get(k) is not None else val(None) for k in ("vm_mb", "tools_mb")]
+        sizes = f"node VMs {mb[0]}, tools VM {mb[1]}"
+    if st.get("vm_size"):
+        return f"{st['vm_size']}: {sizes}" if sizes else st["vm_size"]
+    return sizes or val(None)
 
 
 def val(x, missing="not recorded"):
@@ -1071,7 +1083,7 @@ def banner(run):
                          "See the problems."}.get(run.status, "")
     tb = st.get("tarballs") or {}
     facts = [("DSE release", val(st.get("release"))), ("Topology", val(st.get("topology"))),
-             ("Nodes", val(st.get("nodes"))), ("HCD layout", val(st.get("layout"))),
+             ("Nodes", val(st.get("nodes"))), ("VM size", vm_text(st)), ("HCD layout", val(st.get("layout"))),
              ("HCD 2.0 tarball", val((tb.get("hcd") or {}).get("name"))),
              ("Start", stamp(s.get("start"))), ("End", stamp(s.get("end"))), ("Duration", dur(s.get("duration_s"))),
              ("VM prefix, subnet", f"{val(st.get('vm_prefix'))}, {val(st.get('subnet'))}"),
@@ -1891,6 +1903,13 @@ def cmd_selftest(_):
              ('<p style="background:url(https://x)">x</p>', "CSS loads"),
              ("<style>a{background:url(data:image/png;base64,AA)}</style>", None),
              ('<p title="NONE">ok, no Nonesuch</p>', None)]
+    vms = [({"vm_size": "small", "vm_mb": 2048, "tools_mb": 1024}, "small: node VMs 2,048 MB, tools VM 1,024 MB"),
+           ({"vm_mb": 4096, "tools_mb": 2048}, "node VMs 4,096 MB, tools VM 2,048 MB"),
+           ({"vm_size": "small"}, "small"), ({}, "not recorded"),
+           ({"vm_mb": 2048}, "node VMs 2,048 MB, tools VM not recorded")]
+    for st, want in vms:
+        if vm_text(st) != want:
+            bad.append(f"vm_text {st!r}: {vm_text(st)!r}, not {want!r}")
     for page, want in pages:
         pp = PageParser()
         pp.feed(page)
@@ -1898,7 +1917,7 @@ def cmd_selftest(_):
         found = page_problems("case", pp)
         if (want is None) != (not found) or (want and not any(want in x for x in found)):
             bad.append(f"check of {page!r}: {found}")
-    n = len(MASK_CASES) + len(epochs) + len(pages)
+    n = len(MASK_CASES) + len(epochs) + len(vms) + len(pages)
     for x in bad:
         print(x)
     print(f"report self-test: {len(bad)} problem(s) in {n} cases: stop" if bad else f"report self-test: ok ({n} cases)")
