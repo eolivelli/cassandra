@@ -41,6 +41,7 @@ import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -146,13 +147,13 @@ public class Dse6ReadGuardTest extends CQLTester
         reconciled.add(v, Operator.EQ, text);
         assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, reconciled.build())));
 
-        RowFilter disjunction = new RowFilter(new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList()), false, IndexHints.NONE) {};
+        RowFilter disjunction = new RowFilter(new RowFilter.FilterElement(true, Collections.emptyList(), Collections.emptyList()), false, IndexHints.NONE, OptimizerOptions.NONE) {};
         assertEquals("a disjunction (OR) in the WHERE clause", DseReadGuard.unsupportedReadFeature(read(metadata, disjunction)));
 
         IndexMetadata indexMetadata = metadata.indexes.get(index).orElseThrow(AssertionError::new);
-        RowFilter hinted = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.singleton(indexMetadata), Collections.emptySet())) {};
+        RowFilter hinted = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.singleton(indexMetadata), Collections.emptySet()), OptimizerOptions.NONE) {};
         assertEquals("an index hint", DseReadGuard.unsupportedReadFeature(read(metadata, hinted)));
-        RowFilter excluded = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.emptySet(), Collections.singleton(indexMetadata))) {};
+        RowFilter excluded = new RowFilter(filter(v, Operator.EQ, text).root(), false, IndexHints.create(Collections.emptySet(), Collections.singleton(indexMetadata)), OptimizerOptions.NONE) {};
         assertEquals("an index hint", DseReadGuard.unsupportedReadFeature(read(metadata, excluded)));
     }
 
