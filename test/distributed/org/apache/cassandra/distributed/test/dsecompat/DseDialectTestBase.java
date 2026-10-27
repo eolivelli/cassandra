@@ -44,6 +44,7 @@ import org.apache.cassandra.distributed.api.IInstance;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.impl.AbstractCluster;
+import org.apache.cassandra.distributed.impl.InstanceConfig;
 import org.apache.cassandra.distributed.shared.AssertUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.upgrade.UpgradeTestBase;
@@ -183,7 +184,10 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
      * check on, the node exits with the "wrong configuration" code before logging anything). The check stays off after
      * the upgrade too, so a misspelt key in {@link #configureDse6} is not rejected at startup: only the compatstatus
      * assertions of the tests catch it. HCD 1.2 names sstables with UUIDs by default; DSE, and this software in
-     * {@code DSE_6} mode, use numeric generations.
+     * {@code DSE_6} mode, use numeric generations. HCD 1.2 knows that setting only as
+     * {@code enable_uuid_sstable_identifiers}, which this software reads as a deprecated alias of
+     * {@code uuid_sstable_identifiers_enabled}; {@link #harnessBeforeNodeRestart} removes it before
+     * {@link #configureDse6} sets the new name, since a configuration with both is refused whatever the check says.
      */
     private static void harnessConfig(IInstanceConfig config)
     {
@@ -199,6 +203,7 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
 
     private static void harnessBeforeNodeRestart(UpgradeableCluster cluster, int node)
     {
+        ((InstanceConfig) cluster.get(node).config()).remove("enable_uuid_sstable_identifiers");
         configureDse6(cluster.get(node).config());
         createDseHiddenColumnsDirectory(cluster.get(node).config());
     }
