@@ -3276,3 +3276,47 @@ with this skill (the lab's own two-DC runs used the same VM sizes, green, with t
 collector's run of it, `two-dc` with this version.
 
 Decision 3dl records the change.
+
+## 2026-10-27 — The plan to split the work into pull requests (3dm)
+
+The owner, verbatim: "The team approved the plan and the work we have done so far. Now we have to transform this work
+into something that is production ready. The main task is to split the work into several, smaller, self contained, PR,
+that can be stacked if needed." and "In such patches we don't need the history or plans... they belong to the
+integration branch. Only code changes".
+
+`plan/patches.md` cuts the code of `dse-to-cc5-integration`, as the code-only view `eolivelli/dse-to-cc5-code-only`
+holds it on `8cccc5f3ed9` (production `3f87419c79`, tests `3ee02ccb17`), into 26 pull requests on the fork, P00 to P25:
+a fix of the in-JVM dtest framework (P00), the DSE-written fixtures (P01) and DSE's local keyspaces in the schema (P03),
+all on `main-5.0`; the flag with the on-disk output DSE reads (P02); five patches on it that need no network code (the
+nodes files import, the startup checks, DSE grants and index classes, the sstables of DSE views, DSE's commit log and
+hints files); the SAI pin and the TLS ports beside the network chain codec → handshake → gossip → in-JVM harness (P10 to
+P13); on the harness, schema exchange → guards → {access-control check, non-core features}, the batchlog and Paxos state
+and the view data on the wire; the two-DC tests (P21); the preflight tool in four patches once the server patches are
+merged (P22 to P25). The plan gives each patch its files and the hunks of the shared files, its tests (the test classes
+that span patches split by method), its size, its base and joins, and its gate; the dependency diagram and merge waves;
+the branch names `dse6/pNN-<topic>` and the rebase rules for stacked PRs; the completeness check (a merge of every patch
+branch on `origin/main-5.0` against the integration branch, which differs by the excluded temporary items only, since
+every cleanup made in a patch is made on the integration branch too); the cleanups found in the code (ids of the plan
+and of the collection in comments, comments pointing at documents, stale comments, test names, one helper moved to
+`DseCompat`, links to classes of later patches); the behaviour that changes outside `DSE_6` on purpose; the test-only
+hooks; the system properties; and a status table. No document goes into a patch: the reader documents stay here and on
+the integration branch. Of `origin/main-5.0`'s ten commits since the merge base, DB-1314 conflicts with
+`BatchlogManager`, HCD-632 and CNDB-19234 merge cleanly, the others touch no file of the patches; CNDB-19234's
+`optimizer_options` are refused below `VERSION_DS_20` by its own check, in generic words and uncounted.
+
+The owner's answers to the draft's questions, verbatim: on the DSE-written fixtures, "Yes, as they are" (published
+unchanged in P01); on the runtime messages that cite the runbook or SECURITY.md, "Drop the references" (cleanup C6: the
+messages state the problem and the fix only, the preflight tool's upgrade steps lose their section labels and its JSON
+key `runbook_steps` becomes `upgrade_steps`); on the internal codename in user-visible names, "Rename to hcd" (cleanup
+C7: `.imported-by-cc5-` → `.imported-by-hcd-`, `.cc5-import-marker.tmp` → `.hcd-import-marker.tmp`, the snapshot tag
+`pre-cc5-` → `pre-hcd-`, in the patch that owns each name, and at the same time in the integration code, the runbook,
+its reference, PREFLIGHT.md and the lab). Also decided: the dtest framework fix is its own PR (P00), merged before the
+harness; `DseCompat` lands whole in P02. On the `optimizer_options` of CNDB-19234 towards DSE 6 peers, verbatim: "Yes
+refuse it" (answered on the draft's statement that they were dropped silently at version 11): in `DSE_6` the read guard
+refuses a read that carries them, as it refuses index hints, with the DSE-specific message and a count in
+`compatstatus`, new code with its own tests in P10 (and on the integration branch). Checked since: CNDB-19234's own
+check, which runs before the guard, already refuses such a read whenever the node has a connection below `VERSION_DS_20`
+to any node of the ring, so the guard acts only for a DSE peer with no connection yet; whether the DSE-specific
+refusal also goes where CNDB-19234's check runs is the plan's open question, for the owner.
+
+Decision 3dm records the plan.

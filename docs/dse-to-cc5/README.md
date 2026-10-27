@@ -174,6 +174,7 @@ team (DSE 6.8.65 too, and anything else that does not need DSE's code: decision 
 | `plan/removal-ticket.md` | The code to remove once DSE 6 support is dropped: guarded call sites, new files, data that outlives the flag drop. | engineers |
 | `plan/upgrade-automation.md` | Requirements for the real upgrade tool (lab and production). Details later. | engineers |
 | `plan/runbook-sources.md` | The sources of the user-facing documents, which carry no ids: for each section of the runbook and its reference, the decisions, answers and runs behind it; where each change of version 2.1 landed, and those of version 2.2 with the build-date text it removed, word for word; the reference's Header history as it stood before. | engineers |
+| `plan/patches.md` | The plan to split the work into pull requests (decision 3dm): the patches P00 to P25, their files, tests, bases, gates and status; the completeness check; the cleanups. | engineers |
 | `plan/gate-3ch-unit-classes.txt` | The unit test classes of the merge gate (decisions 3ch and 3cx): this work's own test classes. | engineers |
 | `tools/check-runbook-split.sh` | Read-only check of the runbook split (stage 14b): the code's runbook citations, the anchors, links and Appendix R, no SHA or PR number, and no id of the project in the five user-facing documents. | engineers |
 

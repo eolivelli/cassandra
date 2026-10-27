@@ -3525,7 +3525,22 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `two-dc`; `mem` prints and writes its minimum in its verdict line, so the expected lines are exact (and a
    `MEMORY LOW` no longer also prints `CONTAINERS RUNNING`). The run data records the VM size (an optional field of
    `run-start`; the minimum of a `mem` from its file), the report shows it; no schema version changed. Not run end to
-   end with this skill yet. Details in `HISTORY.md` (2026-10-27).
+   end with this skill yet. Details in `HISTORY.md` (2026-10-27). The split of the work into pull requests is 3dm.
+3dm. (2026-10-27) **The work split into pull requests** (owner, verbatim: "The team approved the plan and the work we
+   have done so far. Now we have to transform this work into something that is production ready. The main task is to
+   split the work into several, smaller, self contained, PR, that can be stacked if needed." and "In such patches we
+   don't need the history or plans... they belong to the integration branch. Only code changes"). `plan/patches.md`:
+   26 pull requests on the fork, P00 to P25, branches `dse6/pNN-<topic>`, each with its files, tests, size, base,
+   joins and gate; the merge waves; the completeness check against the integration branch, which takes every cleanup a
+   patch makes; no document in any patch. The owner on the draft's questions, verbatim: the DSE-written fixtures "Yes,
+   as they are"; the runtime messages that cite the runbook or SECURITY.md "Drop the references" (cleanup C6); the
+   codename in user-visible names "Rename to hcd" (cleanup C7: `pre-hcd-` snapshots, `.imported-by-hcd-` marker, with
+   the runbook, its reference, PREFLIGHT.md and the lab at the same time). Also decided: the in-JVM dtest framework fix
+   is its own PR (P00), and `DseCompat` lands whole in the flag's patch (P02). On the `optimizer_options` of CNDB-19234
+   towards DSE 6 peers, verbatim: "Yes refuse it": the read guard refuses them in `DSE_6` as it refuses index hints
+   (new code in P10); CNDB-19234's own check refuses them first whenever a connection below `VERSION_DS_20` exists, so
+   whether the DSE-specific refusal also goes there is open (`plan/patches.md` 7.2). Details in `HISTORY.md`
+   (2026-10-27).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
