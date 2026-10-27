@@ -55,8 +55,8 @@ public final class WithProperties implements AutoCloseable
     public WithProperties clear(CassandraRelevantProperties prop)
     {
         return set(prop, () -> {
-            // the raw value, not getString(), which returns the default of an absent property: close() must clear it again
-            String prev = System.getProperty(prop.getKey()); // checkstyle: suppress nearby 'blockSystemPropertyUsage'
+            // null for an absent property, not the default getString() returns for it: close() must clear it again
+            String prev = prop.isPresent() ? prop.getString() : null;
             prop.clearValue(); // checkstyle: suppress nearby 'clearValueSystemPropertyUsage'
             return prev;
         });

@@ -984,11 +984,12 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
             );
 
             // The deletions of the sstables a compaction made obsolete run on the non-periodic tasks executor, queued when
-            // the last reference to each goes, and this tree's SSTableReader.GlobalTidy deletes nothing for a descriptor
-            // that is no longer in its lookup, which SSTableReader.shutdownBlocking clears. Compactions can finish during
-            // this stop (one the flush of the schema tables at its start triggers, for instance), and reads can hold an
-            // input until the stages are down: only then let the queued deletions run, and clear the lookup after them,
-            // or the inputs and the compaction's committed transaction log stay on disk after the stop.
+            // the last reference to each goes, and SSTableReader.GlobalTidy deletes nothing for a descriptor that is no
+            // longer in its lookup, which SSTableReader.shutdownBlocking clears. Compactions can finish during this stop
+            // (for instance one triggered by the flush of the schema tables at the start of the stop), and the stages and
+            // the shared executor pool can hold the last reference to an input until they are down: only then let the
+            // queued deletions run, and clear the lookup after them, or the inputs and the compaction's committed
+            // transaction log stay on disk after the stop.
             error = parallelRun(error, executor, () -> waitForDeletions(1L, MINUTES));
             error = parallelRun(error, executor, () -> SSTableReader.shutdownBlocking(1L, MINUTES));
 
@@ -1229,13 +1230,25 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
 
     /**
      * {@code LifecycleTransaction.waitForDeletions} with a bound: lets the deletions already queued on the non-periodic
-     * tasks executor run; nothing to wait for once that executor is shut down (after a drain).
+     * tasks executor run. After a drain that executor is already shut down and its queued tasks were dropped, so there
+     * is nothing to wait for.
      */
     private static void waitForDeletions(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException
     {
         if (ScheduledExecutors.nonPeriodicTasks.isShutdown())
             return;
-        ScheduledExecutors.nonPeriodicTasks.schedule(Runnables.doNothing(), 0, TimeUnit.MILLISECONDS).get(timeout, unit);
+        Future<?> barrier = ScheduledExecutors.nonPeriodicTasks.schedule(Runnables.doNothing(), 0, TimeUnit.MILLISECONDS);
+        try
+        {
+            barrier.get(timeout, unit);
+        }
+        catch (TimeoutException e)
+        {
+            barrier.cancel(false);
+            TimeoutException failure = new TimeoutException("Timed out after " + unit.toMillis(timeout) + " ms waiting for the queued sstable deletions");
+            failure.initCause(e);
+            throw failure;
+        }
     }
 
     private static void shutdownAndWait(List<ExecutorService> executors) throws TimeoutException, InterruptedException

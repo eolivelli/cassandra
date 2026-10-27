@@ -44,14 +44,18 @@ import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Access to the artefacts produced by real DataStax Enterprise nodes that the DSE 6 compatibility
- * work is tested against: node metadata files, sstables with SAI components, the sstables of a
- * materialized view and its base table, internode handshake bytes, a commit log segment, a hints file
- * and a schema dump. The files live under {@code test/data/dse-compat} and their provenance is
- * documented in the README of that directory.
+ * Access to the artefacts of real DataStax Enterprise 6.8.65 and 6.9.26 nodes that the DSE 6 compatibility
+ * work is tested against: node metadata files (also of a two-data-center cluster and of mixed clusters),
+ * sstables with SAI components, the sstables of a materialized view and its base table, a schema data
+ * directory and a schema dump, a commit log segment and a hints file of each version, {@code system.paxos}
+ * rows and sstables, gossip states, internode handshake bytes, and the configuration the test setup rendered
+ * for a DSE node. The files live under {@code test/data/dse-compat} and their provenance is documented in the
+ * README of that directory.
  */
 public final class DseFixtures
 {
@@ -145,7 +149,8 @@ public final class DseFixtures
         {
             s.filter(p -> p.getFileName().toString().startsWith("bb-1-bti-")).sorted().forEach(files::add);
         }
-        assertTrue("no components under " + sstableDirectory(version), files.size() >= 8);
+        assertTrue("expected the 8 sstable components and the SAI ones under " + sstableDirectory(version) + ", found " + files,
+                   files.size() > 8);
         return files;
     }
 
@@ -204,7 +209,7 @@ public final class DseFixtures
         {
             s.filter(p -> p.getFileName().toString().startsWith("bb-1-bti-")).sorted().forEach(files::add);
         }
-        assertTrue("expected the 8 components of the sstable under " + dir + ", found " + files, files.size() == 8);
+        assertEquals("components of the sstable under " + dir + ": " + files, 8, files.size());
         return files;
     }
 
@@ -228,7 +233,7 @@ public final class DseFixtures
             if (c.matches())
                 announced = Integer.parseInt(c.group(1));
         }
-        assertTrue("cqlsh announced " + announced + " rows in " + file + " but " + rows.size() + " were parsed", announced == rows.size());
+        assertEquals("rows cqlsh announced in " + file + " against the rows parsed", announced, rows.size());
         return rows;
     }
 
@@ -279,7 +284,7 @@ public final class DseFixtures
         private byte[] part(Map<String, byte[]> parts, String label, Path file)
         {
             byte[] bytes = parts.get(label);
-            assertTrue("connection " + client + " -> " + server + " in " + file + " lacks " + label, bytes != null);
+            assertNotNull("connection " + client + " -> " + server + " in " + file + " lacks " + label, bytes);
             return bytes;
         }
     }
@@ -313,13 +318,13 @@ public final class DseFixtures
             {
                 assertTrue("malformed line in " + file + ": " + line, tokens.length == 2);
                 assertTrue("unknown label " + tokens[0] + " in " + file, HANDSHAKE_PARTS.contains(tokens[0]));
-                assertTrue(tokens[0] + " before any connection line in " + file, client != null);
-                assertTrue("duplicate " + tokens[0] + " in " + file, parts.put(tokens[0], hex(tokens[1])) == null);
+                assertNotNull(tokens[0] + " before any connection line in " + file, client);
+                assertNull("duplicate " + tokens[0] + " in " + file, parts.put(tokens[0], hex(tokens[1])));
             }
         }
         if (client != null)
             result.add(new Handshake(client, server, parts, file));
-        assertTrue("no handshake in " + file, !result.isEmpty());
+        assertFalse("no handshake in " + file, result.isEmpty());
         return result;
     }
 
@@ -335,10 +340,10 @@ public final class DseFixtures
 
     /**
      * A data directory of a DSE 6.8.65 node holding only DSE's {@code system_schema} (every table, as the node
-     * left it) and {@code system_auth/role_permissions} sstables, copied from the second node of the lab cluster
-     * {@code dse-lab} on 2026-10-02, while nodes 1 and 2 ran DSE and node 3 already ran this software: the lab data
-     * set's keyspaces, the materialized view {@code lab.wide_by_v}, DSE core's own keyspaces, and the grants DSE and
-     * the lab made.
+     * left it) and {@code system_auth/role_permissions} sstables, copied from the second node of the three-node test
+     * cluster {@code dse-lab} on 2026-10-02, while nodes 1 and 2 ran DSE and node 3 already ran this software: the
+     * keyspaces of the test data set, the materialized view {@code lab.wide_by_v}, DSE core's own keyspaces, and the
+     * grants DSE and the test setup made.
      */
     public static Path schemaDataDirectory()
     {
@@ -347,8 +352,9 @@ public final class DseFixtures
 
     /**
      * The configuration of the same DSE 6.8.65 node as {@link #schemaDataDirectory()}: {@code cassandra.yaml},
-     * {@code dse.yaml} and {@code cassandra-rackdc.properties} as the lab's Ansible rendered them (no comment), and
-     * the {@code ds_version.txt} of its DSE installation.
+     * {@code dse.yaml} and {@code cassandra-rackdc.properties} as the test setup rendered them (the two YAML files
+     * without comments, {@code cassandra-rackdc.properties} with the setup's header comment), and the
+     * {@code ds_version.txt} of its DSE installation.
      */
     public static Path confDirectory()
     {
@@ -365,12 +371,12 @@ public final class DseFixtures
         return existing(ROOT.resolve("nodes").resolve(DseVersion.DSE_6_8_65.dir + "-mixed"));
     }
 
-    /** The number of nodes of the two-data-center DSE 6.9.26 lab cluster of {@link #nodesDirectoryTwoDataCenters}. */
+    /** The number of nodes of the two-data-center DSE 6.9.26 test cluster of {@link #nodesDirectoryTwoDataCenters}. */
     public static final int TWO_DC_NODES = 6;
 
     /**
      * {@code nodes/local} and {@code nodes/peers} of node {@code node} (1 to {@link #TWO_DC_NODES}) of the two-data-center
-     * DSE 6.9.26 lab cluster {@code dse-lab} (collection answer A49), taken while every node ran DSE: 192.168.57.1&lt;node&gt;,
+     * DSE 6.9.26 test cluster {@code dse-lab}, taken while every node ran DSE: 192.168.57.1&lt;node&gt;,
      * data center {@code dc1} for nodes 1 to 3 and {@code dc2} for nodes 4 to 6, {@code rack1} for the first two nodes of each
      * data center and {@code rack2} for the third; every file lists the five other nodes.
      */
@@ -411,7 +417,7 @@ public final class DseFixtures
     /** The directory holding the commit log segment of a version. */
     public static Path commitLogDirectory(DseVersion version)
     {
-        return ROOT.resolve("commitlog").resolve(version.dir);
+        return existing(ROOT.resolve("commitlog").resolve(version.dir));
     }
 
     /** The gzipped commit log segment (version 680) written by a node of the given version. */
@@ -450,7 +456,7 @@ public final class DseFixtures
     /** The directory holding the hints file of a version. */
     public static Path hintsDirectory(DseVersion version)
     {
-        return ROOT.resolve("hints").resolve(version.dir);
+        return existing(ROOT.resolve("hints").resolve(version.dir));
     }
 
     /** The hints file written by a node of the given version for a peer that was down. */
@@ -469,13 +475,19 @@ public final class DseFixtures
         return hintsRecords(hintsFile(version));
     }
 
-    /** The hints of a DSE hints file, as {@link #hintsRecords(DseVersion)}; a cut or corrupt record fails with its offset. */
+    /**
+     * The hints of a DSE hints file, as {@link #hintsRecords(DseVersion)}; a cut header fails, a cut or corrupt record
+     * fails with its offset.
+     */
     public static List<byte[]> hintsRecords(Path hintsFile) throws IOException
     {
         byte[] bytes = Files.readAllBytes(hintsFile);
         ByteBuffer file = ByteBuffer.wrap(bytes);
+        assertTrue("hints header of " + hintsFile.getFileName() + " truncated before its parameters length", file.remaining() >= 4 + 8 + 16 + 4);
         file.position(4 + 8 + 16);
         int parametersLength = file.getInt();
+        assertTrue("hints header of " + hintsFile.getFileName() + " truncated in its parameters (length " + parametersLength + ')',
+                   parametersLength >= 0 && parametersLength <= file.remaining() - 8);
         file.position(file.position() + 4 + parametersLength + 4);
         List<byte[]> records = new ArrayList<>();
         while (file.hasRemaining())
@@ -503,7 +515,7 @@ public final class DseFixtures
      * Cassandra's {@code HintsDescriptor} computes, every long fed low half first), then the hints of the fixture file of
      * a version, framed as there, each with its creation time replaced by the given one (its gc grace seconds and its
      * mutation unchanged). Tests use it to send the fixture hints to a host of their own, and to keep them live: the
-     * hints of the fixture files expire ten days after the playbook ran.
+     * hints of the fixture files expire ten days after DSE wrote them.
      */
     public static Path writeDseHintsFile(DseVersion version, Path directory, UUID hostId, long timestamp, long creationTime) throws IOException
     {
@@ -552,8 +564,8 @@ public final class DseFixtures
         return file;
     }
 
-    // deliberately independent of FBUtilities and HintsDescriptor: DseFixturesTest checks the header these write against
-    // the bytes DSE wrote, so the fixture writer does not rely on the code under test
+    // the checksum helpers are deliberately independent of FBUtilities and HintsDescriptor: DseFixturesTest checks the
+    // header they write against the bytes DSE wrote, so the fixture writer does not rely on the code under test
     private static void updateChecksumInt(CRC32 crc, int value)
     {
         crc.update((value >>> 24) & 0xFF);
@@ -583,9 +595,8 @@ public final class DseFixtures
 
     /**
      * The mutation of a DSE hint, as DSE serialized it at its WRITES version (the layout of
-     * {@link org.apache.cassandra.net.MessagingService#VERSION_DSE_68}, as in its commit log; presumably the layout of the
-     * mutations DSE stores in {@code system.batches}, see {@link org.apache.cassandra.net.DseCompat#DSE_60_VERSION}):
-     * the bytes past the creation time (8 bytes) and the gc grace seconds (unsigned vint) of the hint.
+     * {@link org.apache.cassandra.net.MessagingService#VERSION_DSE_68}, as in its commit log): the bytes past the
+     * creation time (8 bytes) and the gc grace seconds (unsigned vint) of the hint.
      */
     public static ByteBuffer hintMutation(byte[] hint)
     {
@@ -607,7 +618,7 @@ public final class DseFixtures
     /** The keyspace of the collection table in the commit log segments and the hints files. */
     public static final String FIXTURE_KEYSPACE = "test_ks_fixture";
 
-    /** The mutations of one run of the fixture playbook on the collection table: 200 inserts and three deletions. */
+    /** The mutations of one run of the fixture workload on the collection table: 200 inserts and three deletions. */
     public static final int FIXTURE_MUTATIONS_PER_RUN = 203;
 
     /** {@code system_auth.role_permissions}: DSE hints the permissions it grants on the fixture keyspace and table. */
@@ -664,6 +675,7 @@ public final class DseFixtures
     /**
      * The application states of the first node of the given version, in the order {@code nodetool gossipinfo}
      * printed them ({@code gossip/<version>/gossipinfo.txt}); {@code TOKENS} is {@code <hidden>} in that output.
+     * Only 6.9.26 so far.
      */
     public static List<GossipState> gossipStates(DseVersion version) throws IOException
     {
@@ -682,10 +694,10 @@ public final class DseFixtures
         return states;
     }
 
-    /** The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.8.65 lab cluster of {@link #paxosRows()}. */
+    /** The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.8.65 test cluster of {@link #paxosRows()}. */
     public static final UUID PAXOS_LWT_TABLE_ID = UUID.fromString("a77c0571-b80b-11f1-acb3-9d12a1a4d70a");
 
-    /** The id of {@code bbtest.t} (the collection table) on the DSE 6.8.65 lab cluster of {@link #paxosRows()}. */
+    /** The id of {@code bbtest.t} (the collection table) on the DSE 6.8.65 test cluster of {@link #paxosRows()}. */
     public static final UUID PAXOS_COLLECTION_TABLE_ID = UUID.fromString("9f201230-b811-11f1-acb3-9d12a1a4d70a");
 
     /** The messaging version DSE 6.8.65 stores in {@code proposal_version} and {@code most_recent_commit_version}. */
@@ -699,12 +711,12 @@ public final class DseFixtures
 
     /**
      * The TTL DSE wrote the rows of {@link #paxosRows()} and of {@link #dse6926PaxosSSTableDirectory()} with: the
-     * gc_grace_seconds of their tables on the two labs.
+     * gc_grace_seconds of their tables on the two test clusters.
      */
     public static final int PAXOS_DSE_TTL_SECONDS = 864000;
 
     /**
-     * The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.9.26 lab cluster of
+     * The id of {@code lab.lwt} ({@code id int PRIMARY KEY, v int}) on the DSE 6.9.26 test cluster of
      * {@link #dse6926PaxosSSTableDirectory()}, another cluster than the one of {@link #paxosRows()}: not
      * {@link #PAXOS_LWT_TABLE_ID}.
      */
@@ -713,7 +725,10 @@ public final class DseFixtures
     /** The messaging version DSE 6.9.26 stores in {@code proposal_version} and {@code most_recent_commit_version}. */
     public static final int PAXOS_DSE_6_9_26_VERSION = 1536;
 
-    /** The rows of the sstable of {@link #dse6926PaxosSSTableDirectory()}: 100 left by the lab's data set, 3 by the capture. */
+    /**
+     * The rows of the sstable of {@link #dse6926PaxosSSTableDirectory()}: 100 left by the test data set, 3 by later
+     * lightweight transactions through the same node (ids 9001 to 9003).
+     */
     public static final int PAXOS_DSE_6_9_26_ROWS = 103;
 
     /** The earliest local deletion time of the cells of {@link #dse6926PaxosSSTableDirectory()} (its Statistics.db): 2026-10-08T07:35:22Z. */
@@ -723,7 +738,7 @@ public final class DseFixtures
     public static final long PAXOS_DSE_6_9_26_LAST_EXPIRY = 1791891123L;
 
     /**
-     * Directory holding the {@code system.paxos} sstable DSE 6.9.26 left on the first node of its lab cluster (README,
+     * Directory holding the {@code system.paxos} sstable DSE 6.9.26 left on the first node of its test cluster (README,
      * {@code paxos/dse-6.9.26/}), as DSE wrote it: trie {@code bb}, generation 4, {@link #PAXOS_DSE_6_9_26_ROWS}
      * committed rows of {@link #PAXOS_DSE_6_9_26_LWT_TABLE_ID} tagged {@link #PAXOS_DSE_6_9_26_VERSION}, every cell with
      * the TTL {@link #PAXOS_DSE_TTL_SECONDS} from the second of its ballot (or the next), so that the cells expire between
@@ -747,7 +762,7 @@ public final class DseFixtures
     }
 
     /**
-     * The CQL creating the two tables of {@link #paxosRows()} with their ids on the DSE lab cluster, keyspaces
+     * The CQL creating the two tables of {@link #paxosRows()} with their ids on the DSE 6.8.65 test cluster, keyspaces
      * {@code lab} and {@code bbtest} with {@code SimpleStrategy} and the given replication factor.
      */
     public static List<String> paxosSchema(int replicationFactor)
@@ -841,6 +856,7 @@ public final class DseFixtures
                 return null;
             byte[] bytes = new byte[update.remaining()];
             update.duplicate().get(bytes);
+            assertTrue("an update of " + bytes.length + " bytes, shorter than its table id and maximum timestamp", bytes.length >= 24);
             byte[] stripped = new byte[bytes.length - 8];
             System.arraycopy(bytes, 0, stripped, 0, 16);
             System.arraycopy(bytes, 24, stripped, 16, bytes.length - 24);
@@ -926,7 +942,7 @@ public final class DseFixtures
     }
 
     /**
-     * The runbook's remedy for a row of {@code system.paxos} this software cannot decode: delete that one row (never a
+     * The remedy for a row of {@code system.paxos} this software cannot decode: delete that one row (never a
      * range of {@code cf_id}) at a timestamp above every cell of it, so that the deletion covers the row whatever the
      * clocks and shadows nothing the next rounds write.
      */
@@ -941,13 +957,14 @@ public final class DseFixtures
 
     /**
      * The rows tagged with {@link #PAXOS_DSE_6_8_65_VERSION} in {@code system.paxos} of the first node of the DSE 6.8.65
-     * lab cluster after its upgrade to this software, as {@code cqlsh} printed them (README, {@code paxos/}): 100 of
+     * test cluster after its upgrade to this software, as {@code cqlsh} printed them (README, {@code paxos/}): 100 of
      * {@code lab.lwt} and 18 of {@code bbtest.t}.
      */
     public static List<PaxosRow> paxosRows() throws IOException
     {
         Path file = existing(ROOT.resolve("paxos").resolve(DseVersion.DSE_6_8_65.dir).resolve("system-paxos.tsv"));
         List<String> lines = Files.readAllLines(file);
+        assertFalse("empty " + file, lines.isEmpty());
         assertEquals("row_key\tcf_id\tin_progress_ballot\tproposal_ballot\tproposal\tproposal_version\t" +
                      "most_recent_commit_at\tmost_recent_commit\tmost_recent_commit_version", lines.get(0));
         List<PaxosRow> rows = new ArrayList<>();
@@ -961,8 +978,9 @@ public final class DseFixtures
     }
 
     /**
-     * The {@code system.paxos} sstables of the third node of the DSE 6.8.65 lab cluster during the rollback of milestone M5,
-     * as {@code sstabledump -d} printed them, rows of {@code m5.px} only (README, {@code paxos/dse-6.8.65-m5/}).
+     * The {@code system.paxos} sstables of the third node of the DSE 6.8.65 test cluster of {@link #paxosRows()} during
+     * a rollback to DSE, as this software's {@code sstabledump -d} printed them, rows of {@code m5.px} only (README,
+     * {@code paxos/dse-6.8.65-m5/}).
      */
     public static Path paxosRollbackDump()
     {
@@ -996,7 +1014,7 @@ public final class DseFixtures
             List<Path> matches = new ArrayList<>();
             s.filter(p -> p.getFileName().toString().startsWith(prefix) && p.getFileName().toString().endsWith(suffix))
              .forEach(matches::add);
-            assertTrue("expected exactly one " + prefix + '*' + suffix + " under " + dir + ", found " + matches, matches.size() == 1);
+            assertEquals("files " + prefix + '*' + suffix + " under " + dir + ": " + matches, 1, matches.size());
             return matches.get(0);
         }
     }
