@@ -3320,3 +3320,83 @@ to any node of the ring, so the guard acts only for a DSE peer with no connectio
 refusal also goes where CNDB-19234's check runs is the plan's open question, for the owner.
 
 Decision 3dm records the plan.
+
+## 2026-10-28 — The fourth sync with `main-5.0`, SAI optimizer options refused in `DSE_6`, and the first two pull requests of the split (3dn)
+
+**The fourth sync.** As section 4 of `plan/patches.md` asks before the patches are cut: fork PR #76 (merged on
+2026-10-27), branch `dse-to-cc5-sync-main-5.0-4` from `dse-to-cc5-s14-multidc`, the merge `ef94b32c54` of
+`eolivelli/main-5.0` at `b8bdd16490` (CNDB-19552, equal to `origin/main-5.0`): the ten commits since `8cccc5f3ed9`,
+among them HCD-632 (the HCD 1.2 `cassandra.yaml` keys), DB-1314 (the batchlog replay meters under their DSE names) and
+CNDB-19234 (per-query SAI optimizer options, `SELECT … WITH optimizer_options`). One conflict, in `BatchlogManager`
+(DB-1314), in the imports only: both sides kept. Four follow-ups on the sync branch:
+
+* `cead8062d3`: `Dse6ReadGuardTest` passes `OptimizerOptions.NONE` to the `RowFilter` constructor, which CNDB-19234
+  changed (a compile break);
+* `988f3daf26`: the in-JVM harness drops HCD 1.2's `enable_uuid_sstable_identifiers` from an upgraded node's
+  configuration before it sets the new name (HCD-632 makes the old name a deprecated alias of
+  `uuid_sstable_identifiers_enabled`, and a configuration holding both is refused);
+* `886aade568`: `DseBatchlogReplayTest` asserts DB-1314's replay meters on the replay of DSE 6 batches;
+* `70e73478bd`: in `DSE_6`, `DseReadGuard` refuses at the coordinator a read whose row filter carries SAI optimizer
+  options other than `NONE`, as it refuses an index hint, with `DSE 6 compatibility mode: an SAI optimizer option is
+  not available while the upgrade from DSE 6 is in progress; run the query once internode_compatibility_mode is NONE on
+  every node`, counted in `compatstatus` as `read with an SAI optimizer option` (the plan (3dm) said `read with
+  optimizer options`: the message and the count are built from one noun phrase, and the code's wording is the one
+  kept). A read by key alone has an empty row filter, which drops the options, and is not refused by the guard. This
+  is option (a) of `plan/patches.md` 7.2.1, the refusal in the read guard only, implemented ahead of the owner's
+  confirmation, which is awaited. CNDB-19234's own check runs first: `OptimizerOptions.validate` refuses with its
+  generic "SAI optimizer options are not supported in clusters below DS 20.", uncounted, whenever the node has a
+  connection pool below `VERSION_DS_20`, established or not, to a node of the keyspace's ring. The guard covers a
+  DSE 6 peer with no pool yet, and every such read in a cluster still in `DSE_6` after every node is upgraded. The
+  in-JVM cluster opens no connection pools, so there the guard refuses even with an HCD 1.2 peer at version 11:
+  `Dse6DialectSmokeTest.optimizerOptionsAreRefusedWithoutAConnectionPool` shows it.
+
+Merged into `dse-to-cc5-s14-multidc` as `7821686b8e` and into `dse-to-cc5-integration` as `04c8b7a9e5`. The merge base
+with `main-5.0` is now `b8bdd16490` (it was `8cccc5f3ed9`). Four review rounds. The gate, run on the sync branch with
+the merge and its follow-ups, green (JDK 17): 87 unit classes (the 76 of the gate list and 11 of the merged areas), 1060
+tests; the 26 DSE in-JVM classes; `Dse6DialectSmokeTest`'s new test; `Dse6InternodeTlsPortTest`; `GossipTest`,
+`MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. Three in-JVM classes first failed on ports held by
+another session's tests on the same machine and passed when run again. Stage 15 (a) records it.
+
+The runbook's A.8, in `RUNBOOK.md` and `RUNBOOK-REFERENCE.md`, now names the refused feature (on a `SELECT` that
+filters rows; a read by key alone passes the guard), its count, and the generic message that may come first, with the
+same remedy. The correction awaits the upgrade owner's approval: the status block of `RUNBOOK.md` and the reference's
+Header history say so, and `plan/runbook-sources.md` (`a8`) has its sources. `OVERVIEW.md` §8's counts are measured
+again as of 2026-10-28 against `b8bdd16490`, as before (`git diff --numstat` without `docs/`, `AGENTS.md` and `.bob/`):
+151 main files, +21,478/−539; 478 test files, +49,761/−290; 629 files, +71,239/−829. The new lines are the guard and
+its tests (groups 10 and 4), the batchlog test (group 6), the RAT rule, the harness and P00's two new tests (group 14),
+and P01's fixture reader and its test (group 1); §8 now says "after the fourth merge of `main-5.0`".
+
+Left for the owner: the confirmation of option (a); the approval of the A.8 correction; and stage 15 (a)'s M1 re-run on
+DSE 6.8.65 with the synced build, proposed to be skipped. For that decision: at version 11 the `RowFilter` serializer
+writes nothing for `OptimizerOptions.NONE`, so the bytes sent to DSE 6 are unchanged (`V11SerializationAuditTest` pins
+them), and a read with options is refused in `DSE_6`; DB-1314 adds two meters and HCD-632 yaml aliases; CNDB-19892's
+trie fixes, the metrics of CNDB-5741 and CNDB-19756, CNDB-19912 (the shard count of UCS) and the Guava and Jackson
+upgrades reach every node, but not through what is sent to DSE. The code-only view (fork PR #45) stays on
+`8cccc5f3ed9`, refreshed only when the owner asks.
+
+**P00 and P01 opened.** Both are cut on `main-5.0` at `b8bdd16490`, from the code of the integration branch:
+
+* P00, fork PR #75, branch `dse6/p00-dtest-instance-stop` (the plan (3dm) named it `dse6/p00-dtest-stop-deletions`),
+  commit `c50b1bc7e8`, three review rounds: the in-JVM dtest `Instance` lets the queued sstable deletions run before
+  `SSTableReader.shutdownBlocking` at stop, and fails the stop if they have not run within 60 seconds (in-JVM dtests
+  only); `WithProperties` restores an absent property as absent. Two new tests,
+  `InstanceStopDeletesObsoleteSSTablesTest` (in-JVM) and `WithPropertiesTest` (unit). `ResourceLeakTest`, in the
+  plan's gate (3dm), is `@Ignore`d on `main-5.0` and left out of the gate.
+* P01, fork PR #77, branch `dse6/p01-fixtures`, commit `d6e167015c`, five review rounds: the 365 fixture files,
+  unchanged, with `DseFixtures` and `DseFixturesTest` (23 tests) and `.build/build-rat.xml`, 368 files; RAT excludes
+  `test/data/dse-compat/conf/**` and also `test/**/*.tsv` (the fixtures' one tab-separated dump,
+  `paxos/dse-6.8.65/system-paxos.tsv`); `ant rat-check` is clean. A correction to cleanup C7: the fixtures carry `cc5`
+  strings, in their `README.md` (the `docs/dse-to-cc5/` paths, the branches `dse-to-cc5` and `dse-to-cc5-integration`,
+  the marker `.imported-by-cc5-<host id>`, a `pre-cc5-` snapshot) and in one Paxos dump (`cc5-written-quarantine` and
+  the same snapshot); they are left unchanged, since the fixtures are published as they are.
+
+Their fixes are ported to the integration branch on `dse-to-cc5-split-fixes`, which starts from `dse-to-cc5-s14-multidc`
+at `7821686b8e`: `357e1c5f0c` (P00) and `14868e32a0` (P01), merged into `dse-to-cc5-integration` directly as
+`cacea6614f`; P00's and P01's files are the same there, except `Instance`, which there also carries the DSE 6 startup
+calls of later patches. P02 is in progress. `plan/patches.md` records all this: the opening (the merge base), 1.2 (P00's
+behaviour), 1.3 (the `.tsv` rule), C7, the summary table, P00, P01, P10 (the guard's wording and code), P13 (the new
+in-JVM test), section 4's first item done, section 6 (the split-fixes branch), 7.1.4, 7.2.1 (option (a) implemented),
+7.3.4 (the drift merged) and section 8.
+`tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
+
+Decision 3dn records it.

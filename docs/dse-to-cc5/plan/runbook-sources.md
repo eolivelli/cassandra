@@ -742,6 +742,13 @@ In the order of the reference; anchors without ids are not listed.
 ### `a8`
 
 - Stage 7: the reads refused in `DSE_6`.
+- 3dn (2026-10-28, awaiting the upgrade owner's approval; the Header history and the status block of `RUNBOOK.md` say
+  so): `an SAI optimizer option` among the refused features and its count `read with an SAI optimizer option`, from
+  `DseReadGuard` as `70e73478bd` (fork PR #76, stage 15 (a)'s fourth sync) has it, option (a) of `plan/patches.md`
+  7.2.1; the read by key alone let through, from the same commit and its in-JVM test; the generic, uncounted
+  `SAI optimizer options are not supported in clusters below DS 20.` of CNDB-19234 (`22e36b32aa`,
+  `OptimizerOptions.validate`), which runs first while the coordinator has a connection pool below `VERSION_DS_20` to
+  a node of the keyspace's ring.
 
 ### `a9`
 
@@ -868,6 +875,12 @@ In the order of the reference; anchors without ids are not listed.
 - 3dg: section 8's counts measured again as of 2026-10-22, after the third sync with `main-5.0` (fork PR #74): the
   merge base is `8cccc5f3ed9`; the counts are unchanged, the merge bringing upstream code only; "after the second merge
   of `main-5.0`" now "after the third merge".
+- 3dn: section 8's counts measured again as of 2026-10-28, after the fourth sync with `main-5.0` (fork PR #76) and
+  the split's first fixes (`cacea6614f`): the merge base is `b8bdd16490`; `DseReadGuard` (+7) in group 10 and its
+  `Dse6ReadGuardTest` (+123); `.build/build-rat.xml` (+1) in group 14 and, there too, P00's two new tests,
+  `Instance` (+13), `Dse6DialectSmokeTest` (+47) and `DseDialectTestBase` (+5); `DseFixtures` (+18) and
+  `DseFixturesTest` (+386) in group 1; `V11SerializationAuditTest` (+91) in group 4; `DseBatchlogReplayTest` (+30) in
+  group 6. "after the third merge of `main-5.0`" now "after the fourth merge".
 
 ### `PREFLIGHT.md`
 

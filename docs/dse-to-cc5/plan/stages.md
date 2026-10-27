@@ -2207,6 +2207,35 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   recorded for skipping it after the second sync (3de (5)) does not hold for this one. The code-only view (fork PR #45)
   was refreshed the same day onto the new merge base, at the owner's request (3dg); its documents predate this note, and
   its next refresh brings it.
+  *Done 2026-10-27 (the fourth sync with `main-5.0`, before the patches of `plan/patches.md` are cut, its section 4;
+  decision 3dn, recorded 2026-10-28):* fork PR #76, branch `dse-to-cc5-sync-main-5.0-4` from `dse-to-cc5-s14-multidc`:
+  the merge `ef94b32c54` of `eolivelli/main-5.0` at `b8bdd16490` (CNDB-19552; ten commits, among them HCD-632, DB-1314
+  and CNDB-19234; `eolivelli/main-5.0` equal to `origin/main-5.0`), whose one conflict, in `BatchlogManager`
+  (DB-1314), was in the imports only, both kept; then four follow-ups: `cead8062d3` (`Dse6ReadGuardTest` passes
+  `OptimizerOptions.NONE` to `RowFilter`, a compile break of CNDB-19234), `988f3daf26` (the in-JVM harness drops HCD
+  1.2's `enable_uuid_sstable_identifiers` before setting the new name, HCD-632), `886aade568` (`DseBatchlogReplayTest`
+  asserts DB-1314's replay meters on DSE 6 batches) and `70e73478bd` (in `DSE_6` `DseReadGuard` refuses a read that
+  carries SAI optimizer options, CNDB-19234: option (a) of `plan/patches.md` 7.2.1, awaiting the owner's confirmation;
+  message `DSE 6 compatibility mode: an SAI optimizer option is not available while the upgrade from DSE 6 is in
+  progress; run the query once internode_compatibility_mode is NONE on every node`, count `read with an SAI optimizer
+  option`). CNDB-19234's own check runs first and refuses with its generic message ("SAI optimizer options are not
+  supported in clusters below DS 20.", uncounted) whenever the node has a connection pool below `VERSION_DS_20`; the
+  guard covers a DSE 6 peer with no pool yet, and a cluster still in `DSE_6` after every node is upgraded. Merged into
+  `dse-to-cc5-s14-multidc` as `7821686b8e` and into `dse-to-cc5-integration` as `04c8b7a9e5`. The merge base with
+  `main-5.0` is now `b8bdd16490` (it was `8cccc5f3ed9`). Four review rounds. The gate on the sync branch, with the merge
+  and its follow-ups, green (JDK 17): 87 unit classes (the 76 of `plan/gate-3ch-unit-classes.txt` and 11 of the merged
+  areas, `ConfigCompatibilityTest`, `YamlConfigurationLoaderTest`, `OptimizerOptionsTest` and `RowFilterTest` among
+  them), 1060 tests; the 26 DSE in-JVM classes; `Dse6DialectSmokeTest`'s new test; `Dse6InternodeTlsPortTest`; the
+  `NONE` invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. Three
+  in-JVM classes first failed on ports held by another session's tests and passed when run again. The runbook (A.8,
+  both files) names the new refusal, its count, and the generic message that may come first, awaiting the upgrade
+  owner's approval; `OVERVIEW.md` §8's counts are measured again (151 main files, +21,478/−539; 478 test files,
+  +49,761/−290). The M1 re-run on DSE 6.8.65 with the synced build: proposed skip, awaiting the owner. The facts for
+  the decision: at version 11 the `RowFilter` serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent
+  to DSE 6 are unchanged (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314
+  adds two meters, HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912
+  (the shard count of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The
+  code-only view was not refreshed.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3541,6 +3570,20 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    (new code in P10); CNDB-19234's own check refuses them first whenever a connection below `VERSION_DS_20` exists, so
    whether the DSE-specific refusal also goes there is open (`plan/patches.md` 7.2). Details in `HISTORY.md`
    (2026-10-27).
+3dn. (2026-10-28) **The fourth sync with `main-5.0`, SAI optimizer options refused in `DSE_6`, and the first two pull
+   requests of the split**: fork PR #76 (merged 2026-10-27), branch `dse-to-cc5-sync-main-5.0-4`, the merge
+   `ef94b32c54` of `eolivelli/main-5.0` at `b8bdd16490` (the new merge base; it was `8cccc5f3ed9`), the
+   `BatchlogManager` conflict in the imports only, and four follow-ups, the last of which, `70e73478bd`, makes the read
+   guard refuse SAI optimizer options in `DSE_6` (option (a) of `plan/patches.md` 7.2.1, awaiting the owner's
+   confirmation; count `read with an SAI optimizer option`); merged into `dse-to-cc5-s14-multidc` as `7821686b8e` and
+   into `dse-to-cc5-integration` as `04c8b7a9e5`. The record and its gate are in stage 15 (a); the M1 re-run is
+   proposed to be skipped, awaiting the owner. The runbook's A.8 (both files) names the new refusal, awaiting the
+   upgrade owner's approval; `OVERVIEW.md` §8's counts are measured again. The first two patches are open: P00, PR #75,
+   branch `dse6/p00-dtest-instance-stop` (`c50b1bc7e8`), and P01, PR #77, branch `dse6/p01-fixtures` (`d6e167015c`),
+   both on `main-5.0` at `b8bdd16490`; their fixes are on `dse-to-cc5-split-fixes` (`357e1c5f0c`, `14868e32a0`),
+   merged into `dse-to-cc5-integration` as `cacea6614f`. `plan/patches.md` is updated: the opening, 1.2, 1.3, C7, the
+   summary, P00, P01, P10, P13, sections 4 and 6, 7.1.4, 7.2.1, 7.3.4 and section 8. Details in `HISTORY.md`
+   (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

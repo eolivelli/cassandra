@@ -2354,10 +2354,19 @@ internode_compatibility_mode NONE` — available after the flag drop.
 ### <a id="a8"></a>A.8 Reads
 
 To the client: `DSE 6 compatibility mode: <feature> is not available while the upgrade from DSE 6 is in progress; run
-the query once internode_compatibility_mode is NONE on every node`, where `<feature>` is `an index hint`, `a
+the query once internode_compatibility_mode is NONE on every node`, where `<feature>` is `an index hint`, `an SAI
+optimizer option` (the `WITH optimizer_options = {…}` clause of a `SELECT` that filters rows, on an index or with
+`ALLOW FILTERING`; this check lets a read by key alone through, since the options have no effect on it), `a
 disjunction (OR) in the WHERE clause`, `a row-filter expression of kind <n>`, `a user-defined row-filter expression`,
 `a map entry compared with <operator>`, `the <operator> operator` or `GROUP BY with a selector function`; counted as
-`read with <feature>`. These features did not exist on DSE: change the query or wait for the flag drop.
+`read with <feature>` (for example `read with an SAI optimizer option`). These features did not exist on DSE: change
+the query or wait for the flag drop.
+
+An SAI optimizer option has a check of its own, which runs before this one: while the coordinator has a connection (open
+or not) to a node of the keyspace's ring at an older messaging version (a DSE 6 node), the client gets `SAI optimizer
+options are not supported in clusters below DS 20.`, which `nodetool compatstatus` does not count. So in a mixed cluster
+that message usually comes first; the message above appears for a DSE 6 node the coordinator has not tried to connect
+to yet, and once every node is upgraded but the mode is still `DSE_6`. The remedy is the same.
 
 ### <a id="a9"></a>A.9 Gossip, schema and messaging, logged
 
@@ -2654,6 +2663,9 @@ item 0", as HCD 2.0 now logs it; section 0 and "Not validated" call TDE, KMIP an
 out of scope of this version, where they said "not supported", "not supported yet", "planned for a later version",
 "expected" or "deferred"; the reference's section 0 no longer gives open TDE bugs as the reason the upgrade with TDE was
 not tested.
+Corrected on 2026-10-28, awaiting the upgrade owner's approval: appendix A.8 names an SAI optimizer option among the
+read features refused in `DSE_6` mode, with its `nodetool compatstatus` count, and the generic, uncounted message that
+HCD 2.0 may give first for it.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
