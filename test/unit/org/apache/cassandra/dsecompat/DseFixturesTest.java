@@ -19,17 +19,21 @@ package org.apache.cassandra.dsecompat;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
@@ -43,6 +47,8 @@ import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
+import org.apache.cassandra.service.paxos.Ballot;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
@@ -51,6 +57,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -61,6 +68,8 @@ public class DseFixturesTest
 {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
+
+    private static final ObjectMapper MSGPACK = new ObjectMapper(new MessagePackFactory()); // checkstyle: permit this instantiation
 
     private static final byte[] HANDSHAKE_MAGIC = { (byte) 0xCA, 0x55, 0x2D, (byte) 0xFA };
 
@@ -74,7 +83,10 @@ public class DseFixturesTest
     /** The 6.8.65 hints file name: target host id (peer 192.168.57.13) and timestamp, repeated in its header. */
     private static final UUID HINTS_HOST_ID = UUID.fromString("ed39c7b2-7f97-4a0a-91fc-71398afe1d12");
     private static final long HINTS_TIMESTAMP = 1790335633208L;
-    /** Same for 6.9.26: the host id of the lab's third node, which is not in the 6.9.26 peers file (another cluster). */
+    /**
+     * Same for 6.9.26: the host id of the third node of the three-node 6.9.26 cluster that wrote the file; not in the
+     * 6.9.26 peers file, which comes from a two-node cluster.
+     */
     private static final UUID HINTS_HOST_ID_6_9_26 = UUID.fromString("ac3923c3-6b54-4752-af03-ff2831b62388");
     private static final long HINTS_TIMESTAMP_6_9_26 = 1790587137402L;
     /** A DSE hints file header: version, timestamp, host id, then the parameters length, a crc, "{}" and a crc. */
@@ -89,6 +101,10 @@ public class DseFixturesTest
     @Test
     public void nodeFilesAreMsgpackMaps() throws IOException
     {
+        assertEquals(728, Files.size(DseFixtures.nodesLocal(DseVersion.DSE_6_8_65)));
+        assertEquals(953, Files.size(DseFixtures.nodesPeers(DseVersion.DSE_6_8_65)));
+        assertEquals(739, Files.size(DseFixtures.nodesLocal(DseVersion.DSE_6_9_26)));
+        assertEquals(483, Files.size(DseFixtures.nodesPeers(DseVersion.DSE_6_9_26)));
         for (DseVersion v : DseVersion.values())
         {
             byte[] local = Files.readAllBytes(DseFixtures.nodesLocal(v));
@@ -98,12 +114,14 @@ public class DseFixturesTest
             assertTrue(new String(local, StandardCharsets.ISO_8859_1).contains(v.releaseVersion));
 
             byte[] peers = Files.readAllBytes(DseFixtures.nodesPeers(v));
-            // an array (fixarray) of map16 entries with 20 keys
-            // fixarray of two peers (6.8.65, three-node lab) or one peer (6.9.26, two-node run of A28)
+            // a fixarray of map16 entries with 20 keys: two peers (6.8.65, three-node cluster) or one (6.9.26, two-node cluster)
             assertEquals("fixarray marker in " + v, 0x90 | (v == DseVersion.DSE_6_8_65 ? 2 : 1), peers[0] & 0xFF);
             assertEquals((byte) 0xDE, peers[1]);
             assertEquals(20, ((peers[2] & 0xFF) << 8) | (peers[3] & 0xFF));
         }
+        assertLocal(DseFixtures.nodesLocal(DseVersion.DSE_6_8_65), "0c646ff5-7983-460a-9aad-b0cdd24df296", "dc1", "rack1", "dse-lab");
+        assertLocal(DseFixtures.nodesLocal(DseVersion.DSE_6_9_26), "55771b40-b5c1-4123-94e5-8af8ce644811", "Cassandra", "rack1", "Test Cluster");
+
         byte[] empty = Files.readAllBytes(DseFixtures.nodesPeersEmpty());
         assertArrayEquals(new byte[]{ (byte) 0x80 }, empty);
 
@@ -119,13 +137,49 @@ public class DseFixturesTest
         assertTrue(afterTruncate.contains(entry));
         assertFalse(plain.contains(TRUNCATED_TABLE_ID));
         // in the plain file the key (fixstr of 12 characters) is followed by the empty map
-        assertTrue(plain.contains("¬truncated_at\u0080"));
+        assertTrue(plain.contains("\u00ACtruncated_at\u0080"));
     }
 
+    /** Host id, data center, rack, cluster name and the 8 tokens of a {@code local} file. */
+    private static void assertLocal(Path local, String hostId, String dataCenter, String rack, String clusterName) throws IOException
+    {
+        JsonNode map = MSGPACK.readTree(Files.readAllBytes(local));
+        assertEquals("host id in " + local, UUID.fromString(hostId), hostId(map));
+        assertEquals("data center in " + local, dataCenter, map.get("data_center").asText());
+        assertEquals("rack in " + local, rack, map.get("rack").asText());
+        assertEquals("cluster in " + local, clusterName, map.get("cluster_name").asText());
+        assertEquals("tokens in " + local, 8, map.get("tokens").size());
+    }
+
+    /** A host id as DSE writes it in the nodes files: an array [int64 msb, int64 lsb]. */
+    private static UUID hostId(JsonNode entry)
+    {
+        JsonNode hostId = entry.get("host_id");
+        return new UUID(hostId.get(0).asLong(), hostId.get(1).asLong());
+    }
+
+    /** The last byte of the IPv4 address under {@code key} of a nodes file entry, an address of 192.168.57.0/24. */
+    private static int lastAddressByte(JsonNode entry, String key) throws IOException
+    {
+        byte[] address = entry.get(key).binaryValue();
+        assertArrayEquals(key + " of " + entry.get("host_id") + " in 192.168.57.0/24", new byte[]{ (byte) 192, (byte) 168, 57 },
+                          Arrays.copyOf(address, 3));
+        assertEquals(key + " of " + entry.get("host_id"), 4, address.length);
+        return address[3] & 0xFF;
+    }
+
+    /** The data center, rack and host id of each node of the two-data-center cluster, as the README lists them. */
+    private static final String[][] TWO_DC_TOPOLOGY = { { "dc1", "rack1", "519bda59-070b-4e10-b6f5-c5ea3f53208a" },
+                                                        { "dc1", "rack1", "cf32b1f0-a357-4dbd-98b3-2ac5f1130827" },
+                                                        { "dc1", "rack2", "2e6cba03-2570-4c06-983e-cac8637531d6" },
+                                                        { "dc2", "rack1", "4edea6c5-e95e-49ea-8d05-ddf09fddc10f" },
+                                                        { "dc2", "rack1", "dc59d445-10df-4270-acf0-00b534b86a24" },
+                                                        { "dc2", "rack2", "80f593ae-296a-4114-8aab-61487b6e03a3" } };
+
     /**
-     * The nodes files of the two-data-center cluster (A49): sizes as the README gives them, a 29-key map in {@code local},
-     * an array of five 20-key maps in {@code peers}, and the local files of the mixed phase byte for byte those taken
-     * while every node ran DSE.
+     * The nodes files of the two-data-center cluster: sizes as the README gives them, a 29-key map in {@code local}
+     * with the node's address, data center, rack and host id, an array of five 20-key maps in {@code peers}, and the
+     * local files of the mixed phase byte for byte those taken while every node ran DSE.
      */
     @Test
     public void twoDataCenterNodeFilesAreWhatTheReadmeSays() throws IOException
@@ -134,9 +188,18 @@ public class DseFixturesTest
         {
             Path directory = DseFixtures.nodesDirectoryTwoDataCenters(node);
             assertTwoDcNodeFiles(directory, 2381);
-            assertTrue(new String(Files.readAllBytes(directory.resolve("local")), StandardCharsets.ISO_8859_1)
-                       .contains(DseVersion.DSE_6_9_26.releaseVersion));
+            String[] topology = TWO_DC_TOPOLOGY[node - 1];
+            assertLocal(directory.resolve("local"), topology[2], topology[0], topology[1], "dse-lab");
+            JsonNode local = MSGPACK.readTree(Files.readAllBytes(directory.resolve("local")));
+            assertEquals("release of node " + node, DseVersion.DSE_6_9_26.releaseVersion, local.get("release_version").asText());
+            assertArrayEquals("address of node " + node, new byte[]{ (byte) 192, (byte) 168, 57, (byte) (10 + node) },
+                              local.get("broadcast_address").binaryValue());
+            assertTwoDcPeers(directory, node, ImmutableSet.of());
         }
+        // in the mixed phase the nodes of dc2 (192.168.57.14 to 16) ran this software; node 4 itself was switched after
+        // DSE wrote its peers file
+        assertTwoDcPeers(DseFixtures.nodesDirectoryTwoDataCentersMixed(1), 1, ImmutableSet.of(4, 5, 6));
+        assertTwoDcPeers(DseFixtures.nodesDirectoryTwoDataCentersMixed(4), 4, ImmutableSet.of(5, 6));
         assertTwoDcNodeFiles(DseFixtures.nodesDirectoryTwoDataCentersMixed(1), 2396);
         assertTwoDcNodeFiles(DseFixtures.nodesDirectoryTwoDataCentersMixed(4), 2391);
         for (int node : new int[]{ 1, 4 })
@@ -145,23 +208,285 @@ public class DseFixturesTest
                               Files.readAllBytes(DseFixtures.nodesDirectoryTwoDataCentersMixed(node).resolve("local")));
     }
 
+    /**
+     * The peers file of node {@code node} of the two-data-center cluster lists the five other nodes with their data
+     * center, rack and host id; the {@code upgraded} ones with the release of this software and the DSE version it
+     * gossips to DSE nodes, the others with DSE 6.9.26's.
+     */
+    private static void assertTwoDcPeers(Path directory, int node, Set<Integer> upgraded) throws IOException
+    {
+        JsonNode peers = MSGPACK.readTree(Files.readAllBytes(directory.resolve("peers")));
+        Set<Integer> listed = new HashSet<>();
+        for (JsonNode peer : peers)
+        {
+            int other = lastAddressByte(peer, "peer") - 10;
+            assertTrue("peer of node " + node + " outside the cluster: node " + other + " in " + directory, other >= 1 && other <= DseFixtures.TWO_DC_NODES);
+            assertTrue("node " + other + " listed twice in " + directory, listed.add(other));
+            String[] topology = TWO_DC_TOPOLOGY[other - 1];
+            String what = "node " + other + " in the peers of node " + node + " in " + directory;
+            assertEquals("data center of " + what, topology[0], peer.get("data_center").asText());
+            assertEquals("rack of " + what, topology[1], peer.get("rack").asText());
+            assertEquals("host id of " + what, UUID.fromString(topology[2]), hostId(peer));
+            boolean isUpgraded = upgraded.contains(other);
+            assertEquals("release of " + what, isUpgraded ? "5.0.7.0-SNAPSHOT" : DseVersion.DSE_6_9_26.releaseVersion, peer.get("release_version").asText());
+            assertEquals("DSE version of " + what, isUpgraded ? "6.8.1" : "6.9.26", peer.get("dse_version").asText());
+        }
+        Set<Integer> others = new HashSet<>();
+        for (int n = 1; n <= DseFixtures.TWO_DC_NODES; n++)
+            if (n != node)
+                others.add(n);
+        assertEquals("peers of node " + node + " in " + directory, others, listed);
+    }
+
     private static void assertTwoDcNodeFiles(Path directory, int peersSize) throws IOException
     {
-        ObjectMapper msgpack = new ObjectMapper(new MessagePackFactory()); // checkstyle: permit this instantiation
         byte[] local = Files.readAllBytes(directory.resolve("local"));
         assertEquals("size of local in " + directory, 728, local.length);
         assertEquals("map16 marker in " + directory, (byte) 0xDE, local[0]);
-        JsonNode localMap = msgpack.readTree(local);
+        JsonNode localMap = MSGPACK.readTree(local);
         assertTrue(localMap.isObject());
         assertEquals("keys of local in " + directory, 29, localMap.size());
         byte[] peers = Files.readAllBytes(directory.resolve("peers"));
         assertEquals("size of peers in " + directory, peersSize, peers.length);
         assertEquals("fixarray of five peers in " + directory, 0x95, peers[0] & 0xFF);
-        JsonNode peersArray = msgpack.readTree(peers);
+        JsonNode peersArray = MSGPACK.readTree(peers);
         assertTrue(peersArray.isArray());
         assertEquals("peers in " + directory, 5, peersArray.size());
         for (JsonNode peer : peersArray)
             assertEquals("keys of a peer in " + directory, 20, peer.size());
+    }
+
+    /**
+     * The nodes files of the second node (192.168.57.12) of the mixed DSE 6.8.65 cluster: one DSE peer (192.168.57.11),
+     * and one (192.168.57.13) recorded with the release of this software and the DSE version upgraded nodes gossip to
+     * DSE nodes.
+     */
+    @Test
+    public void mixedNodeFilesRecordAnUpgradedPeer() throws IOException
+    {
+        Path directory = DseFixtures.nodesDirectoryMixed();
+        assertLocal(directory.resolve("local"), "9833dda0-6508-4036-aec2-2813215da12f", "dc1", "rack2", "dse-lab");
+        assertEquals(12, lastAddressByte(MSGPACK.readTree(Files.readAllBytes(directory.resolve("local"))), "broadcast_address"));
+
+        assertEquals(728, Files.size(directory.resolve("local")));
+        assertEquals(958, Files.size(directory.resolve("peers")));
+
+        JsonNode peers = MSGPACK.readTree(Files.readAllBytes(directory.resolve("peers")));
+        Map<Integer, String> versions = new HashMap<>();
+        for (JsonNode peer : peers)
+            assertNull("peer listed twice: " + peer.get("peer"),
+                       versions.put(lastAddressByte(peer, "peer"), peer.get("release_version").asText() + ' ' + peer.get("dse_version").asText()));
+        assertEquals(ImmutableMap.of(11, DseVersion.DSE_6_8_65.releaseVersion + " 6.8.65", 13, "5.0.7.0-SNAPSHOT 6.8.1"), versions);
+    }
+
+    /**
+     * The schema data directory holds only DSE's {@code system_schema}, DSE's own tables included, and
+     * {@code system_auth/role_permissions}; the configuration of the same node holds the four files the README names,
+     * with the node's data center and rack.
+     */
+    @Test
+    public void schemaDataDirectoryAndConfigurationAreWhatTheReadmeSays() throws IOException
+    {
+        Path data = DseFixtures.schemaDataDirectory();
+        assertEquals(ImmutableSet.of("system_auth", "system_schema"), fileNames(data));
+        assertEquals(ImmutableSet.of("role_permissions-3afbe79f219431a7add7f5ab90d8ec9c"), fileNames(data.resolve("system_auth")));
+        Set<String> schemaTables = fileNames(data.resolve("system_schema"));
+        for (String dseTable : new String[]{ "hidden_columns-", "vertices-", "edges-" })
+            assertTrue("system_schema lacks DSE's " + dseTable + "*: " + schemaTables, schemaTables.stream().anyMatch(n -> n.startsWith(dseTable)));
+
+        Path conf = DseFixtures.confDirectory();
+        assertEquals(ImmutableSet.of("cassandra.yaml", "dse.yaml", "cassandra-rackdc.properties", "ds_version.txt"), fileNames(conf));
+        assertEquals("DSVersion=6.8.65-4a7b9eb", new String(Files.readAllBytes(conf.resolve("ds_version.txt")), StandardCharsets.US_ASCII).trim());
+        // the data center and rack of the same node as its nodes/local file (nodes/dse-6.8.65-mixed)
+        List<String> rackdc = Files.readAllLines(conf.resolve("cassandra-rackdc.properties"));
+        assertTrue(rackdc.toString(), rackdc.contains("dc=dc1") && rackdc.contains("rack=rack2"));
+    }
+
+    /** The schema of DSE 6.9.26 creates DSE's local keyspaces with {@code LocalStrategy}. */
+    @Test
+    public void describeSchemaHasTheLocalKeyspacesOfDse() throws IOException
+    {
+        List<String> lines = Files.readAllLines(DseFixtures.describeSchema(DseVersion.DSE_6_9_26));
+        for (String keyspace : new String[]{ "dse_system_local", "dse_insights_local" })
+            assertTrue(keyspace + " with LocalStrategy",
+                       lines.contains("CREATE KEYSPACE " + keyspace + " WITH replication = {'class': 'LocalStrategy'}  AND durable_writes = true;"));
+    }
+
+    /**
+     * The {@code system.paxos} rows of DSE 6.8.65: 100 of {@code lab.lwt} and 18 of {@code bbtest.t}, every stored
+     * version DSE's 1024; the ballots moved an hour back keep their spacing.
+     */
+    @Test
+    public void paxosRowsAreWhatTheReadmeSays() throws IOException
+    {
+        List<DseFixtures.PaxosRow> rows = DseFixtures.paxosRows();
+        assertEquals(118, rows.size());
+        assertEquals(100, rows.stream().filter(r -> r.cfId.equals(DseFixtures.PAXOS_LWT_TABLE_ID)).count());
+        assertEquals(18, rows.stream().filter(r -> r.cfId.equals(DseFixtures.PAXOS_COLLECTION_TABLE_ID)).count());
+        // lab.lwt: the commits of DSE coordinators (flag digit 0), no proposal; bbtest.t: 9 committed batches, 6 of DSE
+        // coordinators (digit 0) and 3 of the upgraded node (digit 2), and 9 rounds that changed nothing
+        int collectionRowsWithProposal = 0;
+        int collectionCommitsOfTheUpgradedNode = 0;
+        for (DseFixtures.PaxosRow row : rows)
+        {
+            assertNotNull(row.mostRecentCommitAt);
+            assertNotNull(row.inProgressBallot);
+            assertEquals(Integer.valueOf(DseFixtures.PAXOS_DSE_6_8_65_VERSION), row.mostRecentCommitVersion);
+            assertEquals(Integer.valueOf(DseFixtures.PAXOS_DSE_6_8_65_VERSION), row.proposalVersion);
+            assertEquals("proposal and its ballot", row.proposal == null, row.proposalBallot == null);
+            long commitDigit = Ballot.fromUuid(row.mostRecentCommitAt).uuidTimestamp() % 10;
+            if (row.cfId.equals(DseFixtures.PAXOS_LWT_TABLE_ID))
+            {
+                assertNull("proposal of a lab.lwt row", row.proposal);
+                assertEquals("commit ballot of a lab.lwt row", 0, commitDigit);
+            }
+            else if (row.proposal != null)
+            {
+                // a round that changed nothing: the empty commit of a DSE coordinator, then the empty proposal a serial
+                // read of the upgraded node left
+                collectionRowsWithProposal++;
+                assertEquals("commit ballot of an empty bbtest.t round", 0, commitDigit);
+                assertEquals("proposal ballot of an empty bbtest.t round", 2, Ballot.fromUuid(row.proposalBallot).uuidTimestamp() % 10);
+                assertEquals("in progress ballot of an empty bbtest.t round", row.proposalBallot, row.inProgressBallot);
+            }
+            else if (commitDigit == 2)
+            {
+                collectionCommitsOfTheUpgradedNode++;
+            }
+            else
+            {
+                assertEquals("commit ballot of a bbtest.t batch", 0, commitDigit);
+            }
+        }
+        assertEquals(9, collectionRowsWithProposal);
+        assertEquals(3, collectionCommitsOfTheUpgradedNode);
+
+        List<DseFixtures.PaxosRow> shifted = DseFixtures.paxosRowsOfAnHourAgo();
+        assertEquals(rows.size(), shifted.size());
+        long shift = Ballot.fromUuid(shifted.get(0).mostRecentCommitAt).unixMicros() - Ballot.fromUuid(rows.get(0).mostRecentCommitAt).unixMicros();
+        long latest = Long.MIN_VALUE;
+        for (int i = 0; i < rows.size(); i++)
+        {
+            DseFixtures.PaxosRow row = rows.get(i);
+            DseFixtures.PaxosRow moved = shifted.get(i);
+            assertBallotShifted("commit of row " + i, row.mostRecentCommitAt, moved.mostRecentCommitAt, shift);
+            assertBallotShifted("in progress ballot of row " + i, row.inProgressBallot, moved.inProgressBallot, shift);
+            assertBallotShifted("proposal ballot of row " + i, row.proposalBallot, moved.proposalBallot, shift);
+            assertEquals(row.mostRecentCommit, moved.mostRecentCommit);
+            assertEquals(row.proposal, moved.proposal);
+            latest = Math.max(latest, Ballot.fromUuid(moved.mostRecentCommitAt).unixMicros());
+            for (UUID ballot : Arrays.asList(moved.inProgressBallot, moved.proposalBallot))
+                if (ballot != null)
+                    latest = Math.max(latest, Ballot.fromUuid(ballot).unixMicros());
+        }
+        long age = FBUtilities.timestampMicros() - latest;
+        assertTrue("latest commit " + age + " micros old", age >= TimeUnit.HOURS.toMicros(1) && age < TimeUnit.HOURS.toMicros(1) + TimeUnit.MINUTES.toMicros(10));
+    }
+
+    /**
+     * {@link DseFixtures.PaxosRow#withoutMaxTimestamp} drops the maximum timestamp that follows the table id of every
+     * update (the micros of its ballot, or {@code Long.MIN_VALUE} for the 18 empty updates), and nothing else;
+     * {@link DseFixtures#paxosRowDeletion} deletes the one row above the latest of the given write times.
+     */
+    @Test
+    public void paxosRowHelpersRewriteWhatTheySay() throws IOException
+    {
+        int emptyUpdates = 0;
+        for (DseFixtures.PaxosRow row : DseFixtures.paxosRows())
+        {
+            DseFixtures.PaxosRow stripped = row.withoutMaxTimestamp();
+            emptyUpdates += assertWithoutMaxTimestamp(row, row.mostRecentCommit, row.mostRecentCommitAt, stripped.mostRecentCommit);
+            if (row.proposal == null)
+                assertNull(stripped.proposal);
+            else
+                emptyUpdates += assertWithoutMaxTimestamp(row, row.proposal, row.proposalBallot, stripped.proposal);
+            assertEquals(row.mostRecentCommitAt, stripped.mostRecentCommitAt);
+            assertEquals(row.proposalBallot, stripped.proposalBallot);
+        }
+        assertEquals("updates with no maximum timestamp (9 empty commits, 9 empty proposals)", 18, emptyUpdates);
+
+        DseFixtures.PaxosRow row = DseFixtures.paxosRows().get(0);
+        DseFixtures.Statement deletion = DseFixtures.paxosRowDeletion(row, 5L, 12L, 7L);
+        assertEquals("DELETE FROM system.paxos USING TIMESTAMP ? WHERE row_key = ? AND cf_id = ?", deletion.cql);
+        assertArrayEquals(new Object[]{ 13L, row.rowKey, row.cfId }, deletion.values);
+    }
+
+    /**
+     * {@code stripped} is {@code update} without the 8 bytes past its table id, which hold the micros of the update's
+     * ballot or, for an empty update, {@code Long.MIN_VALUE}; returns 1 for an empty update, 0 otherwise.
+     */
+    private static int assertWithoutMaxTimestamp(DseFixtures.PaxosRow row, ByteBuffer update, UUID ballot, ByteBuffer stripped)
+    {
+        byte[] bytes = new byte[update.remaining()];
+        update.duplicate().get(bytes);
+        ByteBuffer layout = ByteBuffer.wrap(bytes);
+        assertEquals("table id of an update of row " + row.key(), row.cfId, new UUID(layout.getLong(0), layout.getLong(8)));
+        long maxTimestamp = layout.getLong(16);
+        // only the 9 empty rounds of bbtest.t, the rows with a proposal, have updates without a maximum timestamp
+        assertEquals("update of row " + row.key() + " without a maximum timestamp", row.proposal != null, maxTimestamp == Long.MIN_VALUE);
+        if (maxTimestamp != Long.MIN_VALUE)
+            assertEquals("maximum timestamp of an update of row " + row.key(), Ballot.fromUuid(ballot).unixMicros(), maxTimestamp);
+        byte[] expected = new byte[bytes.length - 8];
+        System.arraycopy(bytes, 0, expected, 0, 16);
+        System.arraycopy(bytes, 24, expected, 16, bytes.length - 24);
+        byte[] actual = new byte[stripped.remaining()];
+        stripped.duplicate().get(actual);
+        assertArrayEquals(expected, actual);
+        return maxTimestamp == Long.MIN_VALUE ? 1 : 0;
+    }
+
+    /** A ballot moved by {@code shift} microseconds, with its flag and its unique part kept; null stays null. */
+    private static void assertBallotShifted(String what, UUID original, UUID shifted, long shift)
+    {
+        if (original == null)
+        {
+            assertNull(what, shifted);
+            return;
+        }
+        Ballot before = Ballot.fromUuid(original);
+        Ballot after = Ballot.fromUuid(shifted);
+        assertEquals(what, before.unixMicros() + shift, after.unixMicros());
+        assertEquals(what, before.flag(), after.flag());
+        assertEquals(what, before.lsb(), after.lsb());
+    }
+
+    /**
+     * The dump of the rollback holds three sstables, with 122, 3 and 103 rows of every table, of which it prints those of
+     * {@code m5.px} only: 16, 3 and 3.
+     */
+    @Test
+    public void paxosRollbackDumpHasItsThreeSSTables() throws IOException
+    {
+        String m5Px = "0f59f853-bf41-11f1-9b7d-b57cc343566d";
+        List<String> counts = new ArrayList<>();
+        List<Integer> printed = new ArrayList<>();
+        for (String line : Files.readAllLines(DseFixtures.paxosRollbackDump()))
+        {
+            if (line.startsWith("### "))
+                printed.add(0);
+            else if (line.startsWith("-- rows: "))
+                counts.add(line);
+            else if (line.startsWith("["))
+            {
+                assertFalse("a row before any sstable line: " + line, printed.isEmpty());
+                assertTrue("a row of another table than m5.px: " + line, line.contains("]: " + m5Px + " | "));
+                printed.set(printed.size() - 1, printed.get(printed.size() - 1) + 1);
+            }
+            else
+            {
+                assertTrue("unexpected line in the dump: " + line, line.isEmpty() || line.startsWith("# "));
+            }
+        }
+        assertEquals(Arrays.asList("-- rows: 122", "-- rows: 3", "-- rows: 103"), counts);
+        assertEquals(Arrays.asList(16, 3, 3), printed);
+    }
+
+    private static Set<String> fileNames(Path directory) throws IOException
+    {
+        try (Stream<Path> files = Files.list(directory))
+        {
+            return files.map(p -> p.getFileName().toString()).collect(Collectors.toSet());
+        }
     }
 
     @Test
@@ -183,8 +508,6 @@ public class DseFixturesTest
             for (String entry : toc)
                 assertTrue(v + " TOC lists missing component " + entry, names.contains("bb-1-bti-" + entry));
         }
-        assertEquals(DseFixtures.COLLECTION_TABLE_COUNT_STAR,
-                     DseFixtures.COLLECTION_TABLE_LIVE_REGULAR_ROWS + DseFixtures.COLLECTION_TABLE_STATIC_ONLY_PARTITIONS);
     }
 
     @Test
@@ -253,15 +576,15 @@ public class DseFixturesTest
         for (DseVersion v : DseVersion.values())
         {
             List<Handshake> handshakes = DseFixtures.handshakes(v);
-            assertEquals(2, handshakes.size());
+            // a peer connecting to the restarted node, then the restarted node connecting to that peer
+            assertEquals(Arrays.asList("192.168.57.11 -> 192.168.57.13", "192.168.57.13 -> 192.168.57.11"),
+                         handshakes.stream().map(h -> h.client + " -> " + h.server).collect(Collectors.toList()));
             for (Handshake h : handshakes)
             {
-                assertEquals(8, h.msg1.length);
-                assertArrayEquals(HANDSHAKE_MAGIC, Arrays.copyOf(h.msg1, 4));
-                // flags: relative version in bits 24-31, 0xFF in bits 8-15 (A12)
-                int flags = ByteBuffer.wrap(h.msg1, 4, 4).getInt();
-                assertEquals(v.relativeMessagingVersion, flags >>> 24);
-                assertEquals(0xFF, (flags >>> 8) & 0xFF);
+                // the magic, then the flags: relative version in bits 24-31, 0xFF in bits 8-15, nothing else
+                assertArrayEquals(new byte[]{ HANDSHAKE_MAGIC[0], HANDSHAKE_MAGIC[1], HANDSHAKE_MAGIC[2], HANDSHAKE_MAGIC[3],
+                                              (byte) v.relativeMessagingVersion, 0, (byte) 0xFF, 0 },
+                                  h.msg1);
                 // msg2: relative << 8 as a 4-byte int
                 assertEquals(4, h.msg2.length);
                 assertEquals(v.relativeMessagingVersion << 8, ByteBuffer.wrap(h.msg2).getInt());
@@ -280,7 +603,7 @@ public class DseFixturesTest
                 assertArrayEquals(baseTimestamp, name);
                 assertEquals(0x10, params.get());
                 assertEquals("BASE_TIMESTAMP of " + h.client + " in " + v, (long) BASE_TIMESTAMPS.get(v.dir + ' ' + h.client), params.getLong());
-                // frame1 is exactly one frame: a 4-byte length and that many bytes, a gossip SYN of the lab cluster
+                // frame1 is exactly one frame: a 4-byte length and that many bytes, a gossip SYN of the test cluster
                 assertEquals(4 + ByteBuffer.wrap(h.frame1).getInt(), h.frame1.length);
                 String frame = new String(h.frame1, StandardCharsets.ISO_8859_1);
                 assertTrue(frame.contains("\u0000\u0007dse-lab"));
@@ -292,8 +615,42 @@ public class DseFixturesTest
     @Test
     public void commitLogSegmentOf6865HasDseVersion680() throws IOException
     {
-        assertTrue(Files.isDirectory(DseFixtures.commitLogDirectory(DseVersion.DSE_6_8_65)));
         assertCommitLogVersion680(DseVersion.DSE_6_8_65);
+    }
+
+    /** {@link DseFixtures#unpackCommitLogSegment} writes the uncompressed segment under its name without {@code .gz}. */
+    @Test
+    public void unpackedCommitLogSegmentIsTheUncompressedFixture() throws IOException
+    {
+        for (DseVersion v : DseVersion.values())
+        {
+            Path unpacked = DseFixtures.unpackCommitLogSegment(v, folder.newFolder().toPath());
+            Path gz = DseFixtures.commitLogSegmentGz(v);
+            String name = gz.getFileName().toString();
+            assertEquals(name.substring(0, name.length() - ".gz".length()), unpacked.getFileName().toString());
+            // the size the gzip trailer records (ISIZE, little endian), and the version and segment id of the header
+            byte[] compressed = Files.readAllBytes(gz);
+            long isize = ByteBuffer.wrap(compressed, compressed.length - 4, 4).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
+            assertEquals("size of the segment of " + v, isize, Files.size(unpacked));
+            try (InputStream in = Files.newInputStream(unpacked))
+            {
+                assertCommitLogHeader(v, in);
+            }
+        }
+    }
+
+    /** {@link DseFixtures#installNodesDirectory} copies the files of a version, or of a fixture directory, unchanged. */
+    @Test
+    public void installedNodesDirectoryHoldsTheFixtureFiles() throws IOException
+    {
+        Path nodes = DseFixtures.installNodesDirectory(folder.newFolder().toPath(), DseVersion.DSE_6_8_65, true);
+        assertArrayEquals(Files.readAllBytes(DseFixtures.nodesLocal(DseVersion.DSE_6_8_65)), Files.readAllBytes(nodes.resolve("local")));
+        assertArrayEquals(Files.readAllBytes(DseFixtures.nodesPeersEmpty()), Files.readAllBytes(nodes.resolve("peers")));
+
+        Path fixture = DseFixtures.nodesDirectoryTwoDataCenters(4);
+        nodes = DseFixtures.installNodesDirectory(folder.newFolder().toPath(), fixture);
+        assertArrayEquals(Files.readAllBytes(fixture.resolve("local")), Files.readAllBytes(nodes.resolve("local")));
+        assertArrayEquals(Files.readAllBytes(fixture.resolve("peers")), Files.readAllBytes(nodes.resolve("peers")));
     }
 
     @Test
@@ -309,18 +666,23 @@ public class DseFixturesTest
     @Test
     public void commitLogSegmentOf6926HasDseVersion680() throws IOException
     {
-        assertTrue(Files.isDirectory(DseFixtures.commitLogDirectory(DseVersion.DSE_6_9_26)));
         assertCommitLogVersion680(DseVersion.DSE_6_9_26);
     }
 
     private static void assertCommitLogVersion680(DseVersion v) throws IOException
     {
         // the version and the segment id that start the uncompressed segment, read straight from the gzip stream
-        byte[] head = new byte[12];
         try (InputStream in = DseFixtures.openCommitLogSegment(v))
         {
-            assertEquals(12, in.readNBytes(head, 0, 12));
+            assertCommitLogHeader(v, in);
         }
+    }
+
+    /** The commit log version 680 and the segment id of the file name, at the start of the uncompressed segment. */
+    private static void assertCommitLogHeader(DseVersion v, InputStream in) throws IOException
+    {
+        byte[] head = new byte[12];
+        assertEquals(12, in.readNBytes(head, 0, 12));
         ByteBuffer header = ByteBuffer.wrap(head);
         assertEquals("commit log version of " + v, 680, header.getInt());
         // CommitLog-680-<id>.log.gz
@@ -350,7 +712,6 @@ public class DseFixturesTest
 
     private static void assertHintsHeader(DseVersion v, UUID hostId, long timestamp) throws IOException
     {
-        assertTrue(Files.isDirectory(DseFixtures.hintsDirectory(v)));
         Path hints = DseFixtures.hintsFile(v);
         assertEquals(hostId + "-" + timestamp + "-v1.hints", hints.getFileName().toString());
         ByteBuffer header = ByteBuffer.wrap(Files.readAllBytes(hints), 0, HINTS_HEADER_SIZE);
@@ -382,8 +743,8 @@ public class DseFixturesTest
     /**
      * The records of both hints files check out against their CRC32s to the last byte of the file (see
      * {@link DseFixtures#hintsRecords}), and the hints are for the fixture table and for the permissions DSE grants on
-     * it (and, on 6.8.65, for DSE's nodesync table). How many there are is not pinned: the 6.9.26 file holds the hints
-     * of two runs of the fixture playbook.
+     * it (and, on 6.8.65, for DSE's nodesync table). The hints of the fixture table are those of one run of the fixture
+     * workload on 6.8.65; on 6.9.26, whose file holds the hints of two runs, only a whole number of runs is checked.
      */
     @Test
     public void hintsRecordsAreFramedWithCrc32() throws IOException
@@ -397,12 +758,19 @@ public class DseFixturesTest
                                  : ImmutableSet.of(fixtureTable, DseFixtures.ROLE_PERMISSIONS_TABLE_ID);
             assertEquals("tables hinted in " + v, expected, byTable.keySet());
 
-            // values of partition 25 (row ck2) and of the two rows of partition 100, as the playbook wrote them
+            // values of partition 25 (row ck2) and of the two rows of partition 100, as the fixture workload wrote them
             String fixtureHints = byTable.get(fixtureTable).stream()
                                          .map(b -> new String(b, StandardCharsets.ISO_8859_1))
                                          .collect(Collectors.joining());
             for (String value : new String[]{ "Street25", "Avenue25", "tuple25", "val50", "val199", "val200" })
                 assertTrue(v + " hints lack " + value, fixtureHints.contains(value));
+            // the hints of one run of the fixture workload on 6.8.65; of whole runs on 6.9.26
+            int fixtureMutations = DseFixtures.fixtureHintMutations(v).size();
+            if (v == DseVersion.DSE_6_8_65)
+                assertEquals(DseFixtures.FIXTURE_MUTATIONS_PER_RUN, fixtureMutations);
+            else
+                assertTrue(v + ": " + fixtureMutations + " hints of the fixture table",
+                           fixtureMutations >= DseFixtures.FIXTURE_MUTATIONS_PER_RUN && fixtureMutations % DseFixtures.FIXTURE_MUTATIONS_PER_RUN == 0);
         }
     }
 
@@ -456,11 +824,29 @@ public class DseFixturesTest
         byte[] bytes = Files.readAllBytes(DseFixtures.hintsFile(DseVersion.DSE_6_9_26));
         // the second record starts after the 42-byte header and the first record (size, crc, hint, crc)
         int second = HINTS_HEADER_SIZE + 4 + 4 + DseFixtures.hintsRecords(DseVersion.DSE_6_9_26).get(0).length + 4;
-        assertCutFails(Arrays.copyOf(bytes, second + 2), "hints record at " + second + " in ", " truncated in its size");
-        assertCutFails(Arrays.copyOf(bytes, second + 8 + 10), "hints record at " + second + " in ", " truncated in its hint");
+        assertHintsReadFails(Arrays.copyOf(bytes, second + 2), "hints record at " + second + " in ", " truncated in its size");
+        assertHintsReadFails(Arrays.copyOf(bytes, second + 8 + 10), "hints record at " + second + " in ", " truncated in its hint");
     }
 
-    private void assertCutFails(byte[] cut, String prefix, String suffix) throws IOException
+    /**
+     * A flipped byte in a hint or in the CRC32 of its size fails with the offset of its record; a header cut before its
+     * parameters fails too.
+     */
+    @Test
+    public void aCorruptHintsFileFails() throws IOException
+    {
+        byte[] bytes = Files.readAllBytes(DseFixtures.hintsFile(DseVersion.DSE_6_9_26));
+        int second = HINTS_HEADER_SIZE + 4 + 4 + DseFixtures.hintsRecords(DseVersion.DSE_6_9_26).get(0).length + 4;
+        byte[] corrupt = bytes.clone();
+        corrupt[second + 8 + 10] ^= 0x01;
+        assertHintsReadFails(corrupt, "crc of the hints record at " + second + " in ", "");
+        byte[] corruptSize = bytes.clone();
+        corruptSize[second + 4] ^= 0x01;
+        assertHintsReadFails(corruptSize, "size crc of the hints record at " + second + " in ", "");
+        assertHintsReadFails(Arrays.copyOf(bytes, 20), "hints header of ", " truncated before its parameters length");
+    }
+
+    private void assertHintsReadFails(byte[] cut, String prefix, String suffix) throws IOException
     {
         Path file = folder.newFile().toPath();
         Files.write(file, cut);
@@ -473,7 +859,7 @@ public class DseFixturesTest
         {
             failure = e;
         }
-        assertNotNull("a hints file cut at " + cut.length + " was read", failure);
+        assertNotNull("a damaged hints file of " + cut.length + " bytes was read", failure);
         assertTrue(failure.getMessage(), failure.getMessage().startsWith(prefix) && failure.getMessage().contains(suffix));
     }
 }
