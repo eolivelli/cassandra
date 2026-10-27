@@ -16,9 +16,13 @@
 
 # Settings and helpers of the skill lab-dse-hcd-upgrade. Source it in bash, from docs/dse-to-cc5/lab/ansible:
 #
-#   source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh [--new] <topology> <DSE tarball> <HCD 2.0 tarball>
+#   source ../../../../.bob/skills/lab-dse-hcd-upgrade/lab-env.sh [--new] <topology> <VM size> \
+#     <DSE tarball> <HCD 2.0 tarball>
 #
-# <topology> is one-dc (three nodes in dc1) or two-dc (six nodes, dc1 and dc2); the two tarballs are absolute paths.
+# <topology> is one-dc (three nodes in dc1) or two-dc (six nodes, dc1 and dc2); <VM size> is small (node VMs of 2048 MB,
+# heaps of 531 MB, tools VM of 1024 MB) or large (node VMs of 4096 MB, tools VM of 2048 MB; one-dc only); the two
+# tarballs are absolute paths. HOST_MIN_MB, the host memory the checks of steps 4 and 5 ask for before the VMs start,
+# is the memory of the VMs plus 2048 MB: 9216 (one-dc small), 16384 (one-dc large) or 15360 (two-dc small).
 # This first source starts a run: its tag G (demo-<DSE release digits>-<topology>-<UTC time>), its output directory
 # $HOME/lab-demo/<G>, and the file $HOME/lab-demo/current-<VM prefix> (one per lab: LAB_PREFIX, dselab_ by default),
 # which loads the same settings again in a shell that does not have them (each command of the collector's tool runs in
@@ -26,9 +30,9 @@
 #
 #   source $HOME/lab-demo/current-<VM prefix>
 #
-# (it passes the tag as a fourth argument, and the layout of the HCD 2.0 tarball in LAB_LAYOUT; such a load prints one
+# (it passes the tag as a fifth argument, and the layout of the HCD 2.0 tarball in LAB_LAYOUT; such a load prints one
 # short line). A run is started once: while that file names a run without its end file (99-end.txt), a source with the
-# three arguments is refused, unless --new comes first (a new run, which the user asked for; still refused while a long
+# four arguments is refused, unless --new comes first (a new run, which the user asked for; still refused while a long
 # block of the old run runs). LAB_PREFIX and LAB_SUBNET are kept when set (a second lab beside a running one, see the
 # lab's README), and written into that file. It prints one line with the settings and the lab commit, or a line ending
 # in "stop".
@@ -40,9 +44,11 @@
 
 (return 0 2>/dev/null) || { echo "lab-env.sh must be sourced (source lab-env.sh …), not executed: stop"; exit 1; }
 # set again only at the end, once every check passed: a failed source leaves need refusing every block; the layout a
-# load of the settings file passes is kept in LAY (used below), so a failed load leaves no LAB_LAYOUT behind
+# load of the settings file passes is kept in LAY (used below), so a failed load leaves no LAB_LAYOUT behind (the VM
+# sizes a source refused after the VM size can leave set, LAB_MEM, TOOLS_MEM, LAB_VM_SIZE, HOST_MIN_MB, are harmless:
+# need refuses)
 LAY=${LAB_LAYOUT:-}
-unset LAB_ENV NEW LAB_LAYOUT LAB_STEP
+unset LAB_ENV NEW LAB_LAYOUT LAB_STEP LAB_VM_SIZE HOST_MIN_MB
 
 # The Cassandra checkout this file belongs to, and the directory every block runs from
 R=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
@@ -52,38 +58,56 @@ A=$R/docs/dse-to-cc5/lab/ansible
 NEW=
 [ "$1" = --new ] && { NEW=1; shift; }
 case "$1" in
-  one-dc) N=3; export LAB_MEM=4096 TOOLS_MEM=2048; unset LAB_OFFHEAP_RESERVE_MB LAB_CANARY_CONSISTENCY ;;
-  # two data centers: small VMs, and the canary keeps its traffic in each data center, as the lab's two-DC runs do
-  two-dc) N=6; export LAB_MEM=2048 TOOLS_MEM=1024 LAB_OFFHEAP_RESERVE_MB=1280 LAB_CANARY_CONSISTENCY=LOCAL_QUORUM ;;
+  one-dc) N=3 ;;
+  two-dc) N=6 ;;
   *) echo "the first argument, the topology, must be one-dc or two-dc (got '$1'): stop"; return 1 ;;
 esac
 TOPO=$1
-case "$2" in
-  /*/dse-6.[89].*-bin.tar.gz) ;;
-  *) echo "the second argument must be the absolute path of dse-6.8.<n>…-bin.tar.gz or dse-6.9.<n>…-bin.tar.gz" \
-       "(got '$2'): stop"; return 1 ;;
+# the VM sizes: small (the lab's two-DC runs: 2048 MB node VMs need the off-heap reserve of 1280 MB, which leaves heaps
+# of 531 MB) or large (4096 MB node VMs, the lab's default reserve); six large VMs need too much host memory
+case "$TOPO $2" in
+  "one-dc small"|"two-dc small") LAB_VM_SIZE=small; export LAB_MEM=2048 TOOLS_MEM=1024 LAB_OFFHEAP_RESERVE_MB=1280 ;;
+  "one-dc large") LAB_VM_SIZE=large; export LAB_MEM=4096 TOOLS_MEM=2048; unset LAB_OFFHEAP_RESERVE_MB ;;
+  "two-dc large") echo "the VM size large is for one-dc only (six VMs of 4096 MB need too much host memory):" \
+       "two-dc runs with small: stop"; return 1 ;;
+  # a path here: the VM size left out, or a settings file written by an earlier version of this file (its run cannot
+  # go on with this version); the path itself is not printed
+  "$TOPO /"*) echo "the second argument must be the VM size, small or large, before the tarballs (got a path): the VM" \
+       "size left out of step 2's line, or a settings file of an earlier version of the skill: stop"; return 1 ;;
+  *) echo "the second argument, the VM size, must be small or large (got '$2'): stop"; return 1 ;;
 esac
-[ -f "$2" ] || { echo "the DSE tarball $2 is not a file: stop"; return 1; }
-# the release, without a build suffix (dse-6.9.26-<build>-bin.tar.gz gives 6.9.26)
-DSE_VERSION=$(basename "$2" | sed -E 's/^dse-([0-9]+\.[0-9]+\.[0-9]+).*-bin\.tar\.gz$/\1/')
-[[ $DSE_VERSION =~ ^6\.[89]\.[0-9]+$ ]] || { echo "no DSE 6.8 or 6.9 release in the name $(basename "$2"): stop"; return 1; }
+# two data centers: the canary keeps its traffic in each data center, as the lab's two-DC runs do
+[ "$TOPO" = two-dc ] && export LAB_CANARY_CONSISTENCY=LOCAL_QUORUM || unset LAB_CANARY_CONSISTENCY
+# the host memory the checks ask for before the VMs start (mem 04 $HOST_MIN_MB, mem 05a $HOST_MIN_MB): the memory of the
+# node VMs and the tools VM, plus 2048 MB for the host
+HOST_MIN_MB=$((N * LAB_MEM + TOOLS_MEM + 2048))
 case "$3" in
-  /*.tar.gz) ;;
-  *) echo "the third argument must be the absolute path of the HCD 2.0 tarball, a .tar.gz (got '$3'): stop"; return 1 ;;
+  /*/dse-6.[89].*-bin.tar.gz) ;;
+  *) echo "the third argument must be the absolute path of dse-6.8.<n>…-bin.tar.gz or dse-6.9.<n>…-bin.tar.gz" \
+       "(got '$3'): stop"; return 1 ;;
 esac
-[ -f "$3" ] || { echo "the HCD 2.0 tarball $3 is not a file: stop"; return 1; }
+[ -f "$3" ] || { echo "the DSE tarball $3 is not a file: stop"; return 1; }
+# the release, without a build suffix (dse-6.9.26-<build>-bin.tar.gz gives 6.9.26)
+DSE_VERSION=$(basename "$3" | sed -E 's/^dse-([0-9]+\.[0-9]+\.[0-9]+).*-bin\.tar\.gz$/\1/')
+[[ $DSE_VERSION =~ ^6\.[89]\.[0-9]+$ ]] || { echo "no DSE 6.8 or 6.9 release in the name $(basename "$3"): stop"; return 1; }
+case "$4" in
+  /*.tar.gz) ;;
+  *) echo "the fourth argument must be the absolute path of the HCD 2.0 tarball, a .tar.gz (got '$4'): stop"
+     return 1 ;;
+esac
+[ -f "$4" ] || { echo "the HCD 2.0 tarball $4 is not a file: stop"; return 1; }
 # The layout of the HCD 2.0 tarball, as the lab's cc5 role reads it: hcd (bin/hcd at its top, the Cassandra tree under
 # resources/cassandra) or apache (the Cassandra tree at its top). T: the Cassandra tree inside the tarball.
 # (a load of the settings file takes it from LAB_LAYOUT, written there by the first source, without listing the tarball)
-if [ -n "$4" ] && [[ $LAY =~ ^(hcd|apache)$ ]]; then
+if [ -n "$5" ] && [[ $LAY =~ ^(hcd|apache)$ ]]; then
   L=$LAY
 else
-  L=$(set -o pipefail; tar -tzf "$3" | awk -F/ '$2 == "bin" && $3 == "hcd" && NF == 3 {f = 1} END {print (f ? "hcd" : "apache")}') ||
-    { echo "the HCD 2.0 tarball $3 cannot be listed: stop"; unset LAY; return 1; }
+  L=$(set -o pipefail; tar -tzf "$4" | awk -F/ '$2 == "bin" && $3 == "hcd" && NF == 3 {f = 1} END {print (f ? "hcd" : "apache")}') ||
+    { echo "the HCD 2.0 tarball $4 cannot be listed: stop"; unset LAY; return 1; }
 fi
 unset LAY
 [ "$L" = hcd ] && T=resources/cassandra/ || T=
-export DSE_TARBALL=$2 DSE_VERSION CC5_TARBALL=$3 LAB_TOPOLOGY=$TOPO LAB_INTERNODE_COMPRESSION=dc \
+export DSE_TARBALL=$3 DSE_VERSION CC5_TARBALL=$4 LAB_TOPOLOGY=$TOPO LAB_INTERNODE_COMPRESSION=dc \
   LAB_INTERNODE_ENCRYPTION=none LAB_CANARY_LWT_KEYS=50 ANSIBLE_TIMEOUT=60
 unset LAB_NODES LAB_CPUS LAB_BOX LAB_LIBVIRT_URI LAB_CANARY_TABLE LAB_CANARY_LOCAL_DC CC5_NODES CC5_VERSION \
   REF_ENABLED TOOLS_ENABLED TOOLS_NODES TOOLS_CPUS LAB_DSE_ENABLE_LEGACY_SSL_STORAGE_PORT \
@@ -99,14 +123,14 @@ I="-i inventories/vagrant/hosts.yml"
 RD=$R/.bob/skills/lab-dse-hcd-upgrade/run-data.py
 CAP=$R/docs/dse-to-cc5/lab/captures
 K=$R/docs/dse-to-cc5/lab/test-env/keys/id_ed25519
-if [ -z "$4" ]; then
+if [ -z "$5" ]; then
   G=demo-${DSE_VERSION//./}-$TOPO-$(date -u +%Y%m%dT%H%M%SZ)
-elif [[ $4 =~ ^demo-${DSE_VERSION//./}-$TOPO-[0-9]{8}T[0-9]{6}Z$ ]]; then
-  G=$4
+elif [[ $5 =~ ^demo-${DSE_VERSION//./}-$TOPO-[0-9]{8}T[0-9]{6}Z$ ]]; then
+  G=$5
 else
-  echo "the fourth argument must be the tag of a run of this release and topology (got '$4'): stop"; return 1
+  echo "the fifth argument must be the tag of a run of this release and topology (got '$5'): stop"; return 1
 fi
-[ -n "$4" ] && [ -n "$NEW" ] && { echo "--new starts a run: it takes no tag: stop"; return 1; }
+[ -n "$5" ] && [ -n "$NEW" ] && { echo "--new starts a run: it takes no tag: stop"; return 1; }
 
 # need: this shell sourced lab-env.sh and is in the directory of the blocks (every block starts with it); it also ends
 # the rerun mode of the block before
@@ -200,9 +224,10 @@ wt() { local n=$1 b=$C/$1-block s=$SECONDS; [ -e "$b.pid" ] || { echo "not start
 ctr() { local d p; if d=$(docker ps -q 2>/dev/null); then d="$(grep -c . <<< "$d") (docker ps)"; else d="$(pgrep -c '^(containerd-shim|docker-proxy)') (docker processes)"; fi; if p=$(podman ps -q 2>/dev/null); then p="$(grep -c . <<< "$p") (podman ps)"; else p="0 (no podman)"; fi; echo "containers: $d, $p, $(pgrep -c '^conmon$') (conmon processes)"; }
 # mem <name> <minimum MB>: the host's memory and its containers (ctr; a count above 0 is looked at again 10 seconds
 # later, as a container that is ending can still be counted, and both looks are written), in $C/<name>-host-free.txt;
-# MEMORY OK or MEMORY LOW: stop, then containers: 0 or CONTAINERS RUNNING: stop; it fails on a stop, so the rest of a
-# block does not run
-mem() { local f=$C/$1-host-free.txt c z='^containers: 0 \([a-z ]+\), 0 \([a-z ]+\), 0 \([a-z ]+\)$'; keep "$f" || return 1; rm -f "$f.tmp"; c=$(ctr); grep -qE "$z" <<< "$c" || { echo "first look, $(date -u '+%T') UTC: $c" > "$f.tmp"; sleep 10; c=$(ctr); }; { free -m; [ -e "$f.tmp" ] && cat "$f.tmp"; echo "$c"; } > "$f"; rm -f "$f.tmp"; cat "$f"; awk -v min="$2" '/^Mem:/ {a=$7} END {print ((a >= min) ? "MEMORY OK" : "MEMORY LOW: stop"); exit (a >= min) ? 0 : 1}' "$f" || c=low; if grep -qE "$z" <<< "$c"; then echo "containers: 0"; else echo "CONTAINERS RUNNING: stop"; c=low; fi; rec mem --name "$1" --file "$f" --min "$2"; [ "$c" != low ]; }
+# "MEMORY OK: <n> MB available, at least <minimum> MB needed" or the same with MEMORY LOW and ": stop" (also written
+# at the end of the file), then containers: 0 or CONTAINERS RUNNING: stop; it fails on a stop, so the rest of a block
+# does not run (a minimum that is not a number, such as an empty HOST_MIN_MB, is a stop before anything is written)
+mem() { local f=$C/$1-host-free.txt c s= z='^containers: 0 \([a-z ]+\), 0 \([a-z ]+\), 0 \([a-z ]+\)$'; [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "mem needs a minimum in MB (got '${2:-}'): stop"; return 1; }; keep "$f" || return 1; rm -f "$f.tmp"; c=$(ctr); grep -qE "$z" <<< "$c" || { echo "first look, $(date -u '+%T') UTC: $c" > "$f.tmp"; sleep 10; c=$(ctr); }; { free -m; [ -e "$f.tmp" ] && cat "$f.tmp"; echo "$c"; } > "$f"; rm -f "$f.tmp"; awk -v min="$2" '/^Mem:/ {a=$7} END {printf "MEMORY %s: %d MB available, at least %d MB needed%s\n", (a >= min) ? "OK" : "LOW", a, min, (a >= min) ? "" : ": stop"; exit (a >= min) ? 0 : 1}' "$f" >> "$f" || s=1; cat "$f"; if grep -qE "$z" <<< "$c"; then echo "containers: 0"; else echo "CONTAINERS RUNNING: stop"; s=1; fi; rec mem --name "$1" --file "$f" --min "$2"; [ -z "$s" ]; }
 # net: whether each node and the tools VM reach the AlmaLinux mirrors through the host's NAT (the lab's dnf tasks
 # install packages from them): node <n>: 200 (tools: 200) when it does; 000 (no answer in 20 seconds), another code,
 # "no curl", "no output" or "ssh failed": NETWORK DOWN: stop
@@ -220,7 +245,7 @@ vpn() { local t r; t=$(mktemp) || { _vpn; return; }; _vpn | tee "$t"; r=${PIPEST
 # $C/<name>-host-kernel.txt (AGENTS.md, "The lab host")
 kl() { local f=$C/$1-host-kernel.txt s e p=; keep "$f" || return 1; s=$(cat "$C/00-start.txt" 2>/dev/null); e=$(date -u '+%F %T'); [ -n "$s" ] || { echo "KERNEL LOG NOT SAVED (no $C/00-start.txt): stop"; return 1; }; journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; grep -qE 'insufficient permissions|not seeing messages' "$f" && p=sudo; [ -n "$p" ] && sudo -n journalctl _TRANSPORT=kernel --utc --since "$s UTC" --until "$e UTC" --no-pager > "$f" 2>&1; ${p:+sudo -n} journalctl -u systemd-oomd --utc --since "$s UTC" --until "$e UTC" --no-pager >> "$f" 2>&1; if grep -qE 'Failed to parse|^sudo:|No journal files|insufficient permissions|not seeing messages' "$f"; then echo "KERNEL LOG NOT SAVED (see $f): stop"; rec kernel-log --name "$1" --file "$f" --saved no; return 1; else echo "kernel log $s to $e UTC: $(wc -l < "$f") lines in $f"; rec kernel-log --name "$1" --file "$f" --saved yes; fi; }
 # tarball <name>: the sha256 of the two tarballs and the files of the HCD 2.0 tarball the lab and the runbook use
-tarball() { local f=$C/$1.txt l m= x r; sha256sum "$DSE_TARBALL" "$CC5_TARBALL" | tee "$f"; l=$(tar -tzf "$CC5_TARBALL" | sed -E 's#^[^/]+/##'); for x in bin/cassandra bin/nodetool conf/cassandra.yaml conf/cassandra-env.sh conf/jvm17-server.options tools/bin/dsepreflight; do grep -qx "$T$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $T$x" | tee -a "$f"; m=1; }; done; if [ "$L" = hcd ]; then for x in bin/hcd resources/hcd/conf/hcd.yaml; do grep -qx "$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $x" | tee -a "$f"; m=1; }; done; [ "$(grep -cE '^lib/hcd-core-[0-9][^/]*\.jar$' <<< "$l")" = 1 ] || { echo "MISSING in the HCD 2.0 tarball: exactly one lib/hcd-core-<version>.jar" | tee -a "$f"; m=1; }; fi; [ -z "$m" ] && echo "layout ok: $L" | tee -a "$f"; r=$?; rec run-start --file "$f" --release "$DSE_VERSION" --topology "$TOPO" --nodes "$N" --prefix "${LAB_PREFIX:-dselab_}" --subnet "$NET" --lab "$PIN" --layout "$L" --vm-mb "$LAB_MEM" --tools-mb "$TOOLS_MEM"; return $r; }
+tarball() { local f=$C/$1.txt l m= x r; sha256sum "$DSE_TARBALL" "$CC5_TARBALL" | tee "$f"; l=$(tar -tzf "$CC5_TARBALL" | sed -E 's#^[^/]+/##'); for x in bin/cassandra bin/nodetool conf/cassandra.yaml conf/cassandra-env.sh conf/jvm17-server.options tools/bin/dsepreflight; do grep -qx "$T$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $T$x" | tee -a "$f"; m=1; }; done; if [ "$L" = hcd ]; then for x in bin/hcd resources/hcd/conf/hcd.yaml; do grep -qx "$x" <<< "$l" || { echo "MISSING in the HCD 2.0 tarball: $x" | tee -a "$f"; m=1; }; done; [ "$(grep -cE '^lib/hcd-core-[0-9][^/]*\.jar$' <<< "$l")" = 1 ] || { echo "MISSING in the HCD 2.0 tarball: exactly one lib/hcd-core-<version>.jar" | tee -a "$f"; m=1; }; fi; [ -z "$m" ] && echo "layout ok: $L" | tee -a "$f"; r=$?; rec run-start --file "$f" --release "$DSE_VERSION" --topology "$TOPO" --nodes "$N" --prefix "${LAB_PREFIX:-dselab_}" --subnet "$NET" --lab "$PIN" --layout "$L" --vm-size "$LAB_VM_SIZE" --vm-mb "$LAB_MEM" --tools-mb "$TOOLS_MEM"; return $r; }
 # subnet: whether the lab's subnet is free on the host, or used only by the libvirt network of this prefix's lab
 _subnet() { local n x d o=; n=$(for x in $(virsh -c qemu:///system net-list --all --name); do virsh -c qemu:///system net-dumpxml "$x" | grep -q "ip address='$NET\.1'" && echo "$x"; done); if [ -z "$n" ]; then if ip -4 addr | grep -q " $NET\."; then echo "SUBNET $NET IN USE on the host, not by libvirt: stop"; return 1; fi; echo "subnet $NET: free"; return 0; fi; for d in $(virsh -c qemu:///system list --all --name); do [[ $d == "${LAB_PREFIX:-dselab_}"* ]] && continue; virsh -c qemu:///system domiflist "$d" | awk 'NR > 2 {print $3}' | grep -qx "$n" && o="$o $d"; done; if [ -n "$o" ]; then echo "SUBNET $NET USED BY$o: stop"; return 1; fi; echo "subnet $NET: network $n, no VM of another lab on it"; }
 subnet() { local t r; t=$(mktemp) || { _subnet; return; }; _subnet | tee "$t"; r=${PIPESTATUS[0]}; rec subnet --text="$(cat "$t")"; rm -f "$t"; return $r; }
@@ -248,7 +273,7 @@ lab() { [ -n "$PIN" ] && [ "$(git -C "$R/docs/dse-to-cc5/lab" rev-parse HEAD 2>/
 lab | grep -q '^lab ' || { lab; echo "the lab checkout is not at the commit the branch pins: stop"; return 1; }
 # a run is started once: the run $CUR names must have ended (its 99-end.txt), or --new be given, and even then no long
 # block of that run may still run
-if [ -z "$4" ] && [ -e "$CUR" ]; then
+if [ -z "$5" ] && [ -e "$CUR" ]; then
   LAB_OLD_RUN=$(grep -oE 'demo-[0-9]+-(one|two)-dc-[0-9]{8}T[0-9]{6}Z' "$CUR" | tail -1)
   if [ -n "$LAB_OLD_RUN" ] && [ -d "$HOME/lab-demo/$LAB_OLD_RUN" ] && [ ! -e "$HOME/lab-demo/$LAB_OLD_RUN/99-end.txt" ]; then
     if [ -z "$NEW" ]; then
@@ -267,16 +292,16 @@ unset NEW
 # every output of the run, outside git
 C=$HOME/lab-demo/$G
 mkdir -p "$C" || { echo "cannot create $C: stop"; return 1; }
-if [ -z "$4" ]; then
+if [ -z "$5" ]; then
   {
     [ -n "${LAB_PREFIX:-}" ] && echo "export LAB_PREFIX=$(printf %q "$LAB_PREFIX")" || echo "unset LAB_PREFIX"
     [ -n "${LAB_SUBNET:-}" ] && echo "export LAB_SUBNET=$(printf %q "$LAB_SUBNET")" || echo "unset LAB_SUBNET"
     echo "export LAB_LAYOUT=$L"
-    echo "cd $(printf %q "$A") && source $(printf %q "$R/.bob/skills/lab-dse-hcd-upgrade/lab-env.sh") $TOPO" \
+    echo "cd $(printf %q "$A") && source $(printf %q "$R/.bob/skills/lab-dse-hcd-upgrade/lab-env.sh") $TOPO $LAB_VM_SIZE" \
       "$(printf %q "$DSE_TARBALL") $(printf %q "$CC5_TARBALL") $G"
   } > "$CUR"
 fi
 LAB_ENV=$G
 # a load of the settings file, in every new shell: one short line
-[ -n "$4" ] && { echo "settings: run $G loaded, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET; $(lab)"; return 0; }
-echo "settings: DSE $DSE_VERSION, HCD 2.0 $(basename "$CC5_TARBALL") ($L layout), topology $TOPO ($N nodes), VMs ${LAB_MEM} MB + tools ${TOOLS_MEM} MB, internode TLS none, compression dc, canary LWT keys 50, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET, run $G, outputs in $C; $(lab)"
+[ -n "$5" ] && { echo "settings: run $G loaded, VM size $LAB_VM_SIZE (host memory check $HOST_MIN_MB MB), VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET; $(lab)"; return 0; }
+echo "settings: DSE $DSE_VERSION, HCD 2.0 $(basename "$CC5_TARBALL") ($L layout), topology $TOPO ($N nodes), VM size $LAB_VM_SIZE (VMs ${LAB_MEM} MB + tools ${TOOLS_MEM} MB, host memory check $HOST_MIN_MB MB), internode TLS none, compression dc, canary LWT keys 50, VM prefix ${LAB_PREFIX:-dselab_}, subnet $NET, run $G, outputs in $C; $(lab)"

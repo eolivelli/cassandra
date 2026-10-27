@@ -64,7 +64,9 @@ check the host's memory (replace `<dir>` with the section's capture directory):
 free -m > <dir>/host-free.txt; cat <dir>/host-free.txt
 ```
 * Before creating or starting the lab VMs, the `available` column of the `Mem:` line must be at
-  least 16384 (the VMs take about 14 GB once they are busy).
+  least 16384 (the VMs take about 14 GB once they are busy). The skill lab-dse-hcd-upgrade asks
+  for the memory of its VMs plus 2048 instead (owner, 2026-10-27): 9216 with its default small
+  VMs and 3 nodes, 15360 with 6, 16384 with its large VMs.
 * With the VMs running, `available` must be at least 2048.
 * (Relaxed on 2026-10-07 by the owner from 18432 and 4096: the host also runs a browser and a chat
   client that cannot be closed. With less margin, watch for failed requests: on any failed request

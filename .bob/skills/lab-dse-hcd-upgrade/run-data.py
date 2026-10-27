@@ -75,14 +75,17 @@ the gate files to the lab's captures directory. "?" marks a value that can be nu
 
   step         (none)                     the step begins (`step <n>`, the first command of its first block)
   run-start    run_dir? (absolute path of $C) release? topology? nodes(int)? vm_prefix? subnet? lab_commit?
-               layout? vm_mb(int)? tools_mb(int)? captures? (absolute path of the lab's captures directory)
+               layout? vm_size? ("small" or "large"; a field the records of earlier runs do not have: the summary's
+               settings then give it from the topology and vm_mb) vm_mb(int)?
+               tools_mb(int)? captures? (absolute path of the lab's captures directory)
                start? (00-start.txt, ISO) file tarballs {dse: {name, sha256}, hcd: {name, sha256}} (base names only)
                missing [str] ok(bool)
   run-end      start? end? (99-end.txt, ISO) duration_s(int)?
   block        name event ("started", "finished", "died"; from-outputs also "unfinished": no exit status)
                attempt(int, 1 + the earlier starts kept as .failed-<n>) exit(int)? rerun(bool, attempt > 1)
-  mem          name file available_mb(int) total_mb(int) minimum_mb(int) memory_ok(bool) containers {docker(int),
-               docker_by(str), podman(int), podman_by(str), conmon(int)?}? (null: no containers line)
+  mem          name file available_mb(int) total_mb(int) minimum_mb(int) (the file's MEMORY line, else the minimum
+               given) memory_ok(bool) containers {docker(int), docker_by(str), podman(int), podman_by(str),
+               conmon(int)?}? (null: no containers line)
                containers_first_look {…}? (the first of two looks) containers_ok(bool) ok(bool)
   net          nodes {"<n>": "<answer>"} tools? ok(bool)   (answer: "200", "000", another code, "no curl", …)
   vpn          interfaces [str] connections [str] processes [str] ok(bool)
@@ -121,7 +124,8 @@ Schema of summary.json ("lab-demo-summary/1")
   status        "red" when a step is red; "green" when steps 3 to 9 are green and no file of the lab is missing;
                 "incomplete" otherwise, and always when the times are lost (below) and the run had reruns, kernel
                 logs or died blocks, whose attempts the file names cannot order
-  settings      the fields of the last run-start record (without run_dir, file and ok), or {}
+  settings      the fields of the last run-start record (without run_dir, file and ok), or {}; with vm_size, from
+                the topology and vm_mb (null when none matches), when that record has none
   start?, end?, duration_s?
   steps         {"3".."10": {status ("green", "red", "incomplete", "not run"), start?, end?, duration_s?,
                 attempts [{status, start, end, records(int), problems [str]}]}}: the step's records in the order of
@@ -267,7 +271,14 @@ CONTAINERS = re.compile(r"^(?:first look, \S+ UTC: )?containers: (\d+) \(([a-z ]
                         r"(?:, (\d+) \(([a-z ]+)\))?$", re.M)
 
 
+# the verdict mem writes at the end of the file (earlier runs' files do not have it)
+MEM_VERDICT = re.compile(r"^MEMORY (?:OK|LOW): -?\d+ MB available, at least (\d+) MB needed", re.M)
+
+
 def parse_host_free(text, minimum):
+    v = MEM_VERDICT.search(text)
+    if v:
+        minimum = int(v.group(1))
     mem = re.search(r"^Mem:\s+(.*)$", text, re.M)
     cols = mem.group(1).split() if mem else []
     total = int(cols[0]) if len(cols) > 0 else None
@@ -286,8 +297,20 @@ def parse_host_free(text, minimum):
 
 
 def minimum_of_mem_name(name):
-    """The minimum the skill gives each mem: 16384 for step 4 and before the VMs (05a), 2048 for the others"""
+    """The minimum the skill gave each mem before its files said it (parse_host_free reads it there when they do):
+    16384 for step 4 and before the VMs (05a), whatever the topology, 2048 for the others"""
     return 16384 if name.startswith("04") or name == "05a" else 2048
+
+
+# the VM sizes of lab-env.sh: (topology, size) -> node VM MB, tools VM MB; the host memory check of steps 4 and 5
+# (HOST_MIN_MB) is the memory of the VMs plus 2048 MB
+VM_SIZES = {("one-dc", "small"): (2048, 1024), ("one-dc", "large"): (4096, 2048), ("two-dc", "small"): (2048, 1024)}
+NODES_OF = {"one-dc": 3, "two-dc": 6}
+
+
+def host_min_mb(topology, size):
+    vm, tools = VM_SIZES[(topology, size)]
+    return NODES_OF[topology] * vm + tools + 2048
 
 
 NET_ANSWER = r"(\d{3}|no curl|no output|ssh failed)"
@@ -641,7 +664,8 @@ def run_start_fields(ctx, path, opts):
     out = {"run_dir": os.path.abspath(ctx["dir"]), "release": opts.get("release"), "topology": opts.get("topology"),
            "nodes": opts.get("nodes"),
            "vm_prefix": opts.get("prefix"), "subnet": opts.get("subnet"), "lab_commit": opts.get("lab"),
-           "layout": f["layout"] or opts.get("layout"), "vm_mb": opts.get("vm_mb"), "tools_mb": opts.get("tools_mb"),
+           "layout": f["layout"] or opts.get("layout"), "vm_size": opts.get("vm_size"), "vm_mb": opts.get("vm_mb"),
+           "tools_mb": opts.get("tools_mb"),
            "captures": ctx.get("captures"), "start": iso_of_utc_line(start), "file": rel(path, ctx["dir"]),
            "tarballs": f["tarballs"], "missing": f["missing"], "ok": f["ok"]}
     return out
@@ -712,7 +736,8 @@ def cmd_record(a):
             out.append((k, {}))
         elif k == "run-start":
             opts = {"release": a.release, "topology": a.topology, "nodes": a.nodes, "prefix": a.prefix,
-                    "subnet": a.subnet, "lab": a.lab, "layout": a.layout, "vm_mb": a.vm_mb, "tools_mb": a.tools_mb}
+                    "subnet": a.subnet, "lab": a.lab, "layout": a.layout, "vm_size": a.vm_size, "vm_mb": a.vm_mb,
+                    "tools_mb": a.tools_mb}
             out.append((k, run_start_fields(ctx, a.file, opts)))
         elif k == "block":
             attempt = block_attempt(cdir, a.name)
@@ -910,10 +935,19 @@ def run_start_guess(cdir, g):
         if s:
             subnet = s.group(1)
             break
-    # the VM sizes of each topology, as lab-env.sh sets them (its case on the topology)
-    return {"release": release, "topology": topo, "nodes": {"one-dc": 3, "two-dc": 6}.get(topo), "prefix": None,
-            "subnet": subnet, "lab": None, "layout": None,
-            "vm_mb": {"one-dc": 4096, "two-dc": 2048}.get(topo), "tools_mb": {"one-dc": 2048, "two-dc": 1024}.get(topo)}
+    # the VM size: the one whose host memory check (HOST_MIN_MB) the checks of step 4 (04, 04b) or of step 5 before the
+    # VMs (05a) asked for, from the MEMORY line at the end of their files; a run from before that line (its files do not
+    # have it) ran one-dc with the large VMs and two-dc with the small ones
+    size = {"one-dc": "large", "two-dc": "small"}.get(topo)
+    found = [z for f in sorted(glob.glob(os.path.join(glob.escape(cdir), "04*-host-free*.txt")))
+             + sorted(glob.glob(os.path.join(glob.escape(cdir), "05a-host-free*.txt")))
+             for v in [MEM_VERDICT.search(read(f))] if v
+             for t, z in VM_SIZES if t == topo and host_min_mb(t, z) == int(v.group(1))]
+    if found:
+        size = found[0]
+    vm, tools = VM_SIZES.get((topo, size), (None, None))
+    return {"release": release, "topology": topo, "nodes": NODES_OF.get(topo), "prefix": None,
+            "subnet": subnet, "lab": None, "layout": None, "vm_size": size, "vm_mb": vm, "tools_mb": tools}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1093,6 +1127,10 @@ def summarize(records, run_dir, captures):
     starts = [r for r in recs if r["kind"] == "run-start"]
     settings = {k: v for k, v in starts[-1].items() if k not in ("schema", "time", "run", "step", "kind", "source",
                                                                   "file", "ok", "run_dir")} if starts else {}
+    if starts and "vm_size" not in settings:
+        # a run recorded before the VM size was an input: the size its topology and VM memory are
+        settings["vm_size"] = next((z for (t, z), (vm, _) in VM_SIZES.items()
+                                    if t == settings.get("topology") and vm == settings.get("vm_mb")), None)
     recorded_dir = starts[-1].get("run_dir") if starts else None
     ends = [r for r in recs if r["kind"] == "run-end"]
     start = settings.get("start") or (ends[-1].get("start") if ends else None)
@@ -1406,6 +1444,10 @@ def validate_record(r, i, run, problems):
                     and isinstance(g.get("totals"), dict)):
                 problems.append(f"{where}: gate entry {json.dumps(g)[:60]}")
     elif k == "run-start":
+        # vm_size is checked here, not in KINDS, whose fields every record must have: the records of earlier runs
+        # have no vm_size
+        if "vm_size" in r and r["vm_size"] not in ("small", "large", None):
+            problems.append(f"{where}: vm_size {json.dumps(r['vm_size'])[:40]}, not small or large")
         tb = r.get("tarballs") if isinstance(r.get("tarballs"), dict) else {}
         for key, v in tb.items():
             if key not in ("dse", "hcd") or not (isinstance(v, dict) and isinstance(v.get("name"), str)
@@ -1601,7 +1643,7 @@ def main(argv):
     r.add_argument("--captures")
     r.add_argument("kind")
     for o in ("name", "file", "min", "exit", "event", "report", "playbook", "started", "args", "text", "release",
-              "topology", "prefix", "subnet", "lab", "layout", "saved", "kept-as", "time"):
+              "topology", "prefix", "subnet", "lab", "layout", "vm-size", "saved", "kept-as", "time"):
         r.add_argument("--" + o)
     for o in ("nodes", "vm-mb", "tools-mb"):
         r.add_argument("--" + o, type=int)
