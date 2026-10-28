@@ -114,10 +114,10 @@ public class Dse6HintsConversionTest extends DseDialectTestBase
                                                      " written by DataStax Enterprise 6 for host " + cluster.get(DSE).config().hostId() +
                                                      " \\(.*\\): " + converted + " hint\\(s\\) written to .*-2\\.hints, " + unknownTable +
                                                      " dropped \\(0 for a host not in the ring, " + unknownTable +
-                                                     " for an unknown table, 0 expired\\); deleted it and its companion files")
+                                                     " for an unknown table, 0 for an unknown column, 0 expired\\); deleted it and its companion files")
                                                .getResult()).hasSize(1);
             assertThat(cluster.get(node).logs().grep("DSE 6 compatibility mode: 1 hints file\\(s\\) written by DataStax Enterprise 6 found in .*, " +
-                                                     "1 converted and deleted, 0 left in place after a failure; " + converted + " hint\\(s\\) converted")
+                                                     "1 converted and deleted, 0 gone before their conversion, 0 left in place after a failure; " + converted + " hint\\(s\\) converted")
                                                .getResult()).hasSize(1);
             // delivered and acknowledged: the converted file goes too
             awaitAsserted(60, () -> assertThat(hintsFiles(cluster, node)).isEmpty());

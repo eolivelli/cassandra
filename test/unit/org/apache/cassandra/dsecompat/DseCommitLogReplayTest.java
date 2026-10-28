@@ -28,11 +28,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import com.google.common.util.concurrent.Uninterruptibles;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -78,18 +78,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * The fixture segments hold the inserts and deletions of the collection table {@code test_ks_fixture.t}
  * (see {@code test/data/dse-compat/README.md}; the 6.9.26 segment holds them twice, from two runs of the fixture
- * playbook), the DSE node's own writes to system tables, and mutations of DSE-only tables and of the lab's other
- * keyspaces, which do not exist here and are skipped as unknown tables. The replay at the start keeps
+ * workload), the DSE node's own writes to system tables, and mutations of DSE-only tables and of the test cluster's
+ * other keyspaces, which do not exist here and are skipped as unknown tables. The replay at the start keeps
  * such a segment, and replays it again at the next start (shown here with {@code NONE}), unless {@code DSE_6} mode
  * moves it aside. What a real start adds (the startup checks letting version 680 through, a restart after the move)
- * is covered by the in-JVM {@code Dse6RollbackArtefactsTest}.
+ * is not exercised here: this test drives the replay directly.
  */
 public class DseCommitLogReplayTest extends CQLTester
 {
     private static final String FIXTURE_KEYSPACE = DseFixtures.FIXTURE_KEYSPACE;
     /** The 200 inserts and three deletions of the fixture data set, each in its own mutation. */
     private static final int FIXTURE_MUTATIONS = DseFixtures.FIXTURE_MUTATIONS_PER_RUN;
-    /** The 6.9.26 segment holds the fixture writes of two runs of the playbook: the same values, later timestamps. */
+    /** The 6.9.26 segment holds the fixture writes of two runs of the workload: the same values, later timestamps. */
     private static final int FIXTURE_MUTATIONS_6_9_26 = 2 * FIXTURE_MUTATIONS;
 
     /**
@@ -105,7 +105,7 @@ public class DseCommitLogReplayTest extends CQLTester
     /**
      * Same for the 6.9.26 segment, which also holds other schema changes, batchlog updates and prepared statements.
      * Unknown here: the DSE-only tables, DSE's own schema tables ({@code system_schema.edges},
-     * {@code vertices} and {@code hidden_columns}), {@code system_auth}, and three tables of the lab's other keyspaces.
+     * {@code vertices} and {@code hidden_columns}), {@code system_auth}, and three tables of the test cluster's other keyspaces.
      */
     private static final Map<String, Integer> KNOWN_TABLES_6_9_26 = knownTables6926();
 
@@ -174,7 +174,7 @@ public class DseCommitLogReplayTest extends CQLTester
                            .containsEntry(TableId.fromString("0fb31699-813e-336f-be0a-81c75670cbcc"), 2)   // system_schema.edges
                            .containsEntry(TableId.fromString("17d1d931-9590-371b-ae20-ff78d3c9ca0c"), 2)   // system_schema.vertices
                            .containsEntry(TableId.fromString("2461e8b2-8f6a-31a1-ac72-30b9cd9c6ca5"), 2)   // system_schema.hidden_columns
-                           // three tables of the lab's other keyspaces, created before the fixture keyspace
+                           // three tables of the test cluster's other keyspaces, created before the fixture keyspace
                            .containsEntry(TableId.fromString("1dcbe004-bb0f-11f1-91d0-b3b5fc586fca"), 1)
                            .containsEntry(TableId.fromString("1e795e11-bb0f-11f1-91d0-b3b5fc586fca"), 8)
                            .containsEntry(TableId.fromString("246701b0-bb0f-11f1-91d0-b3b5fc586fca"), 12)
@@ -398,7 +398,8 @@ public class DseCommitLogReplayTest extends CQLTester
             execute("ALTER TABLE " + t + " WITH gc_grace_seconds = 0");
             execute("DELETE FROM " + t + " WHERE id = 25");
             flush(FIXTURE_KEYSPACE, "t");
-            // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it
+            // the tombstone's deletion time must be in the past for gc_grace_seconds 0 to purge it: it is the server's
+            // clock in seconds at the deletion, which CQL cannot set, hence the wait of a little over a second
             Uninterruptibles.sleepUninterruptibly(1100, TimeUnit.MILLISECONDS);
             compact(FIXTURE_KEYSPACE, "t");
             ColumnFamilyStore cfs = Keyspace.open(FIXTURE_KEYSPACE).getColumnFamilyStore("t");
@@ -549,8 +550,9 @@ public class DseCommitLogReplayTest extends CQLTester
     }
 
     /**
-     * The schema the fixture segment was written with, created before its replay: in {@code DSE_6} mode the schema is
-     * frozen ({@code DseUpgradeGuards}), so the schema changes are allowed for the duration.
+     * The schema the fixture segment was written with, created before its replay, with
+     * {@code cassandra.internode_compatibility_mode.allow_ddl}, which the tests of the mode set around their schema
+     * changes, set for the duration.
      */
     private void createFixtureSchema(DseVersion version) throws Throwable
     {

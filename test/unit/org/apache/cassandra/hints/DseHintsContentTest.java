@@ -50,8 +50,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * records are framed as this software frames its own (see {@link DseFixtures#hintsRecords}), every hint starts with
  * its creation time and gc grace seconds, and every hint of a table this software knows deserializes with the mutation
  * layout of the DSE 6.8 messaging version, the one the commit log replay uses for DSE's segments; the others stop at
- * the unknown table id. Applied, the hints of the fixture table give back the data set the fixture playbook wrote. How
- * many hints a file holds is not pinned: the 6.9.26 file holds those of two runs of the playbook.
+ * the unknown table id. Applied, the hints of the fixture table give back the data set the fixture workload wrote. How
+ * many hints a file holds is not pinned: the 6.9.26 file holds those of two runs of the workload.
  */
 public class DseHintsContentTest extends CQLTester
 {
@@ -94,6 +94,8 @@ public class DseHintsContentTest extends CQLTester
      * id that this software's own layout does not have, so read at the current messaging version, not one hint of
      * the fixture table decodes, in either file: each fails somewhere in the rows (end of input, a vint out of range,
      * a sanity assertion of the partition update deserializer such as the one on the reversed flag of the header).
+     * Where depends on the bytes of each hint, so the assertion accepts those three kinds of failure, and only rules
+     * out an unknown table: the table id comes before the max timestamp, so it is read right in both layouts.
      */
     @Test
     public void theHintsDoNotDecodeAtTheCurrentMessagingVersion() throws Throwable
@@ -179,7 +181,7 @@ public class DseHintsContentTest extends CQLTester
         assertThat(new long[]{ firstCreation, lastCreation }).as("first and last creation time of the hints of " + version)
                                                               .containsExactly(CREATION_TIMES.get(version));
         assertThat(fixtureHints).as("hints of the fixture table in " + version).isNotEmpty();
-        // every run of the playbook hinted its 200 inserts and three deletions
+        // every run of the workload hinted its 200 inserts and three deletions
         assertThat(fixtureHints.size() % DseFixtures.FIXTURE_MUTATIONS_PER_RUN).as("hints of the fixture table in " + version + ", by run").isZero();
 
         // the timestamps of the mutations decide the outcome, not the order they are applied in

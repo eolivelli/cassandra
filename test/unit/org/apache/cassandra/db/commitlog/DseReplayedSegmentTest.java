@@ -88,12 +88,16 @@ public class DseReplayedSegmentTest
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         Path segment = segment(DSE_SEGMENT);
 
-        assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, false)).isTrue();
+        List<String> warnings = warnings(() -> assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), true, false)).isTrue());
 
         assertThat(Files.exists(segment)).isFalse();
         Path moved = dir.resolve(DSE_SEGMENT + CommitLog.REPLAYED_DSE_SEGMENT_SUFFIX);
         assertThat(Files.readAllBytes(moved)).isEqualTo(CONTENT);
         assertThat(CommitLogDescriptor.isValid(moved.getFileName().toString())).as("no longer a segment to replay").isFalse();
+        // the line an operator needs before a rollback or when the mode is dropped
+        assertThat(warnings).singleElement().asString()
+                            .startsWith("Commit log segment " + segment + " was written by DataStax Enterprise 6 and read at the start")
+                            .contains("Renamed to " + moved.getFileName() + " so that it is not replayed again");
     }
 
     @Test
@@ -177,21 +181,28 @@ public class DseReplayedSegmentTest
         Files.write(blocker.resolve("x"), CONTENT);
         Path segment = segment(DSE_SEGMENT);
 
+        List<String> warnings = warnings(() -> assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasInvalidMutations, false)).isFalse());
+
+        assertThat(Files.readAllBytes(segment)).isEqualTo(CONTENT);
+        assertThat(warnings).hasSize(1);
+        assertThat(warnings.get(0)).startsWith("Unable to move the DSE commit log segment " + segment + " aside after its replay");
+        return warnings.get(0);
+    }
+
+    /** Runs the body and returns the WARN lines of {@link CommitLog} it logged. */
+    private static List<String> warnings(Runnable body)
+    {
         Logger logger = (Logger) LoggerFactory.getLogger(CommitLog.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
         try
         {
-            assertThat(CommitLog.moveAsideReplayedDseSegment(new File(segment), hasInvalidMutations, false)).isFalse();
-            assertThat(Files.readAllBytes(segment)).isEqualTo(CONTENT);
-            List<String> warnings = appender.list.stream()
-                                                 .filter(event -> event.getLevel() == Level.WARN)
-                                                 .map(ILoggingEvent::getFormattedMessage)
-                                                 .collect(Collectors.toList());
-            assertThat(warnings).hasSize(1);
-            assertThat(warnings.get(0)).startsWith("Unable to move the DSE commit log segment " + segment + " aside after its replay");
-            return warnings.get(0);
+            body.run();
+            return appender.list.stream()
+                                .filter(event -> event.getLevel() == Level.WARN)
+                                .map(ILoggingEvent::getFormattedMessage)
+                                .collect(Collectors.toList());
         }
         finally
         {

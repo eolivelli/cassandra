@@ -25,17 +25,16 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.common.collect.ImmutableMap;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
-
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
@@ -122,7 +121,7 @@ public class DseHintsFileTest
     public void dse6ModeIgnoresDseCompanionFilesAndLoadsItsOwnHints() throws IOException
     {
         File directory = new File(folder.newFolder());
-        // DSE's companion files of a hints file (A06.06) are not hints files
+        // DSE's companion files of a hints file are not hints files
         String dseBase = UUID.randomUUID() + "-1790335633208-v1";
         Files.createFile(directory.toPath().resolve(dseBase + "-Statistics.hints"));
         Files.createFile(directory.toPath().resolve(dseBase + ".crc32"));

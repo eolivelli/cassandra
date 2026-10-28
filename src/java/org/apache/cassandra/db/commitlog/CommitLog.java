@@ -86,7 +86,10 @@ public class CommitLog implements CommitLogMBean
     private static final Logger logger = LoggerFactory.getLogger(CommitLog.class);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 10, TimeUnit.SECONDS);
 
-    /** Suffix of a DSE 6 commit log segment this software replayed and moved aside (see {@link #moveAsideReplayedDseSegment}). */
+    /**
+     * Suffix of a DSE 6 commit log segment this software replayed and moved aside (see
+     * {@link #moveAsideReplayedDseSegment}).
+     */
     public static final String REPLAYED_DSE_SEGMENT_SUFFIX = ".replayed";
 
     public static final CommitLog instance = CommitLog.construct();
@@ -305,15 +308,16 @@ public class CommitLog implements CommitLogMBean
      * rests on the segment version alone. In {@code internode_compatibility_mode: DSE_6}, every DSE segment read at the
      * start (replayed, or skipped as empty) without failed mutations is renamed with
      * {@link #REPLAYED_DSE_SEGMENT_SUFFIX}, after the flush of what it replayed: no longer replayed by this software,
-     * which ignores the file from then on, and kept for inspection. A rollback to DSE must delete these files as well
-     * as the {@code CommitLog-*.log} segments, losing the writes
-     * DSE had not flushed to the tables this software does not know (NodeSync's, which NodeSync rebuilds, and any other
-     * DSE-only table, which nothing rebuilds); the procedure that drops the mode deletes them too. A segment with failed
-     * mutations, or one this software wrote, is left to the usual handling. The directory is synced after the rename;
-     * if that sync is lost to a power failure, the segment is replayed once more at the next start and renamed again.
-     * An existing file of the target name (a copy of the same segment moved aside before) is replaced. If the rename
-     * fails, the segment is left to the usual handling too: the default segment handler deletes it unless mutations of
-     * unknown tables were skipped in it; a segment kept that way is replayed again at the next start, and the WARN says so.
+     * which ignores the file from then on, and kept for inspection. A rollback to DSE should delete these files
+     * together with the segments this software wrote (of a version other than 680, which DSE cannot read): DSE does not
+     * replay a file of that name either, so the writes DSE had not flushed to the tables this software does not know
+     * (NodeSync's, which NodeSync rebuilds, and any other DSE-only table, which nothing rebuilds) are lost either way;
+     * the operator deletes them too when the mode is dropped. A segment with failed mutations, or one this software
+     * wrote, is left to the usual handling. The directory is synced after the rename; if that sync is lost to a power
+     * failure, the segment is replayed once more at the next start and renamed again. An existing file of the target
+     * name (a copy of the same segment moved aside before) is replaced. If the rename fails, the segment is left to the
+     * usual handling too: the default segment handler deletes it unless mutations of unknown tables were skipped in it;
+     * a segment kept that way is replayed again at the next start, and the WARN says so.
      *
      * @param hasInvalidMutations whether the reader flagged the segment for skipped mutations of unknown tables: only
      *                            used to tell what the default segment handler does with it when the rename fails
@@ -345,6 +349,8 @@ public class CommitLog implements CommitLogMBean
             return false;
         }
         SyncUtil.trySyncDir(target.parent());
+        // WARN, not INFO: the segment's writes to tables unknown here are not applied, and the renamed file must be
+        // known to whoever rolls the node back or drops the mode
         logger.warn("Commit log segment {} was written by DataStax Enterprise 6 and read at the start (replayed, or skipped as empty); " +
                     "its mutations of tables unknown to this software (DSE-only tables, listed by the \"Skipped ... mutations from " +
                     "unknown\" lines above), if any, were skipped. Renamed to {} so that it is not replayed again. Removing the {} " +

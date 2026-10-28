@@ -171,17 +171,18 @@ final class HintsDispatcher implements AutoCloseable
     }
 
     /**
-     * DSE 6 compatibility mode: DSE 6.9 acknowledges every hint it applies, but not one it drops (a table it does not
-     * know, data it cannot validate, a range it no longer owns when configured to reject such hints; collection answers
-     * A33 Q33.03 and A35 Q35.03, on the dse-to-cc5 branch), and a dropped hint is dropped again at every retry: the
-     * page is sent again at every dispatch, and the rest of the file and the later files for that node wait until the
-     * hint expires (the smallest gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is
-     * upgraded (this software acknowledges the hints it drops). A node that is down or overloaded leaves hints
-     * unacknowledged too, and a hint that could not be sent (outbound queue full or expired, a serialization failure,
-     * the connection closed) fails its callback. The WARN gives the total of the timeouts and failures: no split
-     * between them is reliable, since a failure is a failure response from the node or one of those local failures,
-     * and the expiry of the hint's callback is reported as a timeout failure when it comes before the dispatcher's own
-     * deadline. Once every ten minutes per node at most.
+     * DSE 6 compatibility mode, for a page sent to a DSE 6 node (at a pre-4.0 messaging version,
+     * {@link DseCompat#isPre40Layout}): DSE 6.9 acknowledges every hint it applies, but not one it drops (a table it
+     * does not know, data it cannot validate, a range it no longer owns when configured to reject such hints); DSE 6.8
+     * is taken to do the same, so the WARN names DSE 6. A dropped hint is dropped again at every retry: the page is
+     * sent again at every dispatch, and the rest of the file and the later files for that node wait until the hint
+     * expires (the smallest gc_grace_seconds of its tables, capped by cassandra.maxHintTTL) or the node is upgraded
+     * (this software acknowledges the hints it drops). A node that is down or overloaded leaves hints unacknowledged
+     * too, and a hint that could not be sent (outbound queue full or expired, a serialization failure, the connection
+     * closed) fails its callback. The WARN gives the total of the timeouts and failures: no split between them is
+     * reliable, since a failure is a failure response from the node or one of those local failures, and the expiry of
+     * the hint's callback is reported as a timeout failure when it comes before the dispatcher's own deadline. Once
+     * every ten minutes per node at most.
      */
     private void warnUnacknowledgedByDse6(long unacknowledged)
     {

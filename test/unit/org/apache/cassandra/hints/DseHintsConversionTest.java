@@ -26,6 +26,8 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +38,10 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.common.collect.ImmutableMap;
 import org.junit.After;
 import org.junit.Before;
@@ -45,16 +51,12 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
-
 import org.apache.cassandra.auth.AuthKeyspace;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -225,7 +227,7 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(warnings()).singleElement().asString()
                               .startsWith("DSE 6 compatibility mode: unable to delete " + crc + ", a companion file of the DataStax Enterprise 6 hints file " + dseFile.getFileName())
                               .contains("DirectoryNotEmptyException")
-                              .endsWith("Delete it by hand; it holds no hint.");
+                              .endsWith("It is tried again at the next start; it holds no hint.");
         assertThat(messages(Level.INFO)).singleElement().asString().endsWith("expired); deleted it");
     }
 
@@ -487,7 +489,7 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(warnings()).singleElement().asString()
                               .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax Enterprise 6 " +
                                          "disappeared while it was converted; its hints are kept in " + handedOver.get(0).fileName());
-        assertThat(messages(Level.INFO)).singleElement().asString().endsWith("expired); found it gone and its companion files");
+        assertThat(messages(Level.INFO)).singleElement().asString().endsWith("expired); found it gone, deleted its companion files");
     }
 
     /** Same with nothing to convert: no new file, the WARN says so. */
@@ -504,12 +506,14 @@ public class DseHintsConversionTest extends CQLTester
 
         assertThat(handedOver).isEmpty();
         assertThat(list()).isEmpty();
-        assertThat(warnings()).singleElement().asString()
-                              .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax Enterprise 6 " +
-                                         "disappeared while it was converted; it had no hint to keep");
+        // the hints were all for a host not in the ring, which has its own WARN
+        assertThat(warnings()).hasSize(2)
+                              .contains("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax Enterprise 6 " +
+                                        "disappeared while it was converted; it had no hint to keep")
+                              .anyMatch(w -> w.startsWith("DSE 6 compatibility mode: dropped the "));
         assertThat(messages(Level.INFO)).singleElement().asString()
                                         .contains("0 hint(s) written to no file")
-                                        .endsWith("expired); found it gone and its companion files");
+                                        .endsWith("expired); found it gone, deleted its companion files");
     }
 
     /** A failing endpoint provider, used only for the log line, does not undo the conversion. */
@@ -523,6 +527,33 @@ public class DseHintsConversionTest extends CQLTester
     public void anAssertingEndpointLookupLeavesTheConversionStanding() throws Throwable
     {
         assertEndpointFailureHarmless(new AssertionError("custom provider broke"));
+    }
+
+    /**
+     * An Error of the endpoint provider (which the lookup for the log line does not catch) comes past the commit point
+     * and the hand-over: the conversion stands, and the WARN says what was done before the failure.
+     */
+    @Test
+    public void anErrorAfterTheCommitPointLeavesTheConversionStanding() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_9_26);
+        Path dseFile = install(DseVersion.DSE_6_9_26);
+        HintsDescriptor dse = readDescriptor(dseFile);
+        Error failure = new Error("custom provider broke");
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> { throw failure; }, handedOver::add);
+
+        assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_9_26))).isNotNull();
+
+        assertThat(dseFile).doesNotExist();
+        assertThat(handedOver).hasSize(1);
+        Path newFile = handedOver.get(0).file(directory).toPath();
+        assertThat(newFile).exists();
+        assertThat(DseFixtures.hintsRecords(newFile)).hasSize(expected(DseVersion.DSE_6_9_26, TableId.fromUUID(DseFixtures.fixtureTableId(DseVersion.DSE_6_9_26))).converted);
+        assertThat(messages(Level.INFO)).isEmpty();
+        assertThat(warnings()).singleElement().asString()
+                              .isEqualTo("DSE 6 compatibility mode: converted the hints file " + dseFile.getFileName() + " written by " +
+                                         "DataStax Enterprise 6 for host " + dse.hostId + " into " + handedOver.get(0).fileName() +
+                                         " and deleted it, then failed: " + failure);
     }
 
     private void assertEndpointFailureHarmless(Throwable failure) throws Throwable
@@ -777,6 +808,242 @@ public class DseHintsConversionTest extends CQLTester
     }
 
     /**
+     * A record whose checksums hold but whose hint has bytes left after its mutation is damaged content: the file is
+     * kept, and the WARN says that trying again at the next start will not help.
+     */
+    @Test
+    public void bytesLeftAfterTheMutationKeepTheFile() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        byte[] original = Files.readAllBytes(dseFile);
+        byte[] first = DseFixtures.hintsRecords(DseVersion.DSE_6_8_65).get(0);
+        byte[] longer = Arrays.copyOf(first, first.length + 1);
+        ByteBuffer file = ByteBuffer.allocate(HEADER_SIZE + 3 * Integer.BYTES + longer.length);
+        file.put(original, 0, HEADER_SIZE);
+        putRecord(file, longer);
+        byte[] bytes = file.array();
+        Files.write(dseFile, bytes);
+
+        assertThat(converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(bytes);
+        assertThat(handedOver).isEmpty();
+        assertThat(warnings()).singleElement().asString()
+                              .contains("the hint at offset " + HEADER_SIZE + " has 1 byte(s) left after its mutation")
+                              .contains("Its content cannot be converted: the conversion fails the same way at every start of this node, which starts all the same.");
+    }
+
+    /** Fewer bytes than a record's size and its checksum after the last whole record: the file is cut in that size. */
+    @Test
+    public void aFileCutInTheSizeOfARecordKeepsTheFile() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        byte[] original = Files.readAllBytes(dseFile);
+        byte[] first = DseFixtures.hintsRecords(DseVersion.DSE_6_8_65).get(0);
+        int cutAt = HEADER_SIZE + 3 * Integer.BYTES + first.length;
+        ByteBuffer file = ByteBuffer.allocate(cutAt + 5);
+        file.put(original, 0, HEADER_SIZE);
+        putRecord(file, first);
+        file.put(new byte[]{ 0, 0, 0, 1, 0 });
+        byte[] bytes = file.array();
+        Files.write(dseFile, bytes);
+
+        assertThat(converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(bytes);
+        assertThat(handedOver).isEmpty();
+        assertThat(list()).containsExactlyInAnyOrder(dseFile.getFileName().toString(), companion(dseFile, ".crc32").getFileName().toString(),
+                                                     companion(dseFile, "-Statistics.hints").getFileName().toString());
+        assertThat(warnings()).singleElement().asString()
+                              .contains("the record at offset " + cutAt + " is cut in its size")
+                              .contains("the conversion fails the same way at every start of this node");
+    }
+
+    /** A transient failure (here the deletion of the DSE file at the commit point) is tried again at the next start. */
+    @Test
+    public void aWriteOrDeleteFailureIsTriedAgainAtTheNextStart() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, handedOver::add, HintsWriter::create, file -> {
+            throw new IOException("delete refused");
+        });
+
+        assertThat(converter.convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(dseFile).exists();
+        assertThat(warnings()).singleElement().asString()
+                              .contains("The conversion is tried again at the next start of this node")
+                              .doesNotContain("the conversion fails the same way at every start of this node");
+    }
+
+    /**
+     * Companion files of a DSE hints file that is gone (a crash between the commit point and their deletion) are
+     * deleted at the next conversion run; those of a DSE file still there (here one the lister does not return, so
+     * that it is not converted in the same run), of one set aside as {@code .corrupt.hints}, and the files of this
+     * software stay.
+     */
+    @Test
+    public void companionsOfAGoneDseFileAreDeletedAtTheNextRun() throws Throwable
+    {
+        String gone = "ed39c7b2-7f97-4a0a-91fc-71398afe1d12-1790335633207-v1";
+        String setAside = "ed39c7b2-7f97-4a0a-91fc-71398afe1d12-1790335633206-v1";
+        Path orphanChecksum = Files.write(directory.toPath().resolve(gone + ".crc32"), "0".getBytes());
+        Path orphanStatistics = Files.write(directory.toPath().resolve(gone + "-Statistics.hints"), new byte[8]);
+        Path corrupt = Files.write(directory.toPath().resolve(setAside + ".corrupt.hints"), new byte[8]);
+        Path corruptChecksum = Files.write(directory.toPath().resolve(setAside + ".crc32"), "0".getBytes());
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        String own = UUID.randomUUID() + "-1790335633209-" + HintsDescriptor.currentStorageVersion();
+        Path ownChecksum = Files.write(directory.toPath().resolve(own + ".crc32"), "0".getBytes());
+        Path ownStatistics = Files.write(directory.toPath().resolve(own + "-Statistics.hints"), new byte[8]);
+        List<String> kept = Arrays.asList(corrupt.getFileName().toString(), corruptChecksum.getFileName().toString(),
+                                          dseFile.getFileName().toString(), companion(dseFile, ".crc32").getFileName().toString(),
+                                          companion(dseFile, "-Statistics.hints").getFileName().toString(),
+                                          ownChecksum.getFileName().toString(), ownStatistics.getFileName().toString());
+
+        DseHintsConverter.Summary summary = converter(id -> true).convertAll(dir -> Collections.emptyList(), now(DseVersion.DSE_6_8_65));
+
+        assertThat(summary.filesFound).isZero();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(kept);
+        assertThat(messages(Level.INFO)).containsExactlyInAnyOrder("DSE 6 compatibility mode: deleted " + orphanChecksum.getFileName() +
+                                                                   ", a companion file of a DataStax Enterprise 6 hints file that is gone; it held no hint",
+                                                                   "DSE 6 compatibility mode: deleted " + orphanStatistics.getFileName() +
+                                                                   ", a companion file of a DataStax Enterprise 6 hints file that is gone; it held no hint");
+        assertThat(warnings()).isEmpty();
+    }
+
+    /** A DSE file deleted between the listing and its conversion is neither converted nor kept after a failure. */
+    @Test
+    public void aDseFileGoneBeforeItsConversionIsNotAFailure() throws Throwable
+    {
+        Path dseFile = directory.toPath().resolve("ed39c7b2-7f97-4a0a-91fc-71398afe1d12-1790335633208-v1.hints");
+        Path checksum = Files.write(companion(dseFile, ".crc32"), "0".getBytes());
+
+        DseHintsConverter.Summary summary = converter(id -> true).convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
+
+        assertThat(summary.filesFound).isEqualTo(1);
+        assertThat(summary.filesGone).isEqualTo(1);
+        assertThat(summary.filesConverted + summary.filesKept).isZero();
+        assertThat(checksum).doesNotExist();
+        assertThat(warnings()).isEmpty();
+        assertThat(messages(Level.INFO)).contains("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax " +
+                                                  "Enterprise 6 disappeared before it was converted; nothing to convert")
+                                        // gone before the run: its companion is an orphan, deleted by the sweep at the start of the run
+                                        .contains("DSE 6 compatibility mode: deleted " + checksum.getFileName() + ", a companion file of a " +
+                                                  "DataStax Enterprise 6 hints file that is gone; it held no hint")
+                                        .anyMatch(m -> m.contains(", 0 converted and deleted, 1 gone before their conversion, 0 left in place after a failure; "));
+    }
+
+    /**
+     * An empty DSE file (no descriptor, no hint) is deleted with its companions, and counted as converted and deleted,
+     * with no hint.
+     */
+    @Test
+    public void anEmptyDseFileIsDeleted() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Files.write(dseFile, new byte[0]);
+
+        DseHintsConverter.Summary summary = converter(id -> true).convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
+
+        assertThat(summary.filesConverted).isEqualTo(1);
+        assertThat(summary.filesGone + summary.filesKept).isZero();
+        assertThat(summary.hints.converted + summary.hints.dropped()).isZero();
+        assertThat(list()).isEmpty();
+        assertThat(handedOver).isEmpty();
+        assertThat(warnings()).isEmpty();
+        assertThat(messages(Level.INFO)).contains("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by " +
+                                                  "DataStax Enterprise 6 is empty, with no hint to convert; deleted it and its companion files")
+                                        .anyMatch(m -> m.contains(", 1 converted and deleted, 0 gone before their conversion, 0 left in place after a failure; " +
+                                                                  "0 hint(s) converted, 0 dropped"));
+    }
+
+    /** An empty DSE file that cannot be deleted is kept, with its companions, and tried again at the next start. */
+    @Test
+    public void anEmptyDseFileThatCannotBeDeletedIsKept() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Files.write(dseFile, new byte[0]);
+        List<String> before = list();
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, handedOver::add, HintsWriter::create, file -> {
+            throw new IOException("delete refused");
+        });
+
+        DseHintsConverter.Summary summary = converter.convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
+
+        assertThat(summary.filesKept).isEqualTo(1);
+        assertThat(summary.filesConverted + summary.filesGone).isZero();
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(handedOver).isEmpty();
+        assertThat(messages(Level.INFO)).noneMatch(m -> m.contains(dseFile.getFileName() + " written by DataStax Enterprise 6 is empty"));
+        assertThat(warnings()).singleElement().asString()
+                              .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax " +
+                                         "Enterprise 6 is empty, with no hint to convert, and could not be deleted: " +
+                                         "java.io.IOException: delete refused. It is tried again at the next start of this node.");
+    }
+
+    /** An empty DSE file deleted by someone else between the opening and the deletion is gone, not a failure. */
+    @Test
+    public void anEmptyDseFileGoneBeforeItsDeletionIsNotAFailure() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Files.write(dseFile, new byte[0]);
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, handedOver::add, HintsWriter::create, file -> {
+            Files.delete(file);
+            throw new NoSuchFileException(file.toString());
+        });
+
+        DseHintsConverter.Summary summary = converter.convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
+
+        assertThat(summary.filesGone).isEqualTo(1);
+        assertThat(summary.filesConverted + summary.filesKept).isZero();
+        assertThat(list()).isEmpty();
+        assertThat(handedOver).isEmpty();
+        assertThat(warnings()).isEmpty();
+        // the file was there at the sweep, so its companions are deleted with the result of the conversion
+        assertThat(messages(Level.INFO)).contains("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax " +
+                                                  "Enterprise 6 disappeared before it was converted; nothing to convert, deleted its companion files")
+                                        .anyMatch(m -> m.contains(", 0 converted and deleted, 1 gone before their conversion, 0 left in place after a failure; "));
+    }
+
+    /** A descriptor that fails its checksum is unconvertible content: the file is kept, and the WARN says why. */
+    @Test
+    public void aDescriptorFailingItsChecksumKeepsTheFile() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        byte[] bytes = Files.readAllBytes(dseFile);
+        bytes[4] ^= 0x01; // the timestamp of the descriptor, covered by its first CRC32
+        Files.write(dseFile, bytes);
+
+        List<String> before = list();
+
+        assertThat(converter(id -> true).convert(dseFile, now(DseVersion.DSE_6_8_65))).isNull();
+
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(bytes);
+        assertThat(list()).as("the DSE file and its companions, no new file").containsExactlyInAnyOrderElementsOf(before).hasSize(3);
+        assertThat(handedOver).isEmpty();
+        assertThat(warnings()).singleElement().asString()
+                              .startsWith("DSE 6 compatibility mode: unable to convert the hints file " + dseFile.getFileName() +
+                                          " written by DataStax Enterprise 6, left in place with its companion files: its descriptor " +
+                                          "does not read, caused by org.apache.cassandra.hints.ChecksumMismatchException: Hints Descriptor CRC Mismatch.")
+                              .contains("Its content cannot be converted: the conversion fails the same way at every start of this node, which starts all the same.")
+                              .doesNotContain("UnconvertibleFileException");
+    }
+
+    /** Appends a record framed as DSE frames it: size, CRC32 of the size, hint, CRC32 of the size and the hint. */
+    private static void putRecord(ByteBuffer file, byte[] hint)
+    {
+        CRC32 crc = new CRC32();
+        byte[] size = ByteBuffer.allocate(Integer.BYTES).putInt(hint.length).array();
+        crc.update(size);
+        file.put(size).putInt((int) crc.getValue());
+        crc.update(hint);
+        file.put(hint).putInt((int) crc.getValue());
+    }
+
+    /**
      * The TTL is the smaller of the gc grace seconds the hint carries and the table's: with the table's raised to 30
      * days, the fixture table hints (10 days in the hint) are expired 11 days after they were created, those of
      * {@code system_auth.role_permissions} (90 days) are not.
@@ -796,7 +1063,7 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(counts.converted).isEqualTo(expected.converted - expected.fixtureHints).isPositive();
     }
 
-    /** The default ring check also accepts a host id known only from {@code system.peers}, as imported from DSE. */
+    /** The default ring check also accepts a host id known only from {@code system.peers}. */
     @Test
     public void dse6ModeConvertsForAHostKnownOnlyFromThePeersTable() throws Throwable
     {
@@ -896,14 +1163,14 @@ public class DseHintsConversionTest extends CQLTester
         // the files are converted in the order of their names, the host id first
         assertThat(infos.get(0)).startsWith("DSE 6 compatibility mode: converted the hints file " + second.getFileName() + " written by DataStax Enterprise 6 for host ")
                                 .contains(two.converted + " hint(s) written to ")
-                                .contains("(0 for a host not in the ring, " + two.unknownTable + " for an unknown table, 0 expired); deleted it and its companion files");
+                                .contains("(0 for a host not in the ring, " + two.unknownTable + " for an unknown table, 0 for an unknown column, 0 expired); deleted it and its companion files");
         assertThat(infos.get(1)).startsWith("DSE 6 compatibility mode: converted the hints file " + first.getFileName() + " written by DataStax Enterprise 6 for host ")
                                 .contains(one.converted + " hint(s) written to ")
-                                .contains("(0 for a host not in the ring, " + one.unknownTable + " for an unknown table, 0 expired); deleted it and its companion files");
+                                .contains("(0 for a host not in the ring, " + one.unknownTable + " for an unknown table, 0 for an unknown column, 0 expired); deleted it and its companion files");
         assertThat(infos.get(2)).isEqualTo("DSE 6 compatibility mode: 2 hints file(s) written by DataStax Enterprise 6 found in " + directory +
-                                           ", 2 converted and deleted, 0 left in place after a failure; " + summary.hints.converted +
+                                           ", 2 converted and deleted, 0 gone before their conversion, 0 left in place after a failure; " + summary.hints.converted +
                                            " hint(s) converted, " + summary.hints.unknownTable + " dropped (0 for a host not in the ring, " +
-                                           summary.hints.unknownTable + " for an unknown table, 0 expired)");
+                                           summary.hints.unknownTable + " for an unknown table, 0 for an unknown column, 0 expired)");
         assertThat(list()).containsExactlyInAnyOrderElementsOf(expectedNewFiles());
     }
 
@@ -928,6 +1195,75 @@ public class DseHintsConversionTest extends CQLTester
     {
         // Files.list reports an I/O error met while iterating the directory as an UncheckedIOException
         assertListingFailureLogged(directory, dir -> { throw new UncheckedIOException(new IOException("read error")); });
+        assertThat(warnings()).containsExactly("DSE 6 compatibility mode: unable to look for hints files written by DataStax Enterprise 6 in " +
+                                               directory + ": java.io.UncheckedIOException: java.io.IOException: read error");
+        // the WARN names the failure, the trace goes to DEBUG
+        assertTraceAtDebugOnly();
+    }
+
+    /** The WARNs carry no throwable; with DEBUG on (the test log configuration), one DEBUG line carries the trace. */
+    private void assertTraceAtDebugOnly()
+    {
+        assertThat(appender.list).filteredOn(event -> event.getLevel() == Level.WARN).allMatch(event -> event.getThrowableProxy() == null);
+        if (converterLogger.isDebugEnabled())
+            assertThat(appender.list).filteredOn(event -> event.getLevel() == Level.DEBUG)
+                                     .singleElement().satisfies(event -> assertThat(event.getThrowableProxy()).isNotNull());
+    }
+
+    /** A listing failure of the sweep of orphan companions (here a regular file where the directory should be) is logged. */
+    @Test
+    public void aListingFailureOfTheSweepIsLoggedAndNotFatal() throws IOException
+    {
+        File notADirectory = new File(folder.newFile());
+        DseHintsConverter converter = new DseHintsConverter(notADirectory, ImmutableMap.of(), id -> true, id -> null, handedOver::add);
+
+        DseHintsConverter.Summary summary = converter.convertAll(dir -> Collections.emptyList(), 0);
+
+        assertThat(summary.filesFound).isZero();
+        assertThat(warnings()).singleElement().asString()
+                              .startsWith("DSE 6 compatibility mode: unable to look in " + notADirectory + " for companion files of " +
+                                          "DataStax Enterprise 6 hints files that are gone: java.nio.file.NotDirectoryException");
+        assertThat(messages(Level.INFO)).isEmpty();
+        assertTraceAtDebugOnly();
+    }
+
+    /** An orphan companion that cannot be deleted (here a directory that is not empty) is logged and kept for the next start. */
+    @Test
+    public void anOrphanCompanionThatCannotBeDeletedIsLogged() throws Throwable
+    {
+        Path orphan = Files.createDirectories(directory.toPath().resolve("ed39c7b2-7f97-4a0a-91fc-71398afe1d12-1790335633207-v1.crc32"));
+        Files.write(orphan.resolve("x"), new byte[1]);
+
+        converter(id -> true).convertAll(dir -> Collections.emptyList(), 0);
+
+        assertThat(orphan).exists();
+        assertThat(warnings()).singleElement().asString()
+                              .startsWith("DSE 6 compatibility mode: unable to delete " + orphan + ", a companion file of a DataStax " +
+                                          "Enterprise 6 hints file that is gone: java.nio.file.DirectoryNotEmptyException")
+                              .endsWith(". It is tried again at the next start; it holds no hint.");
+        assertThat(messages(Level.INFO)).isEmpty();
+        assertTraceAtDebugOnly();
+    }
+
+    /** An empty DSE file whose deletion fails with a runtime exception is kept, as for an I/O error. */
+    @Test
+    public void anEmptyDseFileWhoseDeletionThrowsAtRuntimeIsKept() throws Throwable
+    {
+        Path dseFile = install(DseVersion.DSE_6_8_65);
+        Files.write(dseFile, new byte[0]);
+        List<String> before = list();
+        DseHintsConverter converter = new DseHintsConverter(directory, ImmutableMap.of(), id -> true, id -> null, handedOver::add, HintsWriter::create, file -> {
+            throw new UncheckedIOException(new IOException("delete refused"));
+        });
+
+        DseHintsConverter.Summary summary = converter.convertAll(dir -> Collections.singletonList(dseFile), now(DseVersion.DSE_6_8_65));
+
+        assertThat(summary.filesKept).isEqualTo(1);
+        assertThat(list()).containsExactlyInAnyOrderElementsOf(before);
+        assertThat(warnings()).singleElement().asString()
+                              .isEqualTo("DSE 6 compatibility mode: the hints file " + dseFile.getFileName() + " written by DataStax " +
+                                         "Enterprise 6 is empty, with no hint to convert, and could not be deleted: " +
+                                         "java.io.UncheckedIOException: java.io.IOException: delete refused. It is tried again at the next start of this node.");
     }
 
     @Test
@@ -935,6 +1271,10 @@ public class DseHintsConversionTest extends CQLTester
     {
         Path dseFile = install(DseVersion.DSE_6_8_65);
         Path second = install(DseVersion.DSE_6_9_26);
+        // companions of a DSE file that is gone: the sweep of DSE_6 mode would delete them
+        String gone = "ed39c7b2-7f97-4a0a-91fc-71398afe1d12-1790335633207-v1";
+        Files.write(directory.toPath().resolve(gone + ".crc32"), "0".getBytes());
+        Files.write(directory.toPath().resolve(gone + "-Statistics.hints"), new byte[8]);
         List<String> before = list();
         byte[] bytes = Files.readAllBytes(dseFile);
 
@@ -989,6 +1329,124 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(converted.fileName()).isEqualTo(hostId + "-" + timestamp + '-' + HintsDescriptor.currentStorageVersion() + ".hints");
         assertThat(converted.file(directory).exists()).isTrue();
         assertThat(messages(Level.INFO)).anyMatch(m -> m.contains("for host " + hostId + " (" + peer + "): " + expected.converted + " hint(s) written to " + converted.fileName()));
+    }
+
+    /**
+     * The call site: in {@code DSE_6} mode the start of the hints dispatch of the service converts the DSE files of the
+     * hints directory, and the service's catalog holds the new file for the host.
+     */
+    @Test
+    public void dse6ModeConvertsWhenTheHintsDispatchStarts() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        UUID hostId = UUID.randomUUID();
+        long timestamp = currentTimeMillis();
+        Path dseFile = DseFixtures.writeDseHintsFile(DseVersion.DSE_6_8_65, DatabaseDescriptor.getHintsDirectory().toPath(),
+                                                     hostId, timestamp, timestamp);
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.87");
+        StorageService.instance.getTokenMetadata().updateHostId(hostId, peer);
+        // one service at a time (their executors register the same MBeans): the test's own replaces the one of the
+        // test server, never started, and a fresh one, not started either, replaces it at the end
+        if (!HintsService.instance.isShutDown())
+            HintsService.instance.shutdownBlocking();
+        // not alive: nothing is dispatched
+        HintsService service = new HintsService(id -> false);
+        HintsService.instance = service;
+        try
+        {
+            assertThat(service.getTotalHintsSize(hostId)).isZero();
+
+            withMode(InternodeCompatibilityMode.DSE_6, () -> {
+                service.startDispatch();
+                return null;
+            });
+
+            assertThat(dseFile).doesNotExist();
+            assertThat(service.getTotalHintsSize(hostId)).isPositive();
+            assertThat(messages(Level.INFO)).anyMatch(m -> m.startsWith("DSE 6 compatibility mode: converted the hints file " + dseFile.getFileName()));
+        }
+        finally
+        {
+            service.shutdownBlocking();
+            service.deleteAllHints();
+            HintsService.instance = new HintsService(HintsEndpointProvider.instance::isAlive);
+            StorageService.instance.getTokenMetadata().removeEndpoint(peer);
+            Files.deleteIfExists(dseFile);
+        }
+    }
+
+    /**
+     * A hint naming a column the table does not have here (a DSE-only column) is dropped and counted, and the rest of
+     * the file is converted: here the fixture table is created without its column {@code n}, which every insert of the
+     * fixture workload writes and none of its three deletions does. Before, such a hint kept the whole file from
+     * converting at every start.
+     */
+    @Test
+    public void aHintOf6865WithAColumnUnknownHereIsDropped() throws Throwable
+    {
+        assertUnknownColumnDropped(DseVersion.DSE_6_8_65);
+    }
+
+    @Test
+    public void aHintOf6926WithAColumnUnknownHereIsDropped() throws Throwable
+    {
+        assertUnknownColumnDropped(DseVersion.DSE_6_9_26);
+    }
+
+    private void assertUnknownColumnDropped(DseVersion version) throws Throwable
+    {
+        for (String statement : DseFixtures.fixtureSchema(version))
+        {
+            String withoutN = statement.replace(" n bigint,", "");
+            if (statement.startsWith("CREATE TABLE"))
+                assertThat(withoutN).as("the fixture table without its column n").isNotEqualTo(statement);
+            execute(withoutN);
+        }
+        TableId fixtureTable = TableId.fromUUID(DseFixtures.fixtureTableId(version));
+        assertThat(Schema.instance.getTableMetadata(fixtureTable).getColumn(ColumnIdentifier.getInterned("n", false))).isNull();
+        Path dseFile = install(version);
+        HintsDescriptor dse = readDescriptor(dseFile);
+        Expected expected = expected(version, fixtureTable);
+        assertThat(expected.fixtureHints % DseFixtures.FIXTURE_MUTATIONS_PER_RUN).isZero();
+        int deletions = 3 * expected.fixtureHints / DseFixtures.FIXTURE_MUTATIONS_PER_RUN;
+
+        DseHintsConverter.Counts counts = converter(id -> true).convert(dseFile, now(version));
+
+        assertThat(counts).isNotNull();
+        assertThat(counts.unknownColumn).isEqualTo(expected.fixtureHints - deletions);
+        assertThat(counts.converted).isEqualTo(expected.converted - counts.unknownColumn);
+        assertThat(counts.unknownTable).isEqualTo(expected.unknownTable);
+        assertThat(counts.unknownHost + counts.expired).isZero();
+        assertThat(dseFile).doesNotExist();
+        Path newFile = handedOver.get(0).file(directory).toPath();
+        assertThat(DseFixtures.hintsRecords(newFile)).hasSize(counts.converted);
+        assertThat(messages(Level.INFO)).singleElement().asString()
+                                        .contains(counts.dropped() + " dropped (0 for a host not in the ring, " + counts.unknownTable +
+                                                  " for an unknown table, " + counts.unknownColumn + " for an unknown column, 0 expired)");
+        assertThat(warnings()).singleElement().asString()
+                              .isEqualTo("DSE 6 compatibility mode: dropped " + counts.unknownColumn + " hint(s) of the hints file " +
+                                         dseFile.getFileName() + " written by DataStax Enterprise 6 for host " + dse.hostId +
+                                         " that name a column this node does not know (column n of " + FIXTURE_KEYSPACE + ".t). " +
+                                         "A repair of those tables once internode_compatibility_mode is dropped brings their writes to the host.");
+
+        // the hints kept for the fixture table are its deletions: the one of partition 1 shadows an older row
+        String t = FIXTURE_KEYSPACE + ".t";
+        execute("INSERT INTO " + t + " (id, ck, v) VALUES (1, 'ck1', 'older') USING TIMESTAMP 1");
+        int fixtureHints = 0;
+        for (byte[] record : DseFixtures.hintsRecords(newFile))
+        {
+            try (DataInputBuffer in = new DataInputBuffer(record))
+            {
+                Hint hint = Hint.serializer.deserialize(in, handedOver.get(0).messagingVersion());
+                if (hint.mutation.getTableIds().contains(fixtureTable))
+                {
+                    fixtureHints++;
+                    hint.mutation.apply();
+                }
+            }
+        }
+        assertThat(fixtureHints).isEqualTo(deletions);
+        assertRows(execute("SELECT id, ck FROM " + t + " WHERE id = 1"));
     }
 
     /** A DSE file for this node's own host id holds no hint any peer needs: the default ring check drops them all. */
@@ -1073,7 +1531,7 @@ public class DseHintsConversionTest extends CQLTester
                                                    " written by DataStax Enterprise 6 for host " + dse.hostId + " (address unknown): " +
                                                    expected.converted + " hint(s) written to " + converted.fileName() + ", " +
                                                    expected.unknownTable + " dropped (0 for a host not in the ring, " +
-                                                   expected.unknownTable + " for an unknown table, 0 expired); deleted it and its companion files");
+                                                   expected.unknownTable + " for an unknown table, 0 for an unknown column, 0 expired); deleted it and its companion files");
         assertThat(warnings()).isEmpty();
     }
 
@@ -1091,7 +1549,13 @@ public class DseHintsConversionTest extends CQLTester
         assertThat(list()).isEmpty();
         assertThat(handedOver).isEmpty();
         assertThat(messages(Level.INFO)).singleElement().asString()
-                                        .contains("0 hint(s) written to no file, " + records + " dropped (" + records + " for a host not in the ring, 0 for an unknown table, 0 expired)");
+                                        .contains("0 hint(s) written to no file, " + records + " dropped (" + records + " for a host not in the ring, 0 for an unknown table, 0 for an unknown column, 0 expired)");
+        HintsDescriptor dse = readDescriptor(DseFixtures.hintsFile(version));
+        assertThat(warnings()).singleElement().asString()
+                              .isEqualTo("DSE 6 compatibility mode: dropped the " + records + " hint(s) of the hints file " + dseFile.getFileName() +
+                                         " written by DataStax Enterprise 6 for host " + dse.hostId + ", which is not a peer of this node in the " +
+                                         "ring (neither in its token metadata nor in system.peers). If that host is part of the cluster, a " +
+                                         "repair of the affected tables once internode_compatibility_mode is dropped brings those writes to it.");
     }
 
     /**
@@ -1143,8 +1607,9 @@ public class DseHintsConversionTest extends CQLTester
         DseHintsConverter converter = new DseHintsConverter(dir, ImmutableMap.of(), id -> true, id -> null, handedOver::add);
         DseHintsConverter.Summary summary = converter.convertAll(lister, 0);
         assertThat(summary.filesFound).isZero();
-        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
-                                 .containsExactly("Unable to look for hints files written by DataStax Enterprise 6 in " + dir);
+        assertThat(warnings()).singleElement().asString()
+                              .startsWith("DSE 6 compatibility mode: unable to look for hints files written by DataStax Enterprise 6 in " + dir + ": ");
+        assertThat(messages(Level.INFO)).isEmpty();
     }
 
     /** What the conversion of a fixture should give, read ahead of it from the records. */
