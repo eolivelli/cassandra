@@ -46,7 +46,7 @@ Some code runs in every mode on purpose: it reads what DSE left on disk, and tha
 | Patch | Change outside `DSE_6` | Why it is safe for a cluster that never ran DSE |
 |---|---|---|
 | P00 | test infrastructure: `Instance` (in-JVM dtests) waits for the queued sstable deletions before `SSTableReader.shutdownBlocking` at stop, and fails the stop if they have not run within 60 s; `WithProperties` restores an absent property as absent | applies to every in-JVM dtest; its own PR off `main-5.0` |
-| P03 | `Schema` accepts `LocalStrategy` for `dse_system_local` and `dse_insights_local` in the distributed schema; `Schema.getNonLocalStrategyKeyspaces()` replaces `distributedKeyspaces()` at 12 ring call sites (9 in `StorageService`, `BootStrapper`, `PendingRangeCalculatorService`, `SchemaArgsParser`), and drain flushes `Keyspace.distributed()` | without those keyspaces the filtered list is the same object as `distributedKeyspaces()` |
+| P03 | `Schema` accepts `LocalStrategy` for `dse_system_local` and `dse_insights_local` in the distributed schema; `Schema.getNonLocalStrategyKeyspaces()` replaces `distributedKeyspaces()` at 12 ring call sites (9 in `StorageService`, `BootStrapper`, `PendingRangeCalculatorService`, `SchemaArgsParser`), and drain flushes `Keyspace.distributed()`; a 13th call site (decision 3dq): `StorageService.getEffectiveOwnership(null)`, the effective ownership of `nodetool status` without a keyspace, compares the replication settings of `getNonLocalStrategyKeyspaces()` minus `REPLICATED_SYSTEM_KEYSPACE_NAMES` instead of `getUserKeyspaces()`, so a DSE local keyspace alone no longer makes that ownership "meaningless" | without those keyspaces the filtered list is the same object as `distributedKeyspaces()`, and the keyspaces whose settings the effective ownership compares are those of `getUserKeyspaces()` |
 | P05 | `checkSSTablesFormat` rewritten on the new `walkSSTableFiles` (shared with the DSE_6 artefact check); `checkDsePeersWithoutFlag` refuses a `NONE` start while the upgrade marker or a record of DSE peers exists | same visits and the same refusals for the existing check; the marker and the record exist only on a node that ran `DSE_6` |
 | P06 | `CassandraAuthorizer` reads unknown permission names and unparseable or unknown resources as no grant, with a WARN once (before: exception); DSE's `UPDATE`+`TRUNCATE` read as `MODIFY`; `Resources.tryFromName` | this software never writes such rows |
 | P06 | `SecondaryIndexManager.dseOnlyIndexRefusal`: a `com.datastax.bdp.*` index class refuses the start with a DSE-specific message | before, the same start failed on an unknown class |
@@ -282,8 +282,9 @@ and `DseCommitLogReplayTest`, which are unit tests under `test/unit/org/apache/c
 
 Totals: production ≈ 21 500, as in the code-only view. Tests: the column, an estimate, sums to about 42 700; the
 code-only view has 40 678 test lines outside the fixtures, plus the 8 186 text lines of the fixtures that P01's "365
-data files" stands for (48 864 in all). P22 is above the size target: its
-core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
+data files" stands for (48 864 in all). P22 is above the size target: its core, `NodeInspector`, is one 2 000-line
+class (risk 7.3.6). The two size columns stay the estimates made before the cut; an opened patch may differ (P03 as
+opened adds 88 production and 271 test lines, its new `DseLocalKeyspacesTest` among them).
 
 ### P00 — In-JVM dtests: wait for the queued sstable deletions at instance stop; WithProperties restores absent properties
 
@@ -442,8 +443,9 @@ member are named instead of the words. Where a sentence of P02 is rewritten rath
   * `config/DatabaseDescriptor`, javadoc of `isDse6CompatibilityMode`: "and the operations refused during the
     upgrade";
   * `net/DseCompatRefusals`, class javadoc: "the upgrade's operational guards (topology changes, repair, sstable
-    rewrites, the schema freeze)", "and in the periodic status line of the upgrade", and "chosen by the guards" for
-    "chosen by the callers" (open question 7.2.2);
+    rewrites, the schema freeze)" and "and in the periodic status line of the upgrade"; P15 keeps P02's "chosen by
+    the callers", not the integration branch's "chosen by the guards", and the integration branch takes P02's word
+    (7.2.2, decided 2026-10-28: (b); the port is an open item of section 6);
   * `Dse6ModeSmokeTest`, class javadoc: "and the schema freeze of the mode is lifted by its property for the table";
   * `MetadataCollectorDse6Test`, the comment of `aFlushInDse6ModeWritesDsesCellCountHistogramAndWithNoneItsOwn`:
     "DSE_6 freezes schema changes, which this test does not exercise".
@@ -459,12 +461,40 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Production: `schema/Schema.java`, `schema/SchemaConstants.java`, `db/Keyspace.java` (`distributed()`),
   `dht/BootStrapper.java`, `service/PendingRangeCalculatorService.java`,
   `repair/consistent/admin/SchemaArgsParser.java`, `service/StorageService.java` (the 9 `getNonLocalStrategyKeyspaces`
-  swaps and the 2 `Keyspace.distributed()` lines of drain).
-* Tests: `service/StorageServiceDrainTest`, `gms/PendingRangeCalculatorServiceTest`. `schema/DseSchemaLoadTest`, which
-  loads a DSE 6.8.65 schema with these keyspaces, joins P17: its shared helper `loadAndCheckDseSchema` also runs
-  `Dse6NonCoreTraces.verifyAtStartup` (P17), checks the schema pull answers (P14) and `DsePeersRecord` (P05).
+  swaps, the 2 `Keyspace.distributed()` lines of drain and, new in the PR, `getEffectiveOwnership`).
+* Tests: `service/StorageServiceDrainTest`, `gms/PendingRangeCalculatorServiceTest`, and, new in the PR,
+  `schema/DseLocalKeyspacesTest`. `schema/DseSchemaLoadTest`, which loads a DSE 6.8.65 schema with these keyspaces,
+  joins P17: its shared helper `loadAndCheckDseSchema` also runs `Dse6NonCoreTraces.verifyAtStartup` (P17), checks the
+  schema pull answers (P14) and `DsePeersRecord` (P05).
 * Depends on: `main-5.0` only (`SchemaConstants`, `KeyspaceParams.local()` in the tests). Parallel: yes.
 * Gate: the tests above; `SchemaTest`, `StorageServiceServerTest`, `BootstrapTest` (in-JVM).
+* As opened, beyond the plan above (draft PR #79, branch `dse6/p03-dse-local-keyspaces`, base `main-5.0` at
+  `b8bdd16490`, one commit `ef9ab28d88`, decision 3dq):
+  * a new test, `schema/DseLocalKeyspacesTest` (3 tests): the two keyspaces load from `system_schema` and stay out of
+    the keyspaces that own token ranges, of the `repair_admin` tables, of the default keyspace of the range-to-endpoint
+    map and of the effective ownership, and the filtered list is the distributed list itself once they are dropped;
+    `LocalStrategy` is still refused for any other name; the names are compared exactly. The plan had no test of the
+    `Schema` filter and of the loading from `system_schema`, `DseSchemaLoadTest` being P17's;
+  * new code, made on the integration branch too: `StorageService.getEffectiveOwnership(null)`, what `nodetool status`,
+    `ring` and `describecluster` use without a keyspace, compares the replication settings of
+    `Sets.difference(getNonLocalStrategyKeyspaces().names(), REPLICATED_SYSTEM_KEYSPACE_NAMES)` instead of those of
+    `getUserKeyspaces()`, so a DSE local keyspace alone no longer makes the effective ownership "meaningless". A 13th
+    call site, and a behaviour outside `DSE_6` (1.2);
+  * texts, on the integration branch too: the javadocs of `SchemaConstants.DSE_LOCAL_STRATEGY_KEYSPACE_NAMES` and
+    `Schema.isRefusedLocalStrategyKeyspace` no longer refer to the internode compatibility mode (the keyspaces are
+    accepted "whatever the configuration of the node", and stay "until an operator drops them"); the comment of
+    `Schema.setDistributedKeyspaces` states its ordering guarantee correctly (for a keyspace being added; while one is
+    dropped, the filtered list may name it a moment longer).
+* Gate as run, green (JDK 17): `DseLocalKeyspacesTest` (3), `StorageServiceDrainTest` (1),
+  `PendingRangeCalculatorServiceTest` (2), `SchemaTest` (5), `StorageServiceServerTest` (20), in-JVM
+  `ring.BootstrapTest` (7); also `StorageServiceGossipTest` (11), `SchemaKeyspaceTest` (11), `StatusTest` (2),
+  `TokenAllocationTest` (9); checkstyle, checkstyle-test and `ant rat-check`. Reverting, one at a time, the
+  `SchemaArgsParser` change, the default keyspace of the range-to-endpoint map and the effective-ownership change each
+  fails the new test; the other swaps are checked by reading only. Three review rounds.
+* On the integration branch: `031262ddbe` on `dse-to-cc5-split-fixes` (the new test, `getEffectiveOwnership`, the
+  rewordings), built on the integration branch at `623eb5b853`, which fast-forwarded to it. Green there: P03's tests,
+  `DseSchemaLoadTest` (4) among them. Rule 1.8: P03 leaves out no text of the integration branch, so no later patch
+  restores anything for it.
 
 ### P04 — DSE 6 compatibility: import of DSE's node metadata files
 
@@ -737,7 +767,8 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 * Gate: the tests above; `StorageServiceServerTest`, in-JVM `BootstrapTest`, `FailedBootstrapTest`.
 * Cleanup: C3 (the SAI comments of `SSTableImporter` and `StorageService`), C8.
 * Restores what P02 left out for it: the texts of the guards and the schema freeze listed under P02 ("Texts restored
-  by later patches").
+  by later patches"). In the class javadoc of `DseCompatRefusals` it keeps P02's "chosen by the callers" and does not
+  restore "chosen by the guards" (7.2.2, decided 2026-10-28: (b)).
 
 ### P16 — DSE 6 compatibility: startup check of DSE access controls
 
@@ -879,7 +910,7 @@ The `compatstatus` lines and words of the description that P05, P06, P09, P11, P
 | `net/DseCompat.java` | P02 (all the code; its texts per 1.8), P11 and P12 (javadocs; P12 also the message of the `dse_version` refusal), listed under P02 |
 | `net/DseCompatRefusals.java` | P02 (all the code), P10 and P15 (the class javadoc, extended in turn) |
 | `auth/CassandraAuthorizer.java` | P06 (all) |
-| `service/StorageService.java` | P03 (keyspace call sites), P12 (`NET_VERSION`, `addDseState`), P14 (`setUpSystemKeyspace`), P15 (guards) |
+| `service/StorageService.java` | P03 (keyspace call sites, `getEffectiveOwnership`), P12 (`NET_VERSION`, `addDseState`), P14 (`setUpSystemKeyspace`), P15 (guards) |
 | `gms/Gossiper.java` | P12, P15 (`assassinate`) |
 | `gms/EndpointState.java` | P12 (all) |
 | `net/HandshakeProtocol.java`, `net/InboundConnectionInitiator.java`, `net/OutboundConnectionInitiator.java` | P11 (all) |
@@ -983,8 +1014,8 @@ plus P13: the wire code of P10–P12 has no mixed-cluster test until P13.
   joins.
 * Every PR of the series carries the GitHub label `dse6-split` (decision 3dp; the owner, on 2026-10-28: "can you please
   mark each PR of this series with a GH label ? I will use that label to check the status of the porting to origin").
-  The label exists on github.com/eolivelli/cassandra; #75, #77 and #78 carry it, and each later PR gets it when it is
-  opened (`gh pr create … --label dse6-split`, or `gh pr edit <n> --add-label dse6-split`). The series at a glance:
+  The label exists on github.com/eolivelli/cassandra; #75, #77, #78 and #79 carry it, and each later PR gets it when it
+  is opened (`gh pr create … --label dse6-split`, or `gh pr edit <n> --add-label dse6-split`). The series at a glance:
   `gh pr list -R eolivelli/cassandra --label dse6-split --state all`.
 * A lower patch changes (review fixes): rebase every branch above it, lowest first, `git rebase --onto dse6/p10-codec
   <old tip of p10> dse6/p11-handshake`, then push with `--force-with-lease`. Keep the old tips (`git rev-parse` before
@@ -1059,7 +1090,14 @@ cd - && git worktree remove --force $S/split-check
   `CompatStatus` line for a server without the attributes), built on the integration branch at `212662f107`, which
   the integration branch fast-forwarded to. Then `f7ea1c46e7` (P02: `CompatStatusTest` split into one `DSE_6` method
   per patch, the SAI assertions of `Dse6ModeSmokeTest` in a helper; 1.8), built on the integration branch at
-  `6a7280c6e4`, which fast-forwarded to it.
+  `6a7280c6e4`, which fast-forwarded to it. Then `031262ddbe` (P03: the new `DseLocalKeyspacesTest`,
+  `StorageService.getEffectiveOwnership`, the rewordings of two javadocs and a comment), built on the integration branch
+  at `623eb5b853`, which fast-forwarded to it (decision 3dq).
+* Open item (decision 3dq): the class javadoc of `DseCompatRefusals` on the integration branch says "chosen by the
+  guards"; it takes P02's "chosen by the callers" (7.2.2, decided 2026-10-28: (b)). An exception to the rule of one
+  commit per patch: the next commit on `dse-to-cc5-split-fixes`, whichever patch it is for (P04's, the patch now
+  being cut), ports it and names P02 and 7.2.2 in its message; if P04 has no fix for the integration branch, a commit
+  of its own for P02 does it. Owed in any case before P15 is cut; this item is then closed here.
 * When the integration branch has changed since the split-fixes branch was last merged into it, the next split-fixes
   commit may be built on the integration tip instead, and the integration branch fast-forwarded to it (as for P02);
   the two branches then point at the same commit. The split-fixes branch then also holds the integration branch's
@@ -1082,7 +1120,7 @@ cd - && git worktree remove --force $S/split-check
 
 ## 7. Decisions, risks and open questions
 
-### 7.1 Decisions (3dm, 3do, 3dp)
+### 7.1 Decisions (3dm, 3do, 3dp, 3dq)
 
 The owner, on this plan's open questions:
 
@@ -1105,7 +1143,10 @@ The owner, on this plan's open questions:
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02 (its texts per 1.8: P11 and P12 extend them). The six restored legacy framing
-files keep their ASF header (decision of 2026-09-25, section 1.3).
+files keep their ASF header (decision of 2026-09-25, section 1.3). On 7.2.2, decided on 2026-10-28 by the plan's
+owner-delegate, not by the owner, who may still overrule it (decision 3dq): option (b), "chosen by the callers" on both
+sides (P07, P10 and P14 also count refusals and are not guards); P15 does not restore "chosen by the guards", and the
+integration branch takes P02's word (section 6, open item).
 
 ### 7.2 Open questions
 
@@ -1123,7 +1164,9 @@ files keep their ASF header (decision of 2026-09-25, section 1.3).
    says "by the callers". The callers are not only P15's guards: P07's view refusal, P10's verb and read refusals and
    P14's schema pull and push count there too, so P02's word is the more accurate. To ask the owner before P15 is cut:
    (a) P15 restores "the guards" as planned; (b) P15 keeps "the callers" and the integration branch takes it (on
-   `dse-to-cc5-split-fixes`), as P12 does for the `dse_version` refusal.
+   `dse-to-cc5-split-fixes`), as P12 does for the `dse_version` refusal. *Decided 2026-10-28: (b), by the plan's
+   owner-delegate, not by the owner, who may still overrule it (decision 3dq, 7.1). The port to the integration branch
+   is an open item of section 6.*
 
 New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
@@ -1172,8 +1215,8 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 (draft) | PR open | new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`) |
 | P01 | `dse6/p01-fixtures` | main-5.0 | #77 (draft) | PR open | C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
 | P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open | at `ddc2303024` (one commit, the text fixes squashed in); C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode`, taken over by the integration branch; the `DSE_6` methods of P05, P09, P16 and P17 added by them; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P12, P16 and P17 restore the rest; texts per 1.8, what P09, P10, P11, P12 and P15 restore listed under P02; cleanups and review fixes ported to the integration branch (`32dad18ee3`, then the split of `CompatStatusTest`, `f7ea1c46e7`) |
-| P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | | in progress | |
-| P04 | `dse6/p04-nodes-import` | P02 | | planned | C1, C7 |
+| P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | #79 (draft) | PR open | at `ef9ab28d88` (one commit); new test `DseLocalKeyspacesTest`; new code: `StorageService.getEffectiveOwnership(null)` on the keyspaces that own token ranges (a 13th call site, 1.2); two javadocs and a comment reworded; nothing to restore (1.8); ported to the integration branch (`031262ddbe`) |
+| P04 | `dse6/p04-nodes-import` | P02 | | in progress | C1, C7 (the import marker names) |
 | P05 | `dse6/p05-startup-checks` | P02 | | planned | C1, C6 |
 | P06 | `dse6/p06-auth-index` | P02 | | planned | C1, C6; drops two assertions of `printsDseLoneWriteGrants` on the integration branch too (3dp) |
 | P07 | `dse6/p07-view-sstables` | P02 | | planned | C1, C8 |
@@ -1184,7 +1227,7 @@ Every PR in the table carries the label `dse6-split` (section 4); the owner foll
 | P12 | `dse6/p12-gossip` | P11 | | planned | C1, C2; rewords the `dse_version` refusal on both sides (3dp) |
 | P13 | `dse6/p13-harness` | P12 | | planned | C1, C7 |
 | P14 | `dse6/p14-schema-exchange` | P13 | | planned | C1 |
-| P15 | `dse6/p15-guards` | P14 | | planned | C1, C2, C3, C8; the wording of the `DseCompatRefusals` class javadoc awaits 7.2.2 |
+| P15 | `dse6/p15-guards` | P14 | | planned | C1, C2, C3, C8; keeps "chosen by the callers" in the `DseCompatRefusals` class javadoc (7.2.2: (b)) |
 | P16 | `dse6/p16-access-control` | P15 | | planned | C1, C2, C6, C8 |
 | P17 | `dse6/p17-non-core` | P15 | | planned | C1, C6 |
 | P18 | `dse6/p18-tls-ports` | P11 | | planned | C1, C8 |
