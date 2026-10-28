@@ -6450,7 +6450,10 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
         }
         else
         {
-            Collection<String> userKeyspaces = Schema.instance.getUserKeyspaces();
+            // the user keyspaces that own token ranges: a LocalStrategy keyspace left by DSE 6 owns none, and its
+            // settings would never match those of the others
+            Collection<String> userKeyspaces = Sets.difference(Schema.instance.getNonLocalStrategyKeyspaces().names(),
+                                                               SchemaConstants.REPLICATED_SYSTEM_KEYSPACE_NAMES);
 
             if (!userKeyspaces.isEmpty())
             {

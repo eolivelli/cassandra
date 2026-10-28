@@ -282,7 +282,9 @@ public class Schema implements SchemaProvider
 
     private synchronized void setDistributedKeyspaces(Keyspaces keyspaces)
     {
-        // distributedKeyspaces first: a reader that sees a keyspace in the filtered list also finds its metadata
+        // distributedKeyspaces first, so that a reader that finds a newly added keyspace in the filtered list also
+        // finds its metadata; while a keyspace is dropped, the filtered list may name it a moment longer, as any
+        // snapshot of the keyspace names taken before the drop does
         distributedKeyspaces = keyspaces;
         nonLocalStrategyKeyspaces = keyspaces.stream().anyMatch(ksm -> ksm.params.replication.klass == LocalStrategy.class)
                                     ? keyspaces.filter(ksm -> ksm.params.replication.klass != LocalStrategy.class)
@@ -825,7 +827,7 @@ public class Schema implements SchemaProvider
     /**
      * The distributed schema refuses {@link LocalStrategy}, which is reserved to the keyspaces this software defines
      * itself, except for the local keyspaces of a DataStax Enterprise 6 node upgraded in place
-     * ({@link SchemaConstants#isDseLocalStrategyKeyspace}), accepted whatever the internode compatibility mode.
+     * ({@link SchemaConstants#isDseLocalStrategyKeyspace}), accepted whatever the configuration of the node.
      */
     private static boolean isRefusedLocalStrategyKeyspace(KeyspaceMetadata ksm)
     {

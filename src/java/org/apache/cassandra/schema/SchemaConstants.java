@@ -69,8 +69,8 @@ public final class SchemaConstants
      * The keyspaces DataStax Enterprise 6 creates with {@code LocalStrategy} replication for its own use
      * ({@code DseLocalKeyspace} and the insights schema manager). They are ordinary rows of
      * {@code system_schema} on a node upgraded in place from DSE 6, so they load with the rest of the
-     * distributed schema, and they stay there after {@code internode_compatibility_mode} is set back to
-     * {@code NONE}: {@link Schema} accepts {@code LocalStrategy} for exactly these names, in every mode.
+     * distributed schema whatever the configuration of the node, and they stay there until an operator drops them:
+     * {@link Schema} accepts {@code LocalStrategy} for exactly these names.
      * They hold node-local data only and are left out of ring operations (bootstrap, decommission, move, pending
      * ranges, ...) and of the default keyspace lists of repair and cleanup.
      */
