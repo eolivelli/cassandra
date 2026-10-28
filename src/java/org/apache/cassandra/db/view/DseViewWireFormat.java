@@ -59,7 +59,8 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * view row is live if and only if its {@code .v} cell is, while this software keeps the same fact in the row's
  * primary key liveness. Which views DSE keeps such a column for is read from DSE's own
  * {@code system_schema.hidden_columns} ({@link DseViewHiddenColumnCatalog}): a view that table lists nothing for (taken
- * to be a view of DSE's old format, which the lab has still to confirm) is exchanged as it is. The translation, for the
+ * to be a view of DSE's old format, which has no hidden column, as the fixtures
+ * {@code test/data/dse-compat/sstables/dse-<version>-mv-updates} show) is exchanged as it is. The translation, for the
  * views with that hidden column only:
  * <ul>
  *     <li>inbound column filters: {@code .v} is left out of the filter the local read runs with, and the filter DSE

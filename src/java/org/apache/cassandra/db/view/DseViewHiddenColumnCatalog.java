@@ -70,12 +70,16 @@ import org.apache.cassandra.utils.Pair;
  * {@code system_schema.hidden_columns} table, read from the sstables DSE left in this node's data directories.
  * <p>
  * This software does not define that table, so it does not load it with the rest of the schema. Nor are the hidden
- * columns of a view derived from its definition alone: DSE creates a view in its "new" format, the one with hidden
- * columns, only while every node runs DSE 6.7 or later, and keeps the old format otherwise, so a view created before
- * DSE 6.7, or while a non-DSE node was in the cluster, may have none. The DSE 6.8.65 fixture shows what the table holds
- * for a view of the new format ({@code system-schema-wide_by_v.txt} in
- * {@code test/data/dse-compat/sstables/dse-6.8.65-mv}: the row of {@code .v}, regular, required for liveness); a view
- * the table lists nothing for is taken to have no hidden column, which no view of the old format has confirmed yet.
+ * columns of a view derived from its definition alone: a view DSE created in its "old" format has none. DSE 6.7 and
+ * later create views in the "new" format, the one with hidden columns (and refuse to create one that needs them while
+ * a node of the cluster runs an earlier release or is not a DSE node), unless the node runs with
+ * {@code -Dcassandra.mv.create_legacy_schema=true}; a view created before DSE 6.7, or with that property, has the old
+ * format. The DSE 6.8.65 fixture shows what the table holds for a view of the new format
+ * ({@code system-schema-wide_by_v.txt} in {@code test/data/dse-compat/sstables/dse-6.8.65-mv}: the row of {@code .v},
+ * regular, required for liveness). A view of the old format has no row there, and its sstables name no hidden column:
+ * the fixtures {@code test/data/dse-compat/sstables/dse-6.8.65-mv-updates} and
+ * {@code test/data/dse-compat/sstables/dse-6.9.26-mv-updates} hold one, created with that property, next to one of the
+ * new format. So a view the table lists nothing for is taken to have no hidden column.
  * Its sstables are complete: a DSE node is drained before it is upgraded, which flushes every table, and this software
  * does not replay DSE's commit log for a table it does not define. The table does not change while this software runs
  * in DSE 6 compatibility mode: no DDL is expected during the upgrade, and the schema freeze of the mode enforces it; a

@@ -210,8 +210,9 @@ public abstract class DseDialectTestBase extends UpgradeTestBase
 
     /**
      * The directory of DSE's {@code system_schema.hidden_columns} in the first data directory of an HCD 1.2 node, empty:
-     * what a DSE node holds when that table lists no view (views taken to be of DSE's old format, which the lab has still
-     * to confirm), and what this software in {@code DSE_6} mode reads to know which views DSE keeps a hidden column for
+     * what a DSE node holds when that table lists no view (a node whose views are all of DSE's old format, which has no
+     * row there, as the fixtures {@code test/data/dse-compat/sstables/dse-<version>-mv-updates} show), and what this
+     * software in {@code DSE_6} mode reads to know which views DSE keeps a hidden column for
      * (without it, an upgraded node with materialized views refuses to start).
      */
     private static void createDseHiddenColumnsDirectory(IInstanceConfig config)
