@@ -75,7 +75,8 @@ public final class Resources
     /**
      * Like {@link #fromName(String)} but returns null for a name of a resource type this software does not have,
      * such as the DataStax Enterprise resources ({@code rows/…}, {@code rpc/…}, {@code search/…}, …) that survive
-     * in {@code system_auth.role_permissions} after an in-place upgrade from DSE.
+     * in {@code system_auth.role_permissions} after an in-place upgrade from DSE. A malformed name of a known type
+     * still throws, as with {@link #fromName(String)} (an {@link IllegalArgumentException}, for instance).
      */
     public static IResource tryFromName(String name)
     {
