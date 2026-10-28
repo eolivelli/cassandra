@@ -2231,13 +2231,13 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   in-JVM classes first failed on ports held by another session's tests and passed when run again. The runbook (A.8,
   both files) names the new refusal, its count, and the generic message that may come first, approved by the upgrade
   owner on 2026-10-28 (3do); `OVERVIEW.md` §8's counts are measured again (151 main files, +21,478/−539; 478 test files,
-  +49,761/−290; measured again after P02's fixes, 3do: 151, +21,493/−539; 479, +49,977/−290). No M1 re-run on DSE 6.8.65
-  is owed for this sync (the owner: "Skip", 3do). The facts the owner had for the decision: at version 11 the
-  `RowFilter` serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent to DSE 6 are unchanged
-  (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314 adds two meters,
-  HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912 (the shard count
-  of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The code-only view was
-  not refreshed.
+  +49,761/−290; measured again after P02's fixes, 3do: 151, +21,493/−539; 479, +49,977/−290; and after the split of the
+  `compatstatus` tests, 3dp: 479 test files, +50,050/−290). No M1 re-run on DSE 6.8.65 is owed for this sync (the
+  owner: "Skip", 3do). The facts the owner had for the decision: at version 11 the `RowFilter` serializer writes
+  nothing for `OptimizerOptions.NONE`, so the bytes sent to DSE 6 are unchanged (`V11SerializationAuditTest` pins
+  them), and a read with options is refused in `DSE_6`; DB-1314 adds two meters, HCD-632 yaml aliases; but
+  CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912 (the shard count of UCS) and the Guava and
+  Jackson upgrades reach every node, not through what is sent to DSE. The code-only view was not refreshed.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3608,6 +3608,25 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    (`plan/patches.md` section 6 now allows that); the integration tests green. `OVERVIEW.md` §8's counts measured again
    against `b8bdd16490` (151 main files, +21,493/−539; 479 test files, +49,977/−290; 630 files, +71,470/−829). Details
    in `HISTORY.md` (2026-10-28).
+3dp. (2026-10-28) **P02's texts accurate per patch; the `compatstatus` tests split by patch; the `dse6-split` label.**
+   P02's text fixes (rule 1.8 of `plan/patches.md`) were squashed into its one commit and force-pushed: `2a73758d2f`,
+   then `ddc2303024` (a counter reset in `CompatStatusTest`); PR #78 stays a draft. The sentences P02 leaves out are
+   listed under P02 ("Texts restored by later patches"), by the patch that restores each (P09, P10, P11, P12, P15);
+   those patches have a "Restores" item and a longer file list (P09 both yaml files; P11 both yaml files, `Config` and
+   `DatabaseDescriptor`, among others; the shared-files table names every file and hunk). P12 also rewords the ambiguous
+   end ("or 'none'") of the `dse_version` refusal on both sides. On the integration branch, `f7ea1c46e7` on
+   `dse-to-cc5-split-fixes` (the integration branch fast-forwarded to it) splits `CompatStatusTest`'s method of five
+   features into one `DSE_6` method per patch (P02's `printsTheDialectPeersAndTheRefusalsInDse6Mode`, byte for byte as
+   in the PR; `printsTheRecordInDse6Mode`, P05; `printsTheSaiVersionPinInDse6Mode`, P09;
+   `printsTheAccessControlCheckInDse6Mode`, P16; `printsTheNonCoreTracesInDse6Mode`, P17): 15 tests, was 11; the SAI
+   assertions of `Dse6ModeSmokeTest` move to the helper `assertSaiVersionPinned(cluster, out)`, which P09 adds. Rule
+   1.8, the entries of P05, P09, P16 and P17, the shared-files table and section 5 say so; three methods that mix
+   sibling patches remain the known conflict points, and P06 drops from `printsDseLoneWriteGrants` the two assertions on
+   P11's line. Whether P15 restores "chosen by the guards" is put to the owner (`plan/patches.md` 7.2.2). The owner,
+   verbatim: "can you please mark each PR of this series with a GH label ? I will use that label to check the status of
+   the porting to origin": the label `dse6-split` is on #75, #77 and #78, and every later PR gets it when opened
+   (`plan/patches.md` section 4, 7.1.7 and section 8). P03 is in progress. `OVERVIEW.md` §8's test counts measured again
+   (479 test files, +50,050/−290; 630 files, +71,543/−829). Details in `HISTORY.md` (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 
