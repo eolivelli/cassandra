@@ -212,6 +212,9 @@ is quoted in each row.
   in one list; the copy of DSE's node metadata directory (section 3b step 1, put back by section 4 step 5) added at the
   upgrade owner's request (the owner: "yes", `plan/patches.md` 7.1.9); the check at every rollback and the stop at every
   refusal of A.2, written beyond that answer, as awaiting the upgrade owner's approval (7.2.4).
+- 3dt (2026-10-28): the check at every rollback and the stop at every refusal of A.2 approved by the upgrade owner the
+  same day (the owner: "Approve both", `plan/patches.md` 7.2.4, now 7.1.11); "await the upgrade owner's approval"
+  replaced by "were approved the same day".
 
 ### `validated`
 
@@ -281,6 +284,14 @@ In the order of the reference; anchors without ids are not listed.
 
 - A37: DSE 6.9.26 stores `MODIFY` itself (read as is).
 - R11 (7) (L04 section 7 item 7): the WARN `Ignoring the unknown permission 'PROXY.LOGIN' …` quoted in rule 2.
+- 3dt (2026-10-28, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.6): rule 2 says that DSE 6.8 and 6.9
+  store the creator's permissions and `GRANT ALL` as the pair and `GRANT MODIFY` as `MODIFY`, where it said that DSE 6.8
+  stores `GRANT MODIFY` as the pair, and how to revoke a `GRANT MODIFY` run on an upgraded node despite item 4 (once the
+  upgrade is complete, or after a rollback to DSE); only the table level was tested. Source: a test on one DSE 6.8.65
+  node and one DSE 6.9.26 node (`GRANT MODIFY` stores `{'MODIFY'}` with DSE's deprecation warning; `REVOKE MODIFY` of a
+  row holding `{'TRUNCATE', 'UPDATE'}` leaves it, with the warning "Role '…' was not granted MODIFY on <table …>";
+  `GRANT UPDATE` then `GRANT TRUNCATE` stores the pair); `CassandraAuthorizer` (P06, decision 3dt): `GRANT MODIFY`
+  writes the pair in `DSE_6` ("Keep the pair"), and its `REVOKE MODIFY` removes `MODIFY`, `UPDATE` and `TRUNCATE`.
 
 ### `stop`
 
@@ -616,15 +627,15 @@ In the order of the reference; anchors without ids are not listed.
   about a copy). Not exercised anywhere: the lab refuses such a node (`rollback-node.yml` asserts commit log version
   7) and restores `nodes/` only after its preflight run, from `nodes.migrated` (only when `nodes/` is absent, since
   3dr) or from a copy of its rollback point.
-- 3ds (2026-10-28, the owner's "yes" to `plan/patches.md` 7.2.3; the check, written beyond it, awaiting the upgrade
-  owner's approval, 7.2.4): when `nodes/local` is missing, the copy of section 3b step 1 put back (`cp -a`, checked as
-  at the copy) after what HCD 2.0 left is moved next to the copy (`nodes/` to `nodes.left-by-hcd`, `nodes.migrated` to
-  `nodes.migrated`), then the files DSE cannot read checked with `dsepreflight` in its default mode (`NodeInspector`:
-  `SSTABLE_FORMAT` for big sstables up to `me` (`BIG_FORMAT`), trie sstables newer than `bb`, big ones newer than `me`,
-  non-numeric identifiers and unknown names; `COMMITLOG_VERSION` for segments of a version other than DSE's 680, counted
-  by version). The stop now comes only without a copy or with such a file. The correction of 3dr's note above: a start
-  without the mode need not write a commit log segment above version 7: with `storage_compatibility_mode` `HCD_1` or
-  `CASSANDRA_4` (section 3b step 3 sets `HCD_1`) it writes version 7 (`CommitLogDescriptor.currentStorageVersion`,
+- 3ds (2026-10-28, the owner's "yes" to `plan/patches.md` 7.2.3; the check, written beyond it, approved by 3dt, 7.2.4):
+  when `nodes/local` is missing, the copy of section 3b step 1 put back (`cp -a`, checked as at the copy) after what HCD
+  2.0 left is moved next to the copy (`nodes/` to `nodes.left-by-hcd`, `nodes.migrated` to `nodes.migrated`), then the
+  files DSE cannot read checked with `dsepreflight` in its default mode (`NodeInspector`: `SSTABLE_FORMAT` for big
+  sstables up to `me` (`BIG_FORMAT`), trie sstables newer than `bb`, big ones newer than `me`, non-numeric identifiers
+  and unknown names; `COMMITLOG_VERSION` for segments of a version other than DSE's 680, counted by version). The stop
+  now comes only without a copy or with such a file. The correction of 3dr's note above: a start without the mode need
+  not write a commit log segment above version 7: with `storage_compatibility_mode` `HCD_1` or `CASSANDRA_4` (section 3b
+  step 3 sets `HCD_1`) it writes version 7 (`CommitLogDescriptor.currentStorageVersion`,
   `StorageCompatibilityMode.storageMessagingVersion`), and with `-Dcassandra.trie_index_format_version=bb` and
   `uuid_sstable_identifiers_enabled: false` it writes `bb` sstables with numeric identifiers; such a node can then be
   rolled back once its `nodes/` is back, hence the check rather than a stop, with every other setting of step 3, the SAI
@@ -793,7 +804,7 @@ In the order of the reference; anchors without ids are not listed.
 
 - Stage 2: the startup checks.
 - 3dd (approved by 3de): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
-- 3ds (2026-10-28, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.4): the refusal (`checkDse6Artefacts`)
+- 3ds (2026-10-28, approved by 3dt, `plan/patches.md` 7.2.4): the refusal (`checkDse6Artefacts`)
   lists files DSE cannot read, which section 4 does not remove and section 4 step 5's check stops on, now at every
   rollback: so it is always stopped and reported, where 3dr rolled a node back when `nodes/local` was present and no
   commit log segment was listed (that rollback would now stop at the check); the upgrade owner chooses as the message
@@ -898,7 +909,10 @@ In the order of the reference; anchors without ids are not listed.
   approval": 3dr; replaced by "its corrections of 2026-10-28 (appendix A.8; a start without the compatibility mode, …;
   the import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
   (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
-  every rollback … and the stop and report at every refusal of appendix A.2 … await the upgrade owner's approval": 3ds.
+  every rollback … and the stop and report at every refusal of appendix A.2 … await the upgrade owner's approval": 3ds;
+  "await the upgrade owner's approval" there replaced by "were approved the same day": 3dt. "The reference's
+  correction of how DSE stores `MODIFY` ("Security first", item 2) awaits the upgrade owner's approval": 3dt
+  (`plan/patches.md` 7.2.6).
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -921,7 +935,9 @@ In the order of the reference; anchors without ids are not listed.
   the import marker's names): 3dr; now "Corrected later on 2026-10-28, and approved by the upgrade owner the same day:
   …": 3ds. "Corrected again on 2026-10-28, at the upgrade owner's request: …" (the copy of `nodes/`), and "Corrected a
   last time on 2026-10-28, awaiting the upgrade owner's approval: …" (the check at every rollback, A.2 always stopped):
-  3ds.
+  3ds; now "Corrected a last time on 2026-10-28, and approved by the upgrade owner the same day: …": 3dt. "Corrected
+  after a test on DSE 6.8.65 and 6.9.26, on 2026-10-28, awaiting the upgrade owner's approval: …" (how DSE stores
+  `MODIFY`, "Security first" item 2): 3dt.
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -932,9 +948,14 @@ In the order of the reference; anchors without ids are not listed.
   `rows/…` grants): A33 Q33.02; the refusal at startup: stage 9; the check on `DSE_RLACA` alone: the decision of
   2026-09-26, applied after Q33.02 (2026-09-28).
 - Scheme permissions blocked by the preflight, and proxy grants a warning: decision 3m.
-- DSE 6.8.65 stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the M1 lab cluster; DSE 6.9.26 stores `MODIFY` itself,
-  with a deprecation warning: A37; the pair read as `MODIFY`, a single one never widened: the owner's decision of
-  2026-09-26.
+- DSE 6.8.65 stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`: the M1 lab cluster; DSE 6.9.26 stores `MODIFY` itself, with
+  a deprecation warning: A37; the pair read as `MODIFY`, a single one never widened: the owner's decision of 2026-09-26.
+  Corrected by 3dt (awaiting the upgrade owner's approval, `plan/patches.md` 7.2.6), from a test on one DSE 6.8.65 node
+  and one DSE 6.9.26 node: both store `GRANT MODIFY` as `MODIFY`, with the deprecation warning, and the creator's
+  permissions, `GRANT ALL` and a `GRANT UPDATE` followed by a `GRANT TRUNCATE` as the pair (the M1 pair was one of
+  these); DSE's `REVOKE MODIFY` removes only a literal `MODIFY` (so the table's former "a revoke on either product
+  revokes everywhere" is gone, and the row's "What to do" says how to revoke and narrow); `GRANT UPDATE` alone exists on
+  both releases (the "Still open" of the "Known" item answered); P06 writes the pair in `DSE_6` ("Keep the pair").
 - The open item on the preflight's text of `SCHEME_PERMISSIONS` (`scheme/...` against DSE's
   `authentication_schemes/<scheme>`, A21; a stage 12b follow-up): closed and removed, the tool's text naming
   `authentication_schemes/...` (`NodeInspector`, the required build).
@@ -994,6 +1015,19 @@ In the order of the reference; anchors without ids are not listed.
   upgrade owner's approval" gone), names the copy of DSE's node metadata directory added that day at the upgrade
   owner's request (not validated), and the check at every rollback and the stop at every refusal of A.2, which await
   the upgrade owner's approval.
+- 3dt: section 6's runbook line says that the check at every rollback and the stop at every refusal of A.2 were
+  approved the same day, where it said that they awaited the upgrade owner's approval. Section 8's counts measured
+  again the same day, after P05's and P06's fixes reached the integration branch (`fcbe601220`, and `3a0f434853`
+  merged as `ff43ae87d1`; the merge base is still `b8bdd16490`): `DsePeersRecord` (+57) in group 3 with
+  `DsePeersRecordTest` (+132); `NoopIndex` (+29/−1) in group 5 with `Dse6IndexClassesTest` (+51);
+  `CassandraAuthorizer` (+52) and `Resources` (+1) in group 8 with `CassandraAuthorizerDseRowsTest` (+190) and
+  `ResourcesTest` (+17, a test file more); `StartupChecks` (+16) and `DseUpgradeMarker` (4 lines fewer) in group 11
+  with `Dse6StartupChecksTest` (+178) and `Ec2Snitches` (+3); `MessagingServiceMBean` (+4),
+  `MessagingServiceMBeanImpl` (+2) and `CompatStatus` (+5) in group 13 with `CompatStatusTest` (+6). The owner's
+  feasibility report on DSE 5.1, on the integration branch only, is under `docs/` and is not counted. "after the fourth
+  merge of `main-5.0` into this work" now ends "and the review fixes of the first pull requests". Section 6's runbook
+  line also names the reference's correction of how DSE stores `MODIFY` and the same in `SECURITY.md`, awaiting the
+  upgrade owner's approval (`plan/patches.md` 7.2.6).
 
 ### `PREFLIGHT.md`
 

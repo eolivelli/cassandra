@@ -327,13 +327,17 @@ and is silently ignored here would **grant access after the upgrade**, so the up
    `-Dcassandra.internode_compatibility_mode.ignore_dse_restrictions=true` drops them knowingly, logged at WARN at
    every start where it drops something; use it only on the upgrade owner's decision.
 2. **Dropped, removing access (fail closed; the node starts and warns, the preflight warns):** `AUTHORIZE FOR`
-   delegations; `UPDATE` or `TRUNCATE` granted alone (the pair `UPDATE` + `TRUNCATE`, which is how DSE 6.8 stores
-   `GRANT MODIFY`, is read as `MODIFY`; DSE 6.9.26 stores `MODIFY` itself, read as is); proxy login and proxy execution
-   (`PROXY.LOGIN`, `PROXY.EXECUTE`: applications that use them must log in as the role they need before the upgrade; the
-   node warns once per permission name,
+   delegations; `UPDATE` or `TRUNCATE` granted alone (the pair `UPDATE` + `TRUNCATE`, which is how DSE 6.8 and 6.9 store
+   the permissions of a table's creator and a `GRANT ALL` on a table, is read as `MODIFY`; DSE's `GRANT MODIFY` stores
+   `MODIFY` itself, read as is); proxy login and proxy execution (`PROXY.LOGIN`, `PROXY.EXECUTE`: applications that use
+   them must log in as the role they need before the upgrade; the node warns once per permission name,
    `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on resource '<resource>' …`, and the same for
    `PROXY.EXECUTE`); other DSE-only permissions and resources. In `DSE_6` mode `GRANT ALL` does not write `UNMASK` and
-   `SELECT_MASKED`, and an explicit grant of them is refused, until the flag drop.
+   `SELECT_MASKED`, and an explicit grant of them is refused, until the flag drop. A `GRANT MODIFY` run on an upgraded
+   node despite item 4 is written as the pair, which DSE's `REVOKE MODIFY` leaves in place: once the upgrade is
+   complete, `REVOKE MODIFY` removes it; after a rollback to DSE, `REVOKE UPDATE` and `REVOKE TRUNCATE` do (and
+   `REVOKE MODIFY` if the role also held a `MODIFY` granted on DSE). *(The lines on how DSE stores `MODIFY` and this
+   revoke were corrected on 2026-10-28 and await the upgrade owner's approval.)*
 3. **DSE authentication:** only the internal scheme is supported. LDAP and Kerberos schemes and
    `role_management_options.mode: ldap` block the upgrade; with the internal scheme the classes change to
    `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the preflight's "Settings to carry").
@@ -2778,12 +2782,16 @@ copy, never deleted), and no longer moves `nodes.migrated` back; it stops and re
 A.2's refusal of a node that already ran without the mode points to the copy when `nodes/local` is missing; appendix
 A.4 restores unreadable node files from the copy, not from the snapshot. Section 3b step 3 points to the copy *(not
 validated)*.
-Corrected a last time on 2026-10-28, awaiting the upgrade owner's approval: section 4 step 5 checks at every rollback,
-with `dsepreflight` in its default mode, that HCD 2.0 left no file DSE cannot read, and stops and reports on such a
-file (the rollback of a node whose start without the mode wrote only such files as section 4 handles then goes on once
-its node metadata is back); appendix A.2's refusal of a node that already ran without the mode, whose files that check
-stops on, is now always stopped and reported, where it rolled back a node whose `nodes/local` was present and whose
-list held no commit log segment *(not validated)*.
+Corrected a last time on 2026-10-28, and approved by the upgrade owner the same day: section 4 step 5 checks at every
+rollback, with `dsepreflight` in its default mode, that HCD 2.0 left no file DSE cannot read, and stops and reports on
+such a file (the rollback of a node whose start without the mode wrote only such files as section 4 handles then goes
+on once its node metadata is back); appendix A.2's refusal of a node that already ran without the mode, whose files
+that check stops on, is now always stopped and reported, where it rolled back a node whose `nodes/local` was present
+and whose list held no commit log segment *(not validated)*.
+Corrected after a test on DSE 6.8.65 and 6.9.26, on 2026-10-28, awaiting the upgrade owner's approval: "Security first",
+item 2, says how DSE stores `MODIFY` (`GRANT MODIFY` as `MODIFY`; the permissions of a table's creator and a `GRANT ALL`
+on a table as the pair `UPDATE` + `TRUNCATE`), where it said that DSE 6.8 stores `GRANT MODIFY` as the pair, and how to
+revoke a `GRANT MODIFY` run on an upgraded node despite item 4, which DSE's `REVOKE MODIFY` leaves in place.
 
 ## <a id="r"></a>Appendix R. Where each step went
 
