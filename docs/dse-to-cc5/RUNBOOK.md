@@ -3,8 +3,10 @@
 > **Version 2.2: version 2.0, approved by the upgrade owner on 2026-10-20, with the corrections the upgrade owner
 > approved on 2026-10-21; version 2.2 names the HCD 2.0 release required, without a build date, and was approved by the
 > upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included; its correction of 2026-10-28
-> (appendix A.8) was approved the same day; not for production.** The versions and what each changed are in the
-> reference's [Header history](RUNBOOK-REFERENCE.md#history).
+> (appendix A.8) was approved the same day; its later corrections of 2026-10-28 (a start without the compatibility
+> mode, section 3b step 3, section 4 step 5 and appendix A.2; the import marker's file names, section 4) await the
+> upgrade owner's approval; not for production.** The versions and what each changed are in the reference's [Header
+> history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of
 > what was validated. Section, item, step and check numbers are the same in both files, and HCD 2.0's own messages
@@ -702,11 +704,13 @@ has them (do not add a second copy; uncomment the ones it has commented out, amo
    saved_caches_directory: <DSE's saved caches directory>
    metadata_directory: <DSE's metadata directory, the one holding nodes/local and nodes/peers>
    ```
-Leave `flush_compression` unset, or set it to `fast` or `table` (`DSE_6` refuses `adaptive` and `none`). In
-`conf/jvm-server.options` add the SAI pin (section 2) and `-Dcassandra.trie_index_format_version=bb` (the preflight's
-"Settings to carry" does not list it: `DSE_6` sets that value itself, and the line keeps it after the flag drop until a
-later restart removes it, section 5). Do not change the seed list. With several data centers the node keeps the data
-center and rack DSE recorded (DSE's `cassandra-rackdc.properties`, `prefer_local` included, with
+Set `internode_compatibility_mode: DSE_6` before the first start: a start without it imports DSE's node metadata and
+moves `<metadata_directory>/nodes` to `<metadata_directory>/nodes.migrated`, where DSE does not find it after a rollback
+(section 4 step 5). Leave `flush_compression` unset, or set it to `fast` or `table` (`DSE_6` refuses `adaptive` and
+`none`). In `conf/jvm-server.options` add the SAI pin (section 2) and `-Dcassandra.trie_index_format_version=bb` (the
+preflight's "Settings to carry" does not list it: `DSE_6` sets that value itself, and the line keeps it after the flag
+drop until a later restart removes it, section 5). Do not change the seed list. With several data centers the node keeps
+the data center and rack DSE recorded (DSE's `cassandra-rackdc.properties`, `prefer_local` included, with
 `GossipingPropertyFileSnitch`); with `Ec2MultiRegionSnitch`, the private and broadcast addresses as DSE had them
 *(several data centers: not validated; never run on EC2 or with `prefer_local`)*.
 
@@ -886,7 +890,10 @@ two lines), then run `systemctl daemon-reload`; `systemctl show -p RefuseManualS
 `system.paxos` with the snapshot's, which can lose a value a quorum accepted or bring back an old proposal.
 
 <a id="s4-step5"></a>**5.** With HCD 2.0 stopped after a successful drain and DSE not started, as root or as the DSE
-user, run the preflight tool of the required build in its rollback mode:
+user: if `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node without `DSE_6` (section 3b step
+3) and moved DSE's node metadata to `nodes.migrated`; that start also wrote files DSE cannot read, which this section
+does not remove: stop and report *(not validated)*; [the reference's step 5](RUNBOOK-REFERENCE.md#s4-step5) says what
+such a rollback also needs. Otherwise run the preflight tool of the required build in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -1008,7 +1015,7 @@ file that is also in the snapshot; the block copies it back when it runs again.)
 Then remove what HCD 2.0 left (paths relative to DSE's base data directory, `/var/lib/cassandra` for a package install):
 `commitlog/CommitLog-7-*.log`, `commitlog/*.log.replayed`, its hints `hints/*-2.hints`, `hints/*-2.crc32`,
 `hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has
-moved its files into the quarantine), `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`,
+moved its files into the quarantine), `metadata/nodes/.imported-by-hcd-*`, `metadata/nodes/.hcd-import-marker.tmp`,
 `metadata/dse-peers-seen`, `metadata/dse-peers-seen.tmp`; keep the `bb` sstables, DSE's own hints,
 `metadata/nodes/local` and `metadata/nodes/peers`, and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a
 crash left in the table directories of the other keyspaces (DSE completes them at its start; such a log: not validated).
@@ -1261,8 +1268,11 @@ step 6b.
 
 ### <a id="a2"></a>A.2 Startup checks, refused at startup
 
-* `cannot enter DSE_6 compatibility mode: the node already ran without it…` — the node ran HCD 2.0 without `DSE_6`: roll
-  it back (section 4, from the snapshot of section 3b step 1) and upgrade it again with section 3b step 3. No override.
+* `cannot enter DSE_6 compatibility mode: the node already ran without it…` — the node ran HCD 2.0 without `DSE_6`. If
+  `<metadata_directory>/nodes/local` is missing (HCD 2.0 started without `DSE_6` and moved DSE's node metadata to
+  `nodes.migrated`), stop and report (section 4 step 5); if the message lists a commit log segment, stop and report
+  too: section 4 removes no such segment. Otherwise roll it back (section 4, from the snapshot of section 3b step 1)
+  and upgrade it again with section 3b step 3. No override.
 * `internode_compatibility_mode is NONE but <evidence>: DSE 6 peers may still be in the cluster…` (the marker
   `dse-upgrade-in-progress` or the record `dse-peers-seen` is present, or cannot be read) — before the flag drop, set
   `DSE_6` back; at the flag drop, check F1 and delete the files as F2 says. The override `ignore_dse_peers` is for a

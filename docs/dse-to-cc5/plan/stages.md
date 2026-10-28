@@ -2233,12 +2233,13 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   owner on 2026-10-28 (3do); `OVERVIEW.md` §8's counts are measured again (151 main files, +21,478/−539; 478 test files,
   +49,761/−290; measured again after P02's fixes, 3do: 151, +21,493/−539; 479, +49,977/−290; and after the split of the
   `compatstatus` tests, 3dp: 479 test files, +50,050/−290; and after P03's fixes, 3dq: 151, +21,499/−540; 480,
-  +50,280/−290). No M1 re-run on DSE 6.8.65 is owed for this sync (the owner: "Skip", 3do). The facts the owner had for
-  the decision: at version 11 the `RowFilter` serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent
-  to DSE 6 are unchanged (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314
-  adds two meters, HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912
-  (the shard count of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The
-  code-only view was not refreshed.
+  +50,280/−290; and after P04's fixes, 3dr: 151, +21,587/−540; 480, +50,654/−290). No M1 re-run on DSE 6.8.65 is owed
+  for this sync (the owner: "Skip", 3do). The facts the owner had for the decision: at version 11 the `RowFilter`
+  serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent to DSE 6 are unchanged
+  (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314 adds two meters,
+  HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912 (the shard count
+  of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The code-only view was
+  not refreshed.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3648,6 +3649,29 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `dse6/p04-nodes-import` is being cut on `dse6/p02-flag`, with cleanup C7 (the import marker names). `OVERVIEW.md`
    §8's counts measured again against `b8bdd16490` (151 main files, +21,499/−540; 480 test files, +50,280/−290; 631
    files, +71,779/−830). Details in `HISTORY.md` (2026-10-28).
+3dr. (2026-10-28) **P04 opened; a DSE node started without the mode left as it is; the import marker renamed in the
+   documents and the lab.** P04 is open: draft PR #80 (label `dse6-split`), branch `dse6/p04-nodes-import`, one commit
+   on `dse6/p02-flag` (`7b3f0f804b`, re-pushed with P01 to P03 as `26c0f352e5`, the same trees); seven review rounds,
+   its gate green. The files as planned; beyond the plan, the `DseCompat` and `EndpointMessagingVersions` imports of
+   `CC4NodesFileReaderDseTest` also join P11, a new method `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter`,
+   `readsPeersOfBothVersions` split in two, and review fixes of the import (an interrupted DSE write, the peers import
+   after a local re-import, damaged and non-file markers, a CRC32 of each file in the marker, host names refused). Its
+   behaviour outside `DSE_6` is a new row of `plan/patches.md` 1.2: a DSE node started without the mode imports DSE's
+   node metadata and archives `nodes/` to `nodes.migrated`, where a rollback to DSE does not find it. The owner, asked
+   whether to refuse such a start: "Leave as is" (`plan/patches.md` 7.1.8); the runbook and its reference say what that
+   start does, and that section 4 step 5 stops and reports a rollback of such a node, the reference listing what it also
+   needs (the move back of `nodes.migrated`, the files of that start DSE cannot read); corrections awaiting the upgrade
+   owner's approval. A copy of DSE's `nodes/` before the upgrade is put to the owner (`plan/patches.md` 7.2.3). C7's two
+   marker names (`.imported-by-hcd-<host id>`, `.hcd-import-marker.tmp`) are in P04, on the integration branch, in the
+   runbook and its reference, and in the lab, whose `rollback-node.yml` removes both the old and the new names (the
+   tarballs it runs still write the old ones; dropping the old names is an open item of `plan/patches.md` section 6) and
+   moves `nodes.migrated` back only when `nodes/` is absent; the submodule points at that lab commit. P17 restores three
+   texts P04 leaves out (`DseNodeWorkloads`, `CC4NodesFileReader`). Its fixes are `d5d5c0e7c3` on
+   `dse-to-cc5-split-fixes`, built on the integration branch at `b6839b6281`, which fast-forwarded to it; tested there.
+   That commit does not carry P02's "chosen by the callers" for `DseCompatRefusals`: P05's does (the open item of
+   `plan/patches.md` section 6). P05 is in progress. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151
+   main files, +21,587/−540; 480 test files, +50,654/−290; 631 files, +72,241/−830). Details in `HISTORY.md`
+   (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

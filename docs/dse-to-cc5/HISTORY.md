@@ -3598,3 +3598,109 @@ label), section 6, 7.1, 7.2.2 and the status rows of P03, P04 and P15; `plan/sta
 counts and stage 4's open point on the effective ownership.
 
 Decision 3dq records it.
+
+## 2026-10-28 — P04 opened, a DSE node started without the mode left as it is, the import marker renamed (3dr)
+
+**P04 opened.** Draft fork PR #80, label `dse6-split`, branch `dse6/p04-nodes-import` on `dse6/p02-flag`, one commit,
+pushed as `7b3f0f804b` on `ddc2303024`. Later the same morning P01 to P04 were pushed again with the same trees, only a
+trailing blank line gone from their commit messages: P01 `6ee0b0901e`, P02 `995026f296`, P03 `ae25dee2ce`, P04
+`26c0f352e5`; `plan/patches.md` names both ids. Seven review rounds. The files exactly as planned: `CC4NodesFileReader`
+(+293/−4), `CC4UpgradeNodesPersistence` (+513/−4), the new `DseNodeWorkloads` (+58), the new `CC4NodesFileReaderDseTest`
+(+1,187, 44 tests), `CC4UpgradeNodesPersistenceTest` (+45) and the new `DeferredSyncPersistence` (+88). Beyond the plan:
+
+* `CC4NodesFileReaderDseTest` also leaves out its `DseCompat` and `EndpointMessagingVersions` imports, which join P11
+  with the two methods that call `DseDialectVersions.seed` (`dse6ModeImportsTheMixedPhaseFilesOfTwoDataCenters` and
+  `importedDsePeersAreSeededAtTheDialect`), the `DsePeers.reset()` line of `tearDown` and the `DsePeers` and
+  `DseDialectVersions` imports; it has a new method, `dse6ModeImportsTheMixedPhaseFilesOfOneDataCenter` (the mixed DSE
+  6.8.65 files of one data center), and `readsPeersOfBothVersions` is split into `readsPeersOf6865` and
+  `readsPeersOf6926`;
+* `CC4NodesFileReader.createCC4ObjectMapper` and `holdsNoPeer` stay package-private and `DseNodeWorkloads.CASSANDRA`
+  stays, for P22 and P17;
+* the bugs the review found and P04 fixes: an interrupted DSE write was read before its recovery (the import is now
+  stale as soon as a `.old` backup exists); the peers import was skipped after the local import ran again; a damaged
+  marker (invalid UTF-8) failed the start (it now reads as stale); a directory under the marker's name gave no clear
+  message (the marker write now fails asking to remove it). Also: the marker holds the CRC32 of each file (a marker of
+  an earlier build reads as stale once, and the node imports again); a host name in a msgpack string is refused
+  instead of resolved; a WARN when a stale marker cannot be removed; the temporary marker removed when the write
+  fails; an INFO line when the reload waits for the import's flush.
+
+The gate, green (JDK 17): `CC4NodesFileReaderDseTest` (44), `CC4UpgradeNodesPersistenceTest` (5),
+`CC4NodesFileReaderTest` (13), `NodesPersistenceTest` (3), `NodesTest` (17), `StartupChecksTest` (15); checkstyle,
+checkstyle-test and `ant rat-check`.
+
+Its behaviour outside `DSE_6`, a new row of `plan/patches.md` 1.2: the reader changes apply in every mode (a
+DSE-written file is imported with all its addresses; DSE 6.9's empty peers map is read as no peers instead of failing
+the start, with a new INFO line); a msgpack string address must be an IP literal; every load of a CC4 nodes directory
+lists it for import markers (a listing failure fails the start; with the flag dropped, a valid marker archives the
+directory, a stale one imports again, then archives; without a marker nothing changes).
+
+**A DSE node started without the mode.** Such a start imports DSE's node metadata and archives `nodes/` to
+`nodes.migrated`, so a rollback to DSE no longer finds it there (as with a DSE 6.8 node, or a DSE 6.9 node with peers,
+before P04). Put to the owner: add a refusal? The owner, verbatim: "Leave as is". No refusal; the effect is
+documented. `RUNBOOK.md` and `RUNBOOK-REFERENCE.md`, section 3b step 3: set the mode before the first start, and what
+a start without it does (the reference adds that the move happens during the startup checks, so also when the start
+fails later, that nothing refuses that start, and that the next `DSE_6` start is refused once that start wrote files
+DSE cannot read, appendix A.2). Section 4 step 5, before the rollback's preflight run: if `nodes/local` is missing,
+HCD 2.0 started on the node without the mode, and the rollback stops and is reported *(not validated)*. Section 4 does
+not cover such a node as written: that start also wrote commit log segments of HCD 2.0's own version and, in every
+keyspace, sstables DSE cannot read, which the removal list and the restore of `system` and `system_schema` leave in
+place. The reference lists what such a rollback also needs, the move back of `nodes.migrated` (only when `nodes/` is
+absent and `nodes.migrated` holds a `local`; DSE and the rollback's preflight run, which reads the data centers from
+`nodes/`, both need it) among it. Appendix A.2's refusal of a node that already ran without the mode points there. The
+first draft of this round had the operator move the directory back and carry on; the review showed that the rest of
+section 4 cannot roll such a node back. These runbook corrections await the upgrade owner's approval (the runbook's
+status block, the reference's Header history, `OVERVIEW.md` §6). The lab is no evidence for them: its
+`rollback-node.yml` refuses a node whose HCD 2.0 does not write commit log version 7, and restores `nodes/` only after
+its preflight run, from `nodes.migrated` or from a copy of its rollback point; that task now moves the directory back
+only when `nodes/` is absent (a `mv` onto an existing `nodes/` nested it) and takes the metadata directory from
+`cc5_data_dir`, as the task before it does. `plan/patches.md` records the decision in 7.1 (item 8), and puts to the
+owner whether section 3b step 1 should also copy DSE's `nodes/` aside, since the snapshot holds only the tables'
+sstables, not `<metadata_directory>/nodes` (7.2.3). Appendix A.2 also sends to the upgrade owner a refusal that lists
+a commit log segment while `nodes/local` is present (a start without the mode whose move of `nodes/` failed, which
+only logs a WARN): section 4 removes no such segment.
+
+**The import marker renamed (C7).** In P04 and on the integration branch: `.imported-by-cc5-<host id>` →
+`.imported-by-hcd-<host id>`, `.cc5-import-marker.tmp` → `.hcd-import-marker.tmp`. `RUNBOOK.md` and
+`RUNBOOK-REFERENCE.md` name the new ones in section 4's list of the files HCD 2.0 leaves; `PREFLIGHT.md` names neither.
+The lab (branch `p04-import-marker-names`, three commits, `0c0a718`, `a60a2c4` and `c158ee4`, its master fast-forwarded
+to it): `rollback-node.yml` removes both the new and the old names, since the HCD 2.0 tarballs the lab runs still write
+the old ones, and its comment says to keep both until no tarball the lab is used with writes them (dropping the old
+names is an open item of `plan/patches.md` section 6); no other lab file checks these names. The second commit is the
+`nodes.migrated` task above; the third corrects its comment (a start in `NONE` after the flag drop also moves `nodes/`
+to `nodes.migrated`, a valid import marker then archiving it). Tested with `ansible-playbook --syntax-check` and the two
+tasks' shell blocks on scratch directories; not run on a lab node. The submodule moves to `c158ee4`. The `pre-cc5-`
+snapshot tag is not renamed yet: it belongs to P22 and P25 (and the quarantine directory to P25).
+
+**Texts P17 restores (rule 1.8).** In the class javadoc of `DseNodeWorkloads`, "a node in
+`internode_compatibility_mode: DSE_6` only checks them (`Dse6NonCoreTraces`)", and in the two field comments of
+`CC4NodesFileReader`, "the DSE 6 mode only checks them (readLocalWorkloads)" and "(readPeerWorkloads)". P04 says
+instead what P04 itself does (the readers of `CC4UpgradeNodesPersistence`, "reads them on their own").
+
+**On the integration branch.** `d5d5c0e7c3` on `dse-to-cc5-split-fixes` (the marker names, C1, the review fixes, the
+reworded messages and the tests that assert them, `Dse6NonCoreTracesTest` and `Dse6SaiVersionPinTest`, and the
+`Dse6RollbackArtefactsTest` javadoc and assertion), built on the integration branch at `b6839b6281` (the merge of 3dq's
+documents), so `dse-to-cc5-integration` fast-forwarded to it. Green there (JDK 17): `CC4NodesFileReaderDseTest` (46),
+`CC4NodesFileReaderTest` (13), `CC4UpgradeNodesPersistenceTest` (5), `NodesPersistenceTest` (3), `NodesTest` (17),
+`DseNodesFilesTest` (6), `Dse6NonCoreTracesTest` (17), `Dse6SaiVersionPinTest` (19), `StartupChecksTest` (15),
+`DseFixturesTest` (23), `DsePreflightTest` (85), in-JVM `Dse6RollbackArtefactsTest` (1); checkstyle. `ant rat-check`
+there fails on the project's own files without a header, which are not product files and are in no patch (over 4 000,
+nearly all of `docs/dse-to-cc5/`; the ant output names the first four: the `.bob` skills' `SKILL.md`, `AGENTS.md`,
+`HISTORY.md`): `plan/patches.md` section 6 records it as known. That commit does not port P02's "chosen by the callers"
+to `DseCompatRefusals` (the open item of 3dq): P05's commit on `dse-to-cc5-split-fixes` will.
+
+**The wording of 7.1 and 7.2.2.** They said 7.2.2 was "decided by the plan's owner-delegate"; they now say, as does
+`README.md`, that it was decided while the patches were being prepared, and that the owner can overrule it. The earlier
+records (3dq here and in `plan/stages.md`) stay as written.
+
+**Status.** P04's PR is open at `26c0f352e5`; P05 is in progress, its branch `dse6/p05-startup-checks` being cut on
+`dse6/p02-flag`.
+
+`OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, the same way as for 3dq, since P04's fixes changed
+the integration code: 151 main files, +21,587/−540; 480 test files, +50,654/−290; 631 files, +72,241/−830. The change:
+group 5 (main +1,737/−15, tests +2,554/−0). `plan/patches.md` records P04 (as opened, its behaviour outside `DSE_6`,
+gate, integration commit and the texts P17 restores), 1.2's row, the summary's note on the size estimates, C7, the
+entries of P11 and P17, the shared-files table, section 4 (#80 carries the label), section 6, 7.1, 7.2.2 and the status
+rows of P04 and P05; `plan/stages.md` the decision and stage 15 (a)'s counts; `plan/runbook-sources.md` the sources of
+the runbook corrections.
+
+Decision 3dr records it.
