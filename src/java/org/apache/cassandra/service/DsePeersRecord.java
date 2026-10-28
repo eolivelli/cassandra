@@ -28,11 +28,14 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.net.HostAndPort;
+import com.google.common.net.InetAddresses;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,7 +81,8 @@ public final class DsePeersRecord
     private static final Logger logger = LoggerFactory.getLogger(DsePeersRecord.class);
 
     public static final String FILE_NAME = "dse-peers-seen";
-    private static final String HEADER = "# peers known to speak the pre-4.0 dialect (DSE 6); maintained by the node, one address per line";
+    private static final String TEMPORARY_FILE_NAME = FILE_NAME + ".tmp";
+    private static final String HEADER = "# peers known to speak the pre-4.0 dialect (DSE 6); maintained by the node, one address with port per line";
 
     private static final Set<InetAddressAndPort> PRE40_PEERS = ConcurrentHashMap.newKeySet();
     /** Lines of the persisted file that did not parse as an address: kept as they are, never silently dropped. */
@@ -97,26 +101,56 @@ public final class DsePeersRecord
 
     /**
      * Loads the persisted record into memory, once per process; called at a {@code DSE_6} start before any
-     * connection. A no-op with {@code NONE}.
+     * connection. A no-op with {@code NONE}. A load that fails can be made again.
      */
     public static void loadAtStartup() throws IOException
     {
         if (!DseCompat.enabled() || !LOADED.compareAndSet(false, true))
             return;
-        for (String line : persistedPeers())
+        List<String> persisted;
+        try
         {
-            try
+            persisted = persistedPeers();
+        }
+        catch (IOException | RuntimeException e)
+        {
+            LOADED.set(false);
+            throw e;
+        }
+        for (String line : persisted)
+        {
+            InetAddressAndPort peer = parseEntry(line);
+            if (peer == null)
             {
-                PRE40_PEERS.add(InetAddressAndPort.getByName(line));
-            }
-            catch (UnknownHostException | RuntimeException e)
-            {
-                logger.error("Unreadable entry '{}' in the record of DSE 6 peers {}; it is kept in the file but not resolved", line, path());
+                logger.error("Entry '{}' of the record of DSE 6 peers {} is not an address with port (<ip>:<port>); it is kept in the file", line, path());
                 UNPARSED_LINES.add(line);
+            }
+            else
+            {
+                PRE40_PEERS.add(peer);
             }
         }
         if (!PRE40_PEERS.isEmpty())
             logger.info("DSE 6 peers on record from the previous run: {}", peers());
+    }
+
+    /**
+     * The address of an entry of the record, an IP address with port as this node writes them, or null when the entry
+     * is not one. A host name is not an entry: it is not resolved, so that reading the record never waits on DNS.
+     */
+    public static InetAddressAndPort parseEntry(String entry)
+    {
+        try
+        {
+            HostAndPort hostAndPort = HostAndPort.fromString(entry);
+            if (!hostAndPort.hasPort() || !InetAddresses.isInetAddress(hostAndPort.getHost()))
+                return null;
+            return InetAddressAndPort.getByName(entry);
+        }
+        catch (UnknownHostException | RuntimeException e)
+        {
+            return null;
+        }
     }
 
     /**
@@ -149,6 +183,15 @@ public final class DsePeersRecord
     }
 
     /**
+     * The lines of the persisted record that are not addresses with port, trimmed and sorted: kept in the file, they
+     * keep a start with {@code NONE} refused until they are removed by hand.
+     */
+    public static Set<String> unparsedEntries()
+    {
+        return Collections.unmodifiableSet(new TreeSet<>(UNPARSED_LINES));
+    }
+
+    /**
      * The addresses persisted by the last run of this node, sorted; empty when the file is absent. Read by
      * the startup checks, before any version is known.
      */
@@ -171,25 +214,37 @@ public final class DsePeersRecord
     }
 
     /**
-     * Writes the record off the calling thread, on the non-periodic tasks executor, which {@code StorageService.drain}
-     * leaves running until messaging and gossip have stopped; once it is shut down (the JVM is exiting) the write is
-     * made in place, so that no change is lost.
+     * Writes the record off the calling thread, on the non-periodic tasks executor. {@code StorageService.drain} (a
+     * {@code nodetool drain} or the shutdown of the node) stops messaging and gossip, which record the versions, then
+     * flushes the tables and only at its end shuts that executor down, dropping the writes still queued and
+     * interrupting a running one: a change recorded in the last moments before messaging stopped may then not reach
+     * the file, and the peer enters the record again when it is next seen. Once the executor is shut down, or when it
+     * rejects the write, the write is made in place, on the calling thread, which may hold the lock of the node's
+     * version map ({@code EndpointMessagingVersions}); messaging and gossip have stopped by then, so no other update
+     * waits on that lock.
      */
     private static void persistLater()
     {
-        if (ScheduledExecutors.nonPeriodicTasks.isShutdown())
+        lastPersist = persistOn(ScheduledExecutors.nonPeriodicTasks);
+    }
+
+    /** Writes the record on {@code executor}, or in place when it is shut down or rejects the write; returns the pending write, if any. */
+    @VisibleForTesting
+    static Future<?> persistOn(ExecutorService executor)
+    {
+        if (!executor.isShutdown())
         {
-            persist();
-            return;
+            try
+            {
+                return executor.submit(DsePeersRecord::persist);
+            }
+            catch (RejectedExecutionException e)
+            {
+                // shut down meanwhile: write in place below
+            }
         }
-        try
-        {
-            lastPersist = ScheduledExecutors.nonPeriodicTasks.submit(DsePeersRecord::persist);
-        }
-        catch (RejectedExecutionException e)
-        {
-            persist();
-        }
+        persist();
+        return null;
     }
 
     /**
@@ -210,6 +265,7 @@ public final class DsePeersRecord
             if (lines.isEmpty())
             {
                 Files.deleteIfExists(path);
+                Files.deleteIfExists(path.resolveSibling(TEMPORARY_FILE_NAME));
                 SyncUtil.trySyncDir(new File(path.getParent()));
                 return;
             }
@@ -217,7 +273,7 @@ public final class DsePeersRecord
             StringBuilder content = new StringBuilder(HEADER).append('\n');
             for (String line : lines)
                 content.append(line).append('\n');
-            File temp = new File(path.resolveSibling(FILE_NAME + ".tmp"));
+            File temp = new File(path.resolveSibling(TEMPORARY_FILE_NAME));
             try (FileOutputStreamPlus out = temp.newOutputStream(File.WriteMode.OVERWRITE))
             {
                 out.write(content.toString().getBytes(StandardCharsets.UTF_8));
@@ -260,6 +316,7 @@ public final class DsePeersRecord
             UNPARSED_LINES.clear();
             LOADED.set(false);
             Files.deleteIfExists(path());
+            Files.deleteIfExists(path().resolveSibling(TEMPORARY_FILE_NAME));
         }
     }
 }

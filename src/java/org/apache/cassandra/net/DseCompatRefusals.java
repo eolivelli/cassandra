@@ -31,7 +31,7 @@ import com.google.common.annotations.VisibleForTesting;
  * shown by {@code nodetool compatstatus} and in the periodic status line of the upgrade, so that an operator sees what
  * the upgrade window is holding back.
  * <p>
- * The reasons are free-form names chosen by the guards; a counter is created on first use.
+ * The reasons are free-form names chosen by the callers; a counter is created on first use.
  */
 public final class DseCompatRefusals
 {

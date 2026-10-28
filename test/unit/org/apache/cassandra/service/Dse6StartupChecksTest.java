@@ -42,9 +42,11 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.config.StartupChecksOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ULIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.util.File;
@@ -156,6 +158,15 @@ public class Dse6StartupChecksTest
     /** Runs {@code action} and returns the messages {@link StartupChecks} logged at {@code level} meanwhile. */
     private static List<String> logsOf(Level level, CheckedRunnable action) throws Exception
     {
+        return eventsOf(action).stream()
+                               .filter(e -> e.getLevel() == level)
+                               .map(ILoggingEvent::getFormattedMessage)
+                               .collect(Collectors.toList());
+    }
+
+    /** Runs {@code action} and returns the events {@link StartupChecks} logged meanwhile. */
+    private static List<ILoggingEvent> eventsOf(CheckedRunnable action) throws Exception
+    {
         Logger logger = (Logger) LoggerFactory.getLogger(StartupChecks.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -168,10 +179,7 @@ public class Dse6StartupChecksTest
         {
             logger.detachAppender(appender);
         }
-        return appender.list.stream()
-                            .filter(e -> e.getLevel() == level)
-                            .map(ILoggingEvent::getFormattedMessage)
-                            .collect(Collectors.toList());
+        return appender.list;
     }
 
     /** Runs the check and its post-action the way {@link StartupChecks#verify} does. */
@@ -198,7 +206,8 @@ public class Dse6StartupChecksTest
         none();
         touch(sstableDir, "cc-1-bti-Data.db", "cc-1-bti-TOC.txt", "nb-2-big-Data.db");
         touch(commitLogDir, "CommitLog-8-1.log");
-        verifyDse6Artefacts();
+        assertThat(logsOf(Level.WARN, Dse6StartupChecksTest::verifyDse6Artefacts)).isEmpty();
+        assertThat(logsOf(Level.ERROR, Dse6StartupChecksTest::verifyDse6Artefacts)).isEmpty();
         assertThat(DseUpgradeMarker.exists()).isFalse();
     }
 
@@ -213,13 +222,14 @@ public class Dse6StartupChecksTest
         StartupChecks.checkDse6Artefacts.execute(OPTIONS);
         assertThat(DseUpgradeMarker.exists()).as("execute() must not write the marker").isFalse();
 
-        verifyDse6Artefacts();
+        assertThat(logsOf(Level.INFO, Dse6StartupChecksTest::verifyDse6Artefacts))
+        .containsExactly("Wrote the DSE 6 upgrade marker " + DseUpgradeMarker.path());
         assertThat(DseUpgradeMarker.exists()).isTrue();
         String content = Files.readString(DseUpgradeMarker.path());
         assertThat(content).contains("DSE 6 in-place upgrade in progress");
 
-        // idempotent: a second start keeps the marker as it is
-        verifyDse6Artefacts();
+        // idempotent: a second start keeps the marker as it is, and says nothing about it
+        assertThat(logsOf(Level.INFO, Dse6StartupChecksTest::verifyDse6Artefacts)).isEmpty();
         assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
         assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
     }
@@ -235,7 +245,8 @@ public class Dse6StartupChecksTest
         .hasMessageContaining("cc-2-bti-Data.db")
         .hasMessageContaining("Restore the node from its pre-upgrade snapshot")
         .hasMessageContaining("loses this node's copy")
-        .hasMessageNotContaining("bb-1-bti-Data.db");
+        .hasMessageNotContaining("bb-1-bti-Data.db")
+        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
         assertThat(DseUpgradeMarker.exists()).isFalse();
     }
 
@@ -328,6 +339,73 @@ public class Dse6StartupChecksTest
         assertThat(StartupChecks.isSSTableUnreadableByDse6("ca-1-bti-Data.db")).isTrue();
     }
 
+    /** The names of the files DSE 6.8.65 and 6.9.26 wrote: none of them is taken for one written without the mode. */
+    @Test
+    public void theFilesDseWroteAreNotFlagged() throws IOException
+    {
+        List<String> sstables;
+        List<String> segments;
+        try (Stream<Path> files = Files.walk(DseFixtures.ROOT))
+        {
+            List<String> names = files.filter(Files::isRegularFile).map(p -> p.getFileName().toString()).collect(Collectors.toList());
+            sstables = names.stream().filter(n -> Descriptor.isValidFile(new File(n))).collect(Collectors.toList());
+            // the fixtures keep the segments compressed
+            segments = names.stream().filter(n -> n.startsWith("CommitLog-")).map(n -> n.replaceFirst("\\.gz$", "")).collect(Collectors.toList());
+        }
+        assertThat(sstables).anyMatch(n -> n.startsWith("bb-") && n.contains("-bti-")).anyMatch(n -> n.contains("SAI"));
+        assertThat(segments).isNotEmpty().allMatch(n -> n.startsWith("CommitLog-680-"));
+        assertThat(sstables).noneMatch(StartupChecks::isSSTableUnreadableByDse6);
+        assertThat(segments).noneMatch(StartupChecks::isCommitLogSegmentWrittenWithoutDse6Mode);
+    }
+
+    /** NONE: the sstable format check walks the data directories as before, with the same log lines and skips. */
+    @Test
+    public void theSSTableFormatCheckLogsUnknownSystemTablesAndSkipsWhatIsNotData() throws Exception
+    {
+        none();
+        Path unknownSystemTable = Files.createDirectories(dataDir1.resolve("system").resolve("dropped_table-469b3740b8d411f1acb39d12a1a4d70a"));
+        Path snapshotNamed = Files.createDirectories(dataDir2.resolve("system").resolve("snapshot_table-569b3740b8d411f1acb39d12a1a4d70a"));
+        // in this JVM trie cc is unreadable: these files would be refused, were they not skipped
+        touch(unknownSystemTable, "cc-1-bti-Data.db");
+        touch(snapshotNamed, "cc-1-bti-Data.db");
+        Path nestedCommitLog = Files.createDirectories(dataDir1.resolve("commitlog"));
+        DatabaseDescriptor.setCommitLogLocation(new File(nestedCommitLog));
+        touch(nestedCommitLog, "cc-1-bti-Data.db");
+        touch(Files.createDirectories(sstableDir.resolve("snapshots").resolve("t1")), "cc-1-bti-Data.db");
+        touch(Files.createDirectories(sstableDir.resolve("backups")), "cc-1-bti-Data.db");
+        touch(sstableDir, "bb-1-bti-Data.db");
+
+        Logger logger = (Logger) LoggerFactory.getLogger(StartupChecks.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            StartupChecks.checkSSTablesFormat.execute(OPTIONS);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN)
+                                 .extracting(ILoggingEvent::getFormattedMessage)
+                                 .containsExactly("Found unknown system directory system.dropped_table at " + unknownSystemTable.toRealPath() +
+                                                  " - this is likely left over from a previous version of Cassandra and should be " +
+                                                  "removed after inspection.");
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.INFO)
+                                 .extracting(ILoggingEvent::getFormattedMessage)
+                                 .containsExactly("Found unknown system directory system.snapshot_table at " + snapshotNamed.toRealPath() +
+                                                  " that contains the word snapshot. This may be left over from a previous version of " +
+                                                  "Cassandra or may be normal.  Consider removing after inspection if determined to be unnecessary.");
+
+        // the same file in a table directory is refused
+        touch(sstableDir, "cc-2-bti-Data.db");
+        assertThatThrownBy(() -> StartupChecks.checkSSTablesFormat.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining("cc-2-bti-Data.db")
+        .hasMessageNotContaining("cc-1-bti-Data.db");
+    }
+
     @Test
     public void dse6RefusesNewerCommitLogSegments() throws Exception
     {
@@ -410,7 +488,9 @@ public class Dse6StartupChecksTest
         .isInstanceOf(StartupException.class)
         .hasMessageContaining("internode_compatibility_mode is NONE but the DSE 6 upgrade marker")
         .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present: DSE 6 peers may still be in the cluster")
-        .hasMessageContaining("ignore_dse_peers=true");
+        .hasMessageContaining("once every node runs this software, delete the marker")
+        .hasMessageContaining("ignore_dse_peers=true")
+        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_CONFIG));
     }
 
     @Test
@@ -423,20 +503,83 @@ public class Dse6StartupChecksTest
         assertThat(DseUpgradeMarker.exists()).isTrue();
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " may be present (its presence cannot be checked)");
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " may be present (its presence cannot be checked)")
+        .hasMessageContaining("make the metadata directory readable so that the marker can be checked")
+        .hasMessageNotContaining("delete the marker");
+
+        // with the override the warning says the same (the record, under the same "directory", cannot be read either)
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+        {
+            List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
+            assertThat(warnings).hasSize(1);
+            assertThat(warnings.get(0)).startsWith("The DSE 6 upgrade marker " + DseUpgradeMarker.path() + " may be present (its presence " +
+                                                   "cannot be checked) and the record of DSE 6 peers " + DsePeersRecord.path() + " cannot be read (")
+                                       .endsWith(") but ignored (cassandra.internode_compatibility_mode.ignore_dse_peers=true); DSE 6 peers, " +
+                                                 "if any, will be unreachable");
+        }
     }
 
     @Test
-    public void aMarkerThatFailsAfterCreationIsRemoved() throws Exception
+    public void aMarkerThatFailsAfterCreationIsKept() throws Exception
     {
         IOException failure = new IOException("disk full");
-        assertThatThrownBy(() -> DseUpgradeMarker.writeIfAbsent("partial", (channel, bytes) -> {
+        assertThatThrownBy(() -> DseUpgradeMarker.writeIfAbsent(() -> "partial", (channel, bytes) -> {
             channel.write(bytes);
             throw failure;
         })).isSameAs(failure);
-        assertThat(Files.notExists(DseUpgradeMarker.path())).isTrue();
-        // and the next attempt creates it
-        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        // only its existence matters: the partial marker still refuses a start with NONE, and is not written again
+        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo("partial");
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
+        none();
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present");
+    }
+
+    @Test
+    public void aMarkerWhoseContentCannotBeBuiltIsKept() throws Exception
+    {
+        IllegalStateException failure = new IllegalStateException("no broadcast address");
+        assertThatThrownBy(() -> DseUpgradeMarker.writeIfAbsent(() -> { throw failure; }, (channel, bytes) -> channel.write(bytes)))
+        .isSameAs(failure);
+        assertThat(Files.size(DseUpgradeMarker.path())).isZero();
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isFalse();
+        none();
+        assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
+        .isInstanceOf(StartupException.class)
+        .hasMessageContaining(DseUpgradeMarker.FILE_NAME + " is present");
+    }
+
+    @Test
+    public void aMarkerKeptAfterAFailedWriteIsAWarning() throws Exception
+    {
+        // the content is written in part, then the write fails
+        StartupChecks.UpgradeMarkerWrite failedWrite = () -> DseUpgradeMarker.writeIfAbsent(() -> "partial", (channel, bytes) -> {
+            channel.write(bytes);
+            throw new IOException("disk full");
+        });
+        assertOneWarningWithTheFailure(failedWrite, "disk full");
+        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo("partial");
+
+        // the content cannot be built
+        assertThat(DseUpgradeMarker.delete()).isTrue();
+        StartupChecks.UpgradeMarkerWrite failedContent = () -> DseUpgradeMarker.writeIfAbsent(() -> {
+            throw new IllegalStateException("no broadcast address");
+        }, (channel, bytes) -> channel.write(bytes));
+        assertOneWarningWithTheFailure(failedContent, "no broadcast address");
+        assertThat(Files.size(DseUpgradeMarker.path())).isZero();
+    }
+
+    private static void assertOneWarningWithTheFailure(StartupChecks.UpgradeMarkerWrite write, String failure) throws Exception
+    {
+        List<ILoggingEvent> events = eventsOf(() -> StartupChecks.writeUpgradeMarker(write));
+        assertThat(events).filteredOn(e -> e.getLevel() == Level.ERROR).isEmpty();
+        List<ILoggingEvent> warnings = events.stream().filter(e -> e.getLevel() == Level.WARN).collect(Collectors.toList());
+        assertThat(warnings).hasSize(1);
+        assertThat(warnings.get(0).getFormattedMessage())
+        .isEqualTo("Unable to write the content of the DSE 6 upgrade marker " + DseUpgradeMarker.path() + "; the file exists, " +
+                   "which is all that matters: a later start with internode_compatibility_mode NONE is refused while it does");
+        assertThat(warnings.get(0).getThrowableProxy().getMessage()).isEqualTo(failure);
         assertThat(DseUpgradeMarker.exists()).isTrue();
     }
 
@@ -452,22 +595,29 @@ public class Dse6StartupChecksTest
             List<String> warnings = logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS));
             assertThat(warnings).hasSize(1);
             assertThat(warnings.get(0)).contains("The DSE 6 upgrade marker")
-                                       .contains("is present (or its presence cannot be checked) but ignored")
+                                       .contains(DseUpgradeMarker.path() + " is present but ignored")
                                        .contains(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey() + "=true");
         }
 
-        // once the marker is deleted (the drop-compat step), NONE starts without the override
+        // once the marker is deleted (every node runs this software), NONE starts without the override
         assertThat(DseUpgradeMarker.delete()).isTrue();
         assertThat(DseUpgradeMarker.exists()).isFalse();
         StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+        // and the override set with nothing to ignore says nothing
+        try (WithProperties properties = new WithProperties().set(INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS, true))
+        {
+            assertThat(logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
+        }
     }
 
     @Test
     public void dse6IsNotRefusedByTheMarker() throws Exception
     {
         dse6();
-        DseUpgradeMarker.writeIfAbsent();
-        StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+        assertThat(DseUpgradeMarker.writeIfAbsent()).isTrue();
+        String content = Files.readString(DseUpgradeMarker.path());
+        assertThat(logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
+        assertThat(Files.readString(DseUpgradeMarker.path())).isEqualTo(content);
     }
 
     private static void writePeersRecord(String... peers) throws IOException
@@ -483,7 +633,7 @@ public class Dse6StartupChecksTest
         writePeersRecord("10.0.0.2:7000", "10.0.0.3:not-a-port");
         assertThatThrownBy(() -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))
         .isInstanceOf(StartupException.class)
-        .hasMessageContaining("peers have left the cluster; the entries [10.0.0.3:not-a-port] are not addresses and must be removed from it by hand, " +
+        .hasMessageContaining("peers have left the cluster; the entries [10.0.0.3:not-a-port] are not addresses with port (<ip>:<port>) and must be removed from it by hand, " +
                               "or start with -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true");
     }
 
@@ -506,7 +656,7 @@ public class Dse6StartupChecksTest
         .isInstanceOf(StartupException.class)
         .hasMessageContaining("but the DSE 6 upgrade marker " + DseUpgradeMarker.path() + " is present and the record of DSE 6 peers")
         .hasMessageContaining("] is present: DSE 6 peers may still be in the cluster")
-        .hasMessageContaining("delete the marker (the upgrade automation does it in its drop-compat step); the record empties itself");
+        .hasMessageContaining("once every node runs this software, delete the marker; the record empties itself");
     }
 
     @Test
@@ -544,7 +694,35 @@ public class Dse6StartupChecksTest
     {
         dse6();
         writePeersRecord("10.0.0.2:7000");
-        StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS);
+        assertThat(logsOf(Level.WARN, () -> StartupChecks.checkDsePeersWithoutFlag.execute(OPTIONS))).isEmpty();
+        assertThat(DsePeersRecord.persistedPeers()).containsExactly("10.0.0.2:7000");
+    }
+
+    @Test
+    public void anUnreadableRecordRefusesADse6Start() throws Exception
+    {
+        try
+        {
+            DsePeersRecord.clear();
+            dse6();
+            // the record is a directory: it exists but cannot be read as a file
+            Files.createDirectories(DsePeersRecord.path());
+            assertThatThrownBy(() -> StartupChecks.loadDsePeersRecord.execute(OPTIONS))
+            .isInstanceOf(StartupException.class)
+            .hasMessage("Unable to read the record of DSE 6 peers " + DsePeersRecord.path() + "; make it readable (it lists the DSE 6 peers of the last run)")
+            .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
+
+            // once readable, the next attempt loads it
+            Files.delete(DsePeersRecord.path());
+            writePeersRecord("10.0.0.2:7000");
+            StartupChecks.loadDsePeersRecord.execute(OPTIONS);
+            assertThat(DsePeersRecord.peers()).containsExactly(InetAddressAndPort.getByName("10.0.0.2:7000"));
+        }
+        finally
+        {
+            Files.deleteIfExists(DsePeersRecord.path());
+            DsePeersRecord.clear();
+        }
     }
 
     @Test
@@ -664,8 +842,8 @@ public class Dse6StartupChecksTest
                                                                               .isLessThan(checks.indexOf(StartupChecks.checkDatacenter));
             String expected = " with ec2_naming_scheme=standard, the default; DSE 6 always used the legacy EC2 names (data center us-east and rack " +
                               "1a for the zone us-east-1a), so the data center and rack checks refuse the start of a node that ran DSE, unless " +
-                              "cassandra.ignore_dc and cassandra.ignore_rack are set. Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in " +
-                              "cassandra-rackdc.properties (see the DSE 6 upgrade runbook, section 1, item 0)";
+                              "cassandra.ignore_dc and cassandra.ignore_rack are set. Set ec2_naming_scheme=legacy in " +
+                              "cassandra-rackdc.properties, with the dc_suffix of DSE's cassandra-rackdc.properties when it sets one";
             for (IEndpointSnitch snitch : new IEndpointSnitch[]{ standard, new DynamicEndpointSnitch(standard, "dse6-ec2-test") })
             {
                 DatabaseDescriptor.setEndpointSnitch(snitch);

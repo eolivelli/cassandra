@@ -19,20 +19,33 @@ package org.apache.cassandra.service;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.stream.Collectors;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.gms.VersionedValue;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DsePeers;
@@ -52,6 +65,8 @@ public class DsePeersRecordTest
     private static InetAddressAndPort otherDsePeer;
     private static InetAddressAndPort upgradedPeer;
     private InternodeCompatibilityMode modeBefore;
+    private File metadataBefore;
+    private Path metadata;
 
     @BeforeClass
     public static void init() throws Exception
@@ -66,6 +81,10 @@ public class DsePeersRecordTest
     public void setUp() throws IOException
     {
         modeBefore = DatabaseDescriptor.getInternodeCompatibilityMode();
+        // a metadata directory of each test's own, so that no record is left where other tests start a node
+        metadataBefore = DatabaseDescriptor.getMetadataDirectory();
+        metadata = Files.createTempDirectory("dse-peers-record");
+        DatabaseDescriptor.setMetadataDirectory(new File(metadata));
         DsePeersRecord.clear();
     }
 
@@ -77,6 +96,8 @@ public class DsePeersRecordTest
             MessagingService.instance().versions.reset(peer);
         DatabaseDescriptor.setInternodeCompatibilityMode(modeBefore);
         DsePeersRecord.clear();
+        DatabaseDescriptor.setMetadataDirectory(metadataBefore);
+        new File(metadata).deleteRecursive();
     }
 
     private static void set(InetAddressAndPort peer, int version) throws Exception
@@ -114,7 +135,7 @@ public class DsePeersRecordTest
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         try
         {
-            // DSE's own NET_VERSION (6.8: 1024, A04): the gossip code stores the dialect, which puts the peer on record
+            // DSE's own NET_VERSION (6.8: 1024): the gossip code stores the dialect, which puts the peer on record
             gossipNetVersion(dsePeer, "1024");
             assertThat(MessagingService.instance().versions.getRaw(dsePeer)).isEqualTo(MessagingService.VERSION_3014);
             assertThat(DsePeers.isDse(dsePeer)).isTrue();
@@ -156,7 +177,7 @@ public class DsePeersRecordTest
     public void rawDseGossipValuesAreRecordedAsDsePeers() throws Exception
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
-        // NET_VERSION as DSE 6.8 and 6.9.7+ gossip it (relative version << 8, A04): the gossip code stores the dialect in
+        // NET_VERSION as DSE 6.8 and 6.9.7+ gossip it (relative version << 8): the gossip code stores the dialect in
         // DSE_6 mode (see above), the record still reads a raw value as the dialect
         set(dsePeer, 1024);
         set(otherDsePeer, 1536);
@@ -172,20 +193,26 @@ public class DsePeersRecordTest
     {
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
         set(dsePeer, MessagingService.VERSION_3014);
-        // an outbound connection works from a copy taken while the peer was still at the dialect
+        set(otherDsePeer, MessagingService.VERSION_3014);
+        // an outbound connection works from a copy taken while the peers were still at the dialect
         EndpointMessagingVersions copy = MessagingService.instance().versions.copy();
         // the peer is upgraded: the node's own map sees it at 4.0 or later and it leaves the record
         set(dsePeer, MessagingService.current_version);
-        assertThat(DsePeersRecord.peers()).isEmpty();
-        // the stale copy records the dialect again (a reconnect from the old value): the record is not affected
+        assertThat(DsePeersRecord.peers()).containsExactly(otherDsePeer);
+        // the stale copy records the dialect again (a reconnect from the old value) and forgets the other peer: the
+        // record is not affected
         copy.set(dsePeer, MessagingService.VERSION_3014);
         copy.reset(otherDsePeer);
         DsePeersRecord.awaitPersisted();
-        assertThat(DsePeersRecord.peers()).isEmpty();
-        assertThat(DsePeersRecord.path()).doesNotExist();
+        assertThat(DsePeersRecord.peers()).containsExactly(otherDsePeer);
+        assertThat(DsePeersRecord.persistedPeers()).containsExactly("127.0.0.45:7000");
         // nor does a map that is not the node's own
-        new EndpointMessagingVersions().set(otherDsePeer, MessagingService.VERSION_3014);
-        assertThat(DsePeersRecord.peers()).isEmpty();
+        EndpointMessagingVersions other = new EndpointMessagingVersions();
+        other.set(dsePeer, MessagingService.VERSION_3014);
+        other.reset(otherDsePeer);
+        DsePeersRecord.awaitPersisted();
+        assertThat(DsePeersRecord.peers()).containsExactly(otherDsePeer);
+        assertThat(DsePeersRecord.persistedPeers()).containsExactly("127.0.0.45:7000");
     }
 
     @Test
@@ -216,6 +243,9 @@ public class DsePeersRecordTest
         Files.write(DsePeersRecord.path(), "# from the previous run\n127.0.0.44:7000\n127.0.0.45:7000\n127.0.0.99:not-a-port\n".getBytes(StandardCharsets.UTF_8));
         DsePeersRecord.loadAtStartup();
         assertThat(DsePeersRecord.peers()).containsExactly(dsePeer, otherDsePeer);
+        // nodetool compatstatus lists the line that is not an address after the peers
+        assertThat(DsePeersRecord.unparsedEntries()).containsExactly("127.0.0.99:not-a-port");
+        assertThat(MessagingService.instance().getDsePeersOnRecord()).containsExactly("127.0.0.44:7000", "127.0.0.45:7000", "127.0.0.99:not-a-port");
 
         // a DSE peer that stays down during this run (127.0.0.45) is not forgotten when another peer is recorded,
         // and a line that does not parse is kept in the file
@@ -260,5 +290,107 @@ public class DsePeersRecordTest
         assertThat(DsePeersRecord.persistedPeers()).isEmpty();
         reset(dsePeer);
         assertThat(DsePeersRecord.path()).doesNotExist();
+    }
+
+    @Test
+    public void aFailedWriteIsLoggedAndKeepsThePeerInMemory() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path notADirectory = Files.write(metadata.resolve("metadata-file"), new byte[0]);
+        Logger logger = (Logger) LoggerFactory.getLogger(DsePeersRecord.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            // the metadata "directory" is a regular file: the record cannot be written under it
+            DatabaseDescriptor.setMetadataDirectory(new File(notADirectory));
+            set(dsePeer, MessagingService.VERSION_3014);
+            assertThat(DsePeersRecord.peers()).containsExactly(dsePeer);
+            List<String> errors = appender.list.stream()
+                                               .filter(e -> e.getLevel() == Level.ERROR)
+                                               .map(ILoggingEvent::getFormattedMessage)
+                                               .collect(Collectors.toList());
+            assertThat(errors).containsExactly("Unable to persist the record of DSE 6 peers to " + notADirectory.resolve(DsePeersRecord.FILE_NAME) +
+                                               "; a later start with internode_compatibility_mode: NONE will not know about them");
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+            DatabaseDescriptor.setMetadataDirectory(new File(metadata));
+        }
+    }
+
+    @Test
+    public void aLeftoverTemporaryFileIsReplaced() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        Path temporary = DsePeersRecord.path().resolveSibling(DsePeersRecord.FILE_NAME + ".tmp");
+        Files.createDirectories(temporary.getParent());
+        Files.write(temporary, "127.0.0.99:7000\n".getBytes(StandardCharsets.UTF_8));
+        // the temporary file of a write interrupted by a crash is never read
+        assertThat(DsePeersRecord.persistedPeers()).isEmpty();
+        set(dsePeer, MessagingService.VERSION_3014);
+        assertThat(DsePeersRecord.persistedPeers()).containsExactly("127.0.0.44:7000");
+        assertThat(temporary).doesNotExist();
+
+        // nor is one left when the record empties
+        Files.write(temporary, "127.0.0.99:7000\n".getBytes(StandardCharsets.UTF_8));
+        reset(dsePeer);
+        assertThat(DsePeersRecord.path()).doesNotExist();
+        assertThat(temporary).doesNotExist();
+    }
+
+    @Test
+    public void theRecordIsWrittenInPlaceWhenTheExecutorIsShutDownOrRejectsIt() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        set(dsePeer, MessagingService.VERSION_3014);
+
+        // shut down: written on the calling thread
+        Files.delete(DsePeersRecord.path());
+        ExecutorService shutDown = Executors.newSingleThreadExecutor();
+        shutDown.shutdown();
+        assertThat(DsePeersRecord.persistOn(shutDown)).isNull();
+        assertThat(DsePeersRecord.persistedPeers()).containsExactly("127.0.0.44:7000");
+
+        // shut down between the check and the submission: the rejection is answered the same way
+        Files.delete(DsePeersRecord.path());
+        ExecutorService rejecting = Mockito.mock(ExecutorService.class);
+        Mockito.when(rejecting.isShutdown()).thenReturn(false);
+        Mockito.when(rejecting.submit(Mockito.any(Runnable.class))).thenThrow(new RejectedExecutionException("shut down"));
+        assertThat(DsePeersRecord.persistOn(rejecting)).isNull();
+        assertThat(DsePeersRecord.persistedPeers()).containsExactly("127.0.0.44:7000");
+    }
+
+    @Test
+    public void anIpv6PeerIsPersistedAndReadBack() throws Exception
+    {
+        DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
+        InetAddressAndPort ipv6Peer = InetAddressAndPort.getByName("[::1]:7000");
+        try
+        {
+            set(ipv6Peer, MessagingService.VERSION_3014);
+            assertThat(DsePeersRecord.persistedPeers()).containsExactly("[0:0:0:0:0:0:0:1]:7000");
+            assertThat(DsePeersRecord.parseEntry("[0:0:0:0:0:0:0:1]:7000")).isEqualTo(ipv6Peer);
+        }
+        finally
+        {
+            reset(ipv6Peer);
+        }
+        assertThat(DsePeersRecord.path()).doesNotExist();
+    }
+
+    @Test
+    public void onlyIpAddressesWithPortAreEntries() throws Exception
+    {
+        assertThat(DsePeersRecord.parseEntry("127.0.0.44:7000")).isEqualTo(dsePeer);
+        assertThat(DsePeersRecord.parseEntry("[::1]:7000")).isEqualTo(InetAddressAndPort.getByName("[::1]:7000"));
+        // the port is part of an entry
+        assertThat(DsePeersRecord.parseEntry("127.0.0.44")).isNull();
+        // a host name is not resolved: reading the record never waits on DNS
+        assertThat(DsePeersRecord.parseEntry("localhost:7000")).isNull();
+        assertThat(DsePeersRecord.parseEntry("127.0.0.99:not-a-port")).isNull();
+        assertThat(DsePeersRecord.parseEntry("")).isNull();
     }
 }

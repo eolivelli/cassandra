@@ -24,6 +24,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.function.Supplier;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -36,13 +37,12 @@ import org.apache.cassandra.utils.SyncUtil;
  * The file that says "this node is part of an in-place upgrade from DataStax Enterprise 6 that has not
  * been completed": {@code <metadata_directory>/dse-upgrade-in-progress}.
  * <p>
- * It is written by the upgrade automation before the first start of this software on a former DSE node,
- * and by the node itself on its first start in {@code internode_compatibility_mode: DSE_6}, so a manual
- * upgrade is covered too. While it exists, a start with {@code internode_compatibility_mode: NONE} is
- * refused, because DSE peers may still be in the cluster and a node without the mode cannot talk to
- * them. The automation deletes it in its "drop the compatibility mode" step, after every node runs this
- * software; an operator doing it by hand deletes it at the same point. No release-version heuristics
- * are used to detect DSE peers at startup: the marker is the single source of truth.
+ * The node writes it on its first start in {@code internode_compatibility_mode: DSE_6}. While it exists, a
+ * start with {@code internode_compatibility_mode: NONE} is refused, because DSE peers may still be in the
+ * cluster and a node without the mode cannot talk to them. The operator deletes it once every node of the
+ * cluster runs this software, before dropping the mode. No release-version heuristics are used to detect
+ * DSE peers at startup: the marker and the record of DSE 6 peers ({@link DsePeersRecord}) are the only
+ * evidence the check of a start with {@code NONE} uses.
  */
 public final class DseUpgradeMarker
 {
@@ -69,13 +69,17 @@ public final class DseUpgradeMarker
 
     /**
      * Creates the marker if it is absent and syncs it and its directory to disk; returns true if it was created by
-     * this call. The creation is atomic ({@code CREATE_NEW}), so of two concurrent callers only one creates it.
+     * this call. The creation is atomic ({@code CREATE_NEW}), so of two concurrent callers only one creates it. Only
+     * the existence of the file matters: when its content cannot be built or written, the file is kept as it is
+     * (empty or partial) and the failure is thrown.
      */
     public static boolean writeIfAbsent() throws IOException
     {
-        String content = "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
-                         FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
-                         "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
+        // built only after CREATE_NEW succeeded: a failure to build it leaves the created file in place and is thrown,
+        // like a failure to write it
+        Supplier<String> content = () -> "DSE 6 in-place upgrade in progress on this node since " + FBUtilities.now() + " (" +
+                                         FBUtilities.getBroadcastAddressAndPort() + "). Delete this file only after every node " +
+                                         "of the cluster runs this software, before restarting with internode_compatibility_mode: NONE.\n";
         return writeIfAbsent(content, (channel, bytes) -> {
             while (bytes.hasRemaining())
                 channel.write(bytes);
@@ -91,7 +95,7 @@ public final class DseUpgradeMarker
     }
 
     @VisibleForTesting
-    static boolean writeIfAbsent(String content, ContentWriter writer) throws IOException
+    static boolean writeIfAbsent(Supplier<String> content, ContentWriter writer) throws IOException
     {
         Path path = path();
         Files.createDirectories(path.getParent());
@@ -105,27 +109,19 @@ public final class DseUpgradeMarker
             return false;
         }
 
+        // the file exists from here on: a failure to write its content keeps it, so the evidence of the upgrade is not lost
         try (FileChannel created = channel)
         {
-            writer.write(created, ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8)));
+            writer.write(created, ByteBuffer.wrap(content.get().getBytes(StandardCharsets.UTF_8)));
         }
-        catch (IOException | RuntimeException | Error e)
+        finally
         {
-            // do not leave a marker this call could not complete; the next start in the mode writes it again
-            try
-            {
-                Files.deleteIfExists(path);
-            }
-            catch (IOException | RuntimeException suppressed)
-            {
-                e.addSuppressed(suppressed);
-            }
-            throw e;
+            SyncUtil.trySyncDir(new File(path.getParent()));
         }
-        SyncUtil.trySyncDir(new File(path.getParent()));
         return true;
     }
 
+    @VisibleForTesting
     public static boolean delete() throws IOException
     {
         return Files.deleteIfExists(path());

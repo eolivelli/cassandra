@@ -422,6 +422,8 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
         List<String> result = new ArrayList<>();
         for (InetAddressAndPort peer : DsePeersRecord.peers())
             result.add(peer.getHostAddressAndPort());
+        // the lines of the persisted record that are not addresses with port refuse a start with NONE too
+        result.addAll(DsePeersRecord.unparsedEntries());
         return result;
     }
 

@@ -21,7 +21,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.RuntimeMXBean;
-import java.net.UnknownHostException;
 import java.nio.file.FileStore;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
@@ -89,7 +88,6 @@ import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.locator.DynamicEndpointSnitch;
 import org.apache.cassandra.locator.Ec2Snitch;
 import org.apache.cassandra.locator.IEndpointSnitch;
-import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.locator.SnitchProperties;
 import org.apache.cassandra.net.DseCompat;
@@ -719,7 +717,7 @@ public class StartupChecks
         }
     }
 
-    /** The newest big-format sstable version DSE 6 reads (A06.01). */
+    /** The newest big-format sstable version DSE 6 reads. */
     private static final String DSE_6_MAX_BIG_VERSION = "me";
 
     /**
@@ -732,12 +730,12 @@ public class StartupChecks
      *     <li>sstables with a non-numeric identifier (UUID or ULID): DSE 6 only parses numeric generations;</li>
      *     <li>commit log segments of a version above the 4.0 line, other than DSE's own {@code 680}.</li>
      * </ul>
-     * The sstables listed are files a DSE 6 node could not read after a rollback of this node, which would then only
-     * be possible from a snapshot. Snapshots and backups are not inspected. The commit log rule only detects a run
-     * without the mode: DSE 6 cannot replay the version 7 segments this node writes in the mode either, so the commit
-     * log, like the hints, is out of the scope of this check and is dealt with by the rollback procedure (drain, then
-     * delete). Paxos v2 state is not looked for: a run without the mode that wrote it also wrote trie sstables newer
-     * than {@code bb}, which are refused.
+     * The sstables listed are files a DSE 6 node could not read correctly, or at all, after a rollback of this node,
+     * which would then only be possible from a snapshot. Snapshots and backups are not inspected. The commit log rule
+     * only detects a run without the mode: DSE 6 cannot replay the version 7 segments this node writes in the mode
+     * either, so the commit log, like the hints, is out of the scope of this check and is dealt with by the rollback
+     * procedure (drain, then delete). Paxos v2 state is not looked for: a run without the mode that wrote it also
+     * wrote trie sstables newer than {@code bb}, which are refused.
      * <p>
      * The sstable files are classified from the tokens of their names (version, identifier, format), not through
      * {@link Descriptor}: in this mode the trie format is initialised at version {@code bb} and big at the
@@ -783,7 +781,7 @@ public class StartupChecks
             if (!unreadableByDse.isEmpty())
                 throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
                                            "cannot enter DSE_6 compatibility mode: the node already ran without it, " +
-                                           "these files could not be read by DSE 6 after a rollback: " +
+                                           "these files could not be read correctly, or at all, by DSE 6 after a rollback: " +
                                            Joiner.on(", ").join(unreadableByDse) +
                                            ". Restore the node from its pre-upgrade snapshot. Deleting these files instead " +
                                            "loses this node's copy of their data: do it only if that data is replicated on " +
@@ -793,25 +791,43 @@ public class StartupChecks
         @Override
         public void postAction(StartupChecksOptions options)
         {
-            if (!DatabaseDescriptor.isDse6CompatibilityMode())
-                return;
-            try
-            {
-                if (DseUpgradeMarker.writeIfAbsent())
-                    logger.info("Wrote the DSE 6 upgrade marker {}", DseUpgradeMarker.path());
-            }
-            catch (IOException | RuntimeException | FSError e)
-            {
-                logger.error("Unable to write the DSE 6 upgrade marker {}: unless the file exists, a later start with " +
-                             "internode_compatibility_mode NONE will not be refused while DSE 6 peers may remain; create it by hand",
-                             DseUpgradeMarker.path(), e);
-            }
+            if (DatabaseDescriptor.isDse6CompatibilityMode())
+                writeUpgradeMarker(DseUpgradeMarker::writeIfAbsent);
         }
     };
 
+    /** Creates the upgrade marker if it is absent; returns true if this call created it. */
+    @VisibleForTesting
+    interface UpgradeMarkerWrite
+    {
+        boolean writeIfAbsent() throws IOException;
+    }
+
+    /** Writes the upgrade marker with {@code write} and logs the outcome; a failure is logged, not thrown. */
+    @VisibleForTesting
+    static void writeUpgradeMarker(UpgradeMarkerWrite write)
+    {
+        try
+        {
+            if (write.writeIfAbsent())
+                logger.info("Wrote the DSE 6 upgrade marker {}", DseUpgradeMarker.path());
+        }
+        catch (IOException | RuntimeException | FSError e)
+        {
+            if (Files.exists(DseUpgradeMarker.path()))
+                logger.warn("Unable to write the content of the DSE 6 upgrade marker {}; the file exists, which is all " +
+                            "that matters: a later start with internode_compatibility_mode NONE is refused while it does",
+                            DseUpgradeMarker.path(), e);
+            else
+                logger.error("Unable to write the DSE 6 upgrade marker {}: unless the file exists, a later start with " +
+                             "internode_compatibility_mode NONE will not be refused while DSE 6 peers may remain; create it by hand",
+                             DseUpgradeMarker.path(), e);
+        }
+    }
+
     /**
      * Whether {@code fileName}, an sstable component name {@code <version>-<id>-<format>-<component>}, is one DSE 6
-     * could not read: DSE reads trie up to {@code bb}, big up to {@code me}, numeric generations only (A06.01, A22).
+     * could not read: DSE reads trie up to {@code bb}, big up to {@code me}, numeric generations only.
      * A name that does not have the four parts, or whose version or identifier does not parse, is not classified
      * here; {@link #checkSSTablesFormat} reports it.
      */
@@ -904,7 +920,9 @@ public class StartupChecks
      * while the node's own record of DSE 6 peers ({@link DsePeersRecord}) is not empty: DSE peers may still be in the
      * cluster, and a node without the mode cannot talk to them. These two files are the only sources of truth here;
      * no guess is made from release versions. The record is what this node persisted the last time it ran: the
-     * startup checks run before gossip and before any connection, so no live messaging version is known yet.
+     * startup checks run before gossip and before any connection, so no live messaging version is known yet. The check
+     * fails closed: a marker whose presence cannot be determined, or a record that cannot be read, refuses the start
+     * as well.
      */
     public static final StartupCheck checkDsePeersWithoutFlag = new StartupCheck()
     {
@@ -939,15 +957,14 @@ public class StartupChecks
             String found = String.join(" and ", evidence);
             if (CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getBoolean())
             {
-                String warned = marker && !record ? "The DSE 6 upgrade marker " + DseUpgradeMarker.path() + " is present (or its presence cannot be checked)"
-                                                  : Character.toUpperCase(found.charAt(0)) + found.substring(1);
                 logger.warn("{} but ignored ({}=true); DSE 6 peers, if any, will be unreachable",
-                            warned, CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
+                            Character.toUpperCase(found.charAt(0)) + found.substring(1), CassandraRelevantProperties.INTERNODE_COMPATIBILITY_MODE_IGNORE_DSE_PEERS.getKey());
                 return;
             }
             StringBuilder remedy = new StringBuilder();
             if (marker)
-                remedy.append("once every node runs this software, delete the marker (the upgrade automation does it in its drop-compat step)");
+                remedy.append(markerChecked ? "once every node runs this software, delete the marker"
+                                            : "make the metadata directory readable so that the marker can be checked");
             if (recordProblem != null)
                 remedy.append(marker ? "; " : "").append("make the record readable");
             else if (!dsePeers.isEmpty())
@@ -959,19 +976,16 @@ public class StartupChecks
                 List<String> notAddresses = new ArrayList<>();
                 for (String entry : dsePeers)
                 {
-                    try
-                    {
-                        InetAddressAndPort.getByName(entry);
-                    }
-                    catch (UnknownHostException | RuntimeException e)
-                    {
+                    if (DsePeersRecord.parseEntry(entry) == null)
                         notAddresses.add(entry);
-                    }
                 }
                 // such lines never leave the record by themselves
                 if (!notAddresses.isEmpty())
-                    remedy.append("; the entries ").append(notAddresses).append(" are not addresses and must be removed from it by hand");
+                    remedy.append("; the entries ").append(notAddresses).append(" are not addresses with port (<ip>:<port>) and must be removed from it by hand");
             }
+            // a configuration refusal whatever the evidence, an unreadable record included: the start with NONE is what is
+            // refused, and DSE_6 is one of its remedies (loadDsePeersRecord, which cannot do without the record, reports
+            // the same file as a disk state error)
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                        String.format("internode_compatibility_mode is NONE but %s: " +
                                                      "DSE 6 peers may still be in the cluster. Set internode_compatibility_mode: DSE_6, or %s, " +
@@ -1013,7 +1027,9 @@ public class StartupChecks
             }
             catch (IOException | RuntimeException e)
             {
-                throw new StartupException(StartupException.ERR_WRONG_DISK_STATE, "Unable to read the record of DSE 6 peers " + DsePeersRecord.path(), e);
+                throw new StartupException(StartupException.ERR_WRONG_DISK_STATE,
+                                           "Unable to read the record of DSE 6 peers " + DsePeersRecord.path() +
+                                           "; make it readable (it lists the DSE 6 peers of the last run)", e);
             }
         }
     };
@@ -1046,7 +1062,7 @@ public class StartupChecks
     /**
      * In {@code DSE_6} mode, warns when the snitch is {@link Ec2Snitch} (or {@code Ec2MultiRegionSnitch}) with the standard
      * EC2 names ({@code ec2_naming_scheme=standard}, the default): DSE 6 has no such setting and always used the legacy
-     * names ({@code us-east} and {@code 1a} for the zone {@code us-east-1a}; collection answer A45 Q45.11), so a node that
+     * names ({@code us-east} and {@code 1a} for the zone {@code us-east-1a}), so a node that
      * ran DSE gets another data center and rack, and {@link #checkDatacenter} and {@link #checkRack}, which run next,
      * refuse its start unless {@code cassandra.ignore_dc} and {@code cassandra.ignore_rack} are set
      * ({@code Ec2Snitch.validate} would refuse it later too). A warning, not a refusal: those checks already refuse a
@@ -1067,7 +1083,7 @@ public class StartupChecks
             logger.warn("DSE 6 compatibility mode: {} names this node's data center {} and rack {} with ec2_naming_scheme=standard, the default; " +
                         "DSE 6 always used the legacy EC2 names (data center us-east and rack 1a for the zone us-east-1a), so the data center " +
                         "and rack checks refuse the start of a node that ran DSE, unless cassandra.ignore_dc and cassandra.ignore_rack are set. " +
-                        "Set ec2_naming_scheme=legacy, and DSE's dc_suffix, in {} (see the DSE 6 upgrade runbook, section 1, item 0)",
+                        "Set ec2_naming_scheme=legacy in {}, with the dc_suffix of DSE's cassandra-rackdc.properties when it sets one",
                         snitch.getClass().getSimpleName(), snitch.getLocalDatacenter(), snitch.getLocalRack(), SnitchProperties.RACKDC_PROPERTY_FILENAME);
         }
     };

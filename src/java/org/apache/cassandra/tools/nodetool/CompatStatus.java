@@ -27,6 +27,7 @@ import javax.management.AttributeNotFoundException;
 
 import com.google.common.annotations.VisibleForTesting;
 import io.airlift.airline.Command;
+import org.apache.cassandra.config.InternodeCompatibilityMode;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.service.Dse6AccessControlCheck;
@@ -44,7 +45,7 @@ import org.apache.cassandra.tools.NodeTool;
 @Command(name = "compatstatus", description = "Print the internode and storage compatibility modes, the sstable format written, the messaging version of every known peer, the DSE peers seen in gossip or identified by a handshake, the DSE 6 peers on record, the SAI on-disk version pinned, the traces of the DSE features not supported that were ignored, the DSE access controls not enforced, the DSE grants of UPDATE or TRUNCATE alone that are dropped and the requests refused during the upgrade")
 public class CompatStatus extends NodeTool.NodeToolCmd
 {
-    private static final String DSE_6 = "DSE_6";
+    private static final String DSE_6 = InternodeCompatibilityMode.DSE_6.name();
     /** What is printed for an attribute the node does not have: a server older than this nodetool. */
     private static final String NOT_REPORTED = "unknown (this node does not report them)";
 
@@ -86,7 +87,8 @@ public class CompatStatus extends NodeTool.NodeToolCmd
             out.printf("  %-45s %d%s%n", e.getKey(), version, note);
         }
 
-        // the DSE peers, their record and the access-control check exist in DSE_6 mode only
+        // the DSE peers, their record and the access-control check exist in DSE_6 mode only; the record's entries that
+        // are not addresses with port are counted and listed too
         boolean dse6 = DSE_6.equals(mode);
         String notInTheMode = " (internode_compatibility_mode " + mode + ')';
         if (dse6)

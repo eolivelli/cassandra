@@ -17,8 +17,10 @@
 package org.apache.cassandra.locator;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Properties;
 
+import com.google.common.base.Preconditions;
 import org.mockito.stubbing.Answer;
 
 import static org.apache.cassandra.locator.Ec2MultiRegionSnitch.PRIVATE_IP_QUERY;
@@ -56,6 +58,7 @@ public final class Ec2Snitches
 
     private static Ec2MetadataServiceConnector connector(String zone, String address, String... properties) throws IOException
     {
+        Preconditions.checkArgument(properties.length % 2 == 0, "properties come as key, value pairs: %s", Arrays.toString(properties));
         Properties values = new Properties();
         for (int i = 0; i + 1 < properties.length; i += 2)
             values.setProperty(properties[i], properties[i + 1]);
