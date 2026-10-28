@@ -3672,6 +3672,32 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    `plan/patches.md` section 6). P05 is in progress. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151
    main files, +21,587/−540; 480 test files, +50,654/−290; 631 files, +72,241/−830). Details in `HISTORY.md`
    (2026-10-28).
+3ds. (2026-10-28) **3dr's runbook corrections approved; a copy of DSE's `nodes/` before the first start; the PR commits'
+   author.** The owner approved 3dr's runbook corrections ("yes"): the notes that said they awaited approval are gone
+   (`RUNBOOK.md`'s status block, the reference's Header history, `OVERVIEW.md` §6, `README.md`,
+   `plan/runbook-sources.md`). On `plan/patches.md` 7.2.3, whether section 3b step 1 should also copy `nodes/` aside
+   before the first HCD 2.0 start: "yes" (7.1.9). Section 3b step 1 copies `<metadata_directory>/nodes` with `cp -a` to
+   `<copies>/pre-cc5-<timestamp>/nodes`, under the snapshot's name, and checks the copy; way back 4 removes it with the
+   snapshot; `<copies>` and section 4's `<quarantine>` are kept apart; section 4 step 5, when `nodes/local` is missing,
+   moves what HCD 2.0 left next to the copy and puts the copy back, then (awaiting the owner's approval,
+   `plan/patches.md` 7.2.4) at every rollback checks with `dsepreflight` that HCD 2.0 left no file DSE cannot read, and
+   stops and reports only without a copy or with such a file (a start without the mode but with every other setting of
+   section 3b step 3, the SAI pin included, writes none that the check sees); appendix A.2's refusal of a node that
+   already ran without the mode, whose files that check stops on, is now always stopped and reported (also awaiting
+   approval); not validated. The lab (branch `nodes-copy-rollback`, `f340880`, its master fast-forwarded):
+   `upgrade-node.yml` takes the copy next to the snapshot, `rollback-node.yml` puts it back before its preflight run and
+   stops without a copy, then runs the check as a report only (its fall-backs to `nodes.migrated` and to the copied
+   `local` and `peers` removed, as the runbook has neither); syntax-checked, the shell blocks run on scratch
+   directories, no VM run; the submodule points at it. The P00–P04 PR commits were rewritten on the owner's request,
+   verbatim: "Please amend all the dse6-split commits so that the git author is enrico.olivelli@ibm.com" (same trees,
+   the committer unchanged, a trailing blank line added to each message by the rewrite; P00 `024e4b5ff7`, P01
+   `6ee0b0901e`, P02 `995026f296`, P03 `ae25dee2ce`, P04 `26c0f352e5`, the heads 3dr recorded as a re-push with a blank
+   line removed); `plan/patches.md` section 4 makes that author a rule, and names the owner's Bob skill
+   `.bob/skills/dse6-pr-sync` (`3f7e444818` on the integration branch; the owner: "FYI I have pushed a new Bob skill in
+   the integration branch that will allow me to sync the PRs in eolivelli with datastax/cassandra") as the way the PRs
+   are ported to `datastax/cassandra`; its fix (base `main-5.0`, the author checked per PR, stacked PRs, the matching of
+   merged PRs) is in progress at the owner's request ("please fix the skill and push"). Details in `HISTORY.md`
+   (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

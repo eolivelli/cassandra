@@ -11,8 +11,9 @@ Status (2026-10-28): **runbook version 2.2, not for production**: version 2.0, t
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
 2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn), approved the same day (3do); the
-corrections of 2026-10-28 on a start without the compatibility mode and on the import marker's names (3dr) await the
-upgrade owner's approval;
+corrections of 2026-10-28 on a start without the compatibility mode and on the import marker's names (3dr), approved the
+same day (3ds), and the copy of DSE's `nodes/` at section 3b step 1, put back by section 4 step 5, added the same day at
+the upgrade owner's request (3ds, not validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -126,7 +127,14 @@ overrule it (`plan/patches.md` 7.2.2, 3dq). P04 is open (fork PR #80, draft), th
 the import marker renamed (`.imported-by-hcd-<host id>`) in the code, the runbook and the lab; a DSE node started
 without the mode, which moves DSE's `nodes/` aside, is left as it is (the owner: "Leave as is"), and the runbook says
 that the rollback of such a node stops and is reported; whether to copy DSE's `nodes/` aside before the upgrade is put
-to the owner (`plan/patches.md` 7.2.3); P05 is in progress (3dr).
+to the owner (`plan/patches.md` 7.2.3); P05 is in progress (3dr). The owner approved those runbook corrections, and
+answered "yes" to the copy: section 3b step 1 copies DSE's `nodes/` aside under the snapshot's name, and a rollback
+that finds `nodes/local` missing puts it back, in the runbook and the lab (not validated); a check at every rollback
+for files DSE cannot read, and the stop and report at every refusal of appendix A.2 for a node that already ran without
+the mode, were added beyond the answer and await the owner's approval (`plan/patches.md` 7.2.4; the lab runs the
+check as a report only); P00 to P04 were rewritten with the author `enrico.olivelli@ibm.com` at the
+owner's request, every PR commit has that author, and the PRs are ported to `datastax/cassandra` with the owner's Bob
+skill `dse6-pr-sync`, whose fix is in progress (3ds).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

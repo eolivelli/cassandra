@@ -206,8 +206,12 @@ is quoted in each row.
 - Scope: decision 3k (DSE 6.9 the target release; DSE 6.8.65 the development lab); A49, A51, A57, A58 (two data
   centers on DSE 6.9.26 without TLS, with `dc`, `rack` and `all`).
 - The banner: R-a to R-e (version 1.2 with the A59 changes, 3ci); stage 15 (a)'s two refusals in A.1 (R8).
-- 3dr (2026-10-28, awaiting the upgrade owner's approval): the status block names the corrections of a start without
+- 3dr (2026-10-28, approved by 3ds): the status block names the corrections of a start without
   the compatibility mode and of the import marker's file names.
+- 3ds (2026-10-28): those corrections approved the same day (the owner: "yes"), with the correction of appendix A.8,
+  in one list; the copy of DSE's node metadata directory (section 3b step 1, put back by section 4 step 5) added at the
+  upgrade owner's request (the owner: "yes", `plan/patches.md` 7.1.9); the check at every rollback and the stop at every
+  refusal of A.2, written beyond that answer, as awaiting the upgrade owner's approval (7.2.4).
 
 ### `validated`
 
@@ -467,6 +471,24 @@ In the order of the reference; anchors without ids are not listed.
 - Decisions 3bo and 3bp: the way back after a failed drain; not validated (no run of it).
 - Runbook change R11 (10), local run L04 (section 7, item 10): way back 4 removes an empty marker only when the node
   never ran HCD 2.0 before this attempt; the marker kept after the last rollback while the node may be upgraded again.
+- 3ds (2026-10-28): way back 4 removes the copy of DSE's node metadata directory with the snapshot of step 1 (the
+  node never ran HCD 2.0 since the drain, so the copy is not needed; the copies of an earlier upgrade stay with their
+  snapshots).
+
+### `s3b-step1`
+
+- 3ds (2026-10-28, the owner's "yes" to `plan/patches.md` 7.2.3): the copy of `<metadata_directory>/nodes` with
+  `cp -a` to `<copies>/pre-cc5-<timestamp>/nodes`, under the snapshot's name, and its check. The snapshot holds no
+  `nodes/` (`nodetool snapshot` snapshots tables). The files a copy may hold: `local` and `peers`, and `local.old`,
+  `peers.old`, `local.txn` or `peers.txn` after an interrupted DSE write (`CC4UpgradeNodesPersistence.RECOVERY_FILES`,
+  `CC4NodesFileReader`'s `maybeRecoverTransaction`; DSE and HCD 2.0 recover them at their next read). The check's
+  listing leaves out the size of directories (it depends on the file system: ext4 4096, tmpfs 80, so a copy on another
+  file system would always differ). `<copies>` apart from `<quarantine>`: the restore block of section 4 stops on an
+  existing `<quarantine>/pre-cc5-<timestamp>` and on any `<quarantine>/pre-cc5-*`, which the copy would be if they were
+  one directory. A failure that stays undoes steps 0 and 1 (`nodetool enablebinary`, the snapshot cleared, the copy
+  removed): a snapshot left behind would count as an earlier upgrade in way back 4 and in section 4 step 5. Not run on a
+  node: the lab's `upgrade-node.yml` takes the same copy (lab commit `f340880`, which also undoes the attempt on a
+  failure), its shell block run on scratch directories only, one with the copy on another file system.
 
 ### `s3b-step3`
 
@@ -477,13 +499,15 @@ In the order of the reference; anchors without ids are not listed.
 - Runbook change R11 (4), (5), local run L04 (section 7, items 4 and 5): the shipped `conf/cassandra.yaml`'s commented
   keys and missing `paxos_variant`; `-Dcassandra.trie_index_format_version=bb` not in "Settings to carry", set by
   `DSE_6` itself, harmless either way ("the validated runs set it" replaces "the lab sets it explicitly").
-- 3dr (2026-10-28, awaiting the upgrade owner's approval): set the mode before the first start; a start without it
+- 3dr (2026-10-28, approved by 3ds): set the mode before the first start; a start without it
   imports DSE's node metadata and moves `nodes/` to `nodes.migrated` (`CC4NodesFileReader.archiveCC4NodesDirectory`, an
   atomic move, outside `DSE_6` only), during the startup checks (`checkSystemKeyspaceState`, whose
   `SystemKeyspace.checkHealth()` initialises `Nodes`, before `checkDatacenter` and the later checks), so also when the
   start fails later; nothing refuses it (`checkDsePeersWithoutFlag` needs the upgrade marker or the record, written
   only in `DSE_6`); the owner on refusing it: "Leave as is" (`plan/patches.md` 7.1.8); the next `DSE_6` start refused
   by `checkDse6Artefacts` once that start wrote files DSE cannot read (appendix A.2).
+- 3ds (2026-10-28): "section 4 step 5 puts back the copy of step 1" where it said that DSE does not find its node
+  metadata after a rollback (section 4 step 5).
 
 ### `s3b-step3b`
 
@@ -581,7 +605,7 @@ In the order of the reference; anchors without ids are not listed.
 - Since version 2.2, 3dc (reference): "the preflight tool of the required build (section 1, "Build requirement")", where
   it said "of a tarball of a build that meets the build requirement of section 1": "Version 2.2: the build dates
   removed", above.
-- 3dr (2026-10-28, awaiting the upgrade owner's approval): a node whose `nodes/local` is missing (HCD 2.0 started
+- 3dr (2026-10-28, approved by 3ds): a node whose `nodes/local` is missing (HCD 2.0 started
   without `DSE_6`) stops and is reported. Section 4 does not cover it as written: such a start writes commit log
   segments above version 7 (`StartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode`: above `VERSION_40` and not
   DSE's 680), which the removal list leaves, and sstables DSE cannot read in every keyspace, which the restore of
@@ -592,6 +616,28 @@ In the order of the reference; anchors without ids are not listed.
   about a copy). Not exercised anywhere: the lab refuses such a node (`rollback-node.yml` asserts commit log version
   7) and restores `nodes/` only after its preflight run, from `nodes.migrated` (only when `nodes/` is absent, since
   3dr) or from a copy of its rollback point.
+- 3ds (2026-10-28, the owner's "yes" to `plan/patches.md` 7.2.3; the check, written beyond it, awaiting the upgrade
+  owner's approval, 7.2.4): when `nodes/local` is missing, the copy of section 3b step 1 put back (`cp -a`, checked as
+  at the copy) after what HCD 2.0 left is moved next to the copy (`nodes/` to `nodes.left-by-hcd`, `nodes.migrated` to
+  `nodes.migrated`), then the files DSE cannot read checked with `dsepreflight` in its default mode (`NodeInspector`:
+  `SSTABLE_FORMAT` for big sstables up to `me` (`BIG_FORMAT`), trie sstables newer than `bb`, big ones newer than `me`,
+  non-numeric identifiers and unknown names; `COMMITLOG_VERSION` for segments of a version other than DSE's 680, counted
+  by version). The stop now comes only without a copy or with such a file. The correction of 3dr's note above: a start
+  without the mode need not write a commit log segment above version 7: with `storage_compatibility_mode` `HCD_1` or
+  `CASSANDRA_4` (section 3b step 3 sets `HCD_1`) it writes version 7 (`CommitLogDescriptor.currentStorageVersion`,
+  `StorageCompatibilityMode.storageMessagingVersion`), and with `-Dcassandra.trie_index_format_version=bb` and
+  `uuid_sstable_identifiers_enabled: false` it writes `bb` sstables with numeric identifiers; such a node can then be
+  rolled back once its `nodes/` is back, hence the check rather than a stop, with every other setting of step 3, the SAI
+  pin included (the check reads `-Data.db` names and commit log versions only: SAI components written without the pin
+  are not seen). The check at every rollback, not only when `nodes/local` is missing:
+  `CC4NodesFileReader.archiveCC4NodesDirectory` only logs `Failed to archive CC4 nodes directory` when the move fails
+  (for example onto an existing `nodes.migrated`), so a start without the mode can leave `nodes/local` in place; a node
+  in `DSE_6` passes it (version 7 segments, `bb` sstables with numeric identifiers). Step 5 now runs as root (the block
+  needs it; it said "as root or as the DSE user"). The move back of `nodes.migrated` is gone: the copy is the one
+  source. Not exercised anywhere: the lab's `rollback-node.yml` puts the copy back the same way, before its preflight
+  run (lab commit `f340880`), and runs the check as a report only, before its Paxos block (the runbook stops on what the
+  lab only shows; its storage mode is asserted, and its `upgrade-node.yml` always sets `bb`, numeric identifiers and the
+  SAI pin), its shell block run on scratch directories only, the check by its syntax only.
 
 ### `s4-step6`
 
@@ -600,6 +646,7 @@ In the order of the reference; anchors without ids are not listed.
 
 ### `s4-restore`
 
+- 3ds (2026-10-28): `<quarantine>` apart from section 3b step 1's `<copies>` (neither inside the other; `s3b-step1`).
 - Decision 3ar: finish the rolled-back node's data center before any node of another data center.
 - L04 section 7 item 9 (R11 (9)) and the lab's `rollback-node.yml`: the table-by-table restore the command block
   follows.
@@ -610,7 +657,7 @@ In the order of the reference; anchors without ids are not listed.
   `cassandra.yaml` naming their logs for DSE, such a log coming only from HCD 2.0 run with a configuration other than
   `DSE_6`, such as an offline tool run with another `cassandra.yaml` (`s3b-tools`), where it came "from a build older
   than the required one": "Version 2.2: the build dates removed", above.
-- 3dr (2026-10-28, awaiting the upgrade owner's approval): the import marker and its temporary file under HCD 2.0's
+- 3dr (2026-10-28, approved by 3ds): the import marker and its temporary file under HCD 2.0's
   names, `.imported-by-hcd-*` and `.hcd-import-marker.tmp` (cleanup C7 of `plan/patches.md`, P04, `d5d5c0e7c3` on
   the integration branch: `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX` and `MARKER_TEMP_NAME`); no node in
   production carries the old names.
@@ -746,13 +793,20 @@ In the order of the reference; anchors without ids are not listed.
 
 - Stage 2: the startup checks.
 - 3dd (approved by 3de): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
-- 3dr (2026-10-28, awaiting the upgrade owner's approval): the refusal of a node that already ran without the mode
+- 3ds (2026-10-28, awaiting the upgrade owner's approval, `plan/patches.md` 7.2.4): the refusal (`checkDse6Artefacts`)
+  lists files DSE cannot read, which section 4 does not remove and section 4 step 5's check stops on, now at every
+  rollback: so it is always stopped and reported, where 3dr rolled a node back when `nodes/local` was present and no
+  commit log segment was listed (that rollback would now stop at the check); the upgrade owner chooses as the message
+  says. When `nodes/local` is missing it points to the copy of section 3b step 1. 3dr's "its commit log segment above
+  version 7 alone fires the refusal" holds only with a `storage_compatibility_mode` other than `HCD_1` or `CASSANDRA_4`
+  (`s4-step5` above).
+- 3dr (2026-10-28, approved by 3ds): the refusal of a node that already ran without the mode
   now tells the two cases apart by `nodes/local`: missing (a start of HCD 2.0 without the mode, which also moved
-  `nodes/`; its commit log segment above version 7 alone fires the refusal): stop and report, section 4 step 5;
-  present (for example files of an offline tool run with another `cassandra.yaml`, which moves nothing): the rollback
-  of section 4 as before, unless the message lists a commit log segment (a start without the mode whose move failed:
-  `CC4NodesFileReader.archiveCC4NodesDirectory` only logs `Failed to archive CC4 nodes directory`), which section 4
-  does not remove: stop and report.
+  `nodes/`; its commit log segment above version 7 alone fires the refusal): stop and report, section 4 step 5; present
+  (for example files of an offline tool run with another `cassandra.yaml`, which moves nothing): the rollback of section
+  4 as before, unless the message lists a commit log segment (a start without the mode whose move failed:
+  `CC4NodesFileReader.archiveCC4NodesDirectory` only logs `Failed to archive CC4 nodes directory`), which section 4 does
+  not remove: stop and report.
 
 ### `a3`
 
@@ -761,6 +815,9 @@ In the order of the reference; anchors without ids are not listed.
 ### `a4`
 
 - Stage 9, decision 3j: refusal of DSE features outside DSE core (and the `ignore_dse_peer_workloads` override).
+- 3ds (2026-10-28): DSE's node files that cannot be read are restored "from the copy of section 3b step 1", where it
+  said "from the snapshot", which holds no `nodes/` (the product message, `Dse6NonCoreTraces`, still says "the
+  pre-upgrade snapshot": an open item of `plan/patches.md` section 6, for P17).
 
 ### `a5`
 
@@ -837,7 +894,11 @@ In the order of the reference; anchors without ids are not listed.
   said); "and the corrections of 2026-10-22 await the upgrade owner's approval": 3dd. Both replaced by "and was approved
   by the upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included": 3de. "Its correction of
   2026-10-28 (appendix A.8) awaits the upgrade owner's approval": 3dn; replaced by "its correction of 2026-10-28
-  (appendix A.8) was approved the same day": 3do.
+  (appendix A.8) was approved the same day": 3do. "Its later corrections of 2026-10-28 (…) await the upgrade owner's
+  approval": 3dr; replaced by "its corrections of 2026-10-28 (appendix A.8; a start without the compatibility mode, …;
+  the import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
+  (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
+  every rollback … and the stop and report at every refusal of appendix A.2 … await the upgrade owner's approval": 3ds.
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -857,7 +918,10 @@ In the order of the reference; anchors without ids are not listed.
 - Version 2.2's "Corrected on 2026-10-28, awaiting the upgrade owner's approval: …" (appendix A.8): 3dn; now "Corrected,
   and approved by the upgrade owner, on 2026-10-28: …": 3do.
 - Version 2.2's "Corrected later on 2026-10-28, awaiting the upgrade owner's approval: …" (a start without the mode,
-  the import marker's names): 3dr.
+  the import marker's names): 3dr; now "Corrected later on 2026-10-28, and approved by the upgrade owner the same day:
+  …": 3ds. "Corrected again on 2026-10-28, at the upgrade owner's request: …" (the copy of `nodes/`), and "Corrected a
+  last time on 2026-10-28, awaiting the upgrade owner's approval: …" (the check at every rollback, A.2 always stopped):
+  3ds.
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -924,6 +988,12 @@ In the order of the reference; anchors without ids are not listed.
   with the new `DseCompatTest` (+188); `DseDialectVersions` (−32, the helpers moved out) and `DseDialectVersionsTest`
   (−14, its release-version test moved to `DseCompatTest`) in group 3; `DseTransactionLogs` (+6) in group 6;
   `CompatStatus` (+6) and `CompatStatusTest` (+42) in group 13.
+- 3ds: section 3, "It keeps the way back open" (the rollback restores DSE's node metadata, if HCD 2.0 moved it, from
+  the copy taken with the snapshot), and section 4's item 3 (the copy of DSE's node metadata at the snapshot).
+- 3ds: section 6's runbook line says that the corrections of 2026-10-28 were approved the same day (3dr's "await the
+  upgrade owner's approval" gone), names the copy of DSE's node metadata directory added that day at the upgrade
+  owner's request (not validated), and the check at every rollback and the stop at every refusal of A.2, which await
+  the upgrade owner's approval.
 
 ### `PREFLIGHT.md`
 

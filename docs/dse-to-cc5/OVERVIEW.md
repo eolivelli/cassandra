@@ -59,12 +59,13 @@ control). The preflight tool blocks on the others, or the node drops them, which
 ([SECURITY.md](SECURITY.md)). Upgraded nodes also refuse to start while DSE features outside DSE core are in use.
 
 **It keeps the way back open, until the flag drop.** Any upgraded node can go back to DSE on its own. The rollback
-restores the node's system tables from a snapshot taken at its upgrade. Its data stays as HCD 2.0 left it, because DSE
-reads those sstables. The node should be down for less than the other nodes' hint window (3 hours by default), or it
-misses writes until a repair. DSE nodes may already have stopped storing hints for a node that ran HCD 2.0 for more
-than 3 hours. Rolling back the last upgraded node returns the cluster to all DSE. The flag drop is the
-point of no return: from the first node restarted in `NONE` on, no node goes back to DSE. A node refuses to start in
-`NONE` while its upgrade marker file is present or it still has a DSE peer on record; the flag drop deletes both.
+restores the node's system tables from a snapshot taken at its upgrade, and DSE's node metadata, if HCD 2.0 moved it,
+from a copy taken with the snapshot. Its data stays as HCD 2.0 left it, because DSE reads those sstables. The node
+should be down for less than the other nodes' hint window (3 hours by default), or it misses writes until a repair. DSE
+nodes may already have stopped storing hints for a node that ran HCD 2.0 for more than 3 hours. Rolling back the last
+upgraded node returns the cluster to all DSE. The flag drop is the point of no return: from the first node restarted in
+`NONE` on, no node goes back to DSE. A node refuses to start in `NONE` while its upgrade marker file is present or it
+still has a DSE peer on record; the flag drop deletes both.
 
 The mixed cluster:
 
@@ -113,9 +114,10 @@ flowchart LR
    and run it again, until every node and the whole cluster report `READY`. Then run a full repair.
 3. **Upgrade the nodes one at a time** ([section 3](RUNBOOK.md#s3)). With several data centers, finish one data center
    before the next, with its seeds last. For each node: checks before the node ([section 3a](RUNBOOK.md#s3a)), then the
-   node itself ([section 3b](RUNBOOK.md#s3b)): take the clients off, snapshot, drain, stop DSE, start HCD 2.0, check it
-   and pass a gate before the next node. After a failure between the drain and HCD 2.0's start, DSE is started again
-   (section 3b). If anything else goes wrong, stop and report; a node can be rolled back ([section 4](RUNBOOK.md#s4)).
+   node itself ([section 3b](RUNBOOK.md#s3b)): take the clients off, snapshot and copy DSE's node metadata aside, drain,
+   stop DSE, start HCD 2.0, check it and pass a gate before the next node. After a failure between the drain and HCD
+   2.0's start, DSE is started again (section 3b). If anything else goes wrong, stop and report; a node can be rolled
+   back ([section 4](RUNBOOK.md#s4)).
 4. **Drop the flag** ([section 5](RUNBOOK.md#s5)). Once every node runs HCD 2.0 and the checks pass, restart each node
    with `internode_compatibility_mode: NONE`. Then run a full repair and rebuild the reverse index of the permissions (a
    copy made with CQL, before any `DROP`). HCD 2.0 has no NodeSync, so schedule regular repairs from then on. Some
@@ -148,9 +150,11 @@ The full list is [section 0 of RUNBOOK.md](RUNBOOK.md#s0).
 - **Runbook version 2.2**, **not for production**: the short operator runbook, version 2.0 (approved by the upgrade
   owner on 2026-10-20) with the corrections the upgrade owner approved on 2026-10-21; version 2.2 names the HCD 2.0
   release required, without a build date, and was approved by the upgrade owner on 2026-10-21 and 2026-10-22, its
-  corrections of 2026-10-22 included; its correction of 2026-10-28 (appendix A.8) was approved the same day, and its
-  later corrections of that day (a start without the compatibility mode, the import marker's file names) await the
-  upgrade owner's approval.
+  corrections of 2026-10-22 included; its corrections of 2026-10-28 (appendix A.8, a start without the compatibility
+  mode, the import marker's file names) were approved the same day, and its copy of DSE's node metadata directory before
+  the first start, put back by a rollback that finds it missing, was added that day at the upgrade owner's request (not
+  validated); a check at every rollback for files DSE cannot read, and a stop and report at every refusal of a node
+  that already ran without the compatibility mode, await the upgrade owner's approval (not validated).
   [RUNBOOK-REFERENCE.md](RUNBOOK-REFERENCE.md) is its reference, with the same section numbers: the full procedure, the
   rationale, the edge cases and what was validated.
 - **Validated on DSE 6.9.26**: one data center of three nodes, and two data centers of three nodes each, with
