@@ -2663,7 +2663,7 @@ item 0", as HCD 2.0 now logs it; section 0 and "Not validated" call TDE, KMIP an
 out of scope of this version, where they said "not supported", "not supported yet", "planned for a later version",
 "expected" or "deferred"; the reference's section 0 no longer gives open TDE bugs as the reason the upgrade with TDE was
 not tested.
-Corrected on 2026-10-28, awaiting the upgrade owner's approval: appendix A.8 names an SAI optimizer option among the
+Corrected, and approved by the upgrade owner, on 2026-10-28: appendix A.8 names an SAI optimizer option among the
 read features refused in `DSE_6` mode, with its `nodetool compatstatus` count, and the generic, uncounted message that
 HCD 2.0 may give first for it.
 

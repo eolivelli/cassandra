@@ -208,6 +208,25 @@ Not in any patch:
   view: `AGENTS.md`, `.gitmodules` (the lab submodule) and the `bdp/` entry of `.gitignore` (a collector working
   directory).
 
+### 1.8 Texts accurate per patch
+
+Decision 3do (the owner, on how the texts of a patch read: "Accurate per patch"). The texts of each pull request (the
+`conf/cassandra.yaml` comments, the `Config` javadoc, log and error messages, other javadoc and comments, the
+descriptions of `nodetool` commands) describe only what that patch does, not what later patches add. A later patch that
+adds a behaviour extends the texts it touches, so that once every patch is in, the texts read as the integration
+branch's again. The integration branch keeps its wording. The sentences a patch leaves out are listed under that patch,
+with the later patch that restores each. Patches on the same base (P04 to P08 on P02, for example) may extend the same
+text: one string literal, such as the description of `nodetool compatstatus`, or one comment of `conf/cassandra.yaml`.
+Each extends the text of its own base, so the branches conflict on that text when merged; the shared-files table names
+such texts. The same holds for code that sibling branches extend side by side: the sections of `CompatStatus`, the
+MBean, its implementation and `NodeProbe` (any two of these patches not on one chain: P05 against P06; P06 against P09;
+P06 and P09 against P11, P16 and P17; P16 against P17), and the assertions of
+`CompatStatusTest.printsTheRecordAndTheRefusalsInDse6Mode`, which P05, P09, P16 and P17 each add back on their own
+branch. That method is whole again only once P05, P09, P16 and P17 are all merged and the later ones rebased on them
+(section 4). The completeness check (section 5) still applies: a conflict on such a text or such code is resolved with
+the integration branch's content, and the union must then equal the integration branch as before; a conflict anywhere
+else is a split error.
+
 ## 2. The patches
 
 Order of the list = order of the merges. "Base" is the branch the PR targets while the lower patch is open; once the
@@ -311,12 +330,44 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 * Tests: `config/InternodeCompatibilityModeTest`, `InternodeCompatibilityModeClientTest`,
   `InternodeCompatibilityModeToolTest`, `Dse6TrieVersionInitialisedEarlyTest`, `DatabaseDescriptorRefTest` (one line),
   `io/sstable/metadata/MetadataCollectorDse6Test`, `db/lifecycle/DseTransactionLogsTest`, `net/DseCompatRefusalsTest`,
-  `tools/nodetool/CompatStatusTest` (the methods on the P02 lines), `dsecompat/Dse6ModeSmokeTest` (without the
-  `Dse6SaiVersionPin.verifyAtStartup` lines, which join P09).
+  `net/DseCompatTest` (new, see below), `tools/nodetool/CompatStatusTest` (the methods on the P02 lines),
+  `dsecompat/Dse6ModeSmokeTest` (without the `Dse6SaiVersionPin.verifyAtStartup` lines, which join P09).
 * Depends on: P01 (`MetadataCollectorDse6Test` reads fixture sstables). Every later patch but P03 needs P02.
 * Gate: the tests above; `NONE` invariance: `DatabaseDescriptorTest`, `LogTransactionTest`, `MetadataSerializerTest`,
   `StartupChecksTest`.
 * Cleanup: C1/C3 in `DseCompat`, C3 in `CompatStatus.NOT_REPORTED`, C5.
+* As opened, beyond the plan above (draft PR #78, branch `dse6/p02-flag`, base `dse6/p01-fixtures`, commit
+  `fab24a8eb1`; a commit with the text fixes of 1.8 follows):
+  * a new test, `net/DseCompatTest`: the pure functions of `DseCompat`, the two helpers of C5 included; the
+    release-version test moved there from `DseDialectVersionsTest`, on the integration branch too;
+  * `CompatStatusTest` trimmed by method and by assertion: P02's `printsTheDialectPeersAndTheRefusalsInDse6Mode`
+    stands in for the integration branch's `printsTheRecordAndTheRefusalsInDse6Mode`, which also asserts the lines of
+    P05 (the record), P09 (the SAI pin), P16 (the access controls) and P17 (the non-core traces): each of them adds its
+    part back, and the method is whole again once P05, P09, P16 and P17 are all merged (1.8); a new method,
+    `aServerWithoutTheAttributesHasNoCompatibilityStatus`; the `requireAuthentication()` call left out, P06 adds it
+    back;
+  * `CompatStatus` prints P02's lines only, and its description names only them; the MBean, its implementation and
+    `NodeProbe` grow with the later patches' lines (the shared-files table). P05, P06, P09, P11, P16 and P17, when cut,
+    restore the integration branch's content of `CompatStatus` (their lines and their words of the description),
+    `CompatStatusTest` and `Dse6ModeSmokeTest` that falls to them (the "Restores" item of each);
+  * a review fix, made on the integration branch too: for a server without the compatibility attributes (one older
+    than the `nodetool`), `nodetool compatstatus` prints one line and nothing else,
+    `Internode compatibility mode : unknown (this node does not report its compatibility status)`.
+* Gate as run, green (JDK 17): `InternodeCompatibilityModeTest` (21 tests), `InternodeCompatibilityModeClientTest` (1),
+  `InternodeCompatibilityModeToolTest` (1), `Dse6TrieVersionInitialisedEarlyTest` (1), `DatabaseDescriptorRefTest` (1),
+  `MetadataCollectorDse6Test` (3), `DseTransactionLogsTest` (12), `DseCompatRefusalsTest` (3), `DseCompatTest` (7),
+  `CompatStatusTest` (7), `Dse6ModeSmokeTest` (2, in-JVM); `NONE` invariance: `DatabaseDescriptorTest` (44),
+  `LogTransactionTest` (49), `MetadataSerializerTest` (8), `StartupChecksTest` (15); checkstyle and `ant rat-check`.
+  Three review rounds.
+* On the integration branch: `32dad18ee3` on `dse-to-cc5-split-fixes` (section 6): C5 with its callers updated
+  (`DseDialectVersions`, `DseTlsPorts`, `Dse6SaiVersionPin`, `NodeInspector`), `DseCompatTest`, and the
+  `CompatStatus` line for a server without the attributes. Green there: P02's gate, `DseDialectVersionsTest` (13),
+  `DseTlsPortsTest` (8), `Dse6SaiVersionPinTest` (19), `DsePreflightTest` (85), `CompatStatusTest` (11).
+
+#### Texts restored by later patches
+
+The sentences of the integration branch's texts that P02 leaves out (1.8), each with the later patch that restores it.
+The list is added when P02's text fix lands.
 
 ### P03 — DSE 6 compatibility: DSE's local keyspaces in the distributed schema
 
@@ -364,6 +415,9 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 * Depends on: P02.
 * Gate: the tests above; `StartupChecksTest`, `EndpointMessagingVersions` users (`MessagingServiceTest`).
 * Cleanup: C6 (the EC2 check's message).
+* Restores what P02 left out for it: the "DSE 6 peers on record" line of `CompatStatus` and its words of the
+  description; in `CompatStatusTest`, `printsTheRecordAndTheRefusalsInDse6Mode` in place of P02's
+  `printsTheDialectPeersAndTheRefusalsInDse6Mode`, with the record's assertions only (P09, P16 and P17 add theirs).
 
 ### P06 — DSE 6 compatibility: DSE grants in system_auth and DSE index classes
 
@@ -380,6 +434,8 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 * Depends on: P02.
 * Gate: the tests above; `CassandraAuthorizerTest`, `CustomIndexTest`.
 * Cleanup: C6 (`dseOnlyIndexRefusal`).
+* Restores what P02 left out for it: the "DSE UPDATE/TRUNCATE alone" lines of `CompatStatus` and their words of the
+  description; in `CompatStatusTest`, the `requireAuthentication()` call and the lone-grant methods.
 
 ### P07 — DSE 6 compatibility: sstables of DSE materialized views
 
@@ -418,6 +474,9 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 * Depends on: P04 (`CC4UpgradeNodesPersistence.localReleaseVersionInNodesDirectory`), P05 (`StartupChecks`), P02 (C5).
 * Gate: the tests above; `StartupChecksTest`.
 * Cleanup: C6, C8.
+* Restores what P02 left out for it: the SAI lines of `Dse6ModeSmokeTest`; the "SAI version pinned" line of
+  `CompatStatus` and its words of the description; the SAI methods of `CompatStatusTest` and the SAI assertions of
+  `printsTheRecordAndTheRefusalsInDse6Mode`.
 
 ### P10 — DSE 6 compatibility: pre-4.0 message codec, payload serializers and the read guard
 
@@ -452,7 +511,7 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
   pre-4.0 `Message.Serializer.inferMessageSize(…, version)`, and P11's tests send messages at version 11).
 * Gate: the tests above; `MessageTest`, `ReadCommandTest`, `ReadResponseTest`, `RowFilterTest`,
   `RangeCommandIteratorTest`, in-JVM `MessageForwardingTest`.
-* New code (decision 3dm, 7.1.4; its form, option (a) of 7.2.1, awaits the owner's confirmation): in `DSE_6`,
+* New code (decision 3dm, 7.1.4; its form, option (a) of 7.2.1, confirmed by the owner, decision 3do): in `DSE_6`,
   `DseReadGuard.unsupportedReadFeature` names `an SAI optimizer option` for a read whose `RowFilter` carries
   `OptimizerOptions` other than `NONE` (CNDB-19234), checked after the index hint; the coordinator refuses it as it
   refuses an index hint, with the DSE-specific message `DSE 6 compatibility mode: an SAI optimizer option is not
@@ -491,6 +550,9 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
   methods only). `DseDialectVersions` depends on `DsePeers`.
 * Gate: the tests above; `HandshakeTest`, `ConnectionTest`, `ProxyHandlerConnectionsTest`, `MessagingServiceTest`.
 * Cleanup: C8 (link to `DseTlsPorts`).
+* Restores what P02 left out for it: the "DSE peers" lines of `CompatStatus` and their words of the description; in
+  `CompatStatusTest`, the DSE-peer methods (`listsTheDsePeersSeenInGossip`,
+  `dsePeersOfAServerWithoutTheAttributeAreUnknown`).
 
 ### P12 — DSE 6 compatibility: gossip with DSE 6 peers
 
@@ -576,6 +638,9 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 * Depends on: P06 (lone grants of `CassandraAuthorizer`), P15.
 * Gate: the tests above; `CassandraAuthorizerTest`.
 * Cleanup: C6.
+* Restores what P02 left out for it: the "DSE access controls ignored" lines of `CompatStatus` and their words of the
+  description; in `CompatStatusTest`, its methods and the access-control assertions of
+  `printsTheRecordAndTheRefusalsInDse6Mode`.
 
 ### P17 — DSE 6 compatibility: refusal of non-core DSE features
 
@@ -592,6 +657,9 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
   (`noneModeIsUnchanged` runs the access-control check): reviewed in parallel with P16, merged after it.
 * Gate: the tests above; `CustomIndexTest`, `SchemaTest`.
 * Cleanup: C6.
+* Restores what P02 left out for it: the "Non-core DSE traces" line of `CompatStatus` and its words of the description;
+  the non-core assertions of `CompatStatusTest.printsTheRecordAndTheRefusalsInDse6Mode` (the method is whole again once
+  P05, P09 and P16 are merged and P17 is rebased on them, 1.8).
 
 ### P18 — DSE 6 compatibility: internode TLS ports of DSE 6 peers
 
@@ -698,7 +766,7 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 | `net/OutboundConnection.java` | P10 (pre-4.0 sizes, refusals), P11 (`initiateMessaging` hunk, version and dialect), P18 (`withLegacyPortIfNecessary` call) |
 | `net/EndpointMessagingVersions.java` | P02 (`snapshot`), P05 (the rest) |
 | `net/MessagingService.java` | P05 (`EndpointMessagingVersions(!testOnly)`), P10 (refusal), P11 (seed), P15 (`isInstantiated`) |
-| `net/MessagingServiceMBean*.java`, `tools/NodeProbe.java`, `tools/nodetool/CompatStatus.java` | P02, P05, P06, P09, P11, P16, P17 (one section each) |
+| `net/MessagingServiceMBean*.java`, `tools/NodeProbe.java`, `tools/nodetool/CompatStatus.java` | P02, P05, P06, P09, P11, P16, P17 (one section each; each also extends the `compatstatus` description, a shared text of 1.8; the sections of sibling branches conflict when merged, resolved as in 1.8) |
 | `nodes/CC4UpgradeNodesPersistence.java`, `nodes/CC4NodesFileReader.java` | P04 (all) |
 | `batchlog/BatchlogManager.java` | P19 (all) |
 | `db/filter/ColumnFilter.java`, `db/ReadCommand.java`, `db/ReadResponse.java`, `db/rows/UnfilteredRowIteratorSerializer.java` | P10 (pre-4.0), P20 (views) |
@@ -708,7 +776,7 @@ core, `NodeInspector`, is one 2 000-line class (risk 7.3.6).
 | `index/SecondaryIndexManager.java`, `schema/IndexMetadata.java` | P06, P17 (search index) |
 | `service/CassandraDaemon.java`, `test/…/impl/Instance.java` | P07, P16, P17 (`Instance`: also P00) |
 | `service/StorageProxy.java` | P10 (read guard), P15 (Paxos variant) |
-| `conf/cassandra.yaml`, `conf/cassandra_latest.yaml` | P02 (the mode), P18 (TLS comment); exclusions (1.7) |
+| `conf/cassandra.yaml`, `conf/cassandra_latest.yaml` | P02 (the mode; its comment extended by the later patches whose behaviour it describes, a shared text of 1.8, listed under P02), P18 (TLS comment); exclusions (1.7) |
 | `dsecompat/DseDialectTestBase.java` | P13, P20 (`hidden_columns`) |
 | `service/Dse6StartupChecksTest`, `tools/nodetool/CompatStatusTest`, `dsecompat/Dse6GuardsTest`, `dsecompat/Dse6GossipTest`, `nodes/CC4NodesFileReaderDseTest`, `service/DsePeersRecordTest`, `net/V11SerializationAuditTest`, `net/Dse6RefusedVerbTest`, `db/filter/ColumnFilterTest`, `index/Dse6IndexClassesTest`, `dsecompat/Dse6ModeSmokeTest` | split by method, as listed per patch |
 
@@ -811,6 +879,9 @@ S=<scratch directory>; PATHS="src test conf build.xml tools .build ide .gitignor
 git fetch --multiple eolivelli origin
 git worktree add --detach $S/split-check origin/main-5.0 && cd $S/split-check
 # the top of every stack contains its bases: merging the tops is the union
+# a conflict stops the loop. If it is only on what 1.8 lets sibling branches extend side by side, resolve it with the
+# integration branch's content, `git commit --no-edit`, and run the loop again over the tops not merged yet; any other
+# conflict is a split error
 for b in $(cat $S/patch-tops.txt); do git merge --no-ff --no-edit "eolivelli/$b" || exit 1; done
 git diff --stat eolivelli/dse-to-cc5-integration HEAD -- $PATHS
 git diff eolivelli/dse-to-cc5-integration HEAD -- $PATHS > $S/split-check.diff
@@ -846,9 +917,16 @@ cd - && git worktree remove --force $S/split-check
     as patches merge (their content is then identical on both sides, so the merge is clean);
   * the code-only view is refreshed only when the owner asks.
 * On `dse-to-cc5-split-fixes` so far (2026-10-28): `357e1c5f0c` (P00: its review fixes) and `14868e32a0` (P01: its
-  cleanups and review fixes), merged into `dse-to-cc5-integration` as `cacea6614f`. The branch starts from
-  `dse-to-cc5-s14-multidc` at `7821686b8e` (the fourth sync) and is merged into the integration branch directly, not
-  through `dse-to-cc5-s14-multidc`.
+  cleanups and review fixes), merged into `dse-to-cc5-integration` as `cacea6614f`. The branch started from
+  `dse-to-cc5-s14-multidc` at `7821686b8e` (the fourth sync) and was merged into the integration branch directly, not
+  through `dse-to-cc5-s14-multidc`. Then `32dad18ee3` (P02: C5 with its callers updated, `DseCompatTest`, the
+  `CompatStatus` line for a server without the attributes), built on the integration branch at `212662f107`, which
+  the integration branch fast-forwarded to.
+* When the integration branch has changed since the split-fixes branch was last merged into it, the next split-fixes
+  commit may be built on the integration tip instead, and the integration branch fast-forwarded to it (as for P02);
+  the two branches then point at the same commit. The split-fixes branch then also holds the integration branch's
+  history, its documents included (since `32dad18ee3`), so its fixes are reviewed commit by commit, not as a diff of
+  the branch against `dse-to-cc5-s14-multidc`.
 * The renames of C7 land everywhere at the same time, in the patch that owns the name: the patch, the integration code
   (`dse-to-cc5-split-fixes`), RUNBOOK.md and RUNBOOK-REFERENCE.md (the `pre-cc5-` snapshot tag 24 times,
   `.imported-by-cc5-`, `.cc5-import-marker.tmp`), PREFLIGHT.md, and the lab (its own repository, the submodule
@@ -866,7 +944,7 @@ cd - && git worktree remove --force $S/split-check
 
 ## 7. Decisions, risks and open questions
 
-### 7.1 Decisions (3dm)
+### 7.1 Decisions (3dm, 3do)
 
 The owner, on this plan's open questions:
 
@@ -879,7 +957,11 @@ The owner, on this plan's open questions:
    own check refuses such a read already, in generic words and uncounted, whenever the node has a connection pool
    below `VERSION_DS_20`, established or not, to a node of the keyspace's ring, and it runs before the guard; the
    guard acts only for a DSE 6 peer with no pool yet, and once no DSE 6 peer is left while the mode is still `DSE_6`.
-   Its form is 7.2.1; option (a) is implemented on the integration branch (`70e73478bd`), for P10.
+   Its form is 7.2.1; option (a) is implemented on the integration branch (`70e73478bd`), for P10, and confirmed
+   (7.1.5).
+5. The form of that refusal (7.2.1), on 2026-10-28 (decision 3do): "Confirm (a)". The refusal stays in `DseReadGuard`,
+   as `70e73478bd` implements it; `main-5.0`'s `OptimizerOptions` is not changed.
+6. The texts of each patch, on 2026-10-28 (decision 3do): "Accurate per patch". Rule 1.8.
 
 Also decided: the generic in-JVM dtest fix (`Instance`, `WithProperties`) is its own PR off `main-5.0`, P00, merged
 before P13; `DseCompat` lands whole in P02. The six restored legacy framing files keep their ASF header (decision of
@@ -894,9 +976,10 @@ before P13; `DseCompat` lands whole in P02. The six restored legacy framing file
    `main-5.0` file outside this work. To confirm with the owner before P10's PR. *Option (a) implemented on the
    integration branch on 2026-10-27 (`70e73478bd`, decision 3dn), awaiting the owner's confirmation:* the count is
    `read with an SAI optimizer option`; besides a DSE 6 peer with no connection pool yet, the guard also refuses such a
-   read once every node is upgraded while the mode is still `DSE_6`.
+   read once every node is upgraded while the mode is still `DSE_6`. *Decided 2026-10-28 (decision 3do), the owner:
+   "Confirm (a)" (7.1.5). Nothing open is left here.*
 
-New ones are added here, answered ones move to 7.1.
+New ones are added here; answered ones are recorded in 7.1 and keep their number here.
 
 ### 7.3 Risks
 
@@ -938,7 +1021,7 @@ New ones are added here, answered ones move to 7.1.
 |---|---|---|---|---|---|
 | P00 | `dse6/p00-dtest-instance-stop` | main-5.0 | #75 | PR open | new tests `InstanceStopDeletesObsoleteSSTablesTest`, `WithPropertiesTest`; review fixes ported to the integration branch (`357e1c5f0c`) |
 | P01 | `dse6/p01-fixtures` | main-5.0 | #77 | PR open | C1; RAT also excludes `test/**/*.tsv`; cleanups and review fixes ported to the integration branch (`14868e32a0`) |
-| P02 | `dse6/p02-flag` | P01 | | in progress | C1, C3, C5 |
+| P02 | `dse6/p02-flag` | P01 | #78 (draft) | PR open | C1, C3, C5; new test `DseCompatTest` (the release-version test moved from `DseDialectVersionsTest`); `CompatStatusTest` trimmed (`printsTheDialectPeersAndTheRefusalsInDse6Mode` for `printsTheRecordAndTheRefusalsInDse6Mode`, restored in parts by P05, P09, P16 and P17; new `aServerWithoutTheAttributesHasNoCompatibilityStatus`; `requireAuthentication()` back in P06); `CompatStatus` with P02's lines only, P05, P06, P09, P11, P16 and P17 restore the rest; texts per 1.8, a text-fix commit to follow; cleanups and review fixes ported to the integration branch (`32dad18ee3`) |
 | P03 | `dse6/p03-dse-local-keyspaces` | main-5.0 | | planned | |
 | P04 | `dse6/p04-nodes-import` | P02 | | planned | C1, C7 |
 | P05 | `dse6/p05-startup-checks` | P02 | | planned | C1, C6 |

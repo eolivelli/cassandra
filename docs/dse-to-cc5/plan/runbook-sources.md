@@ -742,13 +742,12 @@ In the order of the reference; anchors without ids are not listed.
 ### `a8`
 
 - Stage 7: the reads refused in `DSE_6`.
-- 3dn (2026-10-28, awaiting the upgrade owner's approval; the Header history and the status block of `RUNBOOK.md` say
-  so): `an SAI optimizer option` among the refused features and its count `read with an SAI optimizer option`, from
-  `DseReadGuard` as `70e73478bd` (fork PR #76, stage 15 (a)'s fourth sync) has it, option (a) of `plan/patches.md`
-  7.2.1; the read by key alone let through, from the same commit and its in-JVM test; the generic, uncounted
-  `SAI optimizer options are not supported in clusters below DS 20.` of CNDB-19234 (`22e36b32aa`,
-  `OptimizerOptions.validate`), which runs first while the coordinator has a connection pool below `VERSION_DS_20` to
-  a node of the keyspace's ring.
+- 3dn (2026-10-28; approved by the upgrade owner the same day, 3do: "Approved"): `an SAI optimizer option` among the
+  refused features and its count `read with an SAI optimizer option`, from `DseReadGuard` as `70e73478bd` (fork PR #76,
+  stage 15 (a)'s fourth sync) has it, option (a) of `plan/patches.md` 7.2.1; the read by key alone let through, from the
+  same commit and its in-JVM test; the generic, uncounted `SAI optimizer options are not supported in clusters below DS
+  20.` of CNDB-19234 (`22e36b32aa`, `OptimizerOptions.validate`), which runs first while the coordinator has a
+  connection pool below `VERSION_DS_20` to a node of the keyspace's ring.
 
 ### `a9`
 
@@ -805,7 +804,9 @@ In the order of the reference; anchors without ids are not listed.
   split) and 3cp (version 2.0 approved); version 2.1: 3cq (R9 to R11), 3cu and 3cv (no run credits, no ids); version
   2.2: 3dc (no build date; the wording written beyond the ruling awaited the owner's confirmation, as the status block
   said); "and the corrections of 2026-10-22 await the upgrade owner's approval": 3dd. Both replaced by "and was approved
-  by the upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included": 3de.
+  by the upgrade owner on 2026-10-21 and 2026-10-22, its corrections of 2026-10-22 included": 3de. "Its correction of
+  2026-10-28 (appendix A.8) awaits the upgrade owner's approval": 3dn; replaced by "its correction of 2026-10-28
+  (appendix A.8) was approved the same day": 3do.
 - "No lab round has run such a build yet" (the Build required row): now "No validation run has used such a build
   yet" (3cu: the local runs L01 to L04 are not lab rounds and are not credited); since version 2.2, 3dc: "that
   release".
@@ -822,6 +823,8 @@ In the order of the reference; anchors without ids are not listed.
   by the upgrade owner, on 2026-10-22: …", and "Approved by the upgrade owner on 2026-10-21 (the ruling) and on
   2026-10-22 (the wording written beyond it)" where it said "(the ruling; the wording written beyond it awaits the
   upgrade owner's confirmation)": 3de.
+- Version 2.2's "Corrected on 2026-10-28, awaiting the upgrade owner's approval: …" (appendix A.8): 3dn; now "Corrected,
+  and approved by the upgrade owner, on 2026-10-28: …": 3do.
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
@@ -881,6 +884,13 @@ In the order of the reference; anchors without ids are not listed.
   `Instance` (+13), `Dse6DialectSmokeTest` (+47) and `DseDialectTestBase` (+5); `DseFixtures` (+18) and
   `DseFixturesTest` (+386) in group 1; `V11SerializationAuditTest` (+91) in group 4; `DseBatchlogReplayTest` (+30) in
   group 6. "after the third merge of `main-5.0`" now "after the fourth merge".
+- 3do: section 6's runbook line names the correction of 2026-10-28 (appendix A.8), which it did not name before, and its
+  approval the same day, as the status block of `RUNBOOK.md` does. Section 8's counts measured again the same day, after
+  P02's fixes reached the integration branch (`32dad18ee3`; the merge base is still `b8bdd16490`): `DseCompat` (+30,
+  mostly the two helpers of cleanup C5), `InternodeCompatibilityMode` (+1) and the two yaml files (+2 each) in group 2,
+  with the new `DseCompatTest` (+188); `DseDialectVersions` (−32, the helpers moved out) and `DseDialectVersionsTest`
+  (−14, its release-version test moved to `DseCompatTest`) in group 3; `DseTransactionLogs` (+6) in group 6;
+  `CompatStatus` (+6) and `CompatStatusTest` (+42) in group 13.
 
 ### `PREFLIGHT.md`
 
