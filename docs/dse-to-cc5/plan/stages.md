@@ -1761,10 +1761,11 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   with the planned port of this work to another repository (owner, 2026-10-06; for that reason the runbook carries no
   commit ids, and the sync adds none to it). After the sync: the whole `dsecompat` unit and in-JVM suites, the `NONE`
   invariance tests (§1), and an M1 re-run on 6.8.65 with the synced build (not owed for the second sync: decision 3de
-  (5); nor for the third: 3dg), before any TDE work; the runbook's build requirement (§1) and its header row "Build
-  required" are re-dated to the synced build. The 6.9.26 results (A41, A42) were taken with a build before the sync; the
-  collector does not re-run them with the synced build (decision 3y). No lab run on DSE 6.8.66, the 6.8 release the
-  runbook now requires (decision 3w), is planned: 6.8.65 is enough for the first version (decision 3z).
+  (5); nor for the third: 3dg; nor for the fourth: 3do), before any TDE work; the runbook's build requirement (§1) and
+  its header row "Build required" are re-dated to the synced build. The 6.9.26 results (A41, A42) were taken with a
+  build before the sync; the collector does not re-run them with the synced build (decision 3y). No lab run on DSE
+  6.8.66, the 6.8 release the runbook now requires (decision 3w), is planned: 6.8.65 is enough for the first version
+  (decision 3z).
   KMIP comes with the sync once `origin/main-5.0` has it (a separate initiative on its own branch, decision 3x); it is
   not implemented in this project. *Decided 2026-10-19 (decision 3cb):* the merge sets the default memtable in
   `conf/cassandra.yaml` to `TrieMemtableStage2`, which HCD 2.0's docker images and tarball pin (the owner reports bugs
@@ -2215,7 +2216,7 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   `OptimizerOptions.NONE` to `RowFilter`, a compile break of CNDB-19234), `988f3daf26` (the in-JVM harness drops HCD
   1.2's `enable_uuid_sstable_identifiers` before setting the new name, HCD-632), `886aade568` (`DseBatchlogReplayTest`
   asserts DB-1314's replay meters on DSE 6 batches) and `70e73478bd` (in `DSE_6` `DseReadGuard` refuses a read that
-  carries SAI optimizer options, CNDB-19234: option (a) of `plan/patches.md` 7.2.1, awaiting the owner's confirmation;
+  carries SAI optimizer options, CNDB-19234: option (a) of `plan/patches.md` 7.2.1, confirmed by the owner, 3do;
   message `DSE 6 compatibility mode: an SAI optimizer option is not available while the upgrade from DSE 6 is in
   progress; run the query once internode_compatibility_mode is NONE on every node`, count `read with an SAI optimizer
   option`). CNDB-19234's own check runs first and refuses with its generic message ("SAI optimizer options are not
@@ -2228,14 +2229,15 @@ answers only what is easier to read in DSE's code, in a source questionnaire.
   them), 1060 tests; the 26 DSE in-JVM classes; `Dse6DialectSmokeTest`'s new test; `Dse6InternodeTlsPortTest`; the
   `NONE` invariance in-JVM tests `GossipTest`, `MessageForwardingTest` and `NativeMixedVersionTest`; checkstyle. Three
   in-JVM classes first failed on ports held by another session's tests and passed when run again. The runbook (A.8,
-  both files) names the new refusal, its count, and the generic message that may come first, awaiting the upgrade
-  owner's approval; `OVERVIEW.md` §8's counts are measured again (151 main files, +21,478/−539; 478 test files,
-  +49,761/−290). The M1 re-run on DSE 6.8.65 with the synced build: proposed skip, awaiting the owner. The facts for
-  the decision: at version 11 the `RowFilter` serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent
-  to DSE 6 are unchanged (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314
-  adds two meters, HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912
-  (the shard count of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The
-  code-only view was not refreshed.
+  both files) names the new refusal, its count, and the generic message that may come first, approved by the upgrade
+  owner on 2026-10-28 (3do); `OVERVIEW.md` §8's counts are measured again (151 main files, +21,478/−539; 478 test files,
+  +49,761/−290; measured again after P02's fixes, 3do: 151, +21,493/−539; 479, +49,977/−290). No M1 re-run on DSE 6.8.65
+  is owed for this sync (the owner: "Skip", 3do). The facts the owner had for the decision: at version 11 the
+  `RowFilter` serializer writes nothing for `OptimizerOptions.NONE`, so the bytes sent to DSE 6 are unchanged
+  (`V11SerializationAuditTest` pins them), and a read with options is refused in `DSE_6`; DB-1314 adds two meters,
+  HCD-632 yaml aliases; but CNDB-19892's trie fixes, CNDB-5741's and CNDB-19756's metrics, CNDB-19912 (the shard count
+  of UCS) and the Guava and Jackson upgrades reach every node, not through what is sent to DSE. The code-only view was
+  not refreshed.
 * **(b) Collection (runs on the owner's team's machines, decision 3bz; a source questionnaire to the collector, simple
   form like Q46/Q47, only for what is easier to answer from DSE's code):**
   * DSE's TDE layout: system keys and their files (`system_key_directory`: A16 Q16.05 and A17 place it in
@@ -3583,7 +3585,29 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    both on `main-5.0` at `b8bdd16490`; their fixes are on `dse-to-cc5-split-fixes` (`357e1c5f0c`, `14868e32a0`),
    merged into `dse-to-cc5-integration` as `cacea6614f`. `plan/patches.md` is updated: the opening, 1.2, 1.3, C7, the
    summary, P00, P01, P10, P13, sections 4 and 6, 7.1.4, 7.2.1, 7.3.4 and section 8. Details in `HISTORY.md`
-   (2026-10-28).
+   (2026-10-28). *The owner answered the three open points on 2026-10-28 (decision 3do): option (a) confirmed, the
+   A.8 correction approved, the M1 re-run skipped.*
+3do. (2026-10-28) **The owner's answers to 3dn; texts accurate per patch; P02 opened.** The owner chose among the
+   options put to them, verbatim: on the SAI optimizer options, "Confirm (a)": the refusal stays in `DseReadGuard` as
+   `70e73478bd` implements it, `main-5.0`'s `OptimizerOptions` unchanged (`plan/patches.md` 7.1.5 and 7.2.1); on the
+   runbook's A.8 correction, "Approved": the notes saying it awaited approval are gone from the status block of
+   `RUNBOOK.md`, the reference's Header history and `README.md`, and `OVERVIEW.md` §6 now names that correction and its
+   approval; on stage 15 (a)'s M1 re-run on DSE 6.8.65 after the fourth sync, "Skip", as for the second (3de (5)) and
+   the third (3dg); on how the texts of a patch read, "Accurate per patch": the texts of each pull request (the
+   `conf/cassandra.yaml` comments, the `Config` javadoc, log and error messages, other javadoc and comments, the
+   descriptions of `nodetool` commands) describe only what that patch does, and later patches extend them back to the
+   integration branch's wording (`plan/patches.md` 1.8; the completeness check still applies, a conflict between sibling
+   patches on such a text, or on the `compatstatus` code and test assertions they extend side by side, being resolved
+   with the integration branch's content). P02 is open: draft PR #78, branch `dse6/p02-flag` on `dse6/p01-fixtures`,
+   commit `fab24a8eb1`, a commit with its text fixes to follow; three review rounds, its gate green. Beyond the plan: a
+   new `DseCompatTest` (the release-version test moved there from `DseDialectVersionsTest`), `CompatStatusTest` trimmed
+   by method and assertion (P05, P06, P09, P11, P16 and P17 restore what it leaves out), `CompatStatus` with P02's lines
+   only (the same patches restore the integration content of `CompatStatus`, `CompatStatusTest` and
+   `Dse6ModeSmokeTest`), and one `compatstatus` line for a server without the attributes. Its fixes are `32dad18ee3` on
+   `dse-to-cc5-split-fixes`, built on the integration branch at `212662f107`, which fast-forwarded to it
+   (`plan/patches.md` section 6 now allows that); the integration tests green. `OVERVIEW.md` §8's counts measured again
+   against `b8bdd16490` (151 main files, +21,493/−539; 479 test files, +49,977/−290; 630 files, +71,470/−829). Details
+   in `HISTORY.md` (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

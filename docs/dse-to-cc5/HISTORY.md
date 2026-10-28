@@ -3400,3 +3400,76 @@ in-JVM test), section 4's first item done, section 6 (the split-fixes branch), 7
 `tools/check-runbook-split.sh --docs HEAD --code eolivelli/dse-to-cc5-integration` passes.
 
 Decision 3dn records it.
+
+## 2026-10-28 — The owner's answers to 3dn, texts accurate per patch, and P02 opened (3do)
+
+**The owner's answers.** Four questions, each put with a set of options; the options chosen, verbatim:
+
+* On the SAI optimizer options (`plan/patches.md` 7.2.1): "Confirm (a)". The refusal stays in `DseReadGuard`, as
+  `70e73478bd` implements it (fourth sync, 3dn); `main-5.0`'s `OptimizerOptions` is not changed. `plan/patches.md`
+  records it in 7.1 (item 5) and marks 7.2.1 decided; P10's new code is no longer awaiting a confirmation. Section
+  7.2's rule now reads "answered ones are recorded in 7.1 and keep their number here" (it said they move to 7.1), so
+  that the references to 7.2.1 hold.
+* On the correction of the runbook's appendix A.8 (3dn): "Approved". The notes that said it awaited the upgrade owner's
+  approval are gone: the status block of `RUNBOOK.md` now says that version 2.2's correction of 2026-10-28 (appendix
+  A.8) was approved the same day; the reference's Header history says "Corrected, and approved by the upgrade owner, on
+  2026-10-28"; `README.md` says the same; `OVERVIEW.md` §6, which did not name the correction, now names it and its
+  approval; `plan/runbook-sources.md` records the changes.
+* On stage 15 (a)'s M1 re-run on DSE 6.8.65 with the build of the fourth sync: "Skip". Not owed, as after the second
+  sync (3de (5)) and the third (3dg); stage 15 (a)'s record says so.
+* On how the texts of a patch read: "Accurate per patch". The texts of each pull request (the `conf/cassandra.yaml`
+  comments, the `Config` javadoc, log and error messages, other javadoc and comments, the descriptions of `nodetool`
+  commands) describe only what that patch does; later patches extend them back to the integration branch's wording,
+  which the integration branch keeps. A new rule, `plan/patches.md` 1.8. Patches on the same base may extend the same
+  text (the description of `nodetool compatstatus`, a comment of `conf/cassandra.yaml`), so their branches conflict
+  there when merged; the completeness check (section 5) still applies, such a conflict being resolved with the
+  integration wording, and the shared-files table names those texts. The same holds for code that sibling branches
+  extend side by side: the sections of `CompatStatus`, the MBean and `NodeProbe`, and the assertions of
+  `CompatStatusTest.printsTheRecordAndTheRefusalsInDse6Mode` that P05, P09, P16 and P17 each add back; section 5's
+  script says how such a conflict is resolved and the check resumed. The sentences P02 leaves out, with the later patch
+  that restores each, are listed under P02 ("Texts restored by later patches") when P02's text fix lands.
+
+**P02 opened.** Draft fork PR #78, branch `dse6/p02-flag` on `dse6/p01-fixtures`, commit `fab24a8eb1`; a commit with
+its text fixes (1.8) follows. Three review rounds. Beyond the plan (3dm):
+
+* a new test, `net/DseCompatTest`: the pure functions of `DseCompat`, the two helpers of cleanup C5 included; the
+  release-version test moved there from `DseDialectVersionsTest` on the integration branch;
+* `CompatStatusTest` trimmed by method and by assertion: P02's `printsTheDialectPeersAndTheRefusalsInDse6Mode` stands in
+  for the integration branch's `printsTheRecordAndTheRefusalsInDse6Mode`, which also asserts the lines of P05 (the
+  record), P09 (the SAI pin), P16 (the access controls) and P17 (the non-core traces): each adds its part back, and the
+  method is whole again once all four are merged; a new method, `aServerWithoutTheAttributesHasNoCompatibilityStatus`;
+  the `requireAuthentication()` call left out, P06 adds it back;
+* `CompatStatus` prints only P02's lines, and its description names only them; the MBean, its implementation and
+  `NodeProbe` grow with the later patches. P05, P06, P09, P11, P16 and P17, when cut, restore the integration branch's
+  content of `CompatStatus` (their lines and their words of the description), `CompatStatusTest` and
+  `Dse6ModeSmokeTest` that falls to them; each of those patches says what in a "Restores" item;
+* a review fix, made on the integration branch too: for a server without the compatibility attributes,
+  `nodetool compatstatus` prints the one line
+  `Internode compatibility mode : unknown (this node does not report its compatibility status)`.
+
+The gate, green (JDK 17): `InternodeCompatibilityModeTest` (21 tests), `InternodeCompatibilityModeClientTest` (1),
+`InternodeCompatibilityModeToolTest` (1), `Dse6TrieVersionInitialisedEarlyTest` (1), `DatabaseDescriptorRefTest` (1),
+`MetadataCollectorDse6Test` (3), `DseTransactionLogsTest` (12), `DseCompatRefusalsTest` (3), `DseCompatTest` (7),
+`CompatStatusTest` (7), `Dse6ModeSmokeTest` (2); the `NONE` invariance classes `DatabaseDescriptorTest` (44),
+`LogTransactionTest` (49), `MetadataSerializerTest` (8) and `StartupChecksTest` (15); checkstyle and `ant rat-check`.
+
+Its fixes on the integration branch: `32dad18ee3` on `dse-to-cc5-split-fixes`, cleanup C5 with its callers updated
+there (`DseDialectVersions`, `DseTlsPorts`, `Dse6SaiVersionPin`, `NodeInspector`), `DseCompatTest` and the
+`CompatStatus` guard. It was built on the integration branch at `212662f107` (the merge of 3dn's documents), so
+`dse-to-cc5-integration` fast-forwarded to `32dad18ee3`. Green there: P02's gate, `DseDialectVersionsTest` (13),
+`DseTlsPortsTest` (8), `Dse6SaiVersionPinTest` (19), `DsePreflightTest` (85) and `CompatStatusTest` (11).
+`plan/patches.md` section 6 now allows this: when the integration branch has changed since the split-fixes branch was
+last merged, the next split-fixes commit may be built on the integration tip and the integration branch fast-forwarded
+to it. The split-fixes branch then holds the integration branch's history, its documents included, so its fixes are
+reviewed commit by commit.
+
+`OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, the same way as for 3dn (`git diff --numstat`
+without `docs/`, `AGENTS.md` and `.bob/`), since P02's fixes changed the integration code: 151 main files,
++21,493/−539; 479 test files, +49,977/−290; 630 files, +71,470/−829. The changes: groups 2 (`DseCompat`, the yaml
+files, `InternodeCompatibilityMode`, the new `DseCompatTest`), 3 (`DseDialectVersions` and its test, the helpers and
+their test moved out), 6 (`DseTransactionLogs`) and 13 (`CompatStatus` and its test). `plan/patches.md` records P02 (its
+deviations, gate and integration commit), the restores of P05, P06, P09, P11, P16 and P17, 1.8 with the shared-files
+table and section 5's script, 7.1, 7.2, section 6 and the status row; stage 15 (a)'s record of the fourth sync gives
+the new counts beside its own.
+
+Decision 3do records it.

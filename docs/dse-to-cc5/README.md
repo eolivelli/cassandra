@@ -10,7 +10,7 @@ Status (2026-10-28): **runbook version 2.2, not for production**: version 2.0, t
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
-2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn) awaiting the upgrade owner's approval;
+2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn), approved the same day (3do);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -108,14 +108,15 @@ base `8cccc5f3ed9`), its gate green on the integration merge; `OVERVIEW.md`'s co
 are unchanged; no M1 re-run on DSE 6.8.65 is owed for it (the owner: "skip"); the code-only view (fork PR #45) was
 refreshed on 2026-10-22 onto the new merge base (`8cccc5f3ed9`). The work is being split into pull requests
 (`plan/patches.md`, 3dm). Before the cut, a fourth sync with `main-5.0` (3dn): fork PR #76 (ten commits, among them
-CNDB-19234's SAI optimizer options, which `DSE_6` now refuses at the coordinator, option (a) of `plan/patches.md` 7.2.1,
-awaiting the owner's confirmation), the new merge base `b8bdd16490`, `OVERVIEW.md`'s code counts measured again, the
-runbook's appendix A.8 corrected (awaiting the upgrade owner's approval), and the M1 re-run proposed to be skipped,
-awaiting the owner; the code-only view stays on `8cccc5f3ed9`. The first two pull requests of the split are open: P00
-(fork PR #75) and P01 (fork PR #77); P02 is in progress. Next: at the release cut, the release's version number in the
-runbook's header and section 1. Stage 15's TDE work is parked (3ck) and out of scope of the first version, as are stage
-13 and the validation at scale (3dd). This branch holds the documents, questionnaires, answers and lab automation;
-`HISTORY.md` has the details.
+CNDB-19234's SAI optimizer options, which `DSE_6` now refuses at the coordinator, option (a) of `plan/patches.md`
+7.2.1), the new merge base `b8bdd16490`, `OVERVIEW.md`'s code counts measured again, the runbook's appendix A.8
+corrected; the code-only view stays on `8cccc5f3ed9`. On 2026-10-28 the owner confirmed option (a), approved the A.8
+correction and skipped the M1 re-run for this sync, and ruled that the texts of each pull request describe only what
+that patch does (3do). The first three pull requests of the split are open: P00 (fork PR #75), P01 (fork PR #77) and P02
+(fork PR #78, draft); `OVERVIEW.md`'s code counts were measured again after P02's fixes reached the integration branch.
+Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
+parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
+the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
 
 **Scope of the first version** (decision 3q): one data center (the labs have three racks, one node each), for the
 owner's team to review, not for production. Several data centers and large clusters are stage 14 of
