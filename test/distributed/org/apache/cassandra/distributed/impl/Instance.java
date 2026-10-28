@@ -704,7 +704,7 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 }
                 catch (StartupException e)
                 {
-                    throw new RuntimeException(e);
+                    throw new RuntimeException(e.getMessage(), e);
                 }
 
                 // Replay any CommitLogSegments found on disk

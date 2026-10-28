@@ -28,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.stream.Collectors;
 
 import org.junit.After;
 import org.junit.AfterClass;
@@ -80,16 +79,11 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.view.DseViewHiddenColumnCatalog.HiddenColumn;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
-import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.hints.Hint;
 import org.apache.cassandra.hints.HintMessage;
 import org.apache.cassandra.hints.HintMessages;
 import org.apache.cassandra.io.IVersionedSerializer;
-import org.apache.cassandra.io.sstable.Component;
-import org.apache.cassandra.io.sstable.CorruptSSTableException;
-import org.apache.cassandra.io.sstable.format.SSTableFormat;
-import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
@@ -237,89 +231,6 @@ public class DseViewWireFormatTest extends CQLTester
         ColumnMetadata descendingHidden = DseViewWireFormat.hiddenColumn(getColumnFamilyStore(KEYSPACE, descending).metadata(), VERSION_3014);
         assertThat(descendingHidden.name.toString()).isEqualTo(".v");
         assertThat(descendingHidden.type).isEqualTo(UTF8Type.instance);
-    }
-
-    /**
-     * The catalog is read from the sstables of DSE's system_schema.hidden_columns in a data directory; here sstables of a
-     * table with the columns DSE gives it, written by this software (no sstable of that table written by DSE is among the
-     * fixtures yet: the lab node has them).
-     */
-    @Test
-    public void theCatalogIsReadFromTheHiddenColumnsSSTables() throws Throwable
-    {
-        Path dataDirectory = Files.createTempDirectory("dse-hidden-columns");
-        try
-        {
-            String table = createTable("CREATE TABLE %s (keyspace_name text, table_name text, column_name text, clustering_order text, " +
-                                       "column_name_bytes blob, kind text, position int, required_for_liveness boolean, type text, " +
-                                       "PRIMARY KEY ((keyspace_name), table_name, column_name))");
-            execute("INSERT INTO %s (keyspace_name, table_name, column_name, clustering_order, column_name_bytes, kind, position, required_for_liveness, type) " +
-                    "VALUES ('lab', 'wide_by_v', '.v', 'none', 0x2e76, 'regular', -1, true, 'text')");
-            execute("INSERT INTO %s (keyspace_name, table_name, column_name, clustering_order, column_name_bytes, kind, position, required_for_liveness, type) " +
-                    "VALUES ('lab', 'filtered', '.x', 'none', 0x2e78, 'regular', -1, true, 'int')");
-            execute("INSERT INTO %s (keyspace_name, table_name, column_name, clustering_order, column_name_bytes, kind, position, required_for_liveness, type) " +
-                    "VALUES ('other', 'unselected', '.u', 'none', 0x2e75, 'regular', -1, false, 'int')");
-            flush();
-            // a view dropped on DSE: its row is deleted, in a second sstable
-            execute("DELETE FROM %s WHERE keyspace_name = 'lab' AND table_name = 'filtered'");
-            flush();
-            ColumnFamilyStore store = getColumnFamilyStore(KEYSPACE, table);
-            assertThat(store.getLiveSSTables()).hasSize(2);
-
-            Path hiddenColumnsDirectory = Files.createDirectories(dataDirectory.resolve("system_schema")
-                                                                               .resolve(DseViewHiddenColumnCatalog.HIDDEN_COLUMNS + '-' + store.metadata.id.toHexString()));
-            for (SSTableReader sstable : store.getLiveSSTables())
-                for (Component component : sstable.components())
-                    Files.copy(sstable.descriptor.fileFor(component).toPath(), hiddenColumnsDirectory.resolve(sstable.descriptor.fileFor(component).name()));
-
-            DseViewHiddenColumnCatalog catalog = DseViewHiddenColumnCatalog.load(List.of(new File(dataDirectory)));
-            List<HiddenColumn> wideByV = catalog.hiddenColumns("lab", "wide_by_v");
-            assertThat(wideByV).hasSize(1);
-            assertThat(wideByV.get(0).name).isEqualTo(".v");
-            assertThat(wideByV.get(0).kind).isEqualTo("regular");
-            assertThat(wideByV.get(0).requiredForLiveness).isTrue();
-            assertThat(wideByV.get(0).type).isEqualTo("text");
-            assertThat(catalog.hiddenColumns("lab", "filtered")).isEmpty();
-            List<HiddenColumn> unselected = catalog.hiddenColumns("other", "unselected");
-            assertThat(unselected).hasSize(1);
-            assertThat(unselected.get(0).name).isEqualTo(".u");
-            assertThat(unselected.get(0).requiredForLiveness).isFalse();
-
-            // the directory of DSE's table without sstables (a DSE node that never had a view of the new format): nothing
-            Path noSSTables = Files.createDirectories(dataDirectory.resolve("no-sstables").resolve("system_schema").resolve(DseViewHiddenColumnCatalog.HIDDEN_COLUMNS + "-0123456789abcdef0123456789abcdef"));
-            assertThat(DseViewHiddenColumnCatalog.load(List.of(new File(noSSTables.getParent().getParent()))).hiddenColumns("lab", "wide_by_v")).isEmpty();
-
-            // data directories without the directory of DSE's table: not the ones of a node that ran DSE
-            File empty = new File(Files.createDirectories(dataDirectory.resolve("empty")));
-            assertThatThrownBy(() -> DseViewHiddenColumnCatalog.load(List.of(empty)))
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessage("no data directory holds system_schema/hidden_columns-*: [" + empty + "] are not the data directories of a node that ran DSE 6");
-
-            // an sstable whose metadata cannot be read
-            Path corrupt = Files.createDirectories(dataDirectory.resolve("corrupt").resolve("system_schema").resolve(hiddenColumnsDirectory.getFileName()));
-            for (SSTableReader sstable : store.getLiveSSTables())
-            {
-                for (Component component : sstable.components())
-                {
-                    Path copy = corrupt.resolve(sstable.descriptor.fileFor(component).name());
-                    Files.copy(sstable.descriptor.fileFor(component).toPath(), copy);
-                    if (component.type == SSTableFormat.Components.Types.STATS)
-                        Files.write(copy, new byte[]{ 1, 2, 3 });
-                }
-            }
-            assertThatThrownBy(() -> DseViewHiddenColumnCatalog.load(List.of(new File(corrupt.getParent().getParent())))).isInstanceOf(CorruptSSTableException.class);
-
-            // a directory whose name does not end with a table id is not DSE's table
-            Path notATable = Files.createDirectories(dataDirectory.resolve("not-a-table").resolve("system_schema").resolve(DseViewHiddenColumnCatalog.HIDDEN_COLUMNS + "-backup"));
-            File notATableRoot = new File(notATable.getParent().getParent());
-            assertThatThrownBy(() -> DseViewHiddenColumnCatalog.load(List.of(notATableRoot)))
-            .isInstanceOf(IllegalStateException.class)
-            .hasMessageStartingWith("no data directory holds system_schema/hidden_columns-*");
-        }
-        finally
-        {
-            FileUtils.deleteRecursive(new File(dataDirectory));
-        }
     }
 
     /**
@@ -719,86 +630,30 @@ public class DseViewWireFormatTest extends CQLTester
     }
 
     /**
-     * The catalog of the node is read from its data directories when it is first needed; when they do not hold DSE's
-     * table (as those of this test), no view data is exchanged with DSE 6 nodes, and the node in DSE 6 compatibility mode
-     * does not start while it has views; the failure is kept, and counted in compatstatus.
+     * When the catalog of the node cannot be read (its data directories, as those of this test, do not hold DSE's table),
+     * no view data is exchanged with DSE 6 nodes, and each refusal is counted in compatstatus; outside of the mode nothing
+     * is read. The catalog itself is covered by {@code DseViewHiddenColumnCatalogTest}.
      */
     @Test
-    public void aCatalogThatCannotBeReadRefusesTheViews() throws Throwable
+    public void aCatalogThatCannotBeReadRefusesTheViewData() throws Throwable
     {
         DseViewHiddenColumnCatalog.setInstance(null);
         long refusedBefore = DseCompatRefusals.count(DseViewHiddenColumnCatalog.REFUSED_VIEW);
         String failure = "DSE 6 compatibility mode: cannot read DSE's system_schema.hidden_columns from the data directories of this node " +
-                         "(no data directory holds system_schema/hidden_columns-*: " + List.of(DatabaseDescriptor.getAllDataFileLocations()) +
+                         "(no data directory holds system_schema/hidden_columns-2461e8b28f6a31a1ac7230b9cd9c6ca5: " + List.of(DatabaseDescriptor.getAllDataFileLocations()) +
                          " are not the data directories of a node that ran DSE 6); the data of materialized views is not exchanged with DSE 6 nodes";
-        assertThatThrownBy(DseViewHiddenColumnCatalog::instance).isInstanceOf(IllegalStateException.class).hasMessage(failure);
         assertThatThrownBy(() -> DseViewWireFormat.hiddenColumn(view, VERSION_3014)).isInstanceOf(IllegalStateException.class).hasMessage(failure);
-        assertThat(DseCompatRefusals.count(DseViewHiddenColumnCatalog.REFUSED_VIEW)).isEqualTo(refusedBefore + 2);
-        assertThatThrownBy(DseViewHiddenColumnCatalog::checkViewsAtStartup)
-        .isInstanceOf(StartupException.class)
-        .hasMessage(failure)
-        .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE));
-        assertThat(DseCompatRefusals.count(DseViewHiddenColumnCatalog.REFUSED_VIEW)).isEqualTo(refusedBefore + 3);
+        assertThat(DseCompatRefusals.count(DseViewHiddenColumnCatalog.REFUSED_VIEW)).isEqualTo(refusedBefore + 1);
 
         // nothing is read, and nothing refused, outside of the mode
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
-        DseViewHiddenColumnCatalog.checkViewsAtStartup();
         assertThat(DseViewWireFormat.hiddenColumn(view, VERSION_3014)).isNull();
-        assertThat(DseCompatRefusals.count(DseViewHiddenColumnCatalog.REFUSED_VIEW)).isEqualTo(refusedBefore + 3);
+        assertThat(DseCompatRefusals.count(DseViewHiddenColumnCatalog.REFUSED_VIEW)).isEqualTo(refusedBefore + 1);
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.DSE_6);
 
         // another catalog replaces the failed one
         DseViewHiddenColumnCatalog.setInstance(new DseViewHiddenColumnCatalog(dseHiddenColumns));
         assertThat(DseViewWireFormat.hiddenColumn(view, VERSION_3014)).isEqualTo(dseHidden);
-    }
-
-    /**
-     * At startup in DSE 6 compatibility mode, the node refuses the views whose data it cannot exchange with DSE 6 nodes: one
-     * with another hidden column, and one whose DSE sstables name a hidden column DSE's table does not list here.
-     */
-    @Test
-    public void startupRefusesTheViewsWhoseDataCannotBeExchanged() throws Throwable
-    {
-        Path importRoot = Files.createTempDirectory("dse-view-startup");
-        try
-        {
-            DseViewHiddenColumnCatalog catalog = new DseViewHiddenColumnCatalog(dseHiddenColumns);
-            assertThat(catalog.startupProblems(List.of(view))).isEmpty();
-
-            String keyOnly = createView("CREATE MATERIALIZED VIEW %s AS SELECT pk, ck FROM %s WHERE pk IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (ck, pk)");
-            dseHiddenColumns.put(Pair.create(KEYSPACE, keyOnly), List.of(new HiddenColumn(".v", "regular", false, "text")));
-            TableMetadata keyOnlyView = getColumnFamilyStore(KEYSPACE, keyOnly).metadata();
-            // a view DSE keeps no hidden column for, and no DSE sstable: exchanged as it is
-            TableMetadata legacy = getColumnFamilyStore(KEYSPACE, createView(VIEW_QUERY)).metadata();
-            // a view DSE keeps no hidden column for according to the table, but whose DSE sstable names .v
-            createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
-            String fixtureView = createView("CREATE MATERIALIZED VIEW %s AS SELECT pk, ck, v FROM %s " +
-                                            "WHERE v IS NOT NULL AND pk IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (v, pk, ck)");
-            importInto(importRoot, fixtureView, DseFixtures.viewSSTableComponents());
-            ColumnFamilyStore fixtureStore = getColumnFamilyStore(KEYSPACE, fixtureView);
-
-            List<DseViewHiddenColumnCatalog.StartupProblem> problems = catalog.startupProblems(List.of(view, keyOnlyView, legacy, fixtureStore.metadata()));
-            assertThat(problems).extracting(problem -> problem.diskState).containsExactly(false, true);
-            assertThat(problems).extracting(problem -> problem.message).containsExactly("DSE 6 compatibility mode: DSE keeps the hidden columns [.v text (regular)] for materialized view " + KEYSPACE + '.' + keyOnly +
-                                                 "; this software only reproduces the hidden column of a regular base column in the view primary key, and " +
-                                                 "refuses to exchange the view's data with DSE 6 nodes rather than return or store wrong view rows. " + REMEDY,
-                                                 "DSE 6 compatibility mode: the sstable " + fixtureStore.getLiveSSTables().iterator().next().descriptor +
-                                                 " of materialized view " + KEYSPACE + '.' + fixtureView + ", written by DSE, holds the hidden column .v, but " +
-                                                 "DSE's system_schema.hidden_columns on this node lists no hidden column for the view; the data directories of " +
-                                                 "this node do not hold the table DSE wrote, and this software cannot exchange the view's data with DSE 6 nodes");
-            DseViewHiddenColumnCatalog.setInstance(catalog);
-            // the problems of every view of the schema, whichever the order of the schema, with the exit code of the
-            // data directories at fault
-            assertThatThrownBy(DseViewHiddenColumnCatalog::checkViewsAtStartup)
-            .isInstanceOf(StartupException.class)
-            .satisfies(e -> assertThat(((StartupException) e).returnCode).isEqualTo(StartupException.ERR_WRONG_DISK_STATE))
-            .satisfies(e -> assertThat(e.getMessage().split("\n")).containsExactlyInAnyOrderElementsOf(problems.stream().map(problem -> problem.message)
-                                                                                                                  .collect(Collectors.toList())));
-        }
-        finally
-        {
-            FileUtils.deleteRecursive(new File(importRoot));
-        }
     }
 
     /** A hint DSE stored for this node while it was down, with a view update: its rows get the liveness of their hidden cells. */

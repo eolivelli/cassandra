@@ -76,8 +76,9 @@ public class SerializationHeader
     /**
      * The DSE hidden column whose cells give the rows of a DSE view sstable their liveness (see
      * {@link DseViewHiddenColumns}), or {@code null}: always {@code null} unless the header was read from an
-     * sstable whose header names such a column, or from the view data a DSE 6 peer sent in DSE 6 compatibility mode
-     * ({@link DseViewWireFormat}; such a header may not name the column, whose cells its rows then lack).
+     * sstable, or the header of an sstable stream, that names such a column, or from the view data a DSE 6 peer sent
+     * in DSE 6 compatibility mode ({@link DseViewWireFormat}; such a header may not name the column, whose cells its
+     * rows then lack).
      */
     private final ColumnMetadata dseViewLivenessColumn;
 
@@ -169,8 +170,8 @@ public class SerializationHeader
 
     /**
      * The DSE hidden column of a regular base column in the view primary key, when this header was read from
-     * a view sstable written by DSE (see {@link DseViewHiddenColumns}) or from the view data of a DSE 6 peer (see
-     * {@link DseViewWireFormat}); {@code null} otherwise.
+     * a view sstable written by DSE or from the header of a stream of one (see {@link DseViewHiddenColumns}), or from the
+     * view data of a DSE 6 peer (see {@link DseViewWireFormat}); {@code null} otherwise.
      */
     public ColumnMetadata dseViewLivenessColumn()
     {

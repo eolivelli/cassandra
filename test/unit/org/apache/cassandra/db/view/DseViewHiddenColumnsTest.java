@@ -35,6 +35,12 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -43,11 +49,13 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.SerializationHeader;
+import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.streaming.CassandraOutgoingFile;
@@ -85,7 +93,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class DseViewHiddenColumnsTest extends CQLTester
 {
-    /** These tests create and alter tables in DSE_6 mode, whose schema freeze (stage 9) is not what they test. */
+    /** These tests create tables in DSE_6 mode, whose schema freeze is not what they test. */
     private static WithProperties allowDdl;
 
     @BeforeClass
@@ -141,6 +149,22 @@ public class DseViewHiddenColumnsTest extends CQLTester
 
     private void dseViewSSTableGivesTheRowsDseAnswers(InternodeCompatibilityMode mode) throws Throwable
     {
+        Logger resolveLogger = (Logger) LoggerFactory.getLogger(DseViewHiddenColumns.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        resolveLogger.addAppender(appender);
+        try
+        {
+            dseViewSSTableGivesTheRowsDseAnswers(mode, appender);
+        }
+        finally
+        {
+            resolveLogger.detachAppender(appender);
+        }
+    }
+
+    private void dseViewSSTableGivesTheRowsDseAnswers(InternodeCompatibilityMode mode, ListAppender<ILoggingEvent> appender) throws Throwable
+    {
         DatabaseDescriptor.setInternodeCompatibilityMode(mode);
         createTable("CREATE TABLE %s (pk int, ck int, v text, PRIMARY KEY (pk, ck))");
         String view = createView(VIEW_QUERY);
@@ -159,6 +183,13 @@ public class DseViewHiddenColumnsTest extends CQLTester
         assertThat(expected).hasSize(5000);
         assertRows(execute("SELECT * FROM " + KEYSPACE + '.' + view), expected.toArray(new Object[0][]));
         assertRows(execute("SELECT count(*) FROM " + KEYSPACE + '.' + view), row(5000L));
+        // one INFO line for the view, whatever the number of times its header is read
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.INFO)
+                                 .extracting(ILoggingEvent::getFormattedMessage)
+                                 .singleElement()
+                                 .satisfies(m -> assertThat(m).startsWith("Materialized view " + KEYSPACE + '.' + view + " has sstables written by " +
+                                                                          "DSE with the hidden column .v (first seen in ")
+                                                              .endsWith("): its cells give those view rows their liveness, as DSE reads them"));
         assertRows(execute("SELECT pk, ck FROM " + KEYSPACE + '.' + view + " WHERE v = 'v3' AND pk = 0 LIMIT 3"),
                    row(0, 3), row(0, 10), row(0, 17));
         // a reversed read of the same partition
@@ -272,6 +303,215 @@ public class DseViewHiddenColumnsTest extends CQLTester
     }
 
     /**
+     * The same rule for a view with regular columns besides the hidden one, a simple and a complex one: the cells of
+     * the other columns are read as they are, whether a row has all the columns of the header or only some of them,
+     * and the hidden cell is dropped from every row.
+     */
+    @Test
+    public void hiddenCellAmongOtherRegularColumns() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v text, w int, s set<int>, PRIMARY KEY (pk, ck))");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
+                                 "WHERE v IS NOT NULL AND pk IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (v, pk, ck)");
+        ColumnFamilyStore viewStore = getColumnFamilyStore(KEYSPACE, view);
+        viewStore.disableAutoCompaction();
+        String dse = createTable("CREATE TABLE %s (v text, pk int, ck int, \".v\" text, w int, s set<int>, PRIMARY KEY (v, pk, ck))");
+        getColumnFamilyStore(KEYSPACE, dse).disableAutoCompaction();
+
+        // every column of the header, the set with the complex deletion of its assignment, the hidden cell newer than
+        // the primary key liveness: live, with the liveness of the hidden cell
+        execute("INSERT INTO %s (v, pk, ck, w, s) VALUES ('a', 1, 1, 1, {1, 2}) USING TIMESTAMP 5");
+        execute("UPDATE %s USING TIMESTAMP 10 SET \".v\" = '' WHERE v = 'a' AND pk = 1 AND ck = 1");
+        // the hidden cell and the simple column only: live
+        execute("UPDATE %s USING TIMESTAMP 10 SET \".v\" = '', w = 2 WHERE v = 'b' AND pk = 1 AND ck = 2");
+        // the hidden cell and the complex column only: live
+        execute("UPDATE %s USING TIMESTAMP 10 SET \".v\" = '', s = {3} WHERE v = 'c' AND pk = 1 AND ck = 3");
+        // a hidden tombstone with live cells of the other columns: not live, the view has the strict liveness of a view
+        // with a regular base column in its primary key
+        execute("UPDATE %s USING TIMESTAMP 10 SET w = 4, s = {4} WHERE v = 'd' AND pk = 1 AND ck = 4");
+        execute("DELETE \".v\" FROM %s USING TIMESTAMP 10 WHERE v = 'd' AND pk = 1 AND ck = 4");
+        // no hidden cell, a primary key liveness and live cells (what DSE's compaction may leave of an old view entry
+        // once it purges its hidden tombstone): not live, as for DSE
+        execute("INSERT INTO %s (v, pk, ck, w, s) VALUES ('e', 1, 5, 5, {5}) USING TIMESTAMP 10");
+        // a partition of many rows, larger than the column index size (asserted below), where every third row has no
+        // hidden cell
+        for (int ck = 0; ck < WIDE_ROWS; ck++)
+        {
+            if (ck % 3 == 1)
+                execute("INSERT INTO %s (v, pk, ck, w) VALUES ('m', 1, ?, ?) USING TIMESTAMP 10", ck, ck);
+            else
+                execute("INSERT INTO %s (v, pk, ck, \".v\", w, s) VALUES ('m', 1, ?, '', ?, {" + ck + "}) USING TIMESTAMP 10", ck, ck);
+            execute("UPDATE %s USING TIMESTAMP 10 SET s = s + {-1} WHERE v = 'm' AND pk = 1 AND ck = ?", ck);
+        }
+        flush(KEYSPACE, dse);
+
+        List<Path> files = new ArrayList<>();
+        for (SSTableReader sstable : getColumnFamilyStore(KEYSPACE, dse).getLiveSSTables())
+            for (Component component : sstable.components())
+                files.add(sstable.descriptor.fileFor(component).toPath());
+        importInto(view, files);
+
+        SSTableReader dseSSTable = viewStore.getLiveSSTables().iterator().next();
+        ColumnMetadata hidden = dseSSTable.header.dseViewLivenessColumn();
+        assertThat(hidden.name.toString()).isEqualTo(".v");
+        assertThat(dseSSTable.header.columns().regulars.size()).isEqualTo(3);
+        assertThat(DatabaseDescriptor.getColumnIndexSize(0)).isPositive();
+        assertThat(dseSSTable.getEstimatedPartitionSize().max()).isGreaterThan(DatabaseDescriptor.getColumnIndexSize(0));
+        long nowInSec = FBUtilities.nowInSeconds();
+        int rows = 0;
+        try (ISSTableScanner scanner = dseSSTable.getScanner())
+        {
+            while (scanner.hasNext())
+            {
+                try (UnfilteredRowIterator partition = scanner.next())
+                {
+                    while (partition.hasNext())
+                    {
+                        Row row = (Row) partition.next();
+                        assertThat(row.getCell(hidden)).isNull();
+                        String v = UTF8Type.instance.compose(partition.partitionKey().getKey());
+                        int ck = Int32Type.instance.compose(row.clustering().bufferAt(1));
+                        boolean withoutHiddenCell = v.equals("e") || (v.equals("m") && ck % 3 == 1);
+                        assertThat(row.primaryKeyLivenessInfo().isLive(nowInSec)).isEqualTo(!withoutHiddenCell && !v.equals("d"));
+                        if (withoutHiddenCell)
+                            assertThat(row.primaryKeyLivenessInfo()).isEqualTo(DseViewHiddenColumns.LIVENESS_WITHOUT_HIDDEN_CELL);
+                        else
+                            assertThat(row.primaryKeyLivenessInfo().timestamp()).isEqualTo(10);
+                        rows++;
+                    }
+                }
+            }
+        }
+        assertThat(rows).isEqualTo(5 + WIDE_ROWS);
+
+        String select = "SELECT v, pk, ck, s, w FROM " + KEYSPACE + '.' + view;
+        Object[][] live = { row("a", 1, 1, set(1, 2), 1), row("b", 1, 2, null, 2), row("c", 1, 3, set(3), null) };
+        assertRowsIgnoringOrder(execute(select + " WHERE v IN ('a', 'b', 'c', 'd', 'e')"), live);
+        assertRows(execute(select + " WHERE v = 'b' AND pk = 1 AND ck = 2"), row("b", 1, 2, null, 2));
+        assertEmpty(execute(select + " WHERE v = 'd' AND pk = 1 AND ck = 4"));
+        assertEmpty(execute(select + " WHERE v = 'e' AND pk = 1 AND ck = 5"));
+        assertWidePartition(select);
+
+        // a partial stream of the sstable writes the row without the hidden cell with its liveness, and reads the same
+        boolean entireBefore = DatabaseDescriptor.streamEntireSSTables();
+        try
+        {
+            DatabaseDescriptor.setStreamEntireSSTables(false);
+            SSTableReader partial = streamToSelf(viewStore, dseSSTable);
+            assertThat(partial.header.dseViewLivenessColumn()).isNull();
+            assertThat(partial.getMinTimestamp()).isEqualTo(LivenessInfo.NO_TIMESTAMP + 1);
+            int withoutHiddenCell = 0;
+            try (ISSTableScanner scanner = partial.getScanner())
+            {
+                while (scanner.hasNext())
+                {
+                    try (UnfilteredRowIterator partition = scanner.next())
+                    {
+                        while (partition.hasNext())
+                        {
+                            Row row = (Row) partition.next();
+                            String v = UTF8Type.instance.compose(partition.partitionKey().getKey());
+                            int ck = Int32Type.instance.compose(row.clustering().bufferAt(1));
+                            if (v.equals("e") || (v.equals("m") && ck % 3 == 1))
+                            {
+                                assertThat(row.primaryKeyLivenessInfo()).isEqualTo(DseViewHiddenColumns.LIVENESS_WITHOUT_HIDDEN_CELL);
+                                assertThat(row.primaryKeyLivenessInfo().localExpirationTime()).isEqualTo(EncodingStats.NO_STATS.minLocalDeletionTime);
+                                withoutHiddenCell++;
+                            }
+                        }
+                    }
+                }
+            }
+            assertThat(withoutHiddenCell).isEqualTo(1 + WIDE_ROWS / 3);
+        }
+        finally
+        {
+            DatabaseDescriptor.setStreamEntireSSTables(entireBefore);
+        }
+        assertRowsIgnoringOrder(execute(select + " WHERE v IN ('a', 'b', 'c', 'd', 'e')"), live);
+        assertWidePartition(select);
+
+        // compaction writes the other columns and the liveness the hidden cells gave, without the hidden column
+        viewStore.forceMajorCompaction();
+        assertThat(viewStore.getLiveSSTables()).hasSize(1);
+        SSTableReader compacted = viewStore.getLiveSSTables().iterator().next();
+        assertThat(compacted.descriptor).isNotEqualTo(dseSSTable.descriptor);
+        assertThat(compacted.header.dseViewLivenessColumn()).isNull();
+        assertThat(compacted.header.columns().regulars.size()).isEqualTo(2);
+        assertThat(compacted.header.columns().regulars.contains(hidden)).isFalse();
+        // the liveness of the row without the hidden cell is purged, and the row with it
+        assertThat(compacted.getMinTimestamp()).isPositive();
+        assertRowsIgnoringOrder(execute(select + " WHERE v IN ('a', 'b', 'c', 'd', 'e')"), live);
+        assertWidePartition(select);
+    }
+
+    private static final int WIDE_ROWS = 300;
+
+    /**
+     * A row without the hidden cell in one sstable and the live hidden cell of the same row in another: the merged row
+     * is live, with the cells of both, as DSE reads it. A compaction of the sstable without the hidden cell of row x
+     * alone purges the row (which DSE is assumed never to write: it writes the hidden cell in every update of a view
+     * entry, see {@link DseViewHiddenColumns}): its cells are gone, and the row stays live through the other sstable.
+     */
+    @Test
+    public void aRowWithoutTheHiddenCellIsLiveThroughAnotherSource() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v text, w int, PRIMARY KEY (pk, ck))");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
+                                 "WHERE v IS NOT NULL AND pk IS NOT NULL AND ck IS NOT NULL PRIMARY KEY (v, pk, ck)");
+        ColumnFamilyStore viewStore = getColumnFamilyStore(KEYSPACE, view);
+        viewStore.disableAutoCompaction();
+        String dse = createTable("CREATE TABLE %s (v text, pk int, ck int, \".v\" text, w int, PRIMARY KEY (v, pk, ck))");
+        ColumnFamilyStore dseStore = getColumnFamilyStore(KEYSPACE, dse);
+        dseStore.disableAutoCompaction();
+
+        execute("UPDATE %s USING TIMESTAMP 10 SET \".v\" = '' WHERE v = 'x' AND pk = 1 AND ck = 1");
+        flush(KEYSPACE, dse);
+        execute("INSERT INTO %s (v, pk, ck, w) VALUES ('x', 1, 1, 7) USING TIMESTAMP 20");
+        // another row of the same sstable has a hidden cell, so that its header names the column
+        execute("UPDATE %s USING TIMESTAMP 20 SET \".v\" = '' WHERE v = 'y' AND pk = 1 AND ck = 1");
+        flush(KEYSPACE, dse);
+        List<Path> files = new ArrayList<>();
+        for (SSTableReader sstable : dseStore.getLiveSSTables())
+            for (Component component : sstable.components())
+                files.add(sstable.descriptor.fileFor(component).toPath());
+        importInto(view, files);
+
+        String select = "SELECT v, pk, ck, w FROM " + KEYSPACE + '.' + view;
+        assertRows(execute(select + " WHERE v = 'x'"), row("x", 1, 1, 7));
+
+        SSTableReader withoutHiddenCell = null;
+        for (SSTableReader sstable : viewStore.getLiveSSTables())
+            if (sstable.getMaxTimestamp() == 20)
+                withoutHiddenCell = sstable;
+        assertThat(withoutHiddenCell).isNotNull();
+        CompactionManager.instance.submitUserDefined(viewStore, Collections.singleton(withoutHiddenCell.descriptor), FBUtilities.nowInSeconds()).get();
+        assertThat(viewStore.getLiveSSTables()).doesNotContain(withoutHiddenCell);
+        assertRows(execute(select + " WHERE v = 'x'"), row("x", 1, 1, null));
+    }
+
+    /**
+     * The rows of partition 'm' of {@link #hiddenCellAmongOtherRegularColumns}: those with a hidden cell, read forwards,
+     * backwards, by slice and by name.
+     */
+    private void assertWidePartition(String select) throws Throwable
+    {
+        List<Object[]> forward = new ArrayList<>();
+        for (int ck = 0; ck < WIDE_ROWS; ck++)
+            if (ck % 3 != 1)
+                forward.add(row("m", 1, ck, set(-1, ck), ck));
+        assertRows(execute(select + " WHERE v = 'm'"), forward.toArray(new Object[0][]));
+        List<Object[]> backward = new ArrayList<>(forward);
+        Collections.reverse(backward);
+        assertRows(execute(select + " WHERE v = 'm' ORDER BY pk DESC, ck DESC"), backward.toArray(new Object[0][]));
+        assertRows(execute(select + " WHERE v = 'm' AND pk = 1 AND ck >= 99 AND ck <= 103"),
+                   row("m", 1, 99, set(-1, 99), 99), row("m", 1, 101, set(-1, 101), 101), row("m", 1, 102, set(-1, 102), 102));
+        assertRows(execute(select + " WHERE v = 'm' AND pk = 1 AND ck IN (150, 151, 152)"),
+                   row("m", 1, 150, set(-1, 150), 150), row("m", 1, 152, set(-1, 152), 152));
+        assertRows(execute("SELECT count(*) FROM " + select.substring(select.indexOf(" FROM ") + 6) + " WHERE v = 'm'"), row((long) forward.size()));
+    }
+
+    /**
      * Rows as DSE writes them for a view whose primary key holds a regular base column: the hidden cell decides
      * the liveness, the primary key liveness does not. The sstables are written here through a table with the
      * view's primary key and a regular column named {@code .v}, then imported into the view.
@@ -345,9 +585,8 @@ public class DseViewHiddenColumnsTest extends CQLTester
         assertRows(execute(select + " WHERE v = 'h' AND pk = 1 AND ck = 8"), row("h", 1, 8));
         assertRows(execute(select + " WHERE v = 'h' ORDER BY pk DESC, ck DESC"), row("h", 1, 8));
 
-        // the same answer once compaction has merged the two sstables into one without hidden cells (not scrub: on
-        // sstable versions without unsigned deletion times, such as the ones written here, scrub drops every row
-        // with an expiring or expired liveness unless asked to reinsert them, whatever the table)
+        // the same answer once compaction has merged the two sstables into one without hidden cells (scrub is covered
+        // by scrubRewritesTheDseViewSSTableWithoutTheHiddenColumn)
         ColumnFamilyStore viewStore = getColumnFamilyStore(KEYSPACE, view);
         viewStore.forceMajorCompaction();
         assertThat(viewStore.getLiveSSTables()).hasSize(1);
@@ -505,6 +744,18 @@ public class DseViewHiddenColumnsTest extends CQLTester
         .hasMessage("The sstable header of sstable-pk-v, for materialized view " + offlineViewName + ", holds the DSE hidden columns .pk and .v: " +
                     "the view has more than one regular base column in its primary key, which this software does not support. " + remedy);
 
+        // in a view, an unknown column without the leading '.', a '.' alone and a static '.v' stay unknown columns
+        assertThatThrownBy(() -> headerFor(viewMetadata, ImmutableMap.of("x", UTF8Type.instance)).toHeader("sstable-x", viewMetadata, sstableVersion(), false))
+        .isInstanceOf(UnknownColumnException.class)
+        .hasMessage("Unknown column x during deserialization");
+        assertThatThrownBy(() -> headerFor(viewMetadata, ImmutableMap.of(".", UTF8Type.instance)).toHeader("sstable-dot", viewMetadata, sstableVersion(), false))
+        .isInstanceOf(UnknownColumnException.class)
+        .hasMessage("Unknown column . during deserialization");
+        SerializationHeader.Component withStatic = SerializationHeader.makeWithoutStats(viewMetadata.unbuild().addStaticColumn(".v", UTF8Type.instance).build()).toComponent();
+        assertThatThrownBy(() -> withStatic.toHeader("sstable-static", viewMetadata, sstableVersion(), false))
+        .isInstanceOf(UnknownColumnException.class)
+        .hasMessage("Unknown column .v during deserialization");
+
         // outside of a view, a column named like a hidden one stays an unknown column, as before
         TableMetadata base = getCurrentColumnFamilyStore().metadata();
         assertThatThrownBy(() -> headerFor(base, ImmutableMap.of(".v", UTF8Type.instance)).toHeader("sstable-base", base, sstableVersion(), false))
@@ -542,8 +793,9 @@ public class DseViewHiddenColumnsTest extends CQLTester
         Path dir = Files.createDirectories(importRoot.resolve(KEYSPACE).resolve(table + '-' + store.metadata.id.toHexString()));
         for (Path file : files)
             Files.copy(file, dir.resolve(file.getFileName()));
-        // import only places the files, which an upgraded node finds on disk at startup; stage 9 refuses import
-        // in DSE_6 mode, so it runs with the mode off and the mode of the test is restored afterwards
+        // import only places the files, which an upgraded node finds on disk at startup; the upgrade guards of the
+        // mode refuse sstable import in DSE_6 mode, so it runs with the mode off and the mode of the test is restored
+        // afterwards
         InternodeCompatibilityMode mode = DatabaseDescriptor.getInternodeCompatibilityMode();
         DatabaseDescriptor.setInternodeCompatibilityMode(InternodeCompatibilityMode.NONE);
         List<String> failed;

@@ -23,7 +23,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -45,23 +44,25 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.schema.ViewMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.Pair;
 
 /**
@@ -70,16 +71,15 @@ import org.apache.cassandra.utils.Pair;
  * <p>
  * This software does not define that table, so it does not load it with the rest of the schema. Nor are the hidden
  * columns of a view derived from its definition alone: DSE creates a view in its "new" format, the one with hidden
- * columns, only while every node runs DSE 6.7 or later, and keeps the old format otherwise (A10 Q10.02), so a view
- * created before DSE 6.7, or while a non-DSE node was in the cluster, may have none. The DSE 6.8.65 fixture shows what
- * the table holds for a view of the new format ({@code system-schema-wide_by_v.txt} in
+ * columns, only while every node runs DSE 6.7 or later, and keeps the old format otherwise, so a view created before
+ * DSE 6.7, or while a non-DSE node was in the cluster, may have none. The DSE 6.8.65 fixture shows what the table holds
+ * for a view of the new format ({@code system-schema-wide_by_v.txt} in
  * {@code test/data/dse-compat/sstables/dse-6.8.65-mv}: the row of {@code .v}, regular, required for liveness); a view
- * the table lists nothing for is taken to have no hidden column, which the lab has still to confirm on a view of the
- * old format (A21 Q21.04 words it the other way round). Its sstables are complete: a DSE node is drained before it is
- * upgraded, which flushes every table, and this software does not replay DSE's commit log for a table it does not
- * define. The table does not change while this software runs in DSE 6 compatibility mode: no DDL is expected during the
- * upgrade (stage 9 enforces it); a view created meanwhile by this software has no entry, and its data is exchanged as it
- * is, with a WARN.
+ * the table lists nothing for is taken to have no hidden column, which no view of the old format has confirmed yet.
+ * Its sstables are complete: a DSE node is drained before it is upgraded, which flushes every table, and this software
+ * does not replay DSE's commit log for a table it does not define. The table does not change while this software runs
+ * in DSE 6 compatibility mode: no DDL is expected during the upgrade, and the schema freeze of the mode enforces it; a
+ * view created meanwhile by this software has no entry, and its data is exchanged as it is, with a WARN.
  * <p>
  * In DSE 6 compatibility mode the catalog is read at startup, once the schema and the sstables are loaded
  * ({@link #checkViewsAtStartup}), which refuses to start when the node cannot exchange the data of one of its views with
@@ -91,14 +91,14 @@ public final class DseViewHiddenColumnCatalog
 {
     private static final Logger logger = LoggerFactory.getLogger(DseViewHiddenColumnCatalog.class);
 
-    /** The name of DSE's table of hidden columns in {@code system_schema} (A05 Q05.01, A21 Q21.04). */
+    /** The name of DSE's table of hidden columns in {@code system_schema}. */
     public static final String HIDDEN_COLUMNS = "hidden_columns";
 
     /** DSE's {@code kind} of a regular column. */
     private static final String REGULAR_KIND = "regular";
 
-    /** The table id at the end of the name of a table directory. */
-    private static final Pattern TABLE_ID = Pattern.compile("[0-9a-f]{32}");
+    /** The id of DSE's table, the one of a system table of that name: the end of the name of its directory. */
+    public static final TableId HIDDEN_COLUMNS_ID = TableId.forSystemTable(SchemaConstants.SCHEMA_KEYSPACE_NAME, HIDDEN_COLUMNS);
 
     /** The {@code compatstatus} refusal reason of the view data this software does not exchange with DSE 6 nodes. */
     static final String REFUSED_VIEW = "materialized view data with a DSE hidden column this software does not reproduce";
@@ -177,12 +177,16 @@ public final class DseViewHiddenColumnCatalog
                     {
                         instance = load(List.of(DatabaseDescriptor.getAllDataFileLocations()));
                     }
-                    catch (RuntimeException e)
+                    catch (RuntimeException | FSError | AssertionError e)
                     {
                         // logged here with its cause; a startup refusal repeats the message, a message refused at run time does not
                         loadFailure = "DSE 6 compatibility mode: cannot read DSE's system_schema." + HIDDEN_COLUMNS + " from the data directories of this node (" +
-                                      e.getMessage() + "); the data of materialized views is not exchanged with DSE 6 nodes";
+                                      (e instanceof Error || e.getMessage() == null ? e.toString() : e.getMessage()) +
+                                      "); the data of materialized views is not exchanged with DSE 6 nodes";
                         logger.error(loadFailure, e);
+                        // then the disk failure policy, which may stop the node, for a file that cannot be read from disk (the
+                        // reader applies it already to a component it cannot open, before this point)
+                        JVMStabilityInspector.inspectThrowable(e);
                     }
                 }
                 catalog = instance;
@@ -216,7 +220,7 @@ public final class DseViewHiddenColumnCatalog
      */
     public static void checkViewsAtStartup() throws StartupException
     {
-        if (!DseCompat.enabled())
+        if (!DatabaseDescriptor.isDse6CompatibilityMode())
             return;
         List<TableMetadata> views = new ArrayList<>();
         for (KeyspaceMetadata keyspace : Schema.instance.distributedKeyspaces())
@@ -225,15 +229,16 @@ public final class DseViewHiddenColumnCatalog
         if (views.isEmpty())
             return;
 
-        List<StartupProblem> problems;
+        DseViewHiddenColumnCatalog catalog;
         try
         {
-            problems = instance().startupProblems(views);
+            catalog = instance();
         }
         catch (IllegalStateException e)
         {
             throw new StartupException(StartupException.ERR_WRONG_DISK_STATE, e.getMessage());
         }
+        List<StartupProblem> problems = catalog.startupProblems(views);
         if (problems.isEmpty())
             return;
         List<String> messages = new ArrayList<>(problems.size());
@@ -268,8 +273,8 @@ public final class DseViewHiddenColumnCatalog
 
     /**
      * Why the data of each of {@code views} cannot be exchanged with DSE 6 nodes: {@link #translatedColumn} refuses it,
-     * or DSE lists no hidden column for a view whose own DSE sstables on this node name one (the stage 4 reading of
-     * {@link DseViewHiddenColumns}), which means that this node's copy of DSE's table is not the one DSE wrote.
+     * or DSE lists no hidden column for a view whose own DSE sstables on this node name one (the column
+     * {@link DseViewHiddenColumns} reads), which means that this node's copy of DSE's table is not the one DSE wrote.
      */
     @VisibleForTesting
     public List<StartupProblem> startupProblems(Iterable<TableMetadata> views)
@@ -366,7 +371,10 @@ public final class DseViewHiddenColumnCatalog
      * Whether this software reproduces the hidden columns {@code hidden} DSE lists for a view whose hidden column of its
      * regular base column in the primary key is {@code derived} ({@link DseViewHiddenColumns#requiredHiddenColumn},
      * null when the view has none): DSE lists exactly that column, regular, required for liveness and of the type of
-     * the view column. A view DSE lists no hidden column for is not covered: its data is exchanged as it is.
+     * the view column. The type is compared as the CQL text DSE writes ({@code text}, {@code int}): a type DSE spells
+     * otherwise than this software (a user type, a tuple, a frozen collection) refuses the view rather than accept a
+     * column this software may not read the same. A view DSE lists no hidden column for is not covered: its data is
+     * exchanged as it is.
      */
     public static boolean reproduces(List<HiddenColumn> hidden, ColumnMetadata derived)
     {
@@ -389,28 +397,32 @@ public final class DseViewHiddenColumnCatalog
             logger.info("DSE 6 compatibility mode: the data of materialized view {} is exchanged with DSE 6 nodes with DSE's hidden column {}", view, translation.column.name);
         else if (DseViewHiddenColumns.requiredHiddenColumn(view) != null)
             logger.warn("DSE 6 compatibility mode: DSE's system_schema.{} on this node lists no hidden column for materialized view {}, whose data is " +
-                        "exchanged with DSE 6 nodes as it is, as for a view of DSE's old format; if DSE created the view in its new format, the data " +
-                        "directories of this node do not hold the table DSE wrote, and DSE reads the view rows of this node as dead",
+                        "exchanged with DSE 6 nodes as it is, as for a view of DSE's old format or one created by this software; if DSE created the " +
+                        "view in its new format, the data directories of this node do not hold the table DSE wrote, and DSE reads the view rows of " +
+                        "this node as dead",
                         HIDDEN_COLUMNS, view);
     }
 
     /**
      * Reads DSE's {@code system_schema.hidden_columns} from the sstables in the {@code system_schema} directory of each of
      * the given data directories.
-     *
+     * <p>
      * Only the sstables of committed transactions are read (as for any table, see {@link LifecycleTransaction#getFiles});
-     * a directory whose name does not end with a table id is skipped.
+     * a directory of the table under another table id, which is not DSE's, is skipped.
      *
      * @throws IllegalStateException when no data directory holds the directory of that table, which every node that ran
      * DSE 6 has (DSE creates the directory of each of its tables)
      * @throws RuntimeException when a directory, a transaction log or an sstable of that table cannot be read (an
-     * {@link java.io.UncheckedIOException}, a {@link org.apache.cassandra.io.sstable.CorruptSSTableException}...)
+     * {@link java.io.UncheckedIOException}, a {@link org.apache.cassandra.io.sstable.CorruptSSTableException}...), or an
+     * {@link FSError} when a file of that table cannot be read from disk, or an {@link AssertionError} when a file is
+     * shorter than its metadata says (a truncated copy)
      */
     public static DseViewHiddenColumnCatalog load(Collection<File> dataDirectories)
     {
         List<SSTableReader> readers = new ArrayList<>();
         List<UnfilteredPartitionIterator> scanners = new ArrayList<>();
         Map<Pair<String, String>, List<HiddenColumn>> hiddenColumns = new HashMap<>();
+        TableMetadata metadata = hiddenColumnsMetadata(HIDDEN_COLUMNS_ID);
         boolean tableFound = false;
         try
         {
@@ -426,13 +438,13 @@ public final class DseViewHiddenColumnCatalog
                 for (File tableDirectory : tableDirectories)
                 {
                     String id = tableDirectory.name().substring(HIDDEN_COLUMNS.length() + 1);
-                    if (!TABLE_ID.matcher(id).matches())
+                    if (!id.equals(HIDDEN_COLUMNS_ID.toHexString()))
                     {
-                        logger.warn("DSE 6 compatibility mode: {} is not the directory of DSE's system_schema.{}, skipped", tableDirectory, HIDDEN_COLUMNS);
+                        logger.warn("DSE 6 compatibility mode: {} is not the directory of DSE's system_schema.{}, whose table id is {}, skipped",
+                                    tableDirectory, HIDDEN_COLUMNS, HIDDEN_COLUMNS_ID.toHexString());
                         continue;
                     }
                     tableFound = true;
-                    TableMetadata metadata = hiddenColumnsMetadata(TableId.fromHexString(id));
                     List<File> dataFiles = LifecycleTransaction.getFiles(tableDirectory.toPath(),
                                                                          (file, type) -> type == Directories.FileType.FINAL && file.name().endsWith("-" + SSTableFormat.Components.DATA.name),
                                                                          Directories.OnTxnErr.THROW);
@@ -444,14 +456,14 @@ public final class DseViewHiddenColumnCatalog
                 }
             }
             if (!tableFound)
-                throw new IllegalStateException("no data directory holds " + SchemaConstants.SCHEMA_KEYSPACE_NAME + '/' + HIDDEN_COLUMNS + "-*: " + dataDirectories +
+                throw new IllegalStateException("no data directory holds " + SchemaConstants.SCHEMA_KEYSPACE_NAME + '/' + HIDDEN_COLUMNS + '-' +
+                                                HIDDEN_COLUMNS_ID.toHexString() + ": " + dataDirectories +
                                                 " are not the data directories of a node that ran DSE 6");
             if (readers.isEmpty())
                 return loaded(hiddenColumns);
 
             for (SSTableReader reader : readers)
                 scanners.add(reader.getScanner());
-            TableMetadata metadata = readers.get(0).metadata();
             ColumnMetadata kind = metadata.getColumn(ByteBufferUtil.bytes("kind"));
             ColumnMetadata requiredForLiveness = metadata.getColumn(ByteBufferUtil.bytes("required_for_liveness"));
             ColumnMetadata type = metadata.getColumn(ByteBufferUtil.bytes("type"));
@@ -505,13 +517,13 @@ public final class DseViewHiddenColumnCatalog
     }
 
     /**
-     * DSE's {@code system_schema.hidden_columns}: the columns of {@code system_schema.columns} (A21 Q21.04, and the
-     * rows of the DSE 6.8.65 fixture in {@code test/data/dse-compat/sstables/dse-6.8.65-mv/system-schema-wide_by_v.txt}),
+     * DSE's {@code system_schema.hidden_columns}: the columns of {@code system_schema.columns}, as the rows of the
+     * DSE 6.8.65 fixture in {@code test/data/dse-compat/sstables/dse-6.8.65-mv/system-schema-wide_by_v.txt} show them,
      * with the partitioner of this node's schema tables.
      */
     private static TableMetadata hiddenColumnsMetadata(TableId id)
     {
-        TableMetadata columns = Schema.instance.getTableMetadata(SchemaConstants.SCHEMA_KEYSPACE_NAME, "columns");
+        TableMetadata columns = Schema.instance.getTableMetadata(SchemaConstants.SCHEMA_KEYSPACE_NAME, SchemaKeyspaceTables.COLUMNS);
         return TableMetadata.builder(SchemaConstants.SCHEMA_KEYSPACE_NAME, HIDDEN_COLUMNS, id)
                             .partitioner(columns.partitioner)
                             .addPartitionKeyColumn("keyspace_name", UTF8Type.instance)

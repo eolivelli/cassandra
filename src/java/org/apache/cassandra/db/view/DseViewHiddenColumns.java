@@ -28,6 +28,7 @@ import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -49,28 +50,60 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  *     {@code PRIMARY KEY (v, pk, ck)} over a base table keyed by {@code (pk, ck)}). DSE marks it
  *     {@code required_for_liveness}: a view row is live if and only if its {@code .v} cell is present and
  *     live, whatever the row's primary key liveness. DSE copies the base row's liveness there (which may be
- *     empty), writes the {@code .v} cell in every update of the view entry, and turns it into a tombstone at
- *     the timestamp of the old base cell when the base cell is deleted or changes value;</li>
+ *     empty), writes the {@code .v} cell in every update of the view entry (an assumption, see below), and
+ *     turns it into a tombstone at the timestamp of the old base cell when the base cell is deleted or changes
+ *     value;</li>
  *     <li>a base column the view does not select but filters on (also {@code required_for_liveness});</li>
  *     <li>a base column the view does not select, in a view without required columns: a "virtual cell"
  *     keeping the view row alive while only unselected base columns are live.</li>
  * </ul>
- * This software encodes the first kind in the view row's primary key liveness instead:
- * {@link ViewUpdateGenerator} gives a view entry the liveness of the base cell (timestamp, TTL, expiration)
- * and, when the base cell is deleted or changes value, an expired liveness at the timestamp of the old base
- * cell, which is exactly what DSE writes in the {@code .v} cell. So a DSE row reads correctly here once
- * its {@code .v} cell becomes its primary key liveness: {@link #livenessOf(Cell)}, applied by
- * {@link org.apache.cassandra.db.rows.UnfilteredSerializer} to every row of the sstable before the row meets
- * any other source. A row without the cell gets no primary key liveness, since DSE ignores it: DSE writes
- * such a row only for an update that deletes the base row (a row deletion, possibly with the liveness of a
- * base row inserted again without the view key column), which DSE does not show either. The cell itself is
- * dropped, and so is the column from the header of every sstable this software writes
- * ({@link SerializationHeader#withoutDseViewLivenessColumn()}, applied by {@link SerializationHeader#make}
- * and by the sstable writer builder): only sstables written by DSE name it, so the rule above never reaches
- * a row this software wrote. Entire-sstable streaming is the one exception, and a consistent one: it copies a
- * DSE sstable byte for byte, header and hidden cells together, and the copy is read by the same rule. The expired liveness of a converted hidden tombstone shadows nothing when
- * compaction looks for overlapping tombstones, like the expired liveness this software writes itself: it
- * only purges less, it never resurrects.
+ * This software encodes the first kind in the view row's primary key liveness instead: {@link ViewUpdateGenerator}
+ * gives a view entry the liveness of the base cell (timestamp, TTL, expiration) and, when the base cell is deleted
+ * or changes value, an expired liveness at the timestamp of the old base cell, which is exactly what DSE writes in
+ * the {@code .v} cell. So a DSE row reads correctly here once its {@code .v} cell becomes its primary key liveness:
+ * {@link #livenessOf(Cell)}, applied by {@link org.apache.cassandra.db.rows.UnfilteredSerializer} to every row of
+ * the sstable before the row meets any other source. A row without the cell is dead for DSE, whatever its primary
+ * key liveness and its other cells, unless the merge with another source gives it a live hidden cell: DSE writes
+ * such a row for an update that deletes the base row (a row deletion, possibly with the liveness of a base row
+ * inserted again without the view key column), and its compaction may leave one with live cells once it purges the
+ * hidden tombstone of an old view entry. If, as assumed (see below), DSE writes the hidden cell in every update of
+ * a view entry, no such row holds the newer cells of a live entry whose hidden cell is in another sstable. Such a
+ * row gets {@link #LIVENESS_WITHOUT_HIDDEN_CELL}, an expired primary key liveness older than any write: it
+ * supersedes no liveness of the row in another source, so the merged row is live exactly when one of its sources
+ * has a live hidden cell, as for DSE, and otherwise the strict liveness of the view hides it. Its cells are kept
+ * until a compaction purges that liveness (at once: its timestamp and local expiration time are older than any
+ * purge point), then the strict liveness drops the row with its cells, as this software does with its own expired
+ * view entries; cleanup and anticompaction, which compact one sstable at a time, purge it too. Were the assumption
+ * above wrong, a compaction without the sstable of the live hidden cell would drop newer cells DSE shows. The cell
+ * itself is dropped, and so is the column from the header of every sstable this software writes
+ * ({@link SerializationHeader#withoutDseViewLivenessColumn()}, applied by {@link SerializationHeader#make} and by the
+ * sstable writer builder): only sstables written by DSE name it, so the rule above never reaches a row this
+ * software wrote. Entire-sstable streaming is the one exception, and a consistent one: it copies a DSE sstable byte
+ * for byte, header and hidden cells together, and the copy is read by the same rule. The expired liveness of a
+ * converted hidden tombstone shadows nothing when compaction looks for overlapping tombstones, like the expired
+ * liveness this software writes itself: it only purges less, it never resurrects. A partial stream and scrub, which
+ * write the rows they read as they are, write {@link #LIVENESS_WITHOUT_HIDDEN_CELL} too, and the sstable they write
+ * has the smallest minimum timestamp there is until it is compacted, which purges the liveness. Until then,
+ * compactions that overlap it purge no tombstone, none of the view's expired sstables is dropped whole, the
+ * timestamps of a compaction that takes it as input are encoded in more bytes, and an incremental repair that
+ * validates it without the sstable of the row's live hidden cell sees a row the other replicas may have purged: it
+ * purges less, and may stream a dead row again, which reads as dead.
+ * <p>
+ * Three facts about DSE are assumed, which the DSE view sstable of the test fixtures, with the hidden column
+ * alone, does not show:
+ * <ul>
+ *     <li>DSE writes the hidden cell in every update of a view entry; otherwise a compaction without the sstable
+ *     of the entry's live hidden cell drops newer cells DSE shows;</li>
+ *     <li>the columns of a header naming other regular columns besides the hidden one are in the order of this
+ *     software (simple columns before complex ones, each kind by name, so the hidden column first among the
+ *     simple ones); otherwise the cells of such an sstable are misread;</li>
+ *     <li>the header of a DSE view sstable names only the columns its rows have cells of, as the header of this
+ *     software does, so an sstable none of whose rows has a hidden cell does not name it and is read as any
+ *     sstable (see the limits below).</li>
+ * </ul>
+ * The rule relies on every reader of these sstables deserializing their rows: compaction by cursors, which reads
+ * cells and liveness directly, is never used for a view whose primary key holds a regular base column, a table
+ * with strict liveness ({@code CompactionTask} compacts those by iterators).
  * <p>
  * The other two kinds have no counterpart in this software (the liveness of several cells cannot be folded
  * into one primary key liveness), so an sstable carrying them is refused with an error naming the remedy,
@@ -87,7 +120,10 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * rewrites) carry no hidden cell, so DSE considers them dead: after a rollback to DSE, the views of the rolled-back
  * node must be rebuilt from their base tables. DSE's repair Merkle trees include the hidden cells, and
  * {@code sstableloader} builds its table metadata without the view kind, so it still refuses a DSE view sstable;
- * this class handles neither.
+ * this class handles neither. A DSE view sstable none of whose rows has a hidden cell does not name the column in
+ * its header, and is read as any sstable: a row DSE wrote there with a primary key liveness and no hidden cell
+ * (the liveness of a base row inserted again without the view key column, newer than the row deletion) reads as
+ * live, where DSE does not show it.
  */
 public final class DseViewHiddenColumns
 {
@@ -96,8 +132,17 @@ public final class DseViewHiddenColumns
     /** The first character of every DSE hidden column name. */
     public static final String HIDDEN_COLUMN_PREFIX = ".";
 
+    /**
+     * The primary key liveness of a row of a DSE view sstable without the hidden cell, which DSE considers dead: expired,
+     * at the smallest timestamp there is and with the local deletion time of {@link EncodingStats#NO_STATS}, the same on
+     * every replica and older than any purge point.
+     */
+    public static final LivenessInfo LIVENESS_WITHOUT_HIDDEN_CELL = LivenessInfo.withExpirationTime(LivenessInfo.NO_TIMESTAMP + 1,
+                                                                                                      LivenessInfo.EXPIRED_LIVENESS_TTL,
+                                                                                                      EncodingStats.NO_STATS.minLocalDeletionTime);
+
     public static final String REMEDY = "Drop the view on DSE before the upgrade and create it again once no node runs DSE; " +
-                                 "a node already running this software must first be rolled back to DSE";
+                                        "a node already running this software must first be rolled back to DSE";
 
     private static final Set<TableId> loggedViews = ConcurrentHashMap.newKeySet();
 
@@ -157,7 +202,7 @@ public final class DseViewHiddenColumns
      * above), as DSE names it when it creates the view: {@code .<column>}, regular, of the type of the view column without
      * its clustering order (DSE lists the base type, {@code text} in the DSE 6.8.65 fixture). It is derived from the view
      * definition; whether DSE keeps it for the view (not for a view DSE's table lists nothing for, taken to be of DSE's
-     * old format, which the lab has still to confirm) is for {@link DseViewHiddenColumnCatalog} to say.
+     * old format, which no view of that format has confirmed yet) is for {@link DseViewHiddenColumnCatalog} to say.
      *
      * @return the column, or {@code null} when {@code view} is not a materialized view in the schema, its base table
      * is not in the schema, or its primary key holds no regular base column or more than one (DSE's hidden columns of
@@ -206,7 +251,8 @@ public final class DseViewHiddenColumns
      * Whether the view primary key column {@code viewColumn} comes from a regular column of the base table. When the
      * view is not in the schema (offline tools), DSE's own rule decides: it creates a hidden column for a view
      * primary key column only when that column is regular in the base table. The same holds while the base table is
-     * not in the schema.
+     * not in the schema. Offline, the hidden column of a view primary key column that is a primary key column of the
+     * base table, which DSE never writes, is therefore read as the one of a regular base column.
      */
     private static boolean isRegularBaseColumn(TableMetadata view, ColumnMetadata viewColumn)
     {
