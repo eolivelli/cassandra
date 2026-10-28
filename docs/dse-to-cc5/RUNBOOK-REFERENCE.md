@@ -1213,8 +1213,13 @@ window), say so in the report. Report to the upgrade owner, fix the cause, and u
    absent and refuses any other value, so the line changes nothing while the mode is on; it keeps `bb` after the flag
    drop until a later restart removes it (section 5). Harmless either way; the validated runs set it. The node writes
    `<metadata_directory>/dse-upgrade-in-progress` at its first `DSE_6` start (`Wrote the DSE 6 upgrade marker …`); it
-   may also be created by hand before the start (an empty file). Do not change the seed list (section 3, "Seeds"). With
-   several data centers: the node keeps the data center and rack DSE recorded in its `nodes/local`
+   may also be created by hand before the start (an empty file). Set `internode_compatibility_mode: DSE_6` before
+   the first start: a start without it imports DSE's `nodes/local` and `nodes/peers` like the files of an HCD 1.x
+   node and then moves `<metadata_directory>/nodes` to `<metadata_directory>/nodes.migrated` (early in the start,
+   during its startup checks, so also when the start fails later); DSE, after a rollback, does not find its node
+   metadata there (section 4 step 5). Nothing refuses such a start; the next start with `DSE_6` is refused once that
+   start wrote files DSE cannot read (appendix A.2). Do not change the seed list (section 3, "Seeds"). With several
+   data centers: the node keeps the data center and rack DSE recorded in its `nodes/local`
    (`cassandra-rackdc.properties` as DSE had it, `prefer_local` included, with `GossipingPropertyFileSnitch`: the
    snitch the preflight names); with `Ec2Snitch` or `Ec2MultiRegionSnitch`, `ec2_naming_scheme=legacy` and DSE's
    `dc_suffix` (section 1 item 0), and with `Ec2MultiRegionSnitch` the private and broadcast addresses as DSE had them
@@ -1490,7 +1495,18 @@ read before the stop is not enough: it does not cover the snapshot, and new roun
 drained.
 
 5. <a id="s4-step5"></a>With HCD 2.0 stopped after a successful drain and DSE not yet started, as root or as the DSE
-   user, run the preflight tool of the required build (section 1, "Build requirement") in its rollback mode:
+   user: if `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node without `DSE_6` (section 3b step
+   3) and moved DSE's node metadata directory to `nodes.migrated`: stop and report *(not validated: no rollback of such
+   a node was run)*. For the upgrade owner, what such a rollback needs beyond this section: that start wrote a commit
+   log segment of HCD 2.0's own version (`CommitLog-<version>-*.log` with a version other than 7 and 680), which the
+   list of files removed below leaves, and may have written, in any keyspace, trie sstables newer than `bb`, big
+   sstables newer than `me` or UUID-named sstables, which the restore of `system` and `system_schema` below does not
+   replace (appendix A.2); and DSE needs its node metadata back, as does the tool below, which reads the data centers
+   from it. When `<metadata_directory>/nodes` does not exist and `<metadata_directory>/nodes.migrated/local` does,
+   moving `nodes.migrated` back to `nodes` restores it as DSE wrote it (the move keeps the files and their owner); with
+   both directories, or no `local` in either, there is no other copy (the snapshot of section 3b step 1 holds only the
+   tables' sstables, not `<metadata_directory>/nodes`). If `<metadata_directory>/nodes/local` is present, run the
+   preflight tool of the required build (section 1, "Build requirement") in its rollback mode:
    ```
    JAVA_HOME=<jdk17> <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql --json /tmp/paxos-$(hostname).json
    ```
@@ -1669,7 +1685,7 @@ DSE's base data directory, `/var/lib/cassandra` for a package install; its commi
 `commitlog/CommitLog-7-*.log`, flushed by the successful drain of step 4: DSE refuses them,
 `Unsupported commit log version 7`; `commitlog/*.log.replayed`; its hints `hints/*-2.hints`, `hints/*-2.crc32`,
 `hints/*-2-Statistics.hints`, `saved_caches/*`, `<first data directory>/system/_paxos_repair_state/` (the block has
-moved its files into the quarantine), `metadata/nodes/.imported-by-cc5-*`, `metadata/nodes/.cc5-import-marker.tmp`,
+moved its files into the quarantine), `metadata/nodes/.imported-by-hcd-*`, `metadata/nodes/.hcd-import-marker.tmp`,
 `metadata/dse-peers-seen`, `metadata/dse-peers-seen.tmp`); keep the `bb` sstables, DSE's own hints,
 `metadata/nodes/local` and `metadata/nodes/peers` (no DSE segment `CommitLog-680-*` can be in the commit log directory:
 DSE cannot have run since the upgrade), and the transaction logs `bb_txn_<type>_<id>.log` that a drain or a crash left
@@ -2182,9 +2198,14 @@ the range reads of storage-attached index queries with a verb it cannot receive,
   after a rollback: <files>. Restore the node from its pre-upgrade snapshot. Deleting these files instead loses this
   node's copy of their data: do it only if that data is replicated on other nodes, and repair the node once the
   compatibility mode is dropped` — the node ran HCD 2.0 without `DSE_6` (it wrote trie sstables newer than `bb`, big
-  sstables newer than `me`, UUID-named sstables or a commit log segment of HCD 2.0's own version). Roll it back
-  (section 4, from the snapshot of section 3b step 1) and upgrade it again with the configuration of section 3b
-  step 3. No override.
+  sstables newer than `me`, UUID-named sstables or a commit log segment of HCD 2.0's own version). If
+  `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on the node without `DSE_6` and moved DSE's node
+  metadata to `<metadata_directory>/nodes.migrated`: stop and report to the upgrade owner (section 4 step 5; section 4
+  does not cover such a node as written). Stop and report too when the message lists a commit log segment (a start
+  without `DSE_6` whose move of `nodes/` failed, with only a WARN `Failed to archive CC4 nodes directory`): section 4
+  removes no such segment. Otherwise (sstables of an offline tool run with another `cassandra.yaml`, for example) roll
+  it back (section 4, from the snapshot of section 3b step 1) and upgrade it again with the configuration of section
+  3b step 3. No override.
 * `internode_compatibility_mode is NONE but <evidence>: DSE 6 peers may still be in the cluster. Set
   internode_compatibility_mode: DSE_6, or <remedy>, or start with
   -Dcassandra.internode_compatibility_mode.ignore_dse_peers=true` — `<evidence>` is `the DSE 6 upgrade marker
@@ -2666,6 +2687,13 @@ not tested.
 Corrected, and approved by the upgrade owner, on 2026-10-28: appendix A.8 names an SAI optimizer option among the
 read features refused in `DSE_6` mode, with its `nodetool compatstatus` count, and the generic, uncounted message that
 HCD 2.0 may give first for it.
+Corrected later on 2026-10-28, awaiting the upgrade owner's approval: section 3b step 3 says what a first start without
+`internode_compatibility_mode: DSE_6` does to DSE's node metadata (it moves `<metadata_directory>/nodes` to
+`nodes.migrated`, and nothing refuses that start); section 4 step 5 stops and reports the rollback of such a node, whose
+start also wrote files DSE cannot read, and says what that rollback also needs (the move back of the directory among
+it); appendix A.2's refusal of a node that already ran without the mode points there when `nodes/local` is missing;
+section 4's list of the files HCD 2.0 leaves names the import marker and its temporary file as HCD 2.0 now names them,
+`metadata/nodes/.imported-by-hcd-*` and `metadata/nodes/.hcd-import-marker.tmp`.
 
 ## <a id="r"></a>Appendix R. Where each step went
 

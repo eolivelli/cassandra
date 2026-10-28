@@ -10,7 +10,9 @@ Status (2026-10-28): **runbook version 2.2, not for production**: version 2.0, t
 (stage 14b) and approved by the upgrade owner (decision 3cp), with the runbook changes R9, R10 and R11 the owner
 approved on 2026-10-21 (decision 3cq), the two corrections after A60 (decision 3db), no build date (decision 3dc) and
 the corrections after A61 (decision 3dd), all approved (the wording written beyond 3dc and 3dd's corrections on
-2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn), approved the same day (3do);
+2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn), approved the same day (3do); the
+corrections of 2026-10-28 on a start without the compatibility mode and on the import marker's names (3dr) await the
+upgrade owner's approval;
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -119,8 +121,12 @@ restores each, and the integration branch's `compatstatus` tests are split into 
 `OVERVIEW.md` measured again); every pull request of the series carries the GitHub label `dse6-split`, which the owner
 uses to follow the port to `origin` (3dp). P03 is open (fork PR #79, draft), with a new test and the effective
 ownership of `nodetool status` computed on the keyspaces that own token ranges; the word "callers" of the class javadoc
-of `DseCompatRefusals` is kept on both sides, decided by the plan's owner-delegate, not by the owner (`plan/patches.md`
-7.2.2); P04 is in progress (3dq).
+of `DseCompatRefusals` is kept on both sides, decided while the patches were being prepared, not by the owner, who can
+overrule it (`plan/patches.md` 7.2.2, 3dq). P04 is open (fork PR #80, draft), the import of DSE's node metadata with
+the import marker renamed (`.imported-by-hcd-<host id>`) in the code, the runbook and the lab; a DSE node started
+without the mode, which moves DSE's `nodes/` aside, is left as it is (the owner: "Leave as is"), and the runbook says
+that the rollback of such a node stops and is reported; whether to copy DSE's `nodes/` aside before the upgrade is put
+to the owner (`plan/patches.md` 7.2.3); P05 is in progress (3dr).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.

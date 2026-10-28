@@ -206,6 +206,8 @@ is quoted in each row.
 - Scope: decision 3k (DSE 6.9 the target release; DSE 6.8.65 the development lab); A49, A51, A57, A58 (two data
   centers on DSE 6.9.26 without TLS, with `dc`, `rack` and `all`).
 - The banner: R-a to R-e (version 1.2 with the A59 changes, 3ci); stage 15 (a)'s two refusals in A.1 (R8).
+- 3dr (2026-10-28, awaiting the upgrade owner's approval): the status block names the corrections of a start without
+  the compatibility mode and of the import marker's file names.
 
 ### `validated`
 
@@ -475,6 +477,13 @@ In the order of the reference; anchors without ids are not listed.
 - Runbook change R11 (4), (5), local run L04 (section 7, items 4 and 5): the shipped `conf/cassandra.yaml`'s commented
   keys and missing `paxos_variant`; `-Dcassandra.trie_index_format_version=bb` not in "Settings to carry", set by
   `DSE_6` itself, harmless either way ("the validated runs set it" replaces "the lab sets it explicitly").
+- 3dr (2026-10-28, awaiting the upgrade owner's approval): set the mode before the first start; a start without it
+  imports DSE's node metadata and moves `nodes/` to `nodes.migrated` (`CC4NodesFileReader.archiveCC4NodesDirectory`, an
+  atomic move, outside `DSE_6` only), during the startup checks (`checkSystemKeyspaceState`, whose
+  `SystemKeyspace.checkHealth()` initialises `Nodes`, before `checkDatacenter` and the later checks), so also when the
+  start fails later; nothing refuses it (`checkDsePeersWithoutFlag` needs the upgrade marker or the record, written
+  only in `DSE_6`); the owner on refusing it: "Leave as is" (`plan/patches.md` 7.1.8); the next `DSE_6` start refused
+  by `checkDse6Artefacts` once that start wrote files DSE cannot read (appendix A.2).
 
 ### `s3b-step3b`
 
@@ -572,6 +581,17 @@ In the order of the reference; anchors without ids are not listed.
 - Since version 2.2, 3dc (reference): "the preflight tool of the required build (section 1, "Build requirement")", where
   it said "of a tarball of a build that meets the build requirement of section 1": "Version 2.2: the build dates
   removed", above.
+- 3dr (2026-10-28, awaiting the upgrade owner's approval): a node whose `nodes/local` is missing (HCD 2.0 started
+  without `DSE_6`) stops and is reported. Section 4 does not cover it as written: such a start writes commit log
+  segments above version 7 (`StartupChecks.isCommitLogSegmentWrittenWithoutDse6Mode`: above `VERSION_40` and not
+  DSE's 680), which the removal list leaves, and sstables DSE cannot read in every keyspace, which the restore of
+  `system` and `system_schema` leaves; and the node is refused in `DSE_6` (`checkDse6Artefacts`). The reference's move
+  back: `PaxosRollback.readDataCenters` reads `nodes/local` and `nodes/peers` (without them: "cannot read the nodes
+  files of … the data centers of the cluster are unknown"); the move keeps DSE's files as the archive left them (the
+  archive is a rename); the snapshot of section 3b step 1 holds no `nodes/` (7.2.3 of `plan/patches.md` asks the owner
+  about a copy). Not exercised anywhere: the lab refuses such a node (`rollback-node.yml` asserts commit log version
+  7) and restores `nodes/` only after its preflight run, from `nodes.migrated` (only when `nodes/` is absent, since
+  3dr) or from a copy of its rollback point.
 
 ### `s4-step6`
 
@@ -590,6 +610,10 @@ In the order of the reference; anchors without ids are not listed.
   `cassandra.yaml` naming their logs for DSE, such a log coming only from HCD 2.0 run with a configuration other than
   `DSE_6`, such as an offline tool run with another `cassandra.yaml` (`s3b-tools`), where it came "from a build older
   than the required one": "Version 2.2: the build dates removed", above.
+- 3dr (2026-10-28, awaiting the upgrade owner's approval): the import marker and its temporary file under HCD 2.0's
+  names, `.imported-by-hcd-*` and `.hcd-import-marker.tmp` (cleanup C7 of `plan/patches.md`, P04, `d5d5c0e7c3` on
+  the integration branch: `CC4UpgradeNodesPersistence.IMPORT_MARKER_PREFIX` and `MARKER_TEMP_NAME`); no node in
+  production carries the old names.
 
 ### `s4-logs`
 
@@ -722,6 +746,13 @@ In the order of the reference; anchors without ids are not listed.
 
 - Stage 2: the startup checks.
 - 3dd (approved by 3de): the EC2 naming WARN's "section 1, item 0" (the A61 code round, `258870fd6eb`).
+- 3dr (2026-10-28, awaiting the upgrade owner's approval): the refusal of a node that already ran without the mode
+  now tells the two cases apart by `nodes/local`: missing (a start of HCD 2.0 without the mode, which also moved
+  `nodes/`; its commit log segment above version 7 alone fires the refusal): stop and report, section 4 step 5;
+  present (for example files of an offline tool run with another `cassandra.yaml`, which moves nothing): the rollback
+  of section 4 as before, unless the message lists a commit log segment (a start without the mode whose move failed:
+  `CC4NodesFileReader.archiveCC4NodesDirectory` only logs `Failed to archive CC4 nodes directory`), which section 4
+  does not remove: stop and report.
 
 ### `a3`
 
@@ -825,6 +856,8 @@ In the order of the reference; anchors without ids are not listed.
   upgrade owner's confirmation)": 3de.
 - Version 2.2's "Corrected on 2026-10-28, awaiting the upgrade owner's approval: …" (appendix A.8): 3dn; now "Corrected,
   and approved by the upgrade owner, on 2026-10-28: …": 3do.
+- Version 2.2's "Corrected later on 2026-10-28, awaiting the upgrade owner's approval: …" (a start without the mode,
+  the import marker's names): 3dr.
 - Version 1.2's revision of 2026-10-20 no longer names "the default memtable pinned to `TrieMemtableStage2`": 3de (the
   owner: the pin "is not relevant to this work").
 
