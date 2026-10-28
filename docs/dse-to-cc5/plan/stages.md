@@ -150,7 +150,9 @@ Content (`service/StartupChecks.java`, new `StartupCheckType` entries):
   `cassandra.internode_compatibility_mode.ignore_dse_peers` for a lost marker. No release-version
   heuristics (decision 2026-09-25). *Scoped exception (2026-09-28):* the SAI version pin check (stage 9) reads the
   stored `4.0.0.<build>` releases only to choose which SAI version must be pinned, never to decide the mode.
-* With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped".
+* With `DSE_6` and no DSE peer known: `WARN` "no DSE peers found, the mode can be dropped". *Not implemented by this
+  stage, nor anywhere since (found when P05 was cut, decision 3dt); the owner: "P12 is fine", so the gossip patch of
+  the split adds it (`plan/patches.md` 7.1.14).*
 
 Tests: unit tests per check with temporary directories and a stubbed `Nodes`/peers table.
 Gate: `NONE` invariance; error texts frozen in the runbook draft (stage 12).
@@ -3698,6 +3700,47 @@ good now, please mark it as done, and continue on the next stage". Stage 12 is d
    are ported to `datastax/cassandra`; its fix (base `main-5.0`, the author checked per PR, stacked PRs, the matching of
    merged PRs) is in progress at the owner's request ("please fix the skill and push"). Details in `HISTORY.md`
    (2026-10-28).
+3dt. (2026-10-28) **P05 and P06 opened; the `HCD-608: ` prefix; 7.2.4 approved; the skill fixed.** The owner, verbatim:
+   "All the PR titles and commit messages should start with HCD-608, because that's the umbrella ticket for the
+   initiative, when you have time please fix all the current dse6-split patches and follow this pattern for all the
+   patches related to this initiative": every PR title and PR commit subject is `HCD-608: <patch title>` (not the
+   commits of `dse-to-cc5-split-fixes`); P00 to P05 were retitled and rewritten, P06 opened so, then the messages of P00
+   to P06 cleaned of trailing blank lines with `git stripspace`, the same trees (3ds's note that each ends with an empty
+   line is outdated): P00 `86c8705c39`, P01 `db3552a989`, P02 `3f8cc78756`, P03 `ee9089be56`, P04 `244879399b`, P05
+   `e24b7f7efd`, P06 `2ab06cc0f8`. On `plan/patches.md` 7.2.4, the check at every rollback and appendix A.2 always
+   stopped: "Approve both" (7.1.11); the notes that they awaited approval are gone (`RUNBOOK.md`'s status block, the
+   reference's Header history, `OVERVIEW.md` §6, `README.md`, `plan/runbook-sources.md`). The owner's skill
+   `dse6-pr-sync` is fixed (`fa9a69efa5` on the integration branch), and its three choices confirmed: "1. yes drafts
+   stay draft 2. yes 3. yes" (a draft PR is ported as a draft, new commits reach an open origin PR as a fast-forward,
+   the restack of origin PRs is the owner's); porting needs the gh token authorized for the datastax organization's
+   single sign-on. P05 is open: draft PR #81, branch `dse6/p05-startup-checks` on `dse6/p02-flag`; six review rounds,
+   its gate green; `EndpointMessagingVersions.assume` joins P11, `DsePeersRecordTest`'s one `DsePeers` method P12 (the
+   plan's "other `DsePeers` methods" for P11 do not exist); code added in review (`DsePeersRecord.parseEntry`,
+   `unparsedEntries`, `persistOn`, `StartupChecks.writeUpgradeMarker`); P11 and P12 restore texts of `DsePeersRecord`
+   and of two tests; the open item of 3ds on the `checkDse6Artefacts` javadoc and message stays, as a follow-up commit
+   on the PR. Two gaps found when P05 was cut, put to the owner: the WARN of stage 2 above ("P12 is fine": new code of
+   P12, 7.1.14) and the drain window of the record of DSE peers ("a later patch is okay": an open item of P15, since
+   P03, the only patch that changes `StorageService.drain`, is on `main-5.0`; 7.1.15). Its fixes are `fcbe601220` on
+   `dse-to-cc5-split-fixes`, built on the integration branch at `fa9a69efa5`, which fast-forwarded to it; that commit
+   also ports P02's "chosen by the callers" to `DseCompatRefusals` (7.2.2's open item closed). P06 is open: draft PR
+   #82, branch `dse6/p06-auth-index` on `dse6/p02-flag`; five review rounds and a security check, its gate green;
+   `ResourcesTest` touched, `Dse6IndexClassesTest`'s search method joins P17, the branches of `loneDseWriteGrantsSource`
+   P16; new rows of `plan/patches.md` 1.2 (`REVOKE MODIFY` also removes DSE's two names, no NPE on a null permissions
+   set, `RESTRICT` not read, DSE 6.8's SAI class alias in every mode, `IndexMetadata` with the ignore property, one more
+   `compatstatus` line); P14, P15, P16, P17 and P22 restore texts of it; P17 aligns the two remedies for a DSE-only
+   index. Its fixes are `3a0f434853` on `dse-to-cc5-split-fixes`, merged into the integration branch as `ff43ae87d1`, a
+   merge commit, the owner having pushed there `63b6c1d63d` ("Add DSE 5.1 support feasibility report", on the
+   integration branch only, and left there). What a DSE node's `REVOKE MODIFY` removes from a row holding `UPDATE` and
+   `TRUNCATE`, not observed when P06 was opened (`plan/patches.md` 7.2.5), was answered the same day on one DSE 6.8.65
+   node and one DSE 6.9.26 node: nothing of the pair, and `GRANT MODIFY` stores a literal `MODIFY` on both releases, so
+   decision 3f's "DSE stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`" is wrong (the pair comes from `GRANT ALL`, the
+   creator's permissions or two separate grants). The owner: "Keep the pair" (P06 keeps writing the pair in `DSE_6`;
+   such a `MODIFY` is revoked on HCD 2.0, or on DSE with `REVOKE UPDATE` and `REVOKE TRUNCATE`); a follow-up commit on
+   P06's PR corrects its code texts and PR body; `SECURITY.md`, the reference's "Security first" item 2 and
+   `plan/runbook-sources.md` are corrected in this round, awaiting the upgrade owner's approval (`plan/patches.md`
+   7.2.6). P00 is ported to `origin` (`datastax/cassandra#2733`, label `dse6-ported-to-origin` on the fork PR). P07 is
+   in progress. `OVERVIEW.md` §8's counts measured again against `b8bdd16490` (151 main files, +21,749/−541; 481 test
+   files, +51,231/−290; 632 files, +72,980/−831). Details in `HISTORY.md` (2026-10-28).
 4. The legacy LZ4 codec is restored in stage 6 from H and validated in the lab with
    `internode_compression: all` during stage 8.
 

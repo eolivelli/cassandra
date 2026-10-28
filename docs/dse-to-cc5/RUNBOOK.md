@@ -7,7 +7,8 @@
 > import marker's file names, section 4) were approved the same day, and its copy of DSE's node metadata directory
 > (section 3b step 1, put back by section 4 step 5) was added that day at the upgrade owner's request; its check at
 > every rollback for files DSE cannot read (section 4 step 5) and the stop and report at every refusal of appendix A.2
-> for a node that already ran without the mode await the upgrade owner's approval; not for production.** The versions
+> for a node that already ran without the mode were approved the same day; the reference's correction of how DSE
+> stores `MODIFY` ("Security first", item 2) awaits the upgrade owner's approval; not for production.** The versions
 > and what each changed are in the reference's [Header history](RUNBOOK-REFERENCE.md#history).
 > This is the operator's text: what to do, how to check it, and when to stop. Each section ends with a "Details" link
 > to [`RUNBOOK-REFERENCE.md`](RUNBOOK-REFERENCE.md), the reference: the rationale, the edge cases and the detail of

@@ -3800,3 +3800,198 @@ of the PRs to `datastax/cassandra` is done with it. A fix of it is in progress a
 fix the skill and push" (base `main-5.0`, the author checked per PR, stacked PRs, the matching of merged PRs).
 
 Decision 3ds records it.
+
+## 2026-10-28 — P05 and P06 opened, every PR titled `HCD-608: …`, 7.2.4 approved, the PR sync skill fixed (3dt)
+
+**`HCD-608: ` on every PR.** The owner, verbatim: "All the PR titles and commit messages should start with HCD-608,
+because that's the umbrella ticket for the initiative, when you have time please fix all the current dse6-split
+patches and follow this pattern for all the patches related to this initiative". The title of every PR of the series
+and the subject of every commit of those PRs is now `HCD-608: <patch title>` (`plan/patches.md` section 4, and the note
+above section 2's summary); the commits of `dse-to-cc5-split-fixes` and of the integration branch keep their form. The
+PRs were retitled, and P00 to P05 rewritten with the same trees (P00 `4769ec8a41`, P01 `76f1ba1b2e`, P02 `e55812f7b5`,
+P03 `93d626976f`, P04 `bbb3661e1b`, P05 `f199f07b5c`); P06 was opened with that subject. That rewrite, like the one of
+3ds, left trailing blank lines in the messages; later the same day the messages of P00 to P06 went through
+`git stripspace`, again with the same trees, and were force-pushed with a lease: P00 `86c8705c39`, P01 `db3552a989`,
+P02 `3f8cc78756`, P03 `ee9089be56`, P04 `244879399b`, P05 `e24b7f7efd`, P06 `2ab06cc0f8`. No message ends with an empty
+line any more: 3ds's note that each one does is outdated, and corrected in `plan/patches.md` section 4 (HISTORY's 3ds
+stays as written). Checked: each pair of heads has the same tree, every subject starts with `HCD-608: `, and the author
+of every commit is `Enrico Olivelli <enrico.olivelli@ibm.com>`.
+
+**7.2.4 approved.** Asked to approve, or not, the two runbook changes written beyond the owner's "yes" of 3ds (the
+`dsepreflight` check of section 4 step 5 at every rollback, and appendix A.2's refusal of a node that already ran
+without the mode always stopped and reported), the owner, verbatim: "Approve both". `plan/patches.md` 7.1, item 11;
+7.2.4 decided. The notes that they awaited approval are gone: the status block of `RUNBOOK.md` says that they "were
+approved the same day"; the reference's Header history says "Corrected a last time on 2026-10-28, and approved by the
+upgrade owner the same day"; `OVERVIEW.md` §6 and `README.md` say the same; `plan/runbook-sources.md` marks the 3ds
+entries "approved by 3dt". Both stay *(not validated)*.
+
+**The PR sync skill.** The owner's request of 3ds, "please fix the skill and push", is done: `fa9a69efa5` on
+`dse-to-cc5-integration` (author `enrico.olivelli@ibm.com`, seven review rounds), which changes the skill's `SKILL.md`
+and its script. Base `main-5.0` everywhere; the author checked on the PR's own commits only (`--check <n>`); the next
+step of each PR decided by the script; stacked PRs ported only while the lower one is open on `origin`, with its branch
+as base; origin PRs matched in every state; after the lower origin PR is merged, a rebase onto `origin/main-5.0` and a
+push with a lease, the one force-push the skill makes. The owner confirmed its three choices, verbatim: "1. yes drafts
+stay draft 2. yes 3. yes": a draft eolivelli PR opens a draft origin PR; new commits on top of an open origin PR are
+pushed as a fast-forward after consent (`UPDATE`); the restack of an origin PR after a lower branch changed is left to
+the owner (an `OWNER` line, which the skill never runs). Porting needs the gh token authorized for the datastax
+organization's SAML single sign-on; without it the skill reads `datastax/cassandra` without authentication and refuses
+to port, update or retarget. `plan/patches.md` section 4 and 7.1, item 13.
+
+**The first port.** With the fixed skill, P00 was ported the same day: `datastax/cassandra#2733`, the same title, head
+`86c8705c39`, base `main-5.0`, which the owner marked ready for review. The fork PR #75 got the comment "Ported to
+datastax/cassandra: https://github.com/datastax/cassandra/pull/2733" and the label `dse6-ported-to-origin`, which the
+skill puts on every ported PR (`plan/patches.md` section 4, the status row of P00).
+
+**P05 opened.** Draft fork PR #81, label `dse6-split`, branch `dse6/p05-startup-checks` on `dse6/p02-flag`, one commit:
+pushed as `ca39c518a0` on `995026f296`, rewritten as `f199f07b5c` and `e24b7f7efd` (above). The files as planned, 967
+production and 1 249 test lines; six review rounds. Beyond the plan:
+
+* `EndpointMessagingVersions.assume` is left out, for P11, with its only caller, the dialect seed of the handshake;
+  `MessagingService.isInstantiated` stays P15's, as planned;
+* code added in review, on the integration branch too: `DsePeersRecord.parseEntry` (an entry is an IP address with
+  port, never resolved), `DsePeersRecord.unparsedEntries` (the lines that are not, reported by `getDsePeersOnRecord`
+  and refusing a `NONE` start), `DsePeersRecord.persistOn` (the write takes its executor);
+  `StartupChecks.writeUpgradeMarker` with `UpgradeMarkerWrite` (a WARN when the marker's content cannot be written, an
+  ERROR when the file is absent); a failed load of the record can be retried;
+* a fix of the plan: the plan gave P11 "the other `DsePeers` methods" of `DsePeersRecordTest`; there are none, its one
+  `DsePeers` method being `gossipedDseVersionsReachTheRecordAtTheDialect`, which joins P12 with its helper
+  `gossipNetVersion`.
+
+Its behaviour outside `DSE_6`, 1.2's row extended: `checkSSTablesFormat` visits the same files and gives the same
+refusals (a new test pins it); `checkDsePeersWithoutFlag` refuses a `NONE` start while the marker or a non-empty
+record exists, and fails closed (a marker whose presence cannot be checked, or a record that cannot be read, refuses
+too, naming the file and the override); `nodetool compatstatus` prints one more line, "DSE 6 peers on record: not
+maintained (internode_compatibility_mode NONE)" (padded as the other lines), and the MessagingService MBean has the
+attribute `DsePeersOnRecord`, empty; nothing else changes. The gate, green (JDK 17): `Dse6StartupChecksTest` (33),
+`DsePeersRecordTest` (12), `CompatStatusTest` (8), `StartupChecksTest` (15), `MessagingServiceTest` (23) and P02's
+gate; checkstyle, checkstyle-test and `ant rat-check`. Texts P11 and P12 restore (rule 1.8): the parts of the class
+javadoc of `DsePeersRecord` on the handshake (P11) and on gossip (P12), the class javadoc of `DsePeersRecordTest`
+(P11), a clause of the class javadoc of `Dse6StartupChecksTest` and a comment of `DsePeersRecordTest` (P12);
+`CompatStatusTest.aDseNodeKnownFromGossipOnlyWithoutTheMode` is extended by P11, P12 and P16 in turn. The open item of
+3ds on the javadoc and message of `checkDse6Artefacts` (the `bb` pin outside the mode; a snapshot that holds no
+`nodes/`) stays open, in P05's entry too: the PR is open, so the fix is a follow-up commit on it, owed before the PR
+leaves draft, with its port on `dse-to-cc5-split-fixes`. The one on
+`Dse6NonCoreTraces` stays with P17.
+
+**Two gaps found when P05 was cut**, put to the owner:
+
+* the WARN of `plan/stages.md` stage 2, "no DSE peers found, the mode can be dropped" (a `DSE_6` start with no DSE
+  peer known), is implemented in no patch and not on the integration branch. The owner, verbatim: "P12 is fine". New
+  code of P12, in the patch and on the integration branch (7.1, item 14; stage 2 notes it). Found while recording
+  this: the periodic status WARN of `DseUpgradeGuards` (P15) already says, once no DSE peer is left, "no peer speaks
+  the pre-4.0 dialect any more and none is on record; once every node runs this software, drop the mode and delete
+  the upgrade marker", quoted by the reference's appendix A.9 as the cue for section 5; P12's entry says that its WARN
+  must not contradict that line, and that the owner may judge that line enough when he sees P12's PR;
+* the drain window: the record is written on the non-periodic tasks executor, which a drain shuts down at its end, so
+  a change recorded in the last moments before messaging stops may not reach the file (documented in
+  `DsePeersRecord`; the peer enters the record again when it is next seen). A final synchronous write needs a hook in
+  `StorageService.drain`. The owner, verbatim: "a later patch is okay". The only patch that changes
+  `StorageService.drain` is P03 (its two `Keyspace.distributed()` lines), which is on `main-5.0` and cannot call
+  `DsePeersRecord`; the item goes to P15, which is above P05, changes `StorageService` already, depends on
+  `DsePeersRecord` and holds the operational code of the upgrade (7.1, item 15; P15's entry).
+
+**On the integration branch, P05.** `fcbe601220` on `dse-to-cc5-split-fixes` (C1, C6 of the EC2 WARN, the reworded
+refusals, the review fixes of `DseUpgradeMarker`, `DsePeersRecord`, `StartupChecks` and `CompatStatus`, the new and
+stronger tests), built on the integration branch at `fa9a69efa5`, which fast-forwarded to it. It also gives the class
+javadoc of `DseCompatRefusals` P02's "chosen by the callers" (7.2.2: (b)), which closes that open item of
+`plan/patches.md` section 6. Tested there, as its message lists, with `Dse6UpgradeGuardsTest`,
+`DseDialectVersionsTest`, `Ec2SnitchTest`, `Dse6ReadGuardTest`, `Dse6SchemaExchangeTest`, `DseSchemaLoadTest` and the
+in-JVM `Dse6GuardsTest` among them.
+
+**P06 opened.** Draft fork PR #82, label `dse6-split`, branch `dse6/p06-auth-index` on `dse6/p02-flag`, one commit:
+pushed as `47c1dab625` on `e55812f7b5`, its subject already `HCD-608: …`, then as `2ab06cc0f8` on `3f8cc78756`, the
+same tree. The production files as planned, 819 production and 1 792 test lines; five review rounds and a security
+check, clean. Beyond the plan:
+
+* `auth/ResourcesTest` (+17): `unknownResourceTypesAreNullNotErrors` (`Resources.tryFromName`), moved there from
+  `CassandraAuthorizerDseRowsTest`;
+* `Dse6IndexClassesTest` without `searchIndexIsRefusedInDse6ModeWhateverTheProperties` and its helper (P17);
+* `CassandraAuthorizer.loneDseWriteGrantsSource` without its branches by mode, which P16 restores with the scans of
+  `Dse6AccessControlCheck`;
+* code added in review, on the integration branch too: in `DSE_6`, `REVOKE MODIFY` also removes a literal `MODIFY` (DSE
+  6.8.65's and 6.9.26's form of an explicit `GRANT MODIFY`, below) that the `LOCAL_ONE` read may miss; the read of
+  `GRANT` and `REVOKE` leaves the list of lone grants alone and logs nothing; `NoopIndex` depends on every column of a
+  multi-part target, its messages saying "on target X" or "with no target"; a foreign resource name that fails to parse
+  is no grant (fail closed). New tests: `rowsWrittenByDse6865`,
+  `scansRecordTheSourceAndACompleteOneForgetsWhatItDidNotFind`, `modifyWithOneDseNameReadsAsModify`,
+  `grantAndRevokeDoNotReportTheLoneNameTheyRead`, `ignorePropertyWithoutTheModeIsUnchanged`.
+
+Its behaviour outside `DSE_6`, 1.2's two rows extended: `REVOKE MODIFY` on a data resource also removes DSE's
+`UPDATE` and `TRUNCATE` when the row holds them (a client warning and an INFO line when the role did not hold
+`MODIFY`); `GRANT` and `REVOKE` on a row with a null permissions set no longer throw a `NullPointerException`; DSE's
+`RESTRICT` column is not read, so a DSE restriction is not enforced (documented); DSE 6.8's SAI class name is an alias
+of `StorageAttachedIndex` in every mode; `IndexMetadata.validate` accepts an unknown custom index class when
+`cassandra.index.unknown_custom_class.ignore` is set; `nodetool compatstatus` prints one more line. The gate, green
+(JDK 17): `CassandraAuthorizerDseNamesTest` (3), `CassandraAuthorizerDseRowsTest` (18), `CassandraAuthorizerDse6Test`
+(4), `Dse6IndexClassesTest` (6), `CompatStatusTest` (9), `ResourcesTest` (5), and `CassandraAuthorizerTest`,
+`CustomIndexTest`, `SecondaryIndexManagerTest` and seven other classes of auth and indexes (the PR body lists them);
+checkstyle, checkstyle-test and `ant rat-check`. The "To do" of 3dp is done: the two assertions of
+`printsDseLoneWriteGrants` on P11's line are dropped on the integration branch too.
+
+Texts later patches restore (rule 1.8), listed under P06 and in each patch's entry: P14 (the javadoc of
+`maintainsResourceIndex` on DSE's `system_auth` definition and on the index created at the first `NONE` start; the
+class javadoc of `CassandraAuthorizerDse6Test`), P15 ("(with `allow_ddl`)" in the javadoc of `grant`; the freeze
+comments of two tests), P16 (the branches of `loneDseWriteGrantsSource`, the texts naming `Dse6AccessControlCheck`,
+the MBean javadoc, a `CompatStatus` comment, source strings of two tests), P17 (a clause of the `NoopIndex` javadoc,
+the search-index lines, the end " (the DSE_6 startup checks refuse it)" of the `NONE` refusal, the search method of
+`Dse6IndexClassesTest`), P22 ("for the DSE 6 preflight inspection" in three javadocs; the class javadoc of
+`CassandraAuthorizerDseNamesTest`). A "To do" of P17: the WARN of a `NoopIndex` in `DSE_6` says to drop the index
+"before switching internode_compatibility_mode back to NONE", the `NONE` refusal that it "must be dropped on DSE before
+the upgrade"; P17 aligns the two.
+
+**DSE's `REVOKE MODIFY`, observed.** When P06 was opened, what a DSE node's `REVOKE MODIFY` removes from a row holding
+`UPDATE` and `TRUNCATE` had not been observed (the javadoc of `grant` says so; `plan/patches.md` 7.2.5). An experiment
+the same day, on one DSE 6.8.65 node and one DSE 6.9.26 node, with identical results: `GRANT MODIFY` stores a literal
+`MODIFY` (with DSE's deprecation warning, "The permission MODIFY is deprecated and has been replaced with the UPDATE,
+TRUNCATE permissions"); `REVOKE MODIFY` removes only a literal `MODIFY` and leaves the pair (warning: the role "was not
+granted MODIFY"); `REVOKE UPDATE` and `REVOKE TRUNCATE` never touch `MODIFY`; the pair comes (on a table) from
+`GRANT ALL`, the creator's permissions, or a `GRANT UPDATE` and a `GRANT TRUNCATE` (both exist and store the name
+alone); `LIST` shows the names as stored; a lone `UPDATE` allows inserts and not truncation, a lone `TRUNCATE`
+truncation and not inserts. So the documents' "DSE 6.8.65 stores `GRANT MODIFY` as `UPDATE` + `TRUNCATE`" (decision 3f
+of 2026-09-26) is wrong: the pair seen on the first DSE 6.8.65 lab cluster came from the creator's permissions,
+`GRANT ALL` or two separate grants. Asked whether P06 should then write a literal `MODIFY` in `DSE_6` or keep the pair,
+the owner, verbatim: "Keep the pair" (`plan/patches.md` 7.1, item 16). P06 keeps writing `UPDATE` + `TRUNCATE` for
+`GRANT MODIFY` in `DSE_6`; a `MODIFY` granted so can be revoked only on HCD 2.0, whose `REVOKE MODIFY` removes `MODIFY`,
+`UPDATE` and `TRUNCATE`, or on DSE with `REVOKE UPDATE` and `REVOKE TRUNCATE` (DSE's `REVOKE MODIFY` leaves the pair,
+and the role keeps inserts and truncate). A follow-up commit on P06's PR corrects the code texts the experiment
+contradicts (the comment of `DSE_UPDATE`, the javadoc of `grant`), with its port on `dse-to-cc5-split-fixes` (an open
+item of P06's entry; PR #82's body repeats the same claims and is corrected with it).
+
+**The user-facing texts corrected, awaiting approval.** As 3ds did for the runbook, the corrections are written now and
+marked as awaiting the upgrade owner's approval (`plan/patches.md` 7.2.6). `SECURITY.md`, section 2's table: the row of
+the pair now says that DSE 6.8 and 6.9 store the creator's permissions and `GRANT ALL` as the pair (and that a
+`GRANT UPDATE` followed by a `GRANT TRUNCATE` leaves it), that DSE's `GRANT MODIFY` stores `MODIFY` itself, that an
+upgraded node's `REVOKE MODIFY` removes `MODIFY` and the pair while DSE's removes only a literal `MODIFY` (its former "a
+revoke on either product revokes everywhere" is gone), and, as what to do, how to revoke a `MODIFY` granted through an
+upgraded node despite the ban on `GRANT` and `REVOKE` during the upgrade (once the upgrade is complete, `REVOKE MODIFY`;
+after a rollback to DSE, `REVOKE UPDATE` and `REVOKE TRUNCATE`) and how to narrow a literal `MODIFY` on DSE before the
+upgrade (`REVOKE MODIFY`, then a grant of the one to keep, which this software drops as a lone grant). Only the table
+level was tested (and the creator's permissions on a keyspace, from P01's DSE 6.8.65 fixture), and the texts claim no
+more. Its "Known" list of open items says the same, and its "Still open" on `GRANT UPDATE` alone is answered (it exists
+on both releases). `RUNBOOK-REFERENCE.md`, "Security first", item 2, the same in short, with a line of its Header
+history; the status block of `RUNBOOK.md` names that correction as awaiting approval; `RUNBOOK.md`'s own text, that the
+pair is read as `MODIFY`, holds and is unchanged. `plan/runbook-sources.md` gives the sources. The earlier records
+(`HISTORY.md` of 2026-09-26, `plan/stages.md` 3f and the lab M1 notes of stage 9, `collect/REVIEW-ROUND3.md`) stay as
+written.
+
+**On the integration branch, P06.** `3a0f434853` on `dse-to-cc5-split-fixes`, built on the integration branch at
+`b4a137c694` (the merge of 3ds's documents). Meanwhile the owner had pushed `63b6c1d63d`, "Add DSE 5.1 support
+feasibility report" (`docs/dse-to-cc5/REPORT-DSE51-SUPPORT.md`), to the integration branch, so the split-fixes branch
+was merged into it, `ff43ae87d1`, a merge commit, instead of a fast-forward. The report is on the integration branch
+only. It is the owner's, and it stays where he put it: `dse-to-cc5` does not get it (`plan/patches.md` section 6).
+
+**Status.** P05's and P06's PRs are open, at `e24b7f7efd` and `2ab06cc0f8`; P07 is in progress, its branch
+`dse6/p07-view-sstables` being cut on `dse6/p02-flag`. P00 is ported to `origin` (above).
+
+`OVERVIEW.md` §8's counts are measured again against `b8bdd16490`, the same way as for 3dr, since P05's and P06's fixes
+changed the integration code: 151 main files, +21,749/−541; 481 test files, +51,231/−290; 632 files, +72,980/−831. The
+change: group 3 (main +57, tests +132), group 5 (main +29/−1, tests +51), group 8 (main +53, tests +207 and one file
+more, `ResourcesTest`), group 11 (main +12, tests +181), group 13 (main +11, tests +6). `plan/patches.md` records P05
+and P06 (as opened, their behaviour outside `DSE_6`, gates, integration commits, the texts later patches restore), the
+rule of section 4, the note above section 2's summary, the entries of P11, P12, P14, P15, P16, P17 and P22, the
+shared-files table, section 6 (the commits, the closed item, the owner's report), 7.1 (items 11 to 16), 7.2.2, 7.2.4,
+the new 7.2.5 (answered) and 7.2.6, the first port, and the status rows of P00 to P07, P12, P15 and P17;
+`plan/stages.md` the decision and stage 2's WARN; `plan/runbook-sources.md` the approval, the counts and the sources of
+the corrections on `MODIFY`; `SECURITY.md`, `RUNBOOK-REFERENCE.md` and `RUNBOOK.md`'s status block those corrections.
+
+Decision 3dt records it.

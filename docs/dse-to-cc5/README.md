@@ -13,7 +13,8 @@ the corrections after A61 (decision 3dd), all approved (the wording written beyo
 2026-10-22, decision 3de), and the correction of appendix A.8 of 2026-10-28 (3dn), approved the same day (3do); the
 corrections of 2026-10-28 on a start without the compatibility mode and on the import marker's names (3dr), approved the
 same day (3ds), and the copy of DSE's `nodes/` at section 3b step 1, put back by section 4 step 5, added the same day at
-the upgrade owner's request (3ds, not validated);
+the upgrade owner's request (3ds, not validated), with the check at every rollback for files DSE cannot read and the
+stop and report at every refusal of appendix A.2, approved the same day (3dt, not validated);
 `RUNBOOK-REFERENCE.md` is its reference (1.2 approved by decisions 3bh, 3bk, 3bl, 3bm, 3bo, 3bp, 3bs, 3bt, 3bu, 3bw,
 3bx, 3by, 3cd, 3ce, 3ci and 3q; the runbook split decided by 3bq; first version of 2026-10-06, stage 12). The product
 code is on the stacked stage branches (stages 0–10 and 12b delivered, stage 14's code rounds, and stage 15 (a)'s sync
@@ -134,7 +135,19 @@ for files DSE cannot read, and the stop and report at every refusal of appendix 
 the mode, were added beyond the answer and await the owner's approval (`plan/patches.md` 7.2.4; the lab runs the
 check as a report only); P00 to P04 were rewritten with the author `enrico.olivelli@ibm.com` at the
 owner's request, every PR commit has that author, and the PRs are ported to `datastax/cassandra` with the owner's Bob
-skill `dse6-pr-sync`, whose fix is in progress (3ds).
+skill `dse6-pr-sync`, whose fix is in progress (3ds). The owner approved the check at every rollback and the stop and
+report at every refusal of appendix A.2 ("Approve both"); every PR title and PR commit subject of the series now starts
+with `HCD-608: `, the umbrella ticket of the initiative, at the owner's request (P00 to P05 rewritten with the same
+trees, P06 opened so, then every message cleaned of trailing blank lines); the skill's fix is pushed to the integration
+branch, with the owner's three choices confirmed (a draft PR is ported as a draft, new commits are pushed to an open
+origin PR as a fast-forward, the restack of origin PRs is left to the owner), and P00 is the first PR ported
+(`datastax/cassandra#2733`); the WARN of a `DSE_6` start with no DSE peer known goes to P12, and a final write of the
+record of DSE peers at drain to a later patch, P15. P05 (fork PR #81, draft: the startup checks, the upgrade marker and
+the record of DSE peers) and P06 (fork PR #82, draft: DSE's grants in `system_auth` and DSE's index classes) are open,
+their fixes on the integration branch; a DSE experiment showed that DSE's `REVOKE MODIFY` leaves the pair `UPDATE` +
+`TRUNCATE`, and that DSE stores `GRANT MODIFY` as `MODIFY` (the owner: "Keep the pair", so P06 still writes the pair in
+`DSE_6`; `SECURITY.md`, the runbook reference's "Security first" and `plan/runbook-sources.md` are corrected, awaiting
+the owner's approval, `plan/patches.md` 7.2.6); P07 is in progress (3dt).
 Next: at the release cut, the release's version number in the runbook's header and section 1. Stage 15's TDE work is
 parked (3ck) and out of scope of the first version, as are stage 13 and the validation at scale (3dd). This branch holds
 the documents, questionnaires, answers and lab automation; `HISTORY.md` has the details.
